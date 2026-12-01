@@ -99,7 +99,9 @@
                     return 'Off';
                 }
                 switch (f.Mode) {
-                    case 'Checking': return 'On, checking until ' + esc(day(f.Until)) + '<br><small>Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days</small>';
+                    case 'Checking': return 'On, checking until ' + esc(day(f.Until)) + '<br><small>' + (f.Checks === 'probe'
+                        ? 'Waiting for a video with subtitles in a Chromium browser on a computer'
+                        : 'Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days') + '</small>';
                     case 'Watching': return 'Off, watching for the bug until ' + esc(day(f.Until));
                     case 'Retired': return 'Retired';
                     default: return 'On';
@@ -123,6 +125,8 @@
                                 cell + esc(f.LastDevice || '') + (f.LastClient ? '<br><small>' + esc(f.LastClient) + '</small>' : '') + '</td>' +
                                 cell + '<small>' + esc(f.LastDetail || '') + '</small></td></tr>';
                         }).join('') + '</tbody></table>';
+                }, function () {
+                    q('wcfStatus').innerHTML = '<p style="margin-top:0;">Couldn\'t load the status. Try Refresh.</p>';
                 });
             }
 
@@ -135,22 +139,30 @@
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
+            // Save writes every switch, so it waits until they show the stored settings: unloaded, they'd all read as off.
+            var loaded = false;
+
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
-                Promise.all([ApiClient.getPluginConfiguration(pluginId), loadStatus()]).then(function (r) {
-                    var c = r[0];
+                loadStatus(); // on its own: the settings don't wait for it, or fail with it
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     q('FixStalePlayer').checked = c.FixStalePlayer !== false;
                     q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
                     q('WakeAudio').checked = c.WakeAudio !== false;
                     q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
                     q('FixPauseKey').checked = c.FixPauseKey !== false;
                     q('AutoRetire').checked = c.AutoRetire !== false;
+                    loaded = true;
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
             });
 
             q('WebClientFixesForm').addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (!loaded) {
+                    Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Reload the page and try again.');
+                    return false;
+                }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     c.FixStalePlayer = q('FixStalePlayer').checked;

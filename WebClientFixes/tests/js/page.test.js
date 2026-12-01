@@ -1,0 +1,80 @@
+'use strict';
+// Web Client Fixes: settings page tests in jsdom (Configuration/configPage.html with Jellyfin's ApiClient and
+// Dashboard stubbed).   npm ci (once, at the repository root), then: node tests/js/page.test.js
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Configuration/configPage.html'), 'utf8');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
+}
+
+const STATUS = [
+    { Id: 'native-subtitles', Enabled: true, Mode: 'Checking', Checks: 'probe', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, Count: 0, JellyfinVersion: '12.5.0' },
+    { Id: 'pause-key', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, Count: 3 },
+    { Id: 'stale-player', Enabled: true, Mode: 'Retired', Checks: 'evidence', Count: 0, Reason: '<b>not markup</b>' }
+];
+
+// status / config: 'ok' or 'fail'
+async function open(status, config) {
+    const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
+    const w = dom.window;
+    const s = { w, alerts: [], saved: [], restored: [] };
+    w.Dashboard = { showLoadingMsg() {}, hideLoadingMsg() {}, alert(m) { s.alerts.push(m); }, processPluginConfigurationUpdateResult() {} };
+    w.ApiClient = {
+        getUrl: (p, q) => p + (q ? '?fix=' + q.fix : ''),
+        getJSON: () => status === 'ok' ? Promise.resolve(STATUS) : Promise.reject(new Error('500')),
+        getPluginConfiguration: () => config === 'ok' ? Promise.resolve({ FixStalePlayer: true, FixNowPlayingStop: false, Other: 'kept' }) : Promise.reject(new Error('500')),
+        updatePluginConfiguration: (id, c) => { s.saved.push(c); return Promise.resolve({}); },
+        ajax: req => { s.restored.push(req.url); return Promise.resolve(); }
+    };
+    w.eval(w.document.querySelector('script').textContent);
+    s.q = id => w.document.getElementById(id);
+    s.status = () => s.q('wcfStatus').innerHTML;
+    s.save = async () => {
+        s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(20);
+    };
+    w.document.querySelector('#WebClientFixesPage').dispatchEvent(new w.Event('pageshow'));
+    await wait(20);
+    return s;
+}
+
+(async () => {
+    {
+        const s = await open('ok', 'ok');
+        check('page: switches show the stored settings (missing ones on)', s.q('FixStalePlayer').checked && !s.q('FixNowPlayingStop').checked && s.q('FixPauseKey').checked && s.q('AutoRetire').checked);
+        check('page: a fix checked by clean passes shows its count', /handled it 2 of 5 times, on 1 of 2 days/.test(s.status()), s.status());
+        check('0.11 page: the subtitle fix (checked by one look) says what it waits for, not a count', /Waiting for a video with subtitles/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
+        check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
+        s.q('FixPauseKey').checked = false;
+        await s.save();
+        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept');
+        s.q('wcfStatus').querySelector('.wcfRestore').click();
+        await wait(20);
+        check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
+        s.w.close();
+    }
+    {
+        // 0.10 loaded the settings and the status together: a failed status left every switch unticked, and Save then
+        // turned every fix off.
+        const s = await open('fail', 'ok');
+        check('0.11 page: the status failing doesn\'t keep the settings from showing', s.q('FixStalePlayer').checked && s.q('FixPauseKey').checked && !s.q('FixNowPlayingStop').checked);
+        check('0.11 page: ...and says it failed', /Couldn't load the status/.test(s.status()), s.status());
+        await s.save();
+        check('0.11 page: ...and Save keeps the settings', s.saved.length === 1 && s.saved[0].FixStalePlayer === true && s.saved[0].FixPauseKey === true);
+        s.w.close();
+    }
+    {
+        const s = await open('ok', 'fail');
+        await s.save();
+        check('0.11 page: settings that didn\'t load aren\'t saved over (they\'d all read as off)', s.saved.length === 0 && s.alerts.length === 1, s.alerts.join());
+        s.w.close();
+    }
+
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

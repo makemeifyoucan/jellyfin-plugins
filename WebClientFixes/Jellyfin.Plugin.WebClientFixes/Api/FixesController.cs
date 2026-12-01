@@ -96,6 +96,7 @@ public sealed class FixesController : ControllerBase
                 Clean = s.Clean,
                 CleanDays = s.CleanDays.Count,
                 Reason = s.Reason,
+                Checks = FixCatalog.Find(f.Id)?.Checks,
                 JellyfinVersion = version,
                 AutoRetire = auto
             }
