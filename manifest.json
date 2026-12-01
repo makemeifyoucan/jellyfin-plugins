@@ -24,7 +24,7 @@
     "overview": "Book-level resume, chapters, a dedicated player and key-free metadata for audiobooks",
     "owner": "DogEar",
     "category": "Books",
-    "imageUrl": ""
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/DogEar/image.png"
   },
   {
     "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
@@ -51,7 +51,7 @@
     "overview": "Times how long the home screen takes to load on each device",
     "owner": "DogEar",
     "category": "General",
-    "imageUrl": ""
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/HomeLoadProbe/image.png"
   },
   {
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
@@ -86,6 +86,6 @@
     "overview": "Works around bugs in Jellyfin's web client and Android app",
     "owner": "DogEar",
     "category": "General",
-    "imageUrl": ""
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/WebClientFixes/image.png"
   }
 ]

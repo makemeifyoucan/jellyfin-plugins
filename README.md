@@ -59,10 +59,11 @@ csproj):
 ## Adding a plugin
 
 Give it a top-level folder like the others: a `build.yaml` (name, a new GUID, version, `targetAbi`, owner, changelog,
-and the DLL under `artifacts`), the project in `Jellyfin.Plugin.<Name>/`, and tests in `tests/<Suite>/` (a .NET
-program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and `tools/package.py` find it by its
-`build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln add <Folder>/Jellyfin.Plugin.<Name>`
-and a row to the table above.
+the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a 16:9 PNG in the folder, drawn in
+`tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`,
+and tests in `tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
+`tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
+add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above.
 
 ## Licence
 
