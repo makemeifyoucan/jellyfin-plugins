@@ -793,6 +793,111 @@ function buggyPm() {
         s.w.close();
     }
 
+    {
+        // 0.12: keyCode 19 with a code other than "Pause" is the Pause key too.
+        const s = await pauseSetup(['pause-key']);
+        s.press(19, 'MediaPause');
+        await wait(20);
+        check('0.12 pause: keyCode 19 with another code Jellyfin ignores is passed on too', s.pauses === 1 && /keyCode 19, code MediaPause/.test(s.w.__webClientFixes.log[0].detail), JSON.stringify(s.w.__webClientFixes.log));
+        s.w.close();
+    }
+
+    // ================================================================ bitrate-cap (#8554)
+    // The browser's downlinkMax (Mbps, a getter on NetworkInformation.prototype, as in Chrome on Android), and
+    // jellyfin-web's bitrate detection (bitrateTest.ts normalizeReturnBitrate + getMaxBandwidth): the measured bitrate
+    // less 30%, capped by downlinkMax (12.x: divided by 8 first), saved by appSettings away from home.
+    const bitrateSetup = async (query, opts = {}) => {
+        const s = await setup(query, {
+            before: win => {
+                if (opts.desktop) { return; }
+                class NetworkInformation { get downlinkMax() { return this._max; } }
+                win.NetworkInformation = NetworkInformation;
+                const conn = new NetworkInformation();
+                conn._max = 100;
+                Object.defineProperty(win.navigator, 'connection', { value: conn, configurable: true });
+            }
+        });
+        s.link = mbps => { s.w.navigator.connection._max = mbps; };
+        const getMaxBandwidth = () => {
+            const connection = s.w.navigator.connection;
+            if (connection) {
+                let max = connection.downlinkMax;
+                if (max && max > 0 && max < Number.POSITIVE_INFINITY) {
+                    if (!opts.fixed) { max /= 8; } // the bug
+                    max *= 1000000;
+                    max *= 0.7;
+                    return max;
+                }
+            }
+            return null;
+        };
+        // One detection: measured bits per second in, the saved result out.
+        s.detect = (measured, home = false) => {
+            let result = Math.min(Math.round(measured * 0.7), 2147483647);
+            const maxRate = getMaxBandwidth();
+            if (maxRate) { result = Math.min(result, maxRate); }
+            if (home) { result = Math.max(result, 140000000); }
+            s.w.localStorage.setItem('maxbitrate-Video-' + home, result);
+            return result;
+        };
+        return s;
+    };
+    {
+        const s = await bitrateSetup(['bitrate-cap']);
+        check('bitrate: 5G (100 Mbps), 40 Mbps measured: 28 Mbps, not Jellyfin\'s 8.75', s.detect(40e6) === 28e6 && s.w.__webClientFixes.applied['bitrate-cap'] === 1);
+        await wait(30);
+        check('bitrate: reported, with the link speed', s.posts.length === 1 && s.posts[0].body.Fix === 'bitrate-cap' && /100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8\.75/.test(s.posts[0].body.Detail), JSON.stringify(s.posts.map(p => p.body)));
+        s.link(2);
+        check('bitrate: the link reported as 2 Mbps: capped at 1.4, not 0.175', s.detect(40e6) === 1400000 && s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        s.link(100);
+        check('bitrate: measured below even Jellyfin\'s cap: nothing changes, nothing counted', s.detect(1e6) === 700000 && s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        s.w.localStorage.setItem('maxbitrate-Video-false', 28e6);
+        check('bitrate: saved again without a new detection (Jellyfin\'s hour-long cache): counted once', s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        check('bitrate: at home (Jellyfin allows 140 Mbps there): left alone', s.detect(40e6, true) === 140e6 && s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        check('bitrate: other settings saved as they are', (s.w.localStorage.setItem('x', 'y'), s.w.localStorage.getItem('x') === 'y'));
+        s.w.close();
+    }
+    {
+        const s = await bitrateSetup([]);
+        check('bitrate: switched off: Jellyfin\'s 8.75 Mbps cap stays', s.detect(40e6) === 8750000 && s.w.navigator.connection.downlinkMax === 100);
+        s.w.close();
+    }
+    {
+        const s = await bitrateSetup(['bitrate-cap'], { desktop: true });
+        check('bitrate: no downlinkMax (desktop browsers): nothing to do, nothing breaks', s.detect(40e6) === 28e6 && !s.w.__webClientFixes.applied['bitrate-cap']);
+        s.w.close();
+    }
+    {
+        const s = await bitrateSetup('f=&c=bitrate-cap');
+        s.detect(40e6);
+        await wait(30);
+        check('bitrate check: the cap didn\'t matter (28 of 70 Mbps): nothing told, still fixed', checks(s.posts).length === 0 && s.w.__webClientFixes.applied['bitrate-cap'] === 1, checks(s.posts).join());
+        check('bitrate check: at the cap Jellyfin\'s division by 8 gives: "bug"', s.detect(150e6) === 70e6 && (await wait(30), checks(s.posts).join() === 'bitrate-cap:bug'), checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await bitrateSetup('f=&c=bitrate-cap', { fixed: true });
+        s.detect(150e6);
+        await wait(30);
+        check('bitrate check: past that cap: Jellyfin no longer divides: clean, nothing counted', checks(s.posts).join() === 'bitrate-cap:clean' && !s.w.__webClientFixes.applied['bitrate-cap'], checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await bitrateSetup('f=&w=bitrate-cap');
+        check('bitrate watch: Jellyfin\'s own cap (8.75 Mbps)', s.detect(40e6) === 8750000);
+        await wait(30);
+        check('bitrate watch: ...is the bug: told, and the fix is on again', checks(s.posts).join() === 'bitrate-cap:bug' && s.w.__webClientFixes.modes['bitrate-cap'] === 'fix', checks(s.posts).join());
+        check('bitrate watch: ...from the next detection on', s.detect(40e6) === 28e6);
+        s.w.close();
+    }
+    {
+        const s = await bitrateSetup('f=&w=bitrate-cap', { fixed: true });
+        s.detect(40e6);
+        await wait(30);
+        check('bitrate watch: Jellyfin fixed: nothing told or done', s.posts.length === 0 && s.w.__webClientFixes.modes['bitrate-cap'] === 'watch');
+        s.w.close();
+    }
+
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

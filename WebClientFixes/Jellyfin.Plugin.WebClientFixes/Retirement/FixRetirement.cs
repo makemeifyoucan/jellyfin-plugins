@@ -49,7 +49,8 @@ public static class FixCatalog
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", Evidence, null),
         new FixInfo("wake-audio", "Sleeping audio output (Android)", Evidence, null),
         new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", Probe, null),
-        new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", Evidence, null)
+        new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", Evidence, null),
+        new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", Evidence, null)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);

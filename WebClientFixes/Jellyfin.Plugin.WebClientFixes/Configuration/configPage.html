@@ -56,6 +56,15 @@
                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8484" target="_blank" rel="noopener">jellyfin-web #8484</a>.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixBitrateCap"><span>Auto quality far too low away from home (Android phones and tablets)</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">With quality on Auto, Jellyfin limits the bitrate to what the connection
+                        can carry, but on Android it works that limit out 8 times too low: a phone on 5G gets about 9 Mbps, and
+                        sometimes under 1 Mbps, so videos look poor or are converted down needlessly. It shows away from home (on
+                        your home network Jellyfin allows plenty anyway), in Chrome and in the Android app, whose own video player
+                        uses the same limit. The fix gives Jellyfin the limit it means. Jellyfin issue:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8554" target="_blank" rel="noopener">jellyfin-web #8554</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
                     <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
                     <div class="fieldDescription checkboxFieldDescription">After each Jellyfin upgrade, devices report when the situation behind a
                         fix's bug comes up and whether Jellyfin handled it by itself. The fix stays on meanwhile. Handled 5 times on
@@ -88,7 +97,7 @@
         (function () {
             var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
             var page = document.querySelector('#WebClientFixesPage');
-            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)', 'pause-key': 'Remote\'s Pause key ignored (LG TVs)' };
+            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)', 'pause-key': 'Remote\'s Pause key ignored (LG TVs)', 'bitrate-cap': 'Auto quality capped far too low (Android, away from home)' };
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
@@ -151,6 +160,7 @@
                     q('WakeAudio').checked = c.WakeAudio !== false;
                     q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
                     q('FixPauseKey').checked = c.FixPauseKey !== false;
+                    q('FixBitrateCap').checked = c.FixBitrateCap !== false;
                     q('AutoRetire').checked = c.AutoRetire !== false;
                     loaded = true;
                     Dashboard.hideLoadingMsg();
@@ -170,6 +180,7 @@
                     c.WakeAudio = q('WakeAudio').checked;
                     c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
                     c.FixPauseKey = q('FixPauseKey').checked;
+                    c.FixBitrateCap = q('FixBitrateCap').checked;
                     c.AutoRetire = q('AutoRetire').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {

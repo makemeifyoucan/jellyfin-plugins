@@ -1,7 +1,7 @@
 /*
  * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin
  * fixes them. The plugin's settings switch each fix on or off; the ones switched on ride in this script's URL
- * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key). The script runs before jellyfin-web, so its hooks are
+ * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap). The script runs before jellyfin-web, so its hooks are
  * in place first.
  *
  * After a Jellyfin upgrade the server checks whether Jellyfin still needs each fix:
@@ -630,17 +630,22 @@
     // LG webOS TVs (webOS 6 at least): the remote's Pause key arrives as keyCode 19 with an empty `code`. jellyfin-web
     // names a key by its keyCode first, then by its code (keyboardNavigation.js getKeyName), and 12.0 dropped
     // 19: 'Pause' from that table: the key has no name and pausing from the remote does nothing (Play, 415, still works).
-    // Newer firmware sends code "Pause", which Jellyfin handles. jellyfin-web marks every key it acts on
+    // Newer firmware sends code "Pause", which Jellyfin handles. keyCode 19 is the Pause key whatever `code` comes with it
+    // (empty, or another name a TV may use), so any code but "Pause" counts. jellyfin-web marks every key it acts on
     // (preventDefault), so a Pause press that went through the page unmarked was ignored: it is passed on again as the
     // key newer firmware sends, the way jellyfin-web's own video player passes keys on. The LG app loads the web
     // client from the server, so it gets this script; Samsung's Tizen app bundles its own copy, which no plugin reaches.
     // Checking: a bare Pause press is the situation behind the bug; Jellyfin marking it handled is a clean pass, leaving
     // it unmarked is the bug. Watching (off): an unmarked press is reported, and the fix is back on from that press on.
-    function barePauseKey(e) {
-        return e.keyCode === 19 && !e.code && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+    function remotePauseKey(e) {
+        return e.keyCode === 19 && e.code !== 'Pause' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
     }
 
-    function passPauseOn(target) {
+    function pauseKeyName(e) {
+        return 'keyCode 19, ' + (e.code ? 'code ' + e.code : 'no code');
+    }
+
+    function passPauseOn(target, name) {
         var copy;
         try {
             copy = new KeyboardEvent('keydown', { key: 'Pause', code: 'Pause', bubbles: true, cancelable: true, view: window });
@@ -650,30 +655,133 @@
         var to = target && target.isConnected ? target : (document.activeElement || document.body);
         to.dispatchEvent(copy);
         if (copy.defaultPrevented) {
-            applied('pause-key', 'the remote\'s Pause key (keyCode 19, no code) passed on as Pause');
+            applied('pause-key', 'the remote\'s Pause key (' + name + ') passed on as Pause');
         }
     }
 
     function onPauseKey(e) {
-        if (!barePauseKey(e) || e.defaultPrevented) {
+        if (!remotePauseKey(e) || e.defaultPrevented) {
             return;
         }
-        var target = e.target;
+        var target = e.target, name = pauseKeyName(e);
         // After every listener had the press (jellyfin-web's is on window, bubbling).
         setTimeout(function () {
             if (e.defaultPrevented) {
                 evidence('pause-key', 'clean', 'Jellyfin handled the remote\'s Pause key');
                 return;
             }
-            evidence('pause-key', 'bug', 'the remote\'s Pause key (keyCode 19, no code) went unhandled');
+            evidence('pause-key', 'bug', 'the remote\'s Pause key (' + name + ') went unhandled');
             comeBack('pause-key');
             if (repairing('pause-key')) {
-                passPauseOn(target);
+                passPauseOn(target, name);
             }
         }, 0);
     }
 
+    // ------------------------------------------------------------------ bitrate-cap: jellyfin-web #8554
+    //
+    // Android (Chrome, and the app, which runs the same web client): with quality on Auto away from home, playback is
+    // capped far too low. jellyfin-web caps the measured bitrate by the connection's downlinkMax, which browsers give in
+    // megabits per second, but divides it by 8 first (getMaxBandwidth in bitrateTest.ts and ServerConnections.js): a
+    // byte rate used as a bit rate, so the cap is 8 times too low (5G reporting 100 Mbps: 8.75 Mbps; 2 Mbps: 0.175).
+    // Only Android Chrome and WebView report downlinkMax, and at home Jellyfin lifts the result to at least 140 Mbps, so
+    // it shows away from home. The app's own video player reads the same saved result. Jellyfin reads downlinkMax
+    // nowhere else, so here it reads 8 times larger, and the cap comes out as Jellyfin's maintainers say it should:
+    // 70% of the link's top speed.
+    // Jellyfin saves each detection away from home as maxbitrate-<Video|Audio>-false, which shows what its cap did.
+    // Checking: with the larger speed, a result exactly at the cap Jellyfin's formula gives means it still divides by 8
+    // (the bug); above it means it no longer does (a clean pass: Jellyfin fixed it). Below, the cap didn't matter, and
+    // nothing is told. Watching (off): a result exactly at the 8-times-too-low cap is the bug, and the fix is back on
+    // from the next detection on (Jellyfin keeps a detection for up to an hour).
+    var BITRATE_KEY = /^maxbitrate-(Video|Audio)-false$/;
+    var linkMbps = null, linkRead = false;
+
+    // Jellyfin's own arithmetic, step by step, so the numbers match its to the last bit.
+    function jellyfinCap(mbps) {
+        var max = mbps;
+        max /= 8;
+        max *= 1000000;
+        max *= 0.7;
+        return max;
+    }
+
+    function megabits(bps) {
+        return String(Math.round(bps / 10000) / 100);
+    }
+
+    function hookDownlinkMax() {
+        var NI = window.NetworkInformation;
+        var desc = NI && NI.prototype && Object.getOwnPropertyDescriptor(NI.prototype, 'downlinkMax');
+        if (!desc || typeof desc.get !== 'function' || desc.get.__wcfBitrate) {
+            return; // not reported here (desktop browsers): Jellyfin sets no cap, nothing to fix
+        }
+        var get = desc.get;
+        var wrapped = function () {
+            var v = get.call(this);
+            if (typeof v === 'number' && v > 0 && v < Infinity) {
+                linkMbps = v;
+                linkRead = true;
+                if (repairing('bitrate-cap')) {
+                    return v * 8;
+                }
+            }
+            return v;
+        };
+        wrapped.__wcfBitrate = true;
+        Object.defineProperty(NI.prototype, 'downlinkMax', { get: wrapped, configurable: true, enumerable: desc.enumerable });
+    }
+
+    // A detection away from home was saved: what did the cap do? Each detection once (a cached one saved again isn't).
+    function bitrateSaved(key, value) {
+        var m = typeof key === 'string' && BITRATE_KEY.exec(key);
+        var saved = m && linkRead ? parseFloat(value) : NaN;
+        if (!(saved > 0)) {
+            return;
+        }
+        linkRead = false;
+        var link = linkMbps, buggy = jellyfinCap(link), meant = jellyfinCap(link * 8);
+        var what = 'Auto ' + m[1].toLowerCase() + ' quality on a ' + link + ' Mbps link';
+        if (repairing('bitrate-cap')) {
+            if (saved > meant + 2) {
+                evidence('bitrate-cap', 'clean', what + ': ' + megabits(saved) + ' Mbps, past the cap Jellyfin\'s division by 8 gives');
+                return;
+            }
+            if (Math.abs(saved - meant) <= 2) {
+                evidence('bitrate-cap', 'bug', what + ': at the cap Jellyfin\'s division by 8 gives');
+            }
+            if (saved > buggy + 2) {
+                applied('bitrate-cap', what + ': ' + megabits(saved) + ' Mbps, where Jellyfin\'s cap stops at ' + megabits(buggy));
+            }
+        } else if (watching('bitrate-cap') && Math.abs(saved - buggy) <= 2) {
+            evidence('bitrate-cap', 'bug', what + ': capped at ' + megabits(buggy) + ' Mbps');
+            comeBack('bitrate-cap');
+        }
+    }
+
+    function hookBitrateSaves() {
+        var proto = window.Storage && window.Storage.prototype;
+        if (!proto || typeof proto.setItem !== 'function' || proto.setItem.__wcfBitrate) {
+            return;
+        }
+        var setItem = proto.setItem;
+        var wrapped = function (key, value) {
+            var result = setItem.apply(this, arguments);
+            try {
+                if (this === window.localStorage) {
+                    bitrateSaved(key, value);
+                }
+            } catch (e) { /* saved as asked either way */ }
+            return result;
+        };
+        wrapped.__wcfBitrate = true;
+        proto.setItem = wrapped;
+    }
+
     // ------------------------------------------------------------------ start
+    if (on['bitrate-cap']) {
+        hookDownlinkMax(); // before jellyfin-web's first bitrate detection
+        hookBitrateSaves();
+    }
     if (on['pause-key']) {
         window.addEventListener('keydown', onPauseKey, true);
     }
@@ -694,7 +802,7 @@
     var stopGuarded = false, timer = null;
 
     // What needs the timer: the Events guard until jellyfin-web has set window.Events, and stale-player and wake-audio
-    // for as long as the page is open. native-subtitles and pause-key work from hooks and events alone.
+    // for as long as the page is open. native-subtitles, pause-key and bitrate-cap work from hooks and events alone.
     function polling() {
         return !!((on['nowplaying-stop'] && !stopGuarded) || on['stale-player'] || on['wake-audio']);
     }
