@@ -111,6 +111,9 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
 
     public string? Reason { get; init; }
 
+    /// <summary>Gets how devices check the fix after an upgrade: "evidence" (clean passes and bugs) or "probe".</summary>
+    public string? Checks { get; init; }
+
     /// <summary>Gets the Jellyfin version the server runs.</summary>
     public string? JellyfinVersion { get; init; }
 

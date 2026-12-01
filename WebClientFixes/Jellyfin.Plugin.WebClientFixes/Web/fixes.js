@@ -458,7 +458,7 @@
 
     function keepAwake() {
         var now = Date.now();
-        if (now - lastWake > 3000 && mediaPlaying() && contexts.some(asleep)) {
+        if (now - lastWake > 3000 && contexts.some(asleep) && mediaPlaying()) { // the page is searched only with a context asleep
             lastWake = now;
             mediaWakes('playing');
         }
