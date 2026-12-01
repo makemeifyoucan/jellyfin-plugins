@@ -141,6 +141,28 @@
         } catch (e) { /* the fix worked either way */ }
     }
 
+    // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
+    // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
+    function whenSet(name, fn) {
+        if (window[name]) {
+            fn(window[name]);
+            return;
+        }
+        var desc = Object.getOwnPropertyDescriptor(window, name);
+        if (desc && !desc.configurable) {
+            return;
+        }
+        Object.defineProperty(window, name, {
+            configurable: true,
+            enumerable: true,
+            get: function () { return undefined; },
+            set: function (value) {
+                Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
+                fn(value);
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ stale-player: jellyfin-web #8900
     //
     // Android app: starting a video while audio plays makes playbackManager stop the audio player with its "stopped"
@@ -148,7 +170,8 @@
     // player, which never becomes current). The next play throws in onPlaybackChanging
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
     // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
-    // that leftover; it is cleared before every play, and after 3 s of idling.
+    // that leftover; it is cleared before every play, and when it has sat idle 3 s, looked at after each play and when
+    // the app comes back to the front (from its own video player, say): no timer runs in between.
     // Checking: a video started while audio played is the situation behind the bug. Six seconds on, the audio player
     // having let go (it isn't current any more) is a clean pass; still current with nothing loaded is the bug. Watching
     // (off): only that leftover is cleared, once seen, which is all this fix ever does; it just gets reported as well.
@@ -193,6 +216,7 @@
         }
         var first = options && options.items && options.items[0];
         staleCheck = { pm: pm, player: player, at: Date.now(), repairs: staleRepairs, video: !!(first && first.MediaType === 'Video') };
+        setTimeout(checkStaleOutcome, 6100);
         var ev = window.Events;
         if (stopsHeard !== pm && ev && typeof ev.on === 'function') {
             stopsHeard = pm;
@@ -233,8 +257,10 @@
                     noteInterruption(pm, options);
                 }
                 repair(pm, 'before play');
+                lookForLeftover(); // a video taking over leaves it behind within moments
                 return play.apply(this, arguments);
             };
+            lookForLeftover(); // one already there
         }
         return hookedPm;
     }
@@ -249,18 +275,31 @@
         return false;
     }
 
-    function checkStalePlayer() {
-        var pm = hookPlaybackManager();
-        checkStaleOutcome();
+    // A leftover is cleared once it has sat 3 s with no media loaded: seen now, then looked at again 3 s on (a few
+    // timers per look, none in between).
+    var lookTimer = null;
+
+    function lookForLeftover() {
+        if (!lookTimer) {
+            lookTimer = setTimeout(idleLook, 500);
+        }
+    }
+
+    function idleLook() {
+        lookTimer = null;
+        var pm = hookedPm;
         if (!pm || mediaLoaded() || !isStale(pm)) {
             staleSince = 0;
             return;
         }
         if (!staleSince) {
             staleSince = Date.now();
-        } else if (Date.now() - staleSince > 3000) {
+            lookTimer = setTimeout(idleLook, 3000);
+        } else if (Date.now() - staleSince >= 3000) {
             staleSince = 0;
             repair(pm, 'idle');
+        } else {
+            lookTimer = setTimeout(idleLook, 3000 - (Date.now() - staleSince));
         }
     }
 
@@ -381,6 +420,11 @@
                 var source = orig.apply(this, arguments);
                 if (contexts.indexOf(this) < 0) {
                     contexts.push(this);
+                    var ctx = this;
+                    if (typeof ctx.addEventListener === 'function') {
+                        // Android suspending it says so: no need to look every second.
+                        ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
+                    }
                 }
                 return source;
             };
@@ -475,11 +519,25 @@
         document.addEventListener('keydown', once, true);
     }
 
-    function keepAwake() {
-        var now = Date.now();
-        if (now - lastWake > 3000 && contexts.some(asleep) && mediaPlaying()) { // the page is searched only with a context asleep
-            lastWake = now;
-            mediaWakes('playing');
+    // A context went to sleep while media plays: woken (or, checking, given its chance), at most every 3 s, so a
+    // context the system keeps taking can't make a loop of it; within those 3 s, once they're up.
+    var sleepTimer = null;
+
+    function fellAsleep(ctx) {
+        if (!asleep(ctx) || sleepTimer) {
+            return;
+        }
+        var wait = lastWake + 3000 - Date.now();
+        if (wait > 0) {
+            sleepTimer = setTimeout(function () {
+                sleepTimer = null;
+                fellAsleep(ctx);
+            }, wait);
+            return;
+        }
+        if (mediaPlaying()) {
+            lastWake = Date.now();
+            mediaWakes('asleep while playing');
         }
     }
 
@@ -798,40 +856,16 @@
             }
         });
     }
-
-    var stopGuarded = false, timer = null;
-
-    // What needs the timer: the Events guard until jellyfin-web has set window.Events, and stale-player and wake-audio
-    // for as long as the page is open. native-subtitles, pause-key and bitrate-cap work from hooks and events alone.
-    function polling() {
-        return !!((on['nowplaying-stop'] && !stopGuarded) || on['stale-player'] || on['wake-audio']);
+    if (on['nowplaying-stop']) {
+        whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
     }
-
-    function tick() {
-        if (on['nowplaying-stop'] && !stopGuarded) {
-            stopGuarded = guardStopEvents(); // jellyfin-web sets window.Events as it starts
-        }
-        if (on['stale-player']) {
-            checkStalePlayer();
-        }
-        if (on['wake-audio']) {
-            keepAwake();
-        }
-        if (timer && !polling()) {
-            clearInterval(timer);
-            timer = null;
-        }
-    }
-
-    // Often at first, so the hooks are in before anything plays; then once a second; not at all once nothing needs it.
-    if (polling()) {
-        timer = setInterval(tick, 200);
-        setTimeout(function () {
-            if (timer) {
-                clearInterval(timer);
-                timer = setInterval(tick, 1000);
+    if (on['stale-player']) {
+        // The app's NavigationPlugin sets window.NavigationHelper, then its playbackManager: looked at right after.
+        whenSet('NavigationHelper', function () { setTimeout(hookPlaybackManager, 0); });
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) {
+                lookForLeftover(); // back from the app's own video player
             }
-        }, 15000);
-        tick();
+        });
     }
 })();

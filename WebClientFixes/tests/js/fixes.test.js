@@ -26,9 +26,12 @@ function jellyfinEvents() {
 // A minimal Web Audio context: the prototype method is what jellyfin-web (and DogEar's voice boost) call.
 function webAudio(w) {
     class Ctx {
-        constructor() { this.state = 'running'; this.resumes = 0; }
+        constructor() { this.state = 'running'; this.resumes = 0; this.listeners = []; }
         createMediaElementSource(el) { return { el, connect() {} }; }
         resume() { this.resumes++; this.state = 'running'; return Promise.resolve(); }
+        addEventListener(type, fn) { if (type === 'statechange') { this.listeners.push(fn); } }
+        // The system suspends it (Android, when something else takes the audio): a real context fires statechange.
+        sleep() { this.state = 'suspended'; this.listeners.forEach(fn => fn({ type: 'statechange' })); }
     }
     w.AudioContext = Ctx;
     return Ctx;
@@ -224,12 +227,18 @@ function buggyPm() {
         await wait(20);
         check('wake: woken when media plays', ctx.state === 'running' && ctx.resumes === 1);
         check('wake: counted and reported', w.__webClientFixes.applied['wake-audio'] === 1 && /play \(was suspended\)/.test(w.__webClientFixes.log[0].detail) && posts.some(p => p.body.Fix === 'wake-audio'));
-        ctx.state = 'suspended'; // Android takes it again while playing
-        await wait(3500);
-        check('wake: woken while playing (checked every second, at most every 3 s)', ctx.state === 'running' && ctx.resumes === 2);
+        ctx.sleep(); // Android takes it again while playing
+        await wait(20);
+        check('0.13 wake: put to sleep while playing: woken at once (its statechange, no polling)', ctx.state === 'running' && ctx.resumes === 2);
+        ctx.sleep();
+        await wait(20);
+        check('0.13 wake: again within 3 s: not at once, so a context the system keeps taking makes no loop', ctx.state === 'suspended' && ctx.resumes === 2);
+        await wait(3100);
+        check('0.13 wake: ...but once the 3 s are up', ctx.state === 'running' && ctx.resumes === 3);
         a.__paused = true;
-        ctx.state = 'suspended';
-        await wait(3500);
+        await wait(3100);
+        ctx.sleep();
+        await wait(20);
         check('wake: left asleep while nothing plays', ctx.state === 'suspended');
         check('wake: other plugins can ask (DogEar before starting a book)', w.__webClientFixes.wakeAudio('play pressed') === true && ctx.state === 'running');
         check('wake: context states for diagnostics', w.__webClientFixes.contextStates() === 'running');
@@ -665,45 +674,51 @@ function buggyPm() {
         w.close();
     }
 
-    // ================================================================ the timer runs only while a fix needs it (0.11)
+    // ================================================================ no polling timer at all (0.13)
     const timers = () => {
-        const t = { started: 0, stopped: 0 };
+        const t = { started: 0 };
         t.before = win => {
-            const si = win.setInterval.bind(win), ci = win.clearInterval.bind(win);
+            const si = win.setInterval.bind(win);
             win.setInterval = (fn, ms) => { t.started++; return si(fn, ms); };
-            win.clearInterval = id => { t.stopped++; return ci(id); };
         };
         return t;
     };
     {
         const t = timers();
-        const { w } = await setup(['native-subtitles', 'pause-key'], { before: t.before });
+        const { w } = await setup(['stale-player', 'nowplaying-stop', 'wake-audio', 'native-subtitles', 'pause-key', 'bitrate-cap'], { before: t.before });
         await wait(300);
-        check('timer: only the subtitle and Pause fixes (hooks and events): no timer at all', t.started === 0);
-        w.close();
-    }
-    {
-        const t = timers();
-        const { w } = await setup(['nowplaying-stop'], { before: win => { t.before(win); win.Events = jellyfinEvents(); } });
-        await wait(300);
-        check('timer: Events there at once: guarded, and the timer stopped', w.Events.trigger.__wcfGuarded && t.started === 1 && t.stopped === 1, JSON.stringify(t));
-        w.close();
-    }
-    {
-        const t = timers();
-        const { w } = await setup(['nowplaying-stop'], { before: t.before });
-        await wait(300);
-        check('timer: waiting for jellyfin-web\'s Events: still running', t.started === 1 && t.stopped === 0, JSON.stringify(t));
+        check('0.13 timer: every fix on: no polling timer', t.started === 0);
         w.Events = jellyfinEvents();
-        await wait(300);
-        check('timer: ...then guarded, and stopped', w.Events.trigger.__wcfGuarded && t.stopped === 1, JSON.stringify(t));
+        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__wcfGuarded === true);
         w.close();
     }
     {
-        const t = timers();
-        const { w } = await setup(['nowplaying-stop', 'wake-audio'], { before: win => { t.before(win); win.Events = jellyfinEvents(); } });
-        await wait(300);
-        check('timer: wake-audio keeps it running after the guard is in', w.Events.trigger.__wcfGuarded && t.started === 1 && t.stopped === 0, JSON.stringify(t));
+        const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = jellyfinEvents(); } });
+        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__wcfGuarded === true);
+        w.close();
+    }
+    {
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player']);
+        // Like the app's NavigationPlugin: window.NavigationHelper first, its playbackManager right after.
+        const helper = {};
+        w.NavigationHelper = helper;
+        helper.playbackManager = pm;
+        await wait(20);
+        pm.play({ ids: ['a'] });
+        check('0.13 stale: playbackManager set just after NavigationHelper is still hooked', pm.plays.length === 1 && pm.swallowed === 0);
+        w.close();
+    }
+    {
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        pm._loaded = true;
+        await wait(4000);
+        pm._loaded = false; // the app's video player took over: the leftover, while the page was hidden
+        Object.defineProperty(w.document, 'hidden', { value: false, configurable: true });
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+        await wait(3700);
+        check('0.13 stale: back in front: the leftover is cleared once idle 3 s', pm._currentPlayer === null && /idle/.test(w.__webClientFixes.log[0].detail));
         w.close();
     }
 
