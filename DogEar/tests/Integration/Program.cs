@@ -67,10 +67,14 @@ var chapters = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>
 };
 
 Action? duringItemList = null;
+var failItemList = false;
+var audioItemLists = 0;
 IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
 {
     if (q.ParentId != libId) { return new List<BaseItem>(); }
     if (q.IncludeItemTypes.Contains(BaseItemKind.Folder)) { return folders.Cast<BaseItem>().ToList(); }
+    audioItemLists++;
+    if (failItemList) { throw new InvalidOperationException("database is locked"); }
     var act = duringItemList;
     duringItemList = null;
     act?.Invoke();
@@ -192,6 +196,11 @@ Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new Li
 await Task.Delay(1200);
 Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks && sentPlay[0].ItemIds.Length == 3,
     sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
+// file 1's first seconds report progress before the jump lands (or for good, on a client that ignores it): the
+// finished file 1 must not become the place to resume
+Raise("PlaybackProgress", Prog(ch[0], 0.05));
+rp = svc.GetResume(mist, user);
+Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
 
 // natural advance to the next file shouldn't trigger anything
 sentPlay.Clear(); sentState.Clear();
@@ -239,13 +248,12 @@ Check("set position at file boundary -> next file", rp.FileIndex == 2 && rp.Posi
 // ---------- 1.1: shelves
 phm.DateCreated = DateTime.UtcNow.AddDays(-10);
 foreach (var c in ch) c.DateCreated = DateTime.UtcNow.AddDays(-1);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 var home0 = svc.GetHome(user, 10, true);
 Check("in-progress book on continue listening, not recently added", home0.ContinueListening.Any(b => b.Id == mist.Id) && home0.RecentlyAdded.All(b => b.Id != mist.Id));
 
 // ---------- 1.1: editing
 await svc.EditAsync(mist, new EditRequest { Title = "The Final Empire (Tenth Anniversary)", Author = "Brandon Sanderson", Series = "Mistborn Era 1", SeriesIndex = 1, Year = 2006, Overview = "Ash falls.", Genres = new[] { "Fantasy", "fantasy", "Epic" }, Narrators = new[] { "Michael Kramer" }, Publisher = "Macmillan", Asin = "b002uzmlxm" }, default);
-await Task.Delay(5100);
 var edited = index.GetBook(mist.Id)!;
 Check("override title", edited.Title == "The Final Empire (Tenth Anniversary)" && edited.FolderTitle == "The Final Empire");
 Check("override series", edited.Series == "Mistborn Era 1" && edited.SeriesIndex == 1 && edited.Year == 2006);
@@ -254,7 +262,6 @@ Check("fields locked", mistFolder.LockedFields.Contains(MetadataField.Overview) 
 var info = svc.GetEditInfo(edited);
 Check("edit info", info.Title == edited.Title && info.HasOverrides && info.Asin == "B002UZMLXM");
 await svc.EditAsync(edited, new EditRequest { Title = "The Final Empire", Series = "" }, default);
-await Task.Delay(5100);
 edited = index.GetBook(mist.Id)!;
 Check("remove series + revert title", edited.Series is null && edited.Title == "The Final Empire", $"{edited.Series}|{edited.Title}");
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
@@ -282,9 +289,8 @@ for (var i = 0; i < 3; i++) { moved[i].Size = ch[i].Size; }
 allItems.RemoveAll(i => ch.Contains(i));
 allItems.AddRange(moved);
 folders.Remove(mistFolder); folders.Add(newFolder);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 var movedCount = await renames.MigrateAsync();
-await Task.Delay(5100);
 var renamed = index.GetBook(newFolder.Id)!;
 Check("rename: entries moved", movedCount >= 4, movedCount.ToString());
 rp = svc.GetResume(renamed, user);
@@ -298,27 +304,34 @@ Check("rename: cover re-applied", savedImages.Count(x => x.Contains("Stream")) >
 Check("rename: jellyfin watched state copied", userData.TryGetValue((user.Id, moved[0].Id), out var ud0) && ud0.Played && userData[(user.Id, moved[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(15).Ticks);
 Check("rename: second pass is a no-op", await renames.MigrateAsync() == 0);
 
+// ---------- covers: an empty upload changes nothing; Identify deletes the kept copy it replaces
+var coverCopy = overrides.Get(NewDir)!.CoverFile!;
+var copies = Directory.GetFiles(overrides.CoverDirectory).Length;
+Check("empty cover upload: refused, nothing kept", !await svc.SaveCoverAsync(renamed, new MemoryStream(), "image/png", default)
+    && Directory.GetFiles(overrides.CoverDirectory).Length == copies && overrides.Get(NewDir)!.CoverFile == coverCopy);
+svc.ForgetItemEdits(renamed);
+Check("identify: the replaced cover's copy is deleted", !File.Exists(coverCopy) && overrides.Get(NewDir) is { CoverFile: null, Overview: null });
+
 // ---------- 1.2: rename a single file (name changes, size identifies it)
 Raise("PlaybackProgress", Prog(phm, 42));
 var phmNew = Ab($"{Root}/Andy Weir/Project Hail Mary/PHM (Unabridged).m4b", 960, mixed: false, name: "Project Hail Mary");
 phmNew.Size = phm.Size;
 allItems.Remove(phm); allItems.Add(phmNew);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 await renames.MigrateAsync();
-await Task.Delay(5100);
 var phmBook2 = index.FindByAnyId(phmNew.Id)!;
 Check("file rename: position follows by size", svc.GetResume(phmBook2, user).PositionTicks == TimeSpan.FromMinutes(42).Ticks, svc.GetResume(phmBook2, user).PositionTicks.ToString());
 
 // ---------- 1.2: ambiguous sizes never guess
 var twinA = Ab($"{Root}/X/Twins/a.mp3", 5); twinA.Size = 5_000_000;
 allItems.Add(twinA);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 index.GetBooks();
 Raise("PlaybackProgress", Prog(twinA, 3));
 var twinB = Ab($"{Root}/X/Twins Renamed/b.mp3", 5); twinB.Size = 5_000_000;
 var twinC = Ab($"{Root}/X/Other/c.mp3", 5); twinC.Size = 5_000_000;
 allItems.Remove(twinA); allItems.Add(twinB); allItems.Add(twinC);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 await renames.MigrateAsync();
 Check("ambiguous: nothing moved", store.Get(user.Id, twinB.Id) is null && store.Get(user.Id, twinC.Id) is null && store.Get(user.Id, twinA.Id) is not null);
 
@@ -334,7 +347,7 @@ var fresh = Ab($"{Root}/Becky Chambers/A Psalm for the Wild-Built/psalm.m4b", 24
 allItems.Add(fresh);
 Raise("ItemAdded", new ItemChangeEventArgs { Item = fresh });
 Raise("ItemAdded", new ItemChangeEventArgs { Item = Ab("/elsewhere/Movies/film.mp3", 90) });
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 Check("watcher processes new book only", await watcher.FlushAsync() == 1);
 Check("watcher idle afterwards", await watcher.FlushAsync() == 0);
 
@@ -342,7 +355,7 @@ Check("watcher idle afterwards", await watcher.FlushAsync() == 0);
 findByPathCalls.Clear();
 var rebuilds = 0;
 index.Rebuilt += (_, _) => Interlocked.Increment(ref rebuilds);
-index.Invalidate(); await Task.Delay(5100); index.GetBooks();
+index.Invalidate(); index.GetBooks();
 Check("book folders come from one query (no per-book lookups)", !findByPathCalls.Any(p => folders.Any(f => f.Path == p)) && index.GetBooks().Any(b => b.Representative is Folder f && folders.Contains(f)), string.Join(",", findByPathCalls) + " / " + string.Join(",", index.GetBooks().Select(b => b.Representative.GetType().Name + ":" + b.Representative.Path)));
 await Task.Delay(5100);
 var before = rebuilds;
@@ -392,7 +405,7 @@ Check("re-listen: continue listening yes, recently added no", svc.GetHome(user, 
 string SerPath(int n) => $"{Root}/Ursula K. Le Guin/Earthsea/{n} - Earthsea Book {n}/book.m4b";
 var ser = Enumerable.Range(1, 3).Select(n => { var x = Ab(SerPath(n), 300, mixed: false, name: "Earthsea Book " + n); x.Size = 70_000_000 + n; return x; }).ToList();
 allItems.AddRange(ser);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 var b1 = index.FindByAnyId(ser[0].Id)!;
 svc.MarkFinished(b1, user);
 var hs = svc.GetHome(user, 50, true);
@@ -510,7 +523,7 @@ var credFiles = new[] { Ab(CredPath("00 Opening Credits.mp3"), 1, name: "Opening
 var credFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Terry Pratchett/Guards! Guards!", Name = "Guards! Guards!" };
 folders.Add(credFolder);
 allItems.AddRange(credFiles);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 var credBook = index.FindByAnyId(credFiles[1].Id)!;
 var credDetail = svc.ToDetail(credBook, user);
 var readsBefore = chapterReads;
@@ -533,7 +546,7 @@ cfg16.SkipCredits = true;
 var hp = Enumerable.Range(1, 3).Select(n => Ab($"{Root}/J. Doe/Saga/{n} - Saga Book {n}/book.m4b", 100, mixed: false, name: "Saga Book " + n)).ToList();
 for (var n = 0; n < 3; n++) { hp[n].Size = 90_000_000 + n; }
 allItems.AddRange(hp);
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 var saga1 = index.FindByAnyId(hp[0].Id)!;
 Check("next book", svc.ToDetail(saga1, user).NextBook?.Id == hp[1].Id);
 svc.MarkFinished(index.FindByAnyId(hp[1].Id)!, user);
@@ -584,7 +597,7 @@ dupe.Size = 55_000_001; dupe2.Size = 55_000_002;
 allItems.AddRange(new BaseItem[] { loose, unnumbered, unprobed, dupe, dupe2 });
 dupe.SetProviderId("Audible", "B08G9PRS1K");
 dupe2.SetProviderId("Audible", "B08G9PRS1K");
-index.Invalidate(); await Task.Delay(5100);
+index.Invalidate();
 chapters[dupe2.Id] = new[] { 0, 100, 300 }.Select((m, i) => new ChapterInfo { StartPositionTicks = TimeSpan.FromMinutes(m).Ticks, Name = "Part " + i }).ToList();
 var health = new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance).Check();
 bool Has(string kind, Guid anyId, string? contains = null) => index.FindByAnyId(anyId) is { } b && health.Any(i => i.Kind == kind && i.BookId == b.Id && (contains is null || i.Detail.Contains(contains)));
@@ -762,6 +775,17 @@ index.GetBooks();
 await Task.Delay(200);
 Check("index: then settles", rebuilds == rebuildsBefore + 2);
 BookIndex.MinRebuildInterval = TimeSpan.FromSeconds(5);
+
+// ---------- the index: a rebuild that fails keeps the last list and isn't retried on every request
+failItemList = true;
+var listsBefore = audioItemLists;
+index.Invalidate();
+var kept = index.GetBooks(); // the asked-for rebuild fails
+for (var i = 0; i < 5; i++) { index.GetBooks(); }
+Check("index: a failed rebuild keeps the last list, and waits before trying again", kept.Count > 0 && audioItemLists == listsBefore + 1, $"{audioItemLists - listsBefore} attempts");
+failItemList = false;
+index.Invalidate();
+Check("index: asked again, it rebuilds", index.GetBooks().Count == kept.Count && audioItemLists == listsBefore + 2, $"{audioItemLists - listsBefore} attempts");
 
 // ---------- data files: an unreadable one is kept aside, not overwritten by the next save
 var brokenPath = Path.Combine(tmp, "Audiobooks", "broken-test.json");

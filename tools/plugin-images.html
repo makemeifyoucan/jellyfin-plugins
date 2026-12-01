@@ -1,0 +1,129 @@
+<!doctype html>
+<!--
+  The plugins' 16:9 images for Jellyfin's plugin pages (Dashboard › Plugins and the Catalog), drawn from the Web Client
+  Fixes design system: Jellyfin's Dark theme colours, a system sans in bold, and the cover's blocks (a tall accent slab
+  with UI cut out of it, neutral blocks beside it, a warning block at the edge). One plugin per page: ?dogear,
+  ?webclientfixes or ?homeloadprobe. tools/plugin-images.js renders each to <Plugin>/image.png.
+
+  Jellyfin crops the image to fill its card (about 2.3:1 on a desktop), so the name and the motifs stay inside the
+  middle band, y 100-620 of 720; ?<plugin>,guides shows that band.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Plugin images</title>
+<style>
+  :root {
+    --surface-page: #101010; --surface-card: #242424; --surface-raised: #333333; --surface-button: #404040;
+    --ink: #ffffff; --ink-muted: rgba(255, 255, 255, 0.76); --accent: #00a4dc; --warning: #f2b01e;
+  }
+  html, body { margin: 0; background: var(--surface-page); }
+  .art { position: relative; width: 1280px; height: 720px; overflow: hidden; background: var(--surface-page); }
+  .art svg { position: absolute; inset: 0; }
+  .name {
+    position: absolute; left: 72px; bottom: 156px; margin: 0; color: var(--ink);
+    font: 700 104px/0.94 "Inter Display", Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+    letter-spacing: -0.02em;
+  }
+  .accent { fill: var(--accent); } .card { fill: var(--surface-card); } .btn { fill: var(--surface-button); }
+  .warn { fill: var(--warning); } .ground { fill: var(--surface-page); } .tile { fill: var(--surface-raised); }
+  .ink { fill: var(--ink); } .fold { fill: var(--ink-muted); }
+  .guide { position: absolute; left: 0; right: 0; height: 100px; background: rgba(255, 0, 255, 0.25); }
+</style>
+</head>
+<body>
+<div class="art" id="art"></div>
+<script>
+// Shared blocks (8 px design steps × 2.5): the neutral pair left of the slab, gaps of 20.
+const blocks = `
+  <rect class="btn" x="660" y="116" width="200" height="148" rx="8"/>
+  <rect class="card" x="660" y="284" width="200" height="460" rx="8"/>`;
+
+const art = {
+  // DogEar: the slab is a page with its corner folded down (a dog-ear), a chapter list and the progress bar cut out of
+  // it; a bookmark ribbon hangs beside it; the card block holds the home row's covers with their progress.
+  dogear: { name: 'DogEar', svg: blocks + `
+    <path class="accent" d="M888 116 H1040 L1112 188 V744 H880 V124 Q880 116 888 116 Z"/>
+    <path class="fold" d="M1040 116 V180 Q1040 188 1048 188 H1112 Z"/>
+    <g class="ground">
+      <rect x="912" y="216" width="24" height="24" rx="4"/><rect x="952" y="216" width="112" height="24" rx="12"/>
+      <rect x="912" y="272" width="24" height="24" rx="4"/><rect x="952" y="272" width="84" height="24" rx="12"/>
+      <rect x="912" y="328" width="6" height="24" rx="3"/><rect x="921" y="336" width="6" height="16" rx="3"/><rect x="930" y="322" width="6" height="30" rx="3"/>
+      <rect x="952" y="328" width="124" height="24" rx="12"/>
+      <rect x="912" y="384" width="24" height="24" rx="4"/><rect x="952" y="384" width="96" height="24" rx="12"/>
+      <rect x="912" y="496" width="168" height="8" rx="4"/>
+    </g>
+    <circle class="ink" cx="980" cy="500" r="14"/>
+    <path class="warn" d="M1136 -10 H1204 V300 L1170 272 L1136 300 Z"/>
+    <g class="tile">
+      <rect x="684" y="308" width="72" height="72" rx="6"/><rect x="764" y="308" width="72" height="72" rx="6"/>
+      <rect x="684" y="412" width="72" height="72" rx="6"/><rect x="764" y="412" width="72" height="72" rx="6"/>
+      <rect x="684" y="516" width="72" height="72" rx="6"/><rect x="764" y="516" width="72" height="72" rx="6"/>
+    </g>
+    <g class="btn">
+      <rect x="684" y="388" width="72" height="6" rx="3"/><rect x="764" y="388" width="72" height="6" rx="3"/>
+      <rect x="684" y="492" width="72" height="6" rx="3"/>
+    </g>
+    <g class="accent">
+      <rect x="684" y="388" width="44" height="6" rx="3"/><rect x="764" y="388" width="20" height="6" rx="3"/>
+      <rect x="684" y="492" width="60" height="6" rx="3"/>
+    </g>` },
+
+  // Web Client Fixes: the design system's cover, re-laid for 16:9: switch rows and the Save button cut out of the slab,
+  // the Status table's tiles on the card block, the warning block (a fix being checked) at the edge.
+  webclientfixes: { name: 'Web Client<br>Fixes', svg: blocks + `
+    <rect class="accent" x="880" y="-16" width="232" height="760" rx="8"/>
+    <g class="ground">
+      <rect x="912" y="120" width="24" height="24" rx="4"/><rect x="952" y="120" width="128" height="24" rx="12"/>
+      <rect x="912" y="184" width="24" height="24" rx="4"/><rect x="952" y="184" width="96" height="24" rx="12"/>
+      <rect x="912" y="248" width="24" height="24" rx="4"/><rect x="952" y="248" width="116" height="24" rx="12"/>
+      <rect x="912" y="312" width="24" height="24" rx="4"/><rect x="952" y="312" width="80" height="24" rx="12"/>
+      <rect x="912" y="376" width="24" height="24" rx="4"/><rect x="952" y="376" width="108" height="24" rx="12"/>
+      <rect x="912" y="480" width="168" height="56" rx="8"/>
+    </g>
+    <rect class="warn" x="1132" y="380" width="180" height="380" rx="8"/>
+    <g class="tile">
+      <rect x="684" y="312" width="72" height="24" rx="6"/><rect x="764" y="312" width="72" height="24" rx="6"/>
+      <rect x="684" y="352" width="152" height="24" rx="6"/>
+      <rect x="684" y="392" width="48" height="24" rx="6"/><rect x="740" y="392" width="96" height="24" rx="6"/>
+      <rect x="684" y="432" width="104" height="24" rx="6"/><rect x="796" y="432" width="40" height="24" rx="6"/>
+      <rect x="684" y="472" width="152" height="24" rx="6"/>
+      <rect x="684" y="512" width="64" height="24" rx="6"/><rect x="756" y="512" width="80" height="24" rx="6"/>
+    </g>` },
+
+  // Home Load Probe: a load-time waterfall cut out of the slab (each bar a part of the home screen loading; the line is
+  // the moment the screen was ready, when the last bar ends), the home screen's rows of cards on the card block, the
+  // warning block at the edge.
+  homeloadprobe: { name: 'Home Load<br>Probe', svg: blocks + `
+    <rect class="accent" x="880" y="-16" width="232" height="760" rx="8"/>
+    <g class="ground">
+      <rect x="908" y="144" width="64" height="20" rx="10"/>
+      <rect x="924" y="184" width="48" height="20" rx="10"/>
+      <rect x="936" y="224" width="96" height="20" rx="10"/>
+      <rect x="948" y="264" width="56" height="20" rx="10"/>
+      <rect x="960" y="304" width="88" height="20" rx="10"/>
+      <rect x="980" y="344" width="44" height="20" rx="10"/>
+      <rect x="992" y="384" width="64" height="20" rx="10"/>
+      <rect x="1008" y="424" width="60" height="20" rx="10"/>
+      <rect x="1076" y="124" width="4" height="356" rx="2"/>
+    </g>
+    <rect class="warn" x="1132" y="420" width="180" height="340" rx="8"/>
+    <g class="tile">
+      <rect x="684" y="308" width="64" height="12" rx="6"/>
+      <rect x="684" y="332" width="44" height="64" rx="6"/><rect x="736" y="332" width="44" height="64" rx="6"/><rect x="788" y="332" width="44" height="64" rx="6"/>
+      <rect x="684" y="420" width="88" height="12" rx="6"/>
+      <rect x="684" y="444" width="68" height="40" rx="6"/><rect x="760" y="444" width="68" height="40" rx="6"/>
+      <rect x="684" y="508" width="56" height="12" rx="6"/>
+      <rect x="684" y="532" width="44" height="44" rx="6"/><rect x="736" y="532" width="44" height="44" rx="6"/><rect x="788" y="532" width="44" height="44" rx="6"/>
+    </g>` }
+};
+
+const [key, flag] = location.search.replace('?', '').split(',');
+const a = art[key] || art.dogear;
+document.getElementById('art').innerHTML =
+  `<svg width="1280" height="720" viewBox="0 0 1280 720" aria-hidden="true">${a.svg}</svg>` +
+  `<h1 class="name">${a.name}</h1>` +
+  (flag === 'guides' ? '<div class="guide" style="top:0"></div><div class="guide" style="bottom:0"></div>' : '');
+</script>
+</body>
+</html>

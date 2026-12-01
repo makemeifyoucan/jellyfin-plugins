@@ -12,7 +12,7 @@ The zips are reproducible: an unchanged version rebuilds to the same bytes and c
 the zip's dates come from the version's timestamp). A listed version whose build no longer matches its checksum is
 refused, since a published zip can't change under the same version number: bump the version, or, if that version was
 never published, pass --replace. Standard library only."""
-import argparse, datetime, hashlib, json, pathlib, re, sys, zipfile
+import argparse, datetime, hashlib, json, pathlib, re, sys, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / 'manifest.json'
@@ -72,6 +72,19 @@ def repo_from(manifest):
     return None
 
 
+def image_url(repo, folder, y):
+    """The plugin's picture on Jellyfin's plugin pages: build.yaml's image (a 16:9 PNG in the plugin's folder, drawn by
+    tools/plugin-images.js), served from the main branch, where Jellyfin reads manifest.json too. Jellyfin shows it in
+    the Catalog and saves it next to the plugin when it installs one from the repository, so the zips don't carry it
+    (and a picture can change without a new version). Empty without one."""
+    image = y.get('image', '')
+    if not image:
+        return ''
+    if not (ROOT / folder / image).is_file():
+        raise SystemExit(f'{folder}/build.yaml names the image {image}, which is missing')
+    return f'https://raw.githubusercontent.com/{repo}/main/' + urllib.parse.quote(f'{folder}/{image}')
+
+
 def package(folder, y, timestamp):
     """Writes the zip; the same inputs always give the same bytes."""
     version, dll_name = y['version'], y['artifacts'][0]
@@ -129,19 +142,30 @@ def main():
             entry = {'guid': y['guid'], 'versions': []}
             manifest.append(entry)
         entry.update(name=y['name'], description=y['description'], overview=y['overview'], owner=y['owner'],
-                     category=y['category'], imageUrl='')
+                     category=y['category'], imageUrl=image_url(repo, folder, y))
         entry['versions'] = sorted([version] + [v for v in entry['versions'] if v['version'] != y['version']],
                                    key=lambda v: version_key(v['version']), reverse=True)
         notes = zip_path.with_name(f'{tag}.notes.md')
         notes.write_text(changelog + '\n')
         new.append((tag, f"{y['name']} {y['version']}", zip_path, notes))
 
+    images = []
     if update:
+        # Pictures belong to the plugin, not a version: kept current for every plugin, released or not.
+        for yaml in sorted(ROOT.glob('*/build.yaml')):
+            folder, y = yaml.parent.name, read_build_yaml(yaml)
+            entry = next((p for p in manifest if p['guid'] == y['guid']), None)
+            url = image_url(repo, folder, y)
+            if entry is not None and entry.get('imageUrl', '') != url:
+                entry['imageUrl'] = url
+                images.append(y['name'])
         MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')
         for tag, title, zip_path, notes in new:
             print(f'Release to create: {tag}\n  gh release create {tag} {zip_path.relative_to(ROOT)} --repo {repo} '
                   f'--title "{title}" --notes-file {notes.relative_to(ROOT)}')
-        if not new:
+        if images:
+            print('manifest.json: new picture for ' + ', '.join(images) + ' (shown once it is on the main branch)')
+        if not new and not images:
             print('manifest.json: no new versions')
     if refused:
         print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)

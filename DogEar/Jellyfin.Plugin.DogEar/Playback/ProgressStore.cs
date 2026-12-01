@@ -204,12 +204,16 @@ public sealed class ProgressStore : IDisposable
         {
             if (_users.TryGetValue(userId, out var u))
             {
+                var removed = false;
                 foreach (var id in itemIds)
                 {
-                    u.Items.Remove(id);
+                    removed |= u.Items.Remove(id);
                 }
 
-                MarkDirty();
+                if (removed)
+                {
+                    MarkDirty(); // resetting a book that was never started writes nothing
+                }
             }
         }
     }

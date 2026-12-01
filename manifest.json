@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.5.1.0",
+        "changelog": "fixes from a code review. Your place in a book is no longer lost when an app plays a book folder from its first file: a progress report from that file's first seconds marked the finished first file unlistened and made it the place to resume. Edits show at once: reopening Edit metadata within a few seconds of saving showed the old values, and saving that form again undid the edit; the same few seconds could leave the books a library scan had just added out of the metadata pass after it. When reading the book list fails (the database busy, say), it is tried again a few seconds later instead of on every request. The sleep timer no longer pauses the next play when it ran out while you had paused, and its fade-out no longer leaves the volume turned down (Jellyfin keeps it) when you stop, change or switch off the timer in its last seconds. A book started while the server couldn't be reached is recognised once the server answers, instead of never getting the player for the rest of the session. Uploaded covers go straight to disk instead of being held in memory first, and neither a failed upload nor a later Identify leaves a copy of a cover behind. A bookmark that can't be deleted says so.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.5.1.0/dogear_0.5.1.0.zip",
+        "checksum": "c63411da99e469584d53720bd87bb5d2",
+        "timestamp": "2026-12-01T11:15:55Z"
+      },
+      {
         "version": "0.5.0.0",
         "changelog": "first public release. This plugin was called Audiobooks and reached 1.8.2.0 before it was published; it is now DogEar, numbered from 0.5 while more people try it. Upgrading from Audiobooks: remove the Audiobooks folder from Jellyfin's plugins folder, install DogEar and restart. Settings, progress, bookmarks and edits carry over, and libraries that used the Audiobooks metadata fetcher use DogEar's in its place. Earlier history, as Audiobooks, follows.",
         "targetAbi": "12.0.0.0",
@@ -16,11 +24,19 @@
     "overview": "Book-level resume, chapters, a dedicated player and key-free metadata for audiobooks",
     "owner": "DogEar",
     "category": "Books",
-    "imageUrl": ""
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/DogEar/image.png"
   },
   {
     "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
     "versions": [
+      {
+        "version": "1.0.3.0",
+        "changelog": "built against Jellyfin 12.0.0, the oldest 12.x, like the other plugins in this repository. Nothing else changes: it works as 1.0.2.0 did, on every 12.x server.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/homeloadprobe-1.0.3.0/homeloadprobe_1.0.3.0.zip",
+        "checksum": "d2362195091fd6e07561ab9f584528d4",
+        "timestamp": "2026-12-01T11:15:55Z"
+      },
       {
         "version": "1.0.2.0",
         "changelog": "first public release. Names DogEar, the new name of the Audiobooks plugin.",
@@ -35,7 +51,7 @@
     "overview": "Times how long the home screen takes to load on each device",
     "owner": "DogEar",
     "category": "General",
-    "imageUrl": ""
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/HomeLoadProbe/image.png"
   },
   {
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
@@ -78,6 +94,6 @@
     "overview": "Works around bugs in Jellyfin's web client and Android app",
     "owner": "DogEar",
     "category": "General",
-    "imageUrl": ""
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/WebClientFixes/image.png"
   }
 ]

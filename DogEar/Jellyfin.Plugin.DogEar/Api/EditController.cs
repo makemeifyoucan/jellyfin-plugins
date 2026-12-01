@@ -72,20 +72,8 @@ public sealed class EditController : AudiobooksControllerBase
             return BadRequest("Send an image with an image/* Content-Type");
         }
 
-        var ms = new MemoryStream();
-        await using (ms.ConfigureAwait(false))
-        {
-            await Request.Body.CopyToAsync(ms, ct).ConfigureAwait(false);
-            if (ms.Length == 0)
-            {
-                return BadRequest("Empty image");
-            }
-
-            ms.Position = 0;
-            await Books.SaveCoverAsync(book!, ms, mime, ct).ConfigureAwait(false);
-        }
-
-        return NoContent();
+        // Streamed to the cover's kept copy as it arrives (the size limit applies while reading).
+        return await Books.SaveCoverAsync(book!, Request.Body, mime, ct).ConfigureAwait(false) ? NoContent() : BadRequest("Empty image");
     }
 
     [HttpPost("Books/{id}/ImageUrl")]

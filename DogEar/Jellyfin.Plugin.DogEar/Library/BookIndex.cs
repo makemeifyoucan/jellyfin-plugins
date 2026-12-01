@@ -29,7 +29,10 @@ public sealed class BookIndex : IDisposable
     // A change that lands while a rebuild runs keeps the index dirty for the next one instead of being lost.
     private long _changes = 1;
     private long _builtFrom;
-    private DateTime _builtUtc = DateTime.MinValue;
+    // Library changes rebuild at most once per MinRebuildInterval, counted from the last attempt (so a rebuild that
+    // fails isn't retried on every request); Invalidate asks for the next read to rebuild regardless.
+    private DateTime _attemptUtc = DateTime.MinValue;
+    private volatile bool _forceRebuild;
     private readonly Dictionary<string, (DateTime Seen, long Size)> _sizeCache = new(StringComparer.Ordinal);
     private volatile Libraries? _libraries;
 
@@ -137,9 +140,15 @@ public sealed class BookIndex : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// Makes the next read rebuild the index, without waiting for <see cref="MinRebuildInterval"/>: called after the
+    /// plugin itself changed something (an edit, a rename carried over, new settings) and before a pass over every
+    /// book (the scheduled task, new books), which must see the library as it is now.
+    /// </summary>
     public void Invalidate()
     {
         _libraries = null;
+        _forceRebuild = true;
         Interlocked.Increment(ref _changes);
     }
 
@@ -249,13 +258,15 @@ public sealed class BookIndex : IDisposable
         lock (_lock)
         {
             var changes = Interlocked.Read(ref _changes);
-            if (changes != _builtFrom && (DateTime.UtcNow - _builtUtc > MinRebuildInterval || ReferenceEquals(_snapshot, Snapshot.Empty)))
+            if (changes != _builtFrom && (_forceRebuild || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
             {
+                // Cleared before building: an Invalidate that arrives meanwhile asks for one more.
+                _forceRebuild = false;
+                _attemptUtc = DateTime.UtcNow;
                 try
                 {
                     _snapshot = Build();
                     _builtFrom = changes;
-                    _builtUtc = DateTime.UtcNow;
                     rebuilt = true;
                 }
                 catch (Exception ex)

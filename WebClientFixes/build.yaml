@@ -5,6 +5,7 @@ targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"
 category: "General"
+image: "image.png"
 overview: "Works around bugs in Jellyfin's web client and Android app"
 description: >
   Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin fixes them. Each fix has its own
