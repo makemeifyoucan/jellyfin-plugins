@@ -17,6 +17,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether subtitle styling "Auto" uses Jellyfin's subtitle element in desktop Chromium browsers, whose own subtitles vanish in fullscreen (jellyfin-web #6728, #8621).</summary>
     public bool FixNativeSubtitles { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the remote's Pause key, which LG webOS TVs send without a key code jellyfin-web 12 knows, is passed on as Pause (jellyfin-web #8484).</summary>
+    public bool FixPauseKey { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).
@@ -45,6 +48,11 @@ public class PluginConfiguration : BasePluginConfiguration
         if (FixNativeSubtitles)
         {
             list.Add("native-subtitles");
+        }
+
+        if (FixPauseKey)
+        {
+            list.Add("pause-key");
         }
 
         return list;

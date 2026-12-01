@@ -634,6 +634,92 @@ function buggyPm() {
         s.w.close();
     }
 
+    // ================================================================ pause-key (#8484)
+    // jellyfin-web's key handler (keyboardNavigation.js): on window, bubbling, added after this script; names a key
+    // by keyCode first, then code; acts on Pause and marks it handled. 12.x lost 19: 'Pause' from its table.
+    const pauseSetup = async (query, opts = {}) => {
+        const s = await setup(query);
+        s.pauses = 0;
+        const names = opts.fixed ? { 19: 'Pause', 415: 'MediaPlay' } : { 415: 'MediaPlay' };
+        s.w.addEventListener('keydown', e => {
+            if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) { return; }
+            const key = names[e.keyCode] || e.code || '';
+            if (key === 'Pause') { s.pauses++; e.preventDefault(); }
+        });
+        // A remote key as the TV sends it.
+        s.press = (keyCode, code, init = {}) => {
+            const e = new s.w.KeyboardEvent('keydown', Object.assign({ code, bubbles: true, cancelable: true }, init));
+            Object.defineProperty(e, 'keyCode', { value: keyCode });
+            s.doc.body.dispatchEvent(e);
+            return e;
+        };
+        return s;
+    };
+    {
+        const s = await pauseSetup(['pause-key']);
+        s.press(19, '');
+        await wait(20);
+        check('pause: the bare Pause key Jellyfin ignored is passed on, and pauses', s.pauses === 1 && s.w.__webClientFixes.applied['pause-key'] === 1);
+        await wait(30);
+        check('pause: reported to the server', s.posts.length === 1 && s.posts[0].body.Fix === 'pause-key' && /keyCode 19/.test(s.posts[0].body.Detail));
+        s.press(19, '');
+        await wait(20);
+        check('pause: every press, not only the first', s.pauses === 2 && s.w.__webClientFixes.applied['pause-key'] === 2);
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup(['pause-key'], { fixed: true });
+        s.press(19, '');
+        await wait(20);
+        check('pause: Jellyfin handling it itself: one pause, nothing passed on', s.pauses === 1 && !s.w.__webClientFixes.applied['pause-key']);
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup(['pause-key']);
+        s.press(19, 'Pause');
+        s.press(19, '', { shiftKey: true });
+        s.press(415, '');
+        await wait(20);
+        check('pause: newer firmware (code "Pause"), modified keys and other keys left alone', s.pauses === 1 && !s.w.__webClientFixes.applied['pause-key']);
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup([]);
+        s.press(19, '');
+        await wait(20);
+        check('pause: switched off: the press stays Jellyfin\'s (ignored)', s.pauses === 0 && s.posts.length === 0);
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup('f=&c=pause-key');
+        s.press(19, '');
+        await wait(50);
+        check('pause check: ignored by Jellyfin: "bug" told, and still passed on', checks(s.posts).join() === 'pause-key:bug' && s.pauses === 1, checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true });
+        s.press(19, '');
+        s.press(19, '');
+        await wait(50);
+        check('pause check: handled by Jellyfin: one clean pass (at most every 10 minutes)', checks(s.posts).join() === 'pause-key:clean' && s.pauses === 2, checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup('f=&w=pause-key');
+        s.press(19, '');
+        await wait(50);
+        check('pause watch: the bug is back: told, the fix is on again here, and this press pauses', checks(s.posts).join() === 'pause-key:bug' && s.w.__webClientFixes.modes['pause-key'] === 'fix' && s.pauses === 1, checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await pauseSetup('f=&w=pause-key', { fixed: true });
+        s.press(19, '');
+        await wait(50);
+        check('pause watch: handled by Jellyfin: nothing told or done', s.posts.length === 0 && s.pauses === 1 && s.w.__webClientFixes.modes['pause-key'] === 'watch');
+        s.w.close();
+    }
+
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

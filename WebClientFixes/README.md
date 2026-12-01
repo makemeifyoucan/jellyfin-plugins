@@ -1,7 +1,7 @@
 # Web Client Fixes (Jellyfin 12.x plugin)
 
-Works around bugs in Jellyfin's web client (jellyfin-web) until Jellyfin fixes them. The official Android app runs the
-same web client, so the fixes apply there too. They cover all media, music, video and audiobooks, whether or not the
+Works around bugs in Jellyfin's web client (jellyfin-web) until Jellyfin fixes them. The official Android app and the LG
+webOS TV app load the same web client from the server, so the fixes apply there too. They cover all media, music, video and audiobooks, whether or not the
 DogEar plugin is installed. Each fix has its own switch. After each Jellyfin upgrade the plugin checks whether
 Jellyfin still needs each fix, and turns off the ones it no longer needs (see [After a Jellyfin upgrade](#after-a-jellyfin-upgrade)).
 
@@ -26,6 +26,7 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 | `nowplaying-stop` | Phone layout: after stopping while Now Playing is open, the now-playing bar comes back showing the stopped item, and its play button does nothing | `remotecontrol.js` `updatePlayerState` tests `item !== null` (true for `undefined`), then reads `item.Type`. `Events.trigger` loops without a try, so the throw also aborts `playbackManager`'s own stop handling, and Now Playing's `appRouter.back()` | Runs each `playbackstop` listener on its own; when one failed and none went back, takes the back step Now Playing meant to |
 | `wake-audio` | Audio silent and frozen after a video, a call or another app took the audio (mostly Android) | With audio normalization on (the default), audio plays through a Web Audio context that jellyfin-web creates once and never resumes | Wakes contexts that route a media element whenever media plays, while it plays, when the app comes back to the front, and on the next tap if one is required |
 | `native-subtitles` | Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles vanish once the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves | Subtitle styling "Auto" (the default) uses Jellyfin's own subtitle element for Firefox, Safari and others, but leaves Chromium on the browser's text track renderer, whose subtitles vanish there. Reported as [jellyfin-web #6728](https://github.com/jellyfin/jellyfin-web/issues/6728) and [#8621](https://github.com/jellyfin/jellyfin-web/issues/8621) (also #5665, #8622) | While a video plays, "Auto" means Jellyfin's subtitle element on desktop Chromium too. "Native" or "Custom" chosen in Settings › Subtitles is left alone, and no setting is changed |
+| `pause-key` | LG webOS TVs (webOS 6 and others that send the key the same way): pressing Pause on the remote does nothing since Jellyfin 12.0; Play and the on-screen pause button still work | The remote sends key code 19 with an empty `code`. `keyboardNavigation.js` `getKeyName` names a key by its key code first, then by its `code`, and 12.0 dropped `19: 'Pause'` from its table, so the key has no name. Reported as [jellyfin-web #8484](https://github.com/jellyfin/jellyfin-web/issues/8484) (and jellyfin-webos #360) | When Jellyfin leaves such a press unhandled (it marks every key it acts on), passes it on as the key newer firmware sends (`code: "Pause"`). Samsung's Tizen app bundles its own jellyfin-web, which no server plugin reaches |
 
 Other plugins can use `window.__webClientFixes`: `wakeAudio(reason)` and `contextStates()`. DogEar calls
 `wakeAudio` before it starts a book. The object also holds `modes` (each fix's mode on this page), `applied` (counts),
@@ -60,6 +61,8 @@ What counts, for each fix:
   the fix is still needed: it stays on, and is back from the next subtitle track on (that one video shows subtitles
   the browser's way). Jellyfin's own subtitle element means Jellyfin fixed it: the fix is retired at once. It looks
   only outside fullscreen, and three times a page at most.
+- `pause-key`: a bare Pause press (key code 19, no `code`) from the remote. Jellyfin handling it by itself is a clean
+  pass; leaving it unhandled is the bug (and the press is passed on, as the fix always does).
 
 Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in
 `Retirement/FixRetirement.cs`): on that Jellyfin or later the fix is retired at start-up without checks.
