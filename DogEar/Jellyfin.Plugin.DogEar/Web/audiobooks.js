@@ -253,6 +253,13 @@
         return p;
     }
 
+    // Only the server answering "not found" means an item isn't part of an audiobook. A request that failed (offline,
+    // the server restarting) says nothing about the item, so it isn't remembered.
+    function notFound(err) {
+        return !!err && err.status === 404;
+    }
+
+    // The book's id; false when the item is no book (remembered), null when the server couldn't be asked.
     function resolveItem(itemId) {
         if (resolveCache[itemId] !== undefined) {
             return Promise.resolve(resolveCache[itemId]);
@@ -261,10 +268,22 @@
         return api.get('Resolve/' + itemId).then(function (s) {
             cache[itemId] = s.Id;
             return s.Id;
-        }, function () {
-            cache[itemId] = false;
-            return false;
+        }, function (err) {
+            if (notFound(err)) {
+                cache[itemId] = false;
+                return false;
+            }
+            return null;
         });
+    }
+
+    // The book a playing file belongs to couldn't be loaded: ask again in a few seconds, while it still plays.
+    function retryResolve(id) {
+        setTimeout(function () {
+            if (state.itemId === id && !state.detail && !state.resolving) {
+                state.itemId = null; // the next tick resolves it again
+            }
+        }, 5000);
     }
 
     function chapters() {
@@ -358,6 +377,9 @@
                 resolveItem(id).then(function (bookId) {
                     if (!bookId) {
                         state.detail = null;
+                        if (bookId === null) {
+                            retryResolve(id);
+                        }
                         return;
                     }
                     return loadDetail(bookId, true).then(function (d) {
@@ -369,8 +391,11 @@
                             applySavedBoost();
                         }
                     });
-                }).catch(function () {
+                }).catch(function (err) {
                     state.detail = null;
+                    if (!notFound(err)) {
+                        retryResolve(id);
+                    }
                 }).then(function () {
                     state.resolving = false;
                     tick(); // show the real position straight away
@@ -601,7 +626,7 @@
         }
         state.itemId = null;
         state.src = null;
-        sleep = null;
+        clearSleep();
         render();
         updateBar();
         if (state.detail) {
@@ -940,7 +965,7 @@
     }
 
     function stop() {
-        sleep = null;
+        clearSleep();
         playToken++; // the listener stopped it: no start-up retry
         control('Stop').catch(function () {
             var a = audioEl();
@@ -1130,9 +1155,22 @@
 
     // ------------------------------------------------------------------ sleep timer
 
+    // Ends the timer, putting back the volume its fade-out turned down: Jellyfin saves the element's volume as the
+    // listener's own, so a fade cut short (stop, a new timer, off) would otherwise stay. The element itself, as
+    // audioEl() has none once playback stopped.
+    function clearSleep() {
+        if (sleep && sleep.vol != null) {
+            var a = document.querySelector('audio.mediaPlayerAudio');
+            if (a) {
+                a.volume = sleep.vol;
+            }
+        }
+        sleep = null;
+    }
+
     function setSleep(option) {
+        clearSleep();
         if (option === 'off') {
-            sleep = null;
             toast('Sleep timer off');
         } else if (option === 'chapter') {
             var c = currentChapter();
@@ -1157,7 +1195,15 @@
     }
 
     function checkSleep() {
-        if (!sleep || state.paused) {
+        if (!sleep) {
+            return;
+        }
+        if (state.paused) {
+            // Ran out while the listener had paused: it's over, not waiting to pause the next play.
+            if (sleep.mode === 'time' && Date.now() >= sleep.endAt) {
+                clearSleep();
+                render();
+            }
             return;
         }
         var a = audioEl();
@@ -1180,10 +1226,7 @@
         }
         if (due) {
             a.pause();
-            if (sleep.vol != null) {
-                a.volume = sleep.vol;
-            }
-            sleep = null;
+            clearSleep();
             toast('Sleep timer: paused');
         }
     }
@@ -2621,7 +2664,7 @@
             api.del('Books/' + b.Id + '/Bookmarks/' + row.getAttribute('data-bm')).then(function () {
                 row.remove();
                 delete detailCache[b.Id];
-            });
+            }, function () { toast('Could not delete the bookmark'); });
             return;
         }
         var mark = t.closest('[data-mark]');
@@ -3716,8 +3759,10 @@
             api.get('Resolve/' + normId(id)).then(function (book) {
                 cache[normId(id)] = book.Id;
                 addDetailButtons(bar, id, book);
-            }, function () {
-                cache[normId(id)] = false;
+            }, function (err) {
+                if (notFound(err)) {
+                    cache[normId(id)] = false;
+                }
             });
         };
         tryInsert();
@@ -3769,8 +3814,10 @@
         return api.get('Locate/' + id).then(function (r) {
             cache[id] = r;
             return r;
-        }, function () {
-            cache[id] = false;
+        }, function (err) {
+            if (notFound(err)) {
+                cache[id] = false; // not in an audiobook library; a failed request is asked again next time
+            }
             return false;
         });
     }

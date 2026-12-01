@@ -155,25 +155,43 @@ public sealed partial class BookService
         await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
     }
 
-    public async Task SaveCoverAsync(Book book, System.IO.Stream image, string mimeType, CancellationToken ct)
+    /// <summary>Sets an uploaded cover; false (and nothing changed) when the upload was empty.</summary>
+    public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, string mimeType, CancellationToken ct)
     {
-        // Keep a copy so the cover survives a rename of the book's folder (the override stores its full path).
+        // Keep a copy so the cover survives a rename of the book's folder (the override stores its full path). The
+        // upload is written straight there and Jellyfin reads it from there, so it is never held in memory whole.
         var copy = System.IO.Path.Combine(_overrides.CoverDirectory, Guid.NewGuid().ToString("N") + ExtensionFor(mimeType));
-        var output = System.IO.File.Create(copy);
-        await using (output.ConfigureAwait(false))
+        try
         {
-            await image.CopyToAsync(output, ct).ConfigureAwait(false);
+            var output = System.IO.File.Create(copy);
+            await using (output.ConfigureAwait(false))
+            {
+                await image.CopyToAsync(output, ct).ConfigureAwait(false);
+            }
+
+            if (new System.IO.FileInfo(copy).Length == 0)
+            {
+                DeleteCoverCopy(copy);
+                return false;
+            }
+
+            var input = System.IO.File.OpenRead(copy);
+            await using (input.ConfigureAwait(false))
+            {
+                await _providers.SaveImage(book.Representative, input, mimeType, ImageType.Primary, null, ct).ConfigureAwait(false);
+            }
+
+            await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            DeleteCoverCopy(copy); // a failed or cut-off upload leaves no copy behind
+            throw;
         }
 
-        var input = System.IO.File.OpenRead(copy);
-        await using (input.ConfigureAwait(false))
-        {
-            await _providers.SaveImage(book.Representative, input, mimeType, ImageType.Primary, null, ct).ConfigureAwait(false);
-        }
-
-        await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
         RememberCover(book, copy, null);
         _index.Invalidate();
+        return true;
     }
 
     public async Task SaveCoverFromUrlAsync(Book book, string url, CancellationToken ct)
@@ -197,6 +215,11 @@ public sealed partial class BookService
             o.Narrators = null;
             o.Publisher = null;
             o.Asin = null;
+            if (o.CoverFile is not null)
+            {
+                DeleteCoverCopy(o.CoverFile); // the match's cover replaced it: the copy would only take up space
+            }
+
             o.CoverFile = null;
             o.CoverUrl = null;
             _overrides.Set(book.Key, o);
@@ -208,14 +231,7 @@ public sealed partial class BookService
         var o = _overrides.Get(book.Key) ?? new BookOverride();
         if (o.CoverFile is not null && o.CoverFile != file)
         {
-            try
-            {
-                System.IO.File.Delete(o.CoverFile);
-            }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
-            {
-                _logger.LogDebug(ex, "Could not delete the old cover copy {Path}", o.CoverFile);
-            }
+            DeleteCoverCopy(o.CoverFile);
         }
 
         o.CoverFile = file;
@@ -224,6 +240,18 @@ public sealed partial class BookService
         o.FirstFileSize ??= first?.Size;
         o.FirstFileName ??= first?.Name;
         _overrides.Set(book.Key, o);
+    }
+
+    private void DeleteCoverCopy(string path)
+    {
+        try
+        {
+            System.IO.File.Delete(path);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not delete the cover copy {Path}", path);
+        }
     }
 
     private static string ExtensionFor(string mime) => mime.ToLowerInvariant() switch

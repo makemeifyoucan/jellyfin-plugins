@@ -62,10 +62,11 @@ public sealed class PlaybackMonitor : IHostedService
         var runtime = e.Item.RunTimeTicks ?? 0;
         foreach (var user in e.Users)
         {
-            // Don't let the near-zero reports at the start of a file wipe a real position before the auto-resume seek
-            // lands. If the listener really restarted, the position passes 10 s soon and is recorded from then on.
+            // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
+            // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
+            // listener really restarted, the position passes 10 s soon and is recorded from then on.
             var existing = _store.Get(user.Id, e.Item.Id);
-            if (pos < StartedAtBeginningTicks && existing is not null && !existing.F && existing.P > MinimumWorthResumingTicks)
+            if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
             {
                 continue;
             }

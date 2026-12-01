@@ -126,7 +126,8 @@ async function setup(hash, overrides) {
         getJSON: url => {
             const { path: p, query } = parse(url);
             calls.push({ type: 'GET', path: p, query });
-            return p in routes ? Promise.resolve(JSON.parse(JSON.stringify(routes[p]))) : Promise.reject(new Error('404 ' + p));
+            // Jellyfin's ApiClient rejects with the response, whose status says why.
+            return p in routes ? Promise.resolve(JSON.parse(JSON.stringify(routes[p]))) : Promise.reject(Object.assign(new Error('404 ' + p), { status: 404 }));
         },
         ajax: req => {
             const { path: p, query } = parse(req.url);
@@ -1324,6 +1325,61 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const container = doc.querySelector('.homeSectionsContainer');
         const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
         check('unknown order: continue listening at Jellyfin\'s, recently added under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
+        w.close();
+    }
+
+    // ---------------- sleep timer: a fade cut short gives the volume back (Jellyfin saves the element's volume as the
+    // listener's own), and a timer that ran out while paused doesn't pause the next play
+    {
+        const { w, doc } = await setup('#/home');
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        let vol = 1;
+        Object.defineProperty(a, 'volume', { get: () => vol, set: v => { vol = v; } });
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const setTimer = async minutes => {
+            player.querySelector('[data-act="sleep"]').click();
+            await wait(20);
+            [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === minutes + ' minutes').click();
+            await wait(80);
+        };
+        await setTimer(5);
+        shift = 5 * 60000 - 5000; // 5 s left: fading out
+        await wait(1100);
+        check('sleep timer fades out', vol < 0.9 && vol > 0, String(vol));
+        await setTimer(10);
+        check('a new timer during the fade gives the volume back', vol === 1, String(vol));
+        shift += 10 * 60000 - 5000;
+        await wait(1100);
+        check('fading out again', vol < 0.9, String(vol));
+        a.pause(); // the listener pauses during the fade
+        shift += 60000; // and the timer runs out while paused
+        await wait(1100);
+        check('a timer that ran out while paused is over, volume back', vol === 1 && !player.querySelector('.abp-sleep-label').textContent, String(vol) + ' ' + player.querySelector('.abp-sleep-label').textContent);
+        const pauses = a.__pauses;
+        a.play();
+        await wait(1100);
+        check('the next play isn\'t paused by it', !a.paused && a.__pauses === pauses);
+        w.close();
+    }
+
+    // ---------------- a lookup that failed (server restarting) isn't remembered as "not a book"
+    {
+        const { w, doc } = await setup('#/home');
+        const getJSON = w.ApiClient.getJSON;
+        let down = true;
+        w.ApiClient.getJSON = url => down && url.includes('/Resolve/') ? Promise.reject(new Error('network down')) : getJSON(url);
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        const bar = doc.querySelector('.nowPlayingBarInfoContainer');
+        check('lookup failed: not shown as a book yet', bar.title !== 'Open the audiobook player');
+        down = false;
+        await wait(7000);
+        check('the server answers again: the book is picked up while it plays', bar.title === 'Open the audiobook player', bar.title);
         w.close();
     }
 
