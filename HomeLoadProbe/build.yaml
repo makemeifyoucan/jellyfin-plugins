@@ -4,6 +4,7 @@ version: "1.0.3.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"
+# Decided 2026-12-01: the next release (with a real fix or feature) moves this to "Administration", Jellyfin's chip for it.
 category: "General"
 image: "image.png"
 overview: "Times how long the home screen takes to load on each device"
