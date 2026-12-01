@@ -41,6 +41,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.12.0.0",
+        "changelog": "new fix for Auto quality on Android phones and tablets away from home (jellyfin-web #8554): Jellyfin works out the limit for the connection 8 times too low there, about 9 Mbps on 5G and sometimes under 1 Mbps, in Chrome and in the Android app, whose own video player uses the same limit. The fix gives Jellyfin the limit it means. Like the other fixes it has its own switch, is on by default, and is checked after each Jellyfin upgrade. The Pause key fix for LG TVs now also steps in when a remote sends the key with another name than the one it had before, as long as Jellyfin ignored the press.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.12.0.0/webclientfixes_0.12.0.0.zip",
+        "checksum": "21c30b1154d7c3d5a54f2c08b04115f3",
+        "timestamp": "2026-12-01T19:05:22Z"
+      },
+      {
         "version": "0.11.0.0",
         "changelog": "new fix for the remote's Pause key on LG webOS TVs, which does nothing since Jellyfin 12.0 while Play still works (jellyfin-web #8484): when Jellyfin ignores the key as these TVs send it, it is passed on as the Pause key Jellyfin knows. Like the other fixes it has its own switch, is on by default, and is checked after each Jellyfin upgrade. Samsung's Tizen app bundles its own copy of the web client, which a server plugin can't reach. The plugin is now built against Jellyfin 12.0, so it loads on every 12.x server. Settings page: if the Status table failed to load, the switches showed as off and saving then turned every fix off; the settings now load on their own, and nothing is saved before they have. While the subtitle fix is checked, its Status says what it waits for instead of a count of clean passes, which that fix doesn't use. Stepped in now counts every time a fix stepped in: devices still report a fix at most once a minute, with how many times since their last report. Retiring a fix now also takes clean passes from at least 2 devices, so one device can't turn a fix off for everyone. The device script's timer runs only while a fix needs it, and not at all with just the subtitle and Pause key fixes on.",
         "targetAbi": "12.0.0.0",
