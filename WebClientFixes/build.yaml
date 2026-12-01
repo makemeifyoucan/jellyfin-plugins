@@ -1,6 +1,6 @@
 name: "Web Client Fixes"
 guid: "5c06f9a1-db75-4a1f-9e8a-be7e667c082d"
-version: "0.9.0.0"
+version: "0.10.0.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"
@@ -12,6 +12,7 @@ description: >
 artifacts:
   - "Jellyfin.Plugin.WebClientFixes.dll"
 changelog: >
+  0.10.0.0: new fix for subtitles that vanish in fullscreen in Chrome, Edge and other Chromium browsers on a computer once the controls fade out (jellyfin-web #6728, #8621). With subtitle styling on Auto, subtitles are drawn with Jellyfin's own subtitle element there, as Jellyfin already does for Firefox and Safari; Native or Custom chosen in the settings is left alone.
   0.9.0.0: first public release, published alongside DogEar and numbered below 1.0 while more people try it (it was 1.0.1.0). Upgrading: remove the WebClientFixes_1.0 folder from Jellyfin's plugins folder, install this one and restart; settings carry over.
   1.0.1.0: code review. Errors elsewhere in the server no longer turn into a blank web page, and page loads a phone abandons are no longer logged as errors. What devices report when a fix steps in (detail, device and client names) is cleaned of control characters before it reaches the server log.
   1.0.0.0: first version, with the three fixes that were built into Audiobooks 1.7 (now DogEar): no audio or video on Android after a video interrupted audio (jellyfin-web #8900); the stuck now-playing bar after stopping on a phone, with Now Playing closed as Jellyfin meant to; and waking the audio output Android puts to sleep.

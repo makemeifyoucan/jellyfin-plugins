@@ -41,6 +41,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.10.0.0",
+        "changelog": "new fix for subtitles that vanish in fullscreen in Chrome, Edge and other Chromium browsers on a computer once the controls fade out (jellyfin-web #6728, #8621). With subtitle styling on Auto, subtitles are drawn with Jellyfin's own subtitle element there, as Jellyfin already does for Firefox and Safari; Native or Custom chosen in the settings is left alone.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.10.0.0/webclientfixes_0.10.0.0.zip",
+        "checksum": "c568e6b80c6e9edd245da66e2799a41e",
+        "timestamp": "2026-12-01T05:05:56Z"
+      },
+      {
         "version": "0.9.0.0",
         "changelog": "first public release, published alongside DogEar and numbered below 1.0 while more people try it (it was 1.0.1.0). Upgrading: remove the WebClientFixes_1.0 folder from Jellyfin's plugins folder, install this one and restart; settings carry over.",
         "targetAbi": "12.0.0.0",

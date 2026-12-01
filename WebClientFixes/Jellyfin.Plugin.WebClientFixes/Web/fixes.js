@@ -1,7 +1,8 @@
 /*
  * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin
  * fixes them. The plugin's settings switch each fix on or off; the ones switched on ride in this script's URL
- * (?f=stale-player,nowplaying-stop,wake-audio). The script runs before jellyfin-web, so its hooks are in place first.
+ * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles). The script runs before jellyfin-web, so its hooks are
+ * in place first.
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, in the server log.
  * window.__webClientFixes = { version, fixes, applied, log, wakeAudio(reason), contextStates() } for other plugins
@@ -291,7 +292,84 @@
         return contexts.map(function (c) { return c.state; }).join(',') || 'none';
     };
 
+    // ------------------------------------------------------------------ native-subtitles: jellyfin-web #6728, #8621
+    //
+    // Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles drawn by the browser's own
+    // text track renderer vanish once the player's controls fade out, mostly on 1440p and 4K screens, and come back
+    // while the mouse moves (also #5665, #8622). Jellyfin's own subtitle element (subtitle styling "Custom") isn't
+    // affected, and "Auto" already picks it for Firefox, Safari and others, but not for Chromium
+    // (subtitleStyles.ts useCustomSubtitles). jellyfin-web reads the styling from localStorage
+    // (<user id>-localplayersubtitleappearance3) each time it loads a subtitle track, so while a video player is open,
+    // "Auto" reads as "Custom" there on desktop Chromium. "Native" or "Custom" chosen in the settings are left alone, and
+    // nothing is written back.
+    // userSettings.getSubtitleAppearanceSettings merges what it reads into a shared defaults object, so a "Custom" read
+    // during playback would stick for the rest of the page and show on the subtitle settings page. Outside the player a
+    // missing styling therefore reads as an explicit "Auto", which is what missing means.
+    var SUBTITLE_KEY = 'localplayersubtitleappearance3';
+    var subtitleSwitchVideo = null;
+
+    function desktopChromium() {
+        var ua = navigator.userAgent || '';
+        return /Chrome\/\d+/.test(ua)
+            && !/Android|Mobile|; wv\)|Tizen|Web0S|webOS|SmartTV|SMART-TV|CrKey|PlayStation|Xbox/i.test(ua);
+    }
+
+    function browserName() {
+        var ua = navigator.userAgent || '';
+        var m = /Edg\/(\d+)/.exec(ua) || /OPR\/(\d+)/.exec(ua) || /Chrome\/(\d+)/.exec(ua);
+        return m ? ({ Edg: 'Edge', OPR: 'Opera' }[m[0].split('/')[0]] || 'Chrome') + ' ' + m[1] : 'Chromium';
+    }
+
+    function isSubtitleKey(key) {
+        return typeof key === 'string'
+            && (key === SUBTITLE_KEY || key.slice(-(SUBTITLE_KEY.length + 1)) === '-' + SUBTITLE_KEY);
+    }
+
+    function subtitleStylingRead(value) {
+        var settings;
+        try {
+            settings = JSON.parse(value || '{}');
+        } catch (e) {
+            return value;
+        }
+        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+            return value;
+        }
+        if (settings.subtitleStyling && settings.subtitleStyling !== 'Auto') {
+            return value; // Native or Custom chosen
+        }
+        var video = desktopChromium() && document.querySelector('.videoPlayerContainer video');
+        settings.subtitleStyling = video ? 'Custom' : 'Auto';
+        if (video && video !== subtitleSwitchVideo) {
+            subtitleSwitchVideo = video;
+            applied('native-subtitles', 'subtitle styling Auto: Jellyfin\'s subtitle element (' + browserName() + ')');
+        }
+        return JSON.stringify(settings);
+    }
+
+    function hookSubtitleStyling() {
+        var proto = window.Storage && window.Storage.prototype;
+        if (!proto || typeof proto.getItem !== 'function' || proto.getItem.__wcfSubtitles) {
+            return;
+        }
+        var getItem = proto.getItem;
+        var wrapped = function (key) {
+            var value = getItem.apply(this, arguments);
+            try {
+                if (isSubtitleKey(key) && this === window.localStorage) {
+                    return subtitleStylingRead(value);
+                }
+            } catch (e) { /* storage unavailable: as stored */ }
+            return value;
+        };
+        wrapped.__wcfSubtitles = true;
+        proto.getItem = wrapped;
+    }
+
     // ------------------------------------------------------------------ start
+    if (on['native-subtitles']) {
+        hookSubtitleStyling(); // before jellyfin-web reads its settings
+    }
     if (on['wake-audio']) {
         hookAudioContext(); // before jellyfin-web creates its context
         // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.

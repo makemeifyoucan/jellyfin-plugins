@@ -37,6 +37,15 @@
                         another app. Jellyfin never wakes it, so audio stays silent. The fix wakes it whenever media plays, or on the
                         next tap if Android insists on one.</div>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixNativeSubtitles"><span>Subtitles disappear in fullscreen (Chrome, Edge and other Chromium browsers)</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">On a computer, subtitles drawn by the browser itself vanish in fullscreen once
+                        the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves. With subtitle styling
+                        on Auto (Settings › Subtitles), the fix draws them with Jellyfin's own subtitle element instead, as Jellyfin
+                        already does for Firefox and Safari. If Native or Custom is chosen there, it is left alone. Jellyfin issues:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/6728" target="_blank" rel="noopener">jellyfin-web #6728</a>,
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8621" target="_blank" rel="noopener">#8621</a>.</div>
+                </div>
                 <div class="fieldDescription">Changes apply to the next page load on each device: reload the browser tab, or close the Android app
                     from the recent apps screen and open it again. With every fix off, nothing is added to the page.</div>
                 <div style="margin-top:1em;">
@@ -57,7 +66,7 @@
         (function () {
             var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
             var page = document.querySelector('#WebClientFixesPage');
-            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output' };
+            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)' };
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
@@ -81,6 +90,7 @@
                     q('FixStalePlayer').checked = c.FixStalePlayer !== false;
                     q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
                     q('WakeAudio').checked = c.WakeAudio !== false;
+                    q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
             });
@@ -92,6 +102,7 @@
                     c.FixStalePlayer = q('FixStalePlayer').checked;
                     c.FixNowPlayingStop = q('FixNowPlayingStop').checked;
                     c.WakeAudio = q('WakeAudio').checked;
+                    c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);

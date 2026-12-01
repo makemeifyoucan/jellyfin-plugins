@@ -10,8 +10,8 @@ fix can be switched off once Jellyfin ships its own.
 1. In Jellyfin, Dashboard › Plugins › Repositories, add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
    then install **Web Client Fixes** from the Catalog and restart Jellyfin. By hand instead: unzip
    `webclientfixes_<version>.zip` from the Releases page into a new folder `WebClientFixes_<version>` in Jellyfin's
-   `plugins` folder and restart. Coming from 1.0.x: delete the old `WebClientFixes_1.0.x` folder first (this release
-   is numbered 0.9, so Jellyfin won't offer it as an update); the settings carry over.
+   `plugins` folder and restart. Coming from 1.0.x: delete the old `WebClientFixes_1.0.x` folder first (public releases
+   are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
 3. Dashboard › Web Client Fixes shows the switches and *Last stepped in*. The server log gets a line such as
@@ -25,6 +25,7 @@ fix can be switched off once Jellyfin ships its own.
 | `stale-player` | Android app: after a video is started while audio plays, no audio or video plays again until the app restarts | `playbackManager` stops the audio player with its "stopped" event unbound, so it stays `_currentPlayer` with nothing loaded; the next play throws in `onPlaybackChanging` (`currentItem(activePlayer).ServerId`), and `playInternal` swallows it. Filed as [jellyfin-web #8900](https://github.com/jellyfin/jellyfin-web/issues/8900) | Clears that leftover before every `playbackManager.play`, and after 3 s idle |
 | `nowplaying-stop` | Phone layout: after stopping while Now Playing is open, the now-playing bar comes back showing the stopped item, and its play button does nothing | `remotecontrol.js` `updatePlayerState` tests `item !== null` (true for `undefined`), then reads `item.Type`. `Events.trigger` loops without a try, so the throw also aborts `playbackManager`'s own stop handling, and Now Playing's `appRouter.back()` | Runs each `playbackstop` listener on its own; when one failed and none went back, takes the back step Now Playing meant to |
 | `wake-audio` | Audio silent and frozen after a video, a call or another app took the audio (mostly Android) | With audio normalization on (the default), audio plays through a Web Audio context that jellyfin-web creates once and never resumes | Wakes contexts that route a media element whenever media plays, while it plays, when the app comes back to the front, and on the next tap if one is required |
+| `native-subtitles` | Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles vanish once the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves | Subtitle styling "Auto" (the default) uses Jellyfin's own subtitle element for Firefox, Safari and others, but leaves Chromium on the browser's text track renderer, whose subtitles vanish there. Reported as [jellyfin-web #6728](https://github.com/jellyfin/jellyfin-web/issues/6728) and [#8621](https://github.com/jellyfin/jellyfin-web/issues/8621) (also #5665, #8622) | While a video plays, "Auto" means Jellyfin's subtitle element on desktop Chromium too. "Native" or "Custom" chosen in Settings › Subtitles is left alone, and no setting is changed |
 
 Other plugins can use `window.__webClientFixes`: `wakeAudio(reason)` and `contextStates()`. DogEar calls
 `wakeAudio` before it starts a book. The object also holds `applied` (counts) and `log` (the last 50 times a fix

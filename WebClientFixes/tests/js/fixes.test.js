@@ -291,6 +291,100 @@ function buggyPm() {
         w.close();
     }
 
+    // ================================================================ native-subtitles (#6728, #8621)
+    const UA = {
+        chrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36',
+        edge: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0',
+        firefox: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0',
+        safari: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15',
+        android: 'Mozilla/5.0 (Linux; Android 16; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36',
+        webview: 'Mozilla/5.0 (Linux; Android 16; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36',
+        webos: 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36'
+    };
+    const KEY = 'u1-localplayersubtitleappearance3';
+    const subsSetup = async (ua, fixes = ['native-subtitles']) => {
+        const env = await setup(fixes, { before: win => { Object.defineProperty(win.navigator, 'userAgent', { get: () => ua, configurable: true }); } });
+        // the player page: jellyfin-web's video element inside its container
+        env.openPlayer = () => {
+            const c = env.doc.createElement('div');
+            c.className = 'videoPlayerContainer';
+            const v = env.doc.createElement('video');
+            v.className = 'htmlvideoplayer';
+            c.appendChild(v);
+            env.doc.body.appendChild(c);
+            return c;
+        };
+        env.read = () => env.w.localStorage.getItem(KEY);
+        env.styling = () => JSON.parse(env.read() || '{}').subtitleStyling;
+        return env;
+    };
+    {
+        const s = await subsSetup(UA.chrome);
+        s.w.localStorage.setItem(KEY, JSON.stringify({ subtitleStyling: 'Auto', textSize: 'larger', verticalPosition: -4 }));
+        check('subs: outside the player Auto stays Auto', s.styling() === 'Auto' && !s.w.__webClientFixes.applied['native-subtitles']);
+        const player = s.openPlayer();
+        const during = JSON.parse(s.read());
+        check('subs: in the player Auto reads as Custom on desktop Chrome, other settings kept', during.subtitleStyling === 'Custom' && during.textSize === 'larger' && during.verticalPosition === -4);
+        s.read(); s.read();
+        check('subs: counted once per video', s.w.__webClientFixes.applied['native-subtitles'] === 1 && /Auto: Jellyfin's subtitle element \(Chrome 157\)/.test(s.w.__webClientFixes.log[0].detail));
+        await wait(50);
+        check('subs: reported', s.posts.some(p => p.body.Fix === 'native-subtitles'));
+        check('subs: the stored setting is never changed', JSON.parse(s.w.localStorage[KEY]).subtitleStyling === 'Auto');
+        player.remove();
+        check('subs: player closed: Auto again', s.styling() === 'Auto');
+        s.openPlayer();
+        s.read();
+        check('subs: a new video counts again', s.w.__webClientFixes.applied['native-subtitles'] === 2);
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.chrome);
+        s.openPlayer();
+        check('subs: nothing stored yet: Custom in the player', s.styling() === 'Custom');
+        s.w.localStorage.setItem(KEY, JSON.stringify({ subtitleStyling: 'Native', textSize: 'large' }));
+        const native = s.read();
+        check('subs: Native chosen: left exactly as stored', native === JSON.stringify({ subtitleStyling: 'Native', textSize: 'large' }));
+        s.w.localStorage.setItem(KEY, JSON.stringify({ subtitleStyling: 'Custom' }));
+        check('subs: Custom chosen: left alone', s.styling() === 'Custom');
+        s.w.localStorage.setItem(KEY, '{not json');
+        check('subs: unreadable value returned as stored', s.read() === '{not json');
+        s.w.localStorage.setItem('u1-somethingelse', '{"subtitleStyling":"Auto"}');
+        s.w.sessionStorage.setItem(KEY, '{"subtitleStyling":"Auto"}');
+        check('subs: other keys and sessionStorage untouched', s.w.localStorage.getItem('u1-somethingelse') === '{"subtitleStyling":"Auto"}' && s.w.sessionStorage.getItem(KEY) === '{"subtitleStyling":"Auto"}');
+        s.w.close();
+    }
+    {
+        // jellyfin-web's userSettings.getSubtitleAppearanceSettings: Object.assign(defaults, JSON.parse(get(key) || '{}')),
+        // with one shared defaults object. A Custom read in the player must not stick for the settings page afterwards.
+        const s = await subsSetup(UA.chrome);
+        const defaults = { verticalPosition: -3, aspectMode: 'contain' };
+        const jellyfinRead = () => Object.assign(defaults, JSON.parse(s.w.localStorage.getItem(KEY) || '{}'));
+        const player = s.openPlayer();
+        const inPlayer = jellyfinRead().subtitleStyling;
+        player.remove();
+        const onSettingsPage = jellyfinRead().subtitleStyling;
+        check('subs: Jellyfin\'s shared defaults don\'t keep Custom after the player (settings page shows Auto)', inPlayer === 'Custom' && onSettingsPage === 'Auto', inPlayer + ' / ' + onSettingsPage);
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.edge);
+        s.openPlayer();
+        check('subs: Edge (Chromium) switched too', s.styling() === 'Custom' && /\(Edge 157\)/.test(s.w.__webClientFixes.log[0].detail));
+        s.w.close();
+    }
+    for (const name of ['firefox', 'safari', 'android', 'webview', 'webos']) {
+        const s = await subsSetup(UA[name]);
+        s.openPlayer();
+        check('subs: ' + name + ' not switched (Jellyfin picks there already, or not affected)', s.styling() === 'Auto' && !s.w.__webClientFixes.applied['native-subtitles']);
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.chrome, ['wake-audio']);
+        s.openPlayer();
+        check('subs switched off: localStorage untouched', !s.w.Storage.prototype.getItem.__wcfSubtitles && s.read() === null);
+        s.w.close();
+    }
+
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

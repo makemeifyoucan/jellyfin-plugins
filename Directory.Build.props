@@ -3,5 +3,9 @@
     <!-- Reproducible builds: the DLLs carry no paths of the machine that built them. -->
     <PathMap>$(MSBuildThisFileDirectory)=/</PathMap>
     <Deterministic>true</Deterministic>
+    <!-- ...and nothing from git: the SDK would otherwise add the commit hash to the version info, so every commit would
+         change every DLL and a released version could never be rebuilt to the same checksum. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
   </PropertyGroup>
 </Project>

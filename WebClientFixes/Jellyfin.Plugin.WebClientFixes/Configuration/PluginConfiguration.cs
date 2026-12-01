@@ -14,6 +14,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether to wake Web Audio contexts that Android suspended while media plays.</summary>
     public bool WakeAudio { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether subtitle styling "Auto" uses Jellyfin's subtitle element in desktop Chromium browsers, whose own subtitles vanish in fullscreen (jellyfin-web #6728, #8621).</summary>
+    public bool FixNativeSubtitles { get; set; } = true;
+
     /// <summary>The ids of the fixes switched on, as the device script reads them.</summary>
     public IReadOnlyList<string> EnabledFixes()
     {
@@ -31,6 +34,11 @@ public class PluginConfiguration : BasePluginConfiguration
         if (WakeAudio)
         {
             list.Add("wake-audio");
+        }
+
+        if (FixNativeSubtitles)
+        {
+            list.Add("native-subtitles");
         }
 
         return list;
