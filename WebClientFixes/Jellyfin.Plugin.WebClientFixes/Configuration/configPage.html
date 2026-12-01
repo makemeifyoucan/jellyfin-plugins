@@ -47,6 +47,15 @@
                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8621" target="_blank" rel="noopener">#8621</a>.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixPauseKey"><span>Remote's Pause key does nothing (LG TVs)</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, pressing Pause on an LG TV remote does nothing on
+                        some TVs (webOS 6 and others that send the key the same way), while Play and the on-screen pause button
+                        still work. Jellyfin no longer recognises the key as these TVs send it. When Jellyfin ignores a press, the
+                        fix passes it on as the Pause key Jellyfin knows. LG's Jellyfin app only: Samsung TVs run their own copy of
+                        Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8484" target="_blank" rel="noopener">jellyfin-web #8484</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
                     <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
                     <div class="fieldDescription checkboxFieldDescription">After each Jellyfin upgrade, devices report when the situation behind a
                         fix's bug comes up and whether Jellyfin handled it by itself. The fix stays on meanwhile. Handled 5 times on
@@ -79,7 +88,7 @@
         (function () {
             var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
             var page = document.querySelector('#WebClientFixesPage');
-            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)' };
+            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)', 'pause-key': 'Remote\'s Pause key ignored (LG TVs)' };
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
@@ -134,6 +143,7 @@
                     q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
                     q('WakeAudio').checked = c.WakeAudio !== false;
                     q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
+                    q('FixPauseKey').checked = c.FixPauseKey !== false;
                     q('AutoRetire').checked = c.AutoRetire !== false;
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
@@ -147,6 +157,7 @@
                     c.FixNowPlayingStop = q('FixNowPlayingStop').checked;
                     c.WakeAudio = q('WakeAudio').checked;
                     c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
+                    c.FixPauseKey = q('FixPauseKey').checked;
                     c.AutoRetire = q('AutoRetire').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {

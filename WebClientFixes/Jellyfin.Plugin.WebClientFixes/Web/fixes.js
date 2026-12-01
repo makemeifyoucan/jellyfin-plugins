@@ -1,7 +1,7 @@
 /*
  * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin
  * fixes them. The plugin's settings switch each fix on or off; the ones switched on ride in this script's URL
- * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles). The script runs before jellyfin-web, so its hooks are
+ * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key). The script runs before jellyfin-web, so its hooks are
  * in place first.
  *
  * After a Jellyfin upgrade the server checks whether Jellyfin still needs each fix:
@@ -606,7 +606,58 @@
         proto.getItem = wrapped;
     }
 
+    // ------------------------------------------------------------------ pause-key: jellyfin-web #8484
+    //
+    // LG webOS TVs (webOS 6 at least): the remote's Pause key arrives as keyCode 19 with an empty `code`. jellyfin-web
+    // names a key by its keyCode first, then by its code (keyboardNavigation.js getKeyName), and 12.0 dropped
+    // 19: 'Pause' from that table: the key has no name and pausing from the remote does nothing (Play, 415, still works).
+    // Newer firmware sends code "Pause", which Jellyfin handles. jellyfin-web marks every key it acts on
+    // (preventDefault), so a Pause press that went through the page unmarked was ignored: it is passed on again as the
+    // key newer firmware sends, the way jellyfin-web's own video player passes keys on. The LG app loads the web
+    // client from the server, so it gets this script; Samsung's Tizen app bundles its own copy, which no plugin reaches.
+    // Checking: a bare Pause press is the situation behind the bug; Jellyfin marking it handled is a clean pass, leaving
+    // it unmarked is the bug. Watching (off): an unmarked press is reported, and the fix is back on from that press on.
+    function barePauseKey(e) {
+        return e.keyCode === 19 && !e.code && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+    }
+
+    function passPauseOn(target) {
+        var copy;
+        try {
+            copy = new KeyboardEvent('keydown', { key: 'Pause', code: 'Pause', bubbles: true, cancelable: true, view: window });
+        } catch (e) {
+            return;
+        }
+        var to = target && target.isConnected ? target : (document.activeElement || document.body);
+        to.dispatchEvent(copy);
+        if (copy.defaultPrevented) {
+            applied('pause-key', 'the remote\'s Pause key (keyCode 19, no code) passed on as Pause');
+        }
+    }
+
+    function onPauseKey(e) {
+        if (!barePauseKey(e) || e.defaultPrevented) {
+            return;
+        }
+        var target = e.target;
+        // After every listener had the press (jellyfin-web's is on window, bubbling).
+        setTimeout(function () {
+            if (e.defaultPrevented) {
+                evidence('pause-key', 'clean', 'Jellyfin handled the remote\'s Pause key');
+                return;
+            }
+            evidence('pause-key', 'bug', 'the remote\'s Pause key (keyCode 19, no code) went unhandled');
+            comeBack('pause-key');
+            if (repairing('pause-key')) {
+                passPauseOn(target);
+            }
+        }, 0);
+    }
+
     // ------------------------------------------------------------------ start
+    if (on['pause-key']) {
+        window.addEventListener('keydown', onPauseKey, true);
+    }
     if (repairing('native-subtitles')) {
         hookSubtitleStyling(); // before jellyfin-web reads its settings
     }
