@@ -59,7 +59,7 @@
                     <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
                     <div class="fieldDescription checkboxFieldDescription">After each Jellyfin upgrade, devices report when the situation behind a
                         fix's bug comes up and whether Jellyfin handled it by itself. The fix stays on meanwhile. Handled 5 times on
-                        2 different days, with no sign of the bug, and the fix is turned off while devices keep watching for the bug.
+                        2 different days, on at least 2 devices, with no sign of the bug, and the fix is turned off while devices keep watching for the bug.
                         If it shows up, the fix is back on at once. After a month without it, the fix is retired. Checks stop after 30
                         days either way, and start again only with the next upgrade. The subtitle fix is checked by playing one video
                         with Jellyfin's own Auto choice, the first with subtitles in a Chromium browser after the upgrade: that video
@@ -101,7 +101,7 @@
                 switch (f.Mode) {
                     case 'Checking': return 'On, checking until ' + esc(day(f.Until)) + '<br><small>' + (f.Checks === 'probe'
                         ? 'Waiting for a video with subtitles in a Chromium browser on a computer'
-                        : 'Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days') + '</small>';
+                        : 'Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days, on ' + (f.CleanDevices || 0) + ' of 2 devices') + '</small>';
                     case 'Watching': return 'Off, watching for the bug until ' + esc(day(f.Until));
                     case 'Retired': return 'Retired';
                     default: return 'On';

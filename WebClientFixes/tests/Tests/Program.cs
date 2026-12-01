@@ -62,6 +62,15 @@ Check("log: another device, or 10 minutes later, logs again", logger.Lines.Count
 Check("log: every fix listed, untouched ones with no time", log.Status().Count == 5 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
 var subsLogger = new ListLogger();
 Check("0.10: native-subtitles reports are kept and logged with its issue", new FixLog(subsLogger).Record("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", t0) && subsLogger.Lines.Count == 1 && subsLogger.Lines[0].Contains("#6728", StringComparison.Ordinal), string.Join(" | ", subsLogger.Lines));
+var countLog = new FixLog(NullLogger<FixLog>.Instance);
+countLog.Record("pause-key", "tv", "Jellyfin for webOS", "first", t0);
+countLog.Record("pause-key", "tv", "Jellyfin for webOS", "latest", t0.AddMinutes(1), 4);
+var counted = countLog.Status().Single(s => s.Id == "pause-key");
+Check("0.11 log: a report counts the steps since the device's last one", counted.Count == 5 && counted.LastDetail == "latest", $"{counted.Count} {counted.LastDetail}");
+countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(2), 0);
+countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(3), -7);
+countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(4), int.MaxValue);
+Check("0.11 log: a count under 1 counts once, and one report counts 1000 at most", countLog.Status().Single(s => s.Id == "pause-key").Count == 5 + 1 + 1 + FixLog.MaxCount);
 var pauseLogger = new ListLogger();
 Check("0.11: pause-key reports are kept and logged with its issue", new FixLog(pauseLogger).Record("pause-key", "Living Room TV", "Jellyfin for webOS", "the remote's Pause key (keyCode 19, no code) passed on as Pause", t0) && pauseLogger.Lines.Count == 1 && pauseLogger.Lines[0].Contains("#8484", StringComparison.Ordinal), string.Join(" | ", pauseLogger.Lines));
 log.Record("wake-audio", "phone", null, new string('x', 500), t0);
@@ -150,7 +159,7 @@ Check("retire: checks still on before 30 days", S(r, "stale-player").Mode == Fix
 now = now.AddDays(1).AddMinutes(1);
 r.Expire();
 sp = S(r, "stale-player");
-Check("retire: checks end after 30 days without enough evidence (fix stays on)", sp.Mode == FixMode.Active && sp.Reason!.Contains("not enough evidence", StringComparison.Ordinal) && sp.Reason.Contains("1 of 5 clean passes, on 1 of 2 days", StringComparison.Ordinal), sp.Reason);
+Check("retire: checks end after 30 days without enough evidence (fix stays on)", sp.Mode == FixMode.Active && sp.Reason!.Contains("not enough evidence", StringComparison.Ordinal) && sp.Reason.Contains("1 of 5 clean passes, on 1 of 2 days, on 1 of 2 devices", StringComparison.Ordinal), sp.Reason);
 Check("retire: ...for every fix being checked", S(r, "nowplaying-stop").Mode == FixMode.Active);
 
 conf.WakeAudio = true;
@@ -251,6 +260,24 @@ Check("0.11 retire: handled by Jellyfin 5 times on 2 days: watched", S(pr, "paus
 pr.Record("pause-key", "bug", "tv2", "Bedroom TV", "the remote's Pause key (keyCode 19, no code) went unhandled");
 Check("0.11 retire: the bug while watched: back on", S(pr, "pause-key").Mode == FixMode.Active && S(pr, "pause-key").Reason!.Contains("on Bedroom TV", StringComparison.Ordinal), S(pr, "pause-key").Reason);
 
+// 0.11: one device alone can't retire a fix for everyone
+var soloFile = Path.Combine(dir, "solo", "retirement.json");
+var solo = new FixRetirement(soloFile, rlog, () => now);
+var soloConf = new PluginConfiguration();
+solo.OnStartup(new Version(12, 5, 0), soloConf);
+solo.OnStartup(new Version(12, 6, 0), soloConf);
+for (var i = 0; i < 8; i++)
+{
+    now = now.AddHours(7);
+    solo.Record("wake-audio", "clean", "only-phone", "Only Phone", null);
+}
+
+var ws = S(solo, "wake-audio");
+Check("0.11 retire: 8 clean passes on 3 days from one device: still checking", ws.Mode == FixMode.Checking && ws.Clean == 8 && ws.CleanDays.Count >= 2 && ws.LastCleanByDevice.Count == 1, $"{ws.Mode} {ws.Clean} {ws.CleanDays.Count}");
+solo.Record("wake-audio", "clean", "second-phone", "Second Phone", null);
+ws = S(solo, "wake-audio");
+Check("0.11 retire: ...a second device: off, and watched", ws.Mode == FixMode.Watching && ws.Reason!.Contains("on 2 devices", StringComparison.Ordinal), ws.Reason);
+
 File.WriteAllText(file, "{ not json");
 var warnLog = new ListLogger();
 var unreadable = new FixRetirement(file, warnLog, () => now);
@@ -271,6 +298,8 @@ var log2 = new FixLog(NullLogger<FixLog>.Instance);
 Check("api: report accepted", Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing" }) is NoContentResult);
 var s2 = log2.Status().Single(s => s.Id == "nowplaying-stop");
 Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s2.LastClient == "Jellyfin Android" && s2.Count == 1);
+Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing", Count = 3 });
+Check("0.11 api: a report's count is added", log2.Status().Single(s => s.Id == "nowplaying-stop").Count == 4);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
 Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 5);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
@@ -279,7 +308,7 @@ Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug",
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
-Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
+Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
 Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "probe" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence");
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
 var sc = Controller(log2);

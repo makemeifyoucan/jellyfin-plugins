@@ -62,8 +62,11 @@
     }
 
     // ------------------------------------------------------------------ telling the server
-    var lastReport = {}, lastEvidence = {};
+    var REPORT_EVERY = 60000;
+    var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {};
 
+    // A fix stepped in. The server hears of it at most once a minute per fix, with how many times it stepped in since
+    // the last report (the latest detail), so its count is every time without a request each time.
     function applied(fix, detail) {
         W.applied[fix] = (W.applied[fix] || 0) + 1;
         W.log.push({ at: new Date().toISOString(), fix: fix, detail: detail || '' });
@@ -71,12 +74,28 @@
             W.log.shift();
         }
         say(fix + (detail ? ': ' + detail : ''));
-        var now = Date.now();
-        if (lastReport[fix] && now - lastReport[fix] < 60000) {
+        unreported[fix] = (unreported[fix] || 0) + 1;
+        lastDetail[fix] = detail || null;
+        report(fix);
+    }
+
+    function report(fix) {
+        var wait = lastReport[fix] ? lastReport[fix] + REPORT_EVERY - Date.now() : 0;
+        if (wait > 0) {
+            if (!reportTimer[fix]) {
+                reportTimer[fix] = setTimeout(function () {
+                    reportTimer[fix] = null;
+                    report(fix);
+                }, wait);
+            }
             return;
         }
-        lastReport[fix] = now;
-        post('WebClientFixes/Applied', { Fix: fix, Detail: detail || null }, 0);
+        if (!unreported[fix]) {
+            return;
+        }
+        lastReport[fix] = Date.now();
+        post('WebClientFixes/Applied', { Fix: fix, Detail: lastDetail[fix], Count: unreported[fix] }, 0);
+        unreported[fix] = 0;
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most every 10 minutes) or "bug",
@@ -672,7 +691,13 @@
         });
     }
 
-    var stopGuarded = false;
+    var stopGuarded = false, timer = null;
+
+    // What needs the timer: the Events guard until jellyfin-web has set window.Events, and stale-player and wake-audio
+    // for as long as the page is open. native-subtitles and pause-key work from hooks and events alone.
+    function polling() {
+        return !!((on['nowplaying-stop'] && !stopGuarded) || on['stale-player'] || on['wake-audio']);
+    }
 
     function tick() {
         if (on['nowplaying-stop'] && !stopGuarded) {
@@ -684,13 +709,21 @@
         if (on['wake-audio']) {
             keepAwake();
         }
+        if (timer && !polling()) {
+            clearInterval(timer);
+            timer = null;
+        }
     }
 
-    // Often at first, so the hooks are in before anything plays; then once a second.
-    var early = setInterval(tick, 200);
-    setTimeout(function () {
-        clearInterval(early);
-        setInterval(tick, 1000);
-    }, 15000);
-    tick();
+    // Often at first, so the hooks are in before anything plays; then once a second; not at all once nothing needs it.
+    if (polling()) {
+        timer = setInterval(tick, 200);
+        setTimeout(function () {
+            if (timer) {
+                clearInterval(timer);
+                timer = setInterval(tick, 1000);
+            }
+        }, 15000);
+        tick();
+    }
 })();
