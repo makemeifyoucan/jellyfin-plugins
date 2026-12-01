@@ -1,0 +1,165 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Metadata;
+using MediaBrowser.Common.Api;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Session;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+
+namespace Jellyfin.Plugin.DogEar.Api;
+
+/// <summary>
+/// Admins' editing: metadata, covers, and identifying a book against the online sources.
+/// </summary>
+public sealed class EditController : AudiobooksControllerBase
+{
+    private readonly BookMetadataService _metadata;
+
+    public EditController(BookService books, IUserManager users, BookMetadataService metadata)
+        : base(books, users)
+    {
+        _metadata = metadata;
+    }
+
+    [HttpGet("Books/{id}/Edit")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<EditInfoDto> GetEdit([FromRoute] Guid id)
+    {
+        var (_, book, error) = Resolve(id);
+        return error ?? Ok(Books.GetEditInfo(book!));
+    }
+
+    [HttpPost("Books/{id}/Edit")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult> SaveEdit([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
+    {
+        var (_, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        await Books.EditAsync(book!, request, ct).ConfigureAwait(false);
+        return NoContent();
+    }
+
+    /// <summary>Uploads a cover: send the image bytes as the body with an image/* Content-Type.</summary>
+    [HttpPost("Books/{id}/Image")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [RequestSizeLimit(25_000_000)]
+    public async Task<ActionResult> UploadImage([FromRoute] Guid id, CancellationToken ct)
+    {
+        var (_, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var mime = Request.ContentType?.Split(';')[0].Trim() ?? string.Empty;
+        if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest("Send an image with an image/* Content-Type");
+        }
+
+        var ms = new MemoryStream();
+        await using (ms.ConfigureAwait(false))
+        {
+            await Request.Body.CopyToAsync(ms, ct).ConfigureAwait(false);
+            if (ms.Length == 0)
+            {
+                return BadRequest("Empty image");
+            }
+
+            ms.Position = 0;
+            await Books.SaveCoverAsync(book!, ms, mime, ct).ConfigureAwait(false);
+        }
+
+        return NoContent();
+    }
+
+    [HttpPost("Books/{id}/ImageUrl")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult> ImageFromUrl([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
+    {
+        var (_, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            return BadRequest("Enter an http(s) image address");
+        }
+
+        await Books.SaveCoverFromUrlAsync(book!, uri.ToString(), ct).ConfigureAwait(false);
+        return NoContent();
+    }
+
+    /// <summary>Searches every enabled source. Defaults to the book's own title and author.</summary>
+    [HttpGet("Books/{id}/Metadata/Search")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadata([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
+    {
+        var (_, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var results = await _metadata.SearchAsync(
+            string.IsNullOrWhiteSpace(title) ? book!.Title : title,
+            string.IsNullOrWhiteSpace(author) ? book!.Author : author,
+            ct).ConfigureAwait(false);
+
+        return Ok(results.Take(25).Select(c => new SearchResultDto
+        {
+            Source = c.Source,
+            Id = c.Id,
+            Title = c.Title,
+            Subtitle = c.Subtitle,
+            Authors = c.Authors.ToArray(),
+            Narrators = c.Narrators.ToArray(),
+            Series = c.Series,
+            SeriesIndex = c.SeriesIndex,
+            Year = c.Year,
+            CoverUrl = c.CoverUrl,
+            DurationMinutes = c.DurationMinutes,
+            Score = Math.Round(c.Score, 3)
+        }).ToList());
+    }
+
+    /// <summary>Applies a chosen search result to the book (overwrites description, cover, people).</summary>
+    [HttpPost("Books/{id}/Metadata/Apply")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult> ApplyMetadata([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
+    {
+        var (_, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var c = await _metadata.GetByMatchIdAsync(request.Source + ":" + request.Id, ct).ConfigureAwait(false);
+        if (c is null)
+        {
+            return NotFound("That result could not be loaded");
+        }
+
+        await _metadata.ApplyAsync(book!.Representative, c, true, ct, explicitMatch: true).ConfigureAwait(false);
+        Books.ForgetItemEdits(book);
+        Books.Index.Invalidate();
+        return NoContent();
+    }
+}

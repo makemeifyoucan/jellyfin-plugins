@@ -1,0 +1,59 @@
+[
+  {
+    "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
+    "versions": [
+      {
+        "version": "0.5.0.0",
+        "changelog": "first public release. This plugin was called Audiobooks and reached 1.8.2.0 before it was published; it is now DogEar, numbered from 0.5 while more people try it. Upgrading from Audiobooks: remove the Audiobooks folder from Jellyfin's plugins folder, install DogEar and restart. Settings, progress, bookmarks and edits carry over, and libraries that used the Audiobooks metadata fetcher use DogEar's in its place. Earlier history, as Audiobooks, follows.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.5.0.0/dogear_0.5.0.0.zip",
+        "checksum": "d8fdc09d618bddd0c2683226a73bea0b",
+        "timestamp": "2026-12-01T04:07:00Z"
+      }
+    ],
+    "name": "DogEar",
+    "description": "Groups audiobook files by folder (Author/Series/Book or Author/Book), tracks exact listening position per book, auto-resumes books started from any client or playlist, exposes m4b chapter markers for navigation, and adds a player with chapter list, skip, speed, sleep timer, bookmarks and stop to the web client and Android app. Metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys.",
+    "overview": "Book-level resume, chapters, a dedicated player and key-free metadata for audiobooks",
+    "owner": "DogEar",
+    "category": "Books",
+    "imageUrl": ""
+  },
+  {
+    "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
+    "versions": [
+      {
+        "version": "1.0.2.0",
+        "changelog": "first public release. Names DogEar, the new name of the Audiobooks plugin.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/homeloadprobe-1.0.2.0/homeloadprobe_1.0.2.0.zip",
+        "checksum": "09fc6fa5153b1c0ead48781cbc62faef",
+        "timestamp": "2026-12-01T04:07:00Z"
+      }
+    ],
+    "name": "Home Load Probe",
+    "description": "While switched on, every device that opens Jellyfin's web client (browsers and the Android app) times its home screen load and reports it to the server. The plugin's page lists the results per device, with and without other plugins such as DogEar, warm and cold cache. Switched off, it adds nothing to the page.",
+    "overview": "Times how long the home screen takes to load on each device",
+    "owner": "DogEar",
+    "category": "General",
+    "imageUrl": ""
+  },
+  {
+    "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
+    "versions": [
+      {
+        "version": "0.9.0.0",
+        "changelog": "first public release, published alongside DogEar and numbered below 1.0 while more people try it (it was 1.0.1.0). Upgrading: remove the WebClientFixes_1.0 folder from Jellyfin's plugins folder, install this one and restart; settings carry over.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.9.0.0/webclientfixes_0.9.0.0.zip",
+        "checksum": "1bc85bf8e713615bd5021d400a939333",
+        "timestamp": "2026-12-01T04:07:00Z"
+      }
+    ],
+    "name": "Web Client Fixes",
+    "description": "Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin fixes them. Each fix has its own switch, and the settings page shows when each last stepped in, so a fix can be retired once Jellyfin ships its own.",
+    "overview": "Works around bugs in Jellyfin's web client and Android app",
+    "owner": "DogEar",
+    "category": "General",
+    "imageUrl": ""
+  }
+]

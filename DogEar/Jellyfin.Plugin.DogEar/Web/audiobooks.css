@@ -1,0 +1,446 @@
+/*
+ * Audiobooks plugin. The plugin's screens are built from Jellyfin's own components with its classes, so their look
+ * comes from Jellyfin's stylesheets and the user's theme (jellyfin-fallback.css, served in front of this file, fills
+ * in until Jellyfin has loaded its own). The rules here only place the plugin's pages and cover the few things
+ * Jellyfin has no class for. Colours come from the theme's palette variables, with Jellyfin's defaults as fallback.
+ */
+
+:root {
+    --abp-card-scale: 1;    /* 1 = Jellyfin's own card size (plugin setting "Card size") */
+    --abp-text-scale: 1;    /* 1 = Jellyfin's own text size (plugin setting "Text size") */
+    --abp-accent: var(--jf-palette-primary-main, #00a4dc);
+}
+
+/* ---- plugin pages: shown in Jellyfin's content area in place of its current page */
+
+html.abp-cover .mainAnimatedPages,
+html.abp-cover .skinBody:not(.abp-host),
+html.abp-cover .backdropContainer,
+html.abp-cover header.MuiAppBar-root > .MuiToolbar-root + .MuiToolbar-root {
+    /* the last one: the toolbar Jellyfin's library pages add under the header (the header shrinks to fit) */
+    display: none !important;
+}
+
+.abp-page {
+    position: relative;
+    /* as Jellyfin's .page: room for the now-playing bar */
+    padding-bottom: 5em;
+    padding-bottom: calc(env(safe-area-inset-bottom) + 5em);
+}
+
+.abp-empty {
+    padding: 8em 0 2em;
+    text-align: center;
+    opacity: 0.7;
+}
+
+/* Covers are <img loading="lazy"> filling Jellyfin's image boxes (so a big library only loads what's in view). */
+.abp-img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.abp-card .cardImageContainer,
+.abp-person .cardImageContainer,
+.detailImageContainer .cardImageContainer {
+    overflow: hidden;
+}
+
+/* ---- rows of cards (home and detail pages) */
+
+/* The layout of Jellyfin's .itemsContainer rows (the class itself is left to Jellyfin's own lists). */
+.abp-shelf-row {
+    display: flex;
+    margin: 0 auto;
+}
+
+.abp-shelf-row > .card {
+    flex-shrink: 0;
+}
+
+[dir="ltr"] .abp-shelf-row > .card > .cardBox {
+    margin-left: 0;
+    margin-right: 1.2em;
+}
+
+[dir="rtl"] .abp-shelf-row > .card > .cardBox {
+    margin-right: 0;
+    margin-left: 1.2em;
+}
+
+.layout-mobile .abp-scrollbuttons,
+.layout-tv .abp-scrollbuttons {
+    display: none !important;
+}
+
+.sectionTitleContainer-cards + .abp-scrollbuttons {
+    top: 0;
+}
+
+/* Card and text size from the plugin settings (only when they differ from Jellyfin's). */
+.abp-card-scaled .abp-card {
+    zoom: var(--abp-card-scale);
+}
+
+.abp-text-scaled .abp-card .cardText,
+.abp-text-scaled .abp-page .listItemBody,
+.abp-text-scaled .abp-page .nowPlayingInfoContainerMedia {
+    font-size: calc(100% * var(--abp-text-scale));
+}
+
+/* ---- book page */
+
+.abp-row {
+    cursor: pointer;
+}
+
+/* The chapter the book is at (when it isn't playing; while it plays Jellyfin's equalizer marks it). */
+.abp-current .listItem-indexnumberleft {
+    color: var(--abp-accent);
+    font-weight: 600;
+}
+
+.abp-eq {
+    display: inline-block;
+    width: 1.6em;
+    height: 1.6em;
+    vertical-align: middle;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+
+.abp-bm .listItem-indexnumberleft .material-icons {
+    font-size: 1.3em;
+    vertical-align: middle;
+}
+
+.detailsGroupItem .label {
+    margin: 0;
+}
+
+/* ---- library page: the toolbar is laid out like Jellyfin's (MUI) library toolbar */
+
+.abp-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-height: 48px;
+    gap: 8px;
+}
+
+.abp-view-button {
+    display: inline-flex;
+    align-items: center;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    padding: 8px 11px;
+    margin-left: -11px;
+    border-radius: 4px;
+}
+
+.abp-view-button:hover,
+.abp-tool:hover {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.abp-view-title {
+    font-size: 1.5rem;
+    font-weight: 400;
+    line-height: 1.2;
+}
+
+.abp-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 16px;
+    font-size: 0.8125rem;
+    background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.abp-toolbar-spacer {
+    flex: 1 1 auto;
+}
+
+.abp-tool-group {
+    display: inline-flex;
+}
+
+.abp-tool {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    height: 34px;
+    padding: 6px 8px;
+    background: none;
+    border: 0;
+    border-right: 1px solid color-mix(in srgb, currentColor 23%, transparent);
+    color: inherit;
+    cursor: pointer;
+}
+
+.abp-tool:first-child {
+    border-radius: 4px 0 0 4px;
+}
+
+.abp-tool:last-child {
+    border-right: 0;
+    border-radius: 0 4px 4px 0;
+}
+
+.abp-badge {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--abp-accent);
+}
+
+.abp-searchbox .emby-input {
+    width: 16em;
+    max-width: 50vw;
+    font-size: 100%;
+}
+
+.abp-group-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5em;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+}
+
+.abp-group-count {
+    opacity: 0.7;
+}
+
+.abp-chev {
+    opacity: 0.8;
+}
+
+.abp-collapsed .abp-grid {
+    display: none;
+}
+
+/* ---- player: Jellyfin's Now Playing page */
+
+/* Jellyfin's slider look for the chapter position: thin track, played part and knob in the accent colour. */
+.abp-range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 1.6em;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+    --abp-track: color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.abp-range::-webkit-slider-runnable-track {
+    height: 0.2em;
+    border-radius: 0.1em;
+    background: linear-gradient(to right, var(--abp-accent) var(--abp-fill, 0%), var(--abp-track) var(--abp-fill, 0%));
+}
+
+.abp-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 1.08em;
+    height: 1.08em;
+    margin-top: -0.44em;
+    border: 0;
+    border-radius: 50%;
+    background: var(--abp-accent);
+}
+
+.abp-range::-moz-range-track {
+    height: 0.2em;
+    border-radius: 0.1em;
+    background: var(--abp-track);
+}
+
+.abp-range::-moz-range-progress {
+    height: 0.2em;
+    border-radius: 0.1em;
+    background: var(--abp-accent);
+}
+
+.abp-range::-moz-range-thumb {
+    width: 1.08em;
+    height: 1.08em;
+    border: 0;
+    border-radius: 50%;
+    background: var(--abp-accent);
+}
+
+.abp-player .positionTime,
+.abp-player .runtime {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Skip lengths without a Material icon of their own: the plain arrow with the seconds inside. */
+.abp-skip-icon + .abp-skip-n {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -38%);
+    font-size: 0.32em;
+    font-weight: 700;
+}
+
+.abp-player [data-act="back"],
+.abp-player [data-act="fwd"] {
+    position: relative;
+}
+
+.abp-speed-label {
+    display: inline-block;
+    min-width: 2.4em;
+    font-size: 0.95em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.abp-sleep-label:not(:empty) {
+    margin-left: 0.25em;
+    font-size: 0.8em;
+    font-variant-numeric: tabular-nums;
+}
+
+/* On phones Jellyfin hides Now Playing's stop button; a book player keeps it among the secondary buttons. */
+.abp-player .nowPlayingInfoButtons .abp-stop {
+    display: inline-flex !important;
+}
+
+.abp-player .nowPlayingArtist a,
+.abp-player .nowPlayingAlbum a {
+    text-decoration: none;
+}
+
+.abp-chapter-list {
+    margin-top: 0.5em;
+}
+
+/* Jellyfin's Now Playing fills the screen on phones (cover centred, controls at the bottom); its page is a full-height
+   box, so ours is given the same height for that layout's percentages to work. */
+@media all and (orientation: portrait) and (max-width: 43em) {
+    .abp-player {
+        box-sizing: border-box;
+        height: 100dvh; /* the script takes off the header above the page */
+        padding-bottom: 0;
+        overflow: hidden;
+    }
+
+    .abp-player .nowPlayingPageImage {
+        max-height: 100%;
+        width: auto;
+        max-width: 100%;
+    }
+}
+
+/* ---- dialogs */
+
+.abp-edit-cover {
+    display: flex;
+    gap: 1.5em;
+    align-items: flex-start;
+    margin-bottom: 1.8em;
+}
+
+.abp-edit-image {
+    position: relative;
+    flex: 0 0 8em;
+    width: 8em;
+    height: 8em;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.abp-edit-cover-fields {
+    flex: 1;
+    min-width: 0;
+}
+
+.abp-upload {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    margin: 0 0 1.2em;
+    cursor: pointer;
+}
+
+.abp-result {
+    cursor: pointer;
+}
+
+.abp-result .listItemImage {
+    position: relative;
+    overflow: hidden;
+}
+
+.abp-results {
+    margin-top: 2em;
+}
+
+.abp-combine-progress {
+    height: 0.4em;
+    margin: 1em 0 0.5em;
+}
+
+.abp-error {
+    color: var(--jf-palette-error-light, #f44336);
+}
+
+/* Up next: Jellyfin's card, above the now-playing bar. */
+.abp-upnext {
+    bottom: 5em;
+    z-index: 1000;
+}
+
+.abp-upnext.upNextDialog-hidden {
+    pointer-events: none;
+}
+
+@media all and (max-width: 40em) {
+    .abp-upnext {
+        left: 0;
+        width: auto;
+        margin: 0 0.5em 1em !important;
+    }
+
+    .abp-upnext .upNextDialog-title,
+    .abp-upnext .upNextDialog-buttons {
+        width: auto;
+    }
+}
+
+/* ---- Jellyfin's now-playing bar opens the audiobook player while a book plays */
+
+.nowPlayingBar .nowPlayingBarInfoContainer[title] {
+    cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .abp-dialog {
+        animation: none !important;
+    }
+}

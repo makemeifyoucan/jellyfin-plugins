@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Home Load Probe</title>
+</head>
+<body>
+<div id="HomeLoadProbePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="HomeLoadProbeForm">
+                <div class="sectionTitleContainer flex align-items-center">
+                    <h2 class="sectionTitle">Home Load Probe</h2>
+                </div>
+                <p>While this is on, every device that opens Jellyfin's web client times how long its home screen takes to load and
+                    reports it here. That includes browsers and the Android app, which loads the same page. Each load is measured once
+                    the home screen has settled (nothing changed for 3 seconds). Loads that end anywhere else, sign-ins, and loads
+                    where the app or tab went to the background are skipped.</p>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="Enabled"><span>Measure home screen loading on every device</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowResultOnDevice"><span>Show the result on the device for a few seconds after each measured load</span></label>
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="MaxSamples" min="50" max="10000" label="Measurements to keep">
+                </div>
+                <div class="fieldDescription">Turned off, nothing is added to the page. Turning it on or off applies to the next page load on each device
+                    (reload the browser tab; in the Android app, close it from the recent apps screen and open it again).</div>
+                <div>
+                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                </div>
+            </form>
+
+            <h3 style="margin-top:2em;">Comparing with and without a plugin</h3>
+            <ol class="fieldDescription" style="padding-left:1.2em;">
+                <li>Load the home screen 5–10 times on each device: reload the tab, or reopen the app.</li>
+                <li>Switch the other plugin's web part off. For DogEar: its settings › untick <i>Add the audiobook player to the web
+                    client</i> › Save. Or disable the plugin under Dashboard › Plugins and restart.</li>
+                <li>Load the home screen the same number of times again, then switch the plugin back on.</li>
+            </ol>
+            <div class="fieldDescription">Each measurement records whether DogEar was active, so the table below lists both side by side.
+                "Warm" loads had Jellyfin's files cached, as on most opens; "cold" loads downloaded them, as after a server update.</div>
+
+            <div class="flex align-items-center" style="margin-top:1.5em;gap:.5em;flex-wrap:wrap;">
+                <h3 style="margin:0;flex-grow:1;">Results</h3>
+                <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
+                <button is="emby-button" type="button" class="raised" id="hlpDownload"><span>Download</span></button>
+                <button is="emby-button" type="button" class="raised" id="hlpClear"><span>Clear</span></button>
+            </div>
+            <div id="hlpDiff" style="overflow-x:auto;margin-top:1em;"></div>
+            <div id="hlpSummary" style="overflow-x:auto;margin-top:1em;"></div>
+            <h3 style="margin-top:2em;">Latest measurements</h3>
+            <div id="hlpRecent" style="overflow-x:auto;"></div>
+            <div class="fieldDescription" style="margin-top:1em;">Medians in seconds. <b>First row</b>: the first card of a Jellyfin home row on screen.
+                <b>Home complete</b>: the last change to the home rows (the screen stops changing). <b>Largest paint</b>: the largest image or text painted.
+                <b>DogEar rows</b>: that plugin's first card. <b>Busy</b>: total time the device was too busy to react (long tasks).
+                <b>Requests</b>: requests made until the screen settled, and their size.</div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = '32e8a48d-49a8-4202-bf80-2a6b94545b6a';
+            var page = document.querySelector('#HomeLoadProbePage');
+            var samples = [];
+
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            function median(xs) {
+                xs = xs.filter(function (x) { return typeof x === 'number' && isFinite(x); }).sort(function (a, b) { return a - b; });
+                if (!xs.length) { return null; }
+                var m = Math.floor(xs.length / 2);
+                return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
+            }
+            function sec(ms) { return ms == null ? '–' : (ms / 1000).toFixed(2); }
+            function clientLabel(s) {
+                var c = s.client || {};
+                var name = c.app ? (s.clientName || 'Android app') : (c.browser || s.clientName || 'Browser');
+                return name + (c.model ? ' · ' + c.model : c.os ? ' · ' + c.os : '') + (c.layout ? ' · ' + c.layout + ' layout' : '');
+            }
+            function reqTotal(s) {
+                var n = 0, kb = 0;
+                var req = s.req && typeof s.req === 'object' ? s.req : {};
+                Object.keys(req).forEach(function (k) { var r = req[k] || {}; n += +r.n || 0; kb += +r.kb || 0; });
+                return { n: n, kb: kb };
+            }
+
+            function render() {
+                var groups = {}, order = [];
+                samples.forEach(function (s) {
+                    var key = clientLabel(s) + '|' + (s.audiobooks && s.audiobooks.active ? 'with' : 'without') + '|' + (s.cache || '?');
+                    if (!groups[key]) { groups[key] = []; order.push(key); }
+                    groups[key].push(s);
+                });
+                order.sort();
+                if (!order.length) {
+                    q('hlpSummary').innerHTML = '<p>No measurements yet.</p>';
+                    q('hlpDiff').innerHTML = '';
+                    q('hlpRecent').innerHTML = '';
+                    return;
+                }
+                // What DogEar adds, per device and cache state measured both ways (positive: slower with it).
+                var diffs = [];
+                order.forEach(function (key) {
+                    var parts = key.split('|');
+                    if (parts[1] !== 'with' || !groups[parts[0] + '|without|' + parts[2]]) { return; }
+                    var a = groups[key], b = groups[parts[0] + '|without|' + parts[2]];
+                    var d = function (f) {
+                        var x = median(a.map(f)), y = median(b.map(f));
+                        if (x == null || y == null) { return '–'; }
+                        return (x - y >= 0 ? '+' : '−') + Math.abs((x - y) / 1000).toFixed(2) + ' s';
+                    };
+                    diffs.push('<tr><td>' + esc(parts[0]) + '</td><td>' + esc(parts[2]) + '</td><td>' + a.length + ' / ' + b.length + '</td>' +
+                        '<td>' + d(function (s) { return s.t.firstRow; }) + '</td><td><b>' + d(function (s) { return s.t.homeDone; }) + '</b></td>' +
+                        '<td>' + d(function (s) { return s.long.totalMs; }) + '</td>' +
+                        '<td>+' + Math.round(median(a.map(function (s) { return reqTotal(s).n; })) - median(b.map(function (s) { return reqTotal(s).n; }))) + '</td></tr>');
+                });
+                q('hlpDiff').innerHTML = diffs.length ? '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
+                    '<th>DogEar adds, on</th><th>Cache</th><th>Loads with / without</th><th>First row</th><th>Home complete</th><th>Busy</th><th>Requests</th>' +
+                    '</tr></thead><tbody>' + diffs.join('') + '</tbody></table>' +
+                    '<div class="fieldDescription">Differences of medians; with only a few loads each, ±0.2 s is within normal variation.</div>' : '';
+                var rows = order.map(function (key) {
+                    var g = groups[key], parts = key.split('|');
+                    var med = function (f) { return median(g.map(f)); };
+                    var withAb = parts[1] === 'with';
+                    return '<tr><td>' + esc(parts[0]) + '</td><td>' + (withAb ? '<b>with</b>' : 'without') + '</td><td>' + esc(parts[2]) + '</td><td>' + g.length + '</td>' +
+                        '<td>' + sec(med(function (s) { return s.t.fcp; })) + '</td>' +
+                        '<td>' + sec(med(function (s) { return s.t.firstRow; })) + '</td>' +
+                        '<td><b>' + sec(med(function (s) { return s.t.homeDone; })) + '</b></td>' +
+                        '<td>' + sec(med(function (s) { return s.t.lcp; })) + '</td>' +
+                        '<td>' + (withAb ? sec(med(function (s) { return s.t.audiobooksRows; })) : '') + '</td>' +
+                        '<td>' + sec(med(function (s) { return s.long.totalMs; })) + '</td>' +
+                        '<td>' + Math.round(med(function (s) { return reqTotal(s).n; })) + ' / ' + Math.round(med(function (s) { return reqTotal(s).kb; })) + ' KB</td></tr>';
+                });
+                q('hlpSummary').innerHTML = '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
+                    '<th>Device</th><th>DogEar</th><th>Cache</th><th>Loads</th><th>First paint</th><th>First row</th><th>Home complete</th><th>Largest paint</th><th>DogEar rows</th><th>Busy</th><th>Requests</th>' +
+                    '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+                var recent = samples.slice(-25).reverse().map(function (s) {
+                    var abReq = (s.audiobooks && s.audiobooks.requests || []).filter(function (r) { return !/\.(js|css)\b/.test(r.path); })
+                        .map(function (r) { return esc(r.path.replace(/^\/Audiobooks\//, '').replace(/\?.*/, '')) + ' ' + sec(r.start) + '–' + sec(r.end); }).join(', ');
+                    return '<tr><td>' + esc(new Date(s.received).toLocaleString()) + '</td><td>' + esc(s.device || '') + '<br><small>' + esc(clientLabel(s)) + '</small></td>' +
+                        '<td>' + (s.audiobooks && s.audiobooks.active ? 'with' : 'without') + '</td><td>' + esc(s.cache || '') + '</td>' +
+                        '<td>' + sec(s.t.firstRow) + '</td><td><b>' + sec(s.t.homeDone) + '</b></td><td>' + (s.audiobooks && s.audiobooks.active ? sec(s.t.audiobooksRows) : '') + '</td>' +
+                        '<td><small>' + abReq + '</small></td></tr>';
+                });
+                q('hlpRecent').innerHTML = '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
+                    '<th>When</th><th>Device</th><th>DogEar</th><th>Cache</th><th>First row</th><th>Home complete</th><th>DogEar rows</th><th>DogEar requests</th>' +
+                    '</tr></thead><tbody>' + recent.join('') + '</tbody></table>';
+            }
+
+            function load() {
+                return ApiClient.getJSON(ApiClient.getUrl('HomeLoadProbe/Samples')).then(function (list) {
+                    // Reports kept from before the server checked their shape: missing parts read as empty.
+                    samples = (list || []).filter(function (s) { return s && typeof s === 'object'; }).map(function (s) {
+                        s.t = s.t && typeof s.t === 'object' ? s.t : {};
+                        s.long = s.long && typeof s.long === 'object' ? s.long : {};
+                        s.audiobooks = s.audiobooks && typeof s.audiobooks === 'object' ? s.audiobooks : null;
+                        if (s.audiobooks) {
+                            var reqs = Array.isArray(s.audiobooks.requests) ? s.audiobooks.requests : [];
+                            s.audiobooks.requests = reqs.filter(function (r) { return r && typeof r.path === 'string'; });
+                        }
+                        return s;
+                    });
+                    render();
+                });
+            }
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                Promise.all([ApiClient.getPluginConfiguration(pluginId), load()]).then(function (r) {
+                    var c = r[0];
+                    q('Enabled').checked = !!c.Enabled;
+                    q('ShowResultOnDevice').checked = c.ShowResultOnDevice !== false;
+                    q('MaxSamples').value = c.MaxSamples || 1000;
+                    Dashboard.hideLoadingMsg();
+                }, function () { Dashboard.hideLoadingMsg(); });
+            });
+
+            q('HomeLoadProbeForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    c.Enabled = q('Enabled').checked;
+                    c.ShowResultOnDevice = q('ShowResultOnDevice').checked;
+                    c.MaxSamples = parseInt(q('MaxSamples').value, 10) || 1000;
+                    return ApiClient.updatePluginConfiguration(pluginId, c);
+                }).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                }, function () { Dashboard.hideLoadingMsg(); });
+                return false;
+            });
+
+            q('hlpRefresh').addEventListener('click', load);
+            q('hlpDownload').addEventListener('click', function () {
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([JSON.stringify(samples, null, 1)], { type: 'application/json' }));
+                a.download = 'home-load-probe.json';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+            });
+            q('hlpClear').addEventListener('click', function () {
+                if (!window.confirm('Delete all measurements?')) { return; }
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('HomeLoadProbe/Samples') }).then(load);
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

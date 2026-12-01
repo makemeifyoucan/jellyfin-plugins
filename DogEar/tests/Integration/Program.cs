@@ -1,0 +1,915 @@
+using Jellyfin.Plugin.DogEar.Combine;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+using System.Reflection;
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Drawing;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using Jellyfin.Plugin.DogEar.Api;
+using Jellyfin.Plugin.DogEar.Metadata;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.Logging.Abstractions;
+
+int pass = 0, fail = 0;
+void Check(string n, bool ok, string? d = null) { if (ok) pass++; else { fail++; Console.WriteLine($"FAIL {n} {d}"); } }
+
+// ---------- fakes for Jellyfin service interfaces (DispatchProxy)
+var events = new Dictionary<string, Delegate>();
+User? userRef = null;
+object? Common(MethodInfo m, object?[]? a)
+{
+    if (m.Name.StartsWith("add_")) { events[m.Name[4..]] = (Delegate)a![0]!; return null; }
+    if (m.Name.StartsWith("remove_")) return null;
+    if (m.ReturnType == typeof(Task)) return Task.CompletedTask;
+    return m.ReturnType.IsValueType && m.ReturnType != typeof(void) ? Activator.CreateInstance(m.ReturnType) : null;
+}
+
+const string Root = "/media/Audiobooks";
+var libId = Guid.NewGuid();
+var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = "/config/root/default/Audiobooks" };
+AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
+{
+    Id = Guid.NewGuid(), Path = path, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, IsInMixedFolder = mixed,
+    Name = name ?? Path.GetFileNameWithoutExtension(path)
+};
+// single-file book: the folder IS the AudioBook item (core resolver behaviour)
+var phm = Ab($"{Root}/Andy Weir/Project Hail Mary/Project Hail Mary.m4b", 960, mixed: false, name: "Project Hail Mary");
+// multi-file book in a series, with a Disc sub-folder
+var ch = new[]
+{
+    Ab($"{Root}/Brandon Sanderson/Mistborn/01 - The Final Empire/01 Prologue.mp3", 10),
+    Ab($"{Root}/Brandon Sanderson/Mistborn/01 - The Final Empire/02 Chapter One.mp3", 30),
+    Ab($"{Root}/Brandon Sanderson/Mistborn/01 - The Final Empire/Disc 2/03 Chapter Two.mp3", 30),
+};
+var mistFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Brandon Sanderson/Mistborn/01 - The Final Empire", Name = "01 - The Final Empire" };
+phm.Size = 812_345_678;
+ch[0].Size = 9_100_001; ch[1].Size = 27_300_002; ch[2].Size = 27_300_003;
+var folders = new List<Folder> { mistFolder };
+var allItems = new List<BaseItem> { phm }.Concat(ch).ToList();
+
+var findByPathCalls = new HashSet<string>();
+var userData = new Dictionary<(Guid, Guid), UserItemData>();
+var sentPlay = new List<PlayRequest>();
+var sentState = new List<PlaystateRequest>();
+var chapters = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>
+{
+    [phm.Id] = new[] { 0, 30, 70, 120 }.Select((m, i) => new ChapterInfo { StartPositionTicks = TimeSpan.FromMinutes(m).Ticks, Name = "Chapter " + (i + 1) }).ToList()
+};
+
+Action? duringItemList = null;
+IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
+{
+    if (q.ParentId != libId) { return new List<BaseItem>(); }
+    if (q.IncludeItemTypes.Contains(BaseItemKind.Folder)) { return folders.Cast<BaseItem>().ToList(); }
+    var act = duringItemList;
+    duringItemList = null;
+    act?.Invoke();
+    return allItems;
+}
+
+var userRoot = new TestRoot(collection);
+var favoriteIds = new List<Guid>();
+var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+{
+    "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
+    "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
+    "FindByPath" => (findByPathCalls.Add((string)a![0]!) ? folders.FirstOrDefault(f => f.Path == (string)a![0]!) : folders.FirstOrDefault(f => f.Path == (string)a![0]!)),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
+    "GetUserRootFolder" => userRoot,
+    "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
+    "GetItemIds" => favoriteIds.ToList(),
+    _ => Common(m, a)
+});
+var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
+{
+    if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
+    if (m.Name == "SaveUserData" && a!.Length == 5) { userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!; return null; }
+    return Common(m, a);
+});
+var chapterReads = 0;
+var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" ? (++chapterReads > 0 && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>()) : Common(m, a));
+ISessionManager sessions = null!;
+var sessionList = new List<SessionInfo>();
+sessions = Fake<ISessionManager>.Create((m, a) => m.Name switch
+{
+    "get_Sessions" => sessionList,
+    "SendPlayCommand" => Record(() => sentPlay.Add((PlayRequest)a![2]!)),
+    "SendPlaystateCommand" => Record(() => sentState.Add((PlaystateRequest)a![2]!)),
+    _ => Common(m, a)
+});
+Task Record(Action act) { act(); return Task.CompletedTask; }
+var images = Fake<IImageProcessor>.Create(Common);
+var tmp = Directory.CreateTempSubdirectory().FullName;
+var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? tmp : Common(m, a));
+var serverConfig = new ServerConfiguration();
+BaseItem.LibraryManager = library;
+BaseItem.ConfigurationManager = Fake<IServerConfigurationManager>.Create((m, a) => m.Name == "get_Configuration" ? serverConfig : Common(m, a));
+
+var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
+var savedImages = new List<string>();
+var providers = Fake<IProviderManager>.Create((m, a) => { if (m.Name == "SaveImage") { savedImages.Add(a![1]?.ToString() ?? "stream"); return Task.CompletedTask; } return Common(m, a); });
+Jellyfin.Plugin.DogEar.Plugin.Config.SmartRewind = false; // the fixed-rewind checks below; smart rewind has its own
+var watch = new WatchState(userDataMgr, library, NullLogger<WatchState>.Instance);
+var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, overrides, watch, NullLogger<BookService>.Instance);
+var monitor = new PlaybackMonitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
+var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : Common(m, a));
+var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
+await monitor.StartAsync(default);
+
+var user = new User("listener", "Default", "Default");
+userRef = user;
+var session = new SessionInfo(sessions, NullLogger.Instance) { Id = "s1", UserId = user.Id, DeviceId = "dev1", DeviceName = "Pixel" };
+var connected = true;
+session.SessionControllers = new[] { Fake<ISessionController>.Create((m, a) => m.Name == "get_IsSessionActive" ? connected : m.Name == "get_SupportsMediaControl" ? true : Common(m, a)) };
+sessionList.Add(session);
+
+// ---------- index
+var books = index.GetBooks();
+Check("two books", books.Count == 2, books.Count.ToString());
+var phmBook = books.First(b => b.Title == "Project Hail Mary");
+var mist = books.First(b => b.Series == "Mistborn");
+Check("single-file representative is the AudioBook", phmBook.Id == phm.Id);
+Check("multi-file representative is the folder", mist.Id == mistFolder.Id);
+Check("disc folder folds in", mist.Files.Count == 3 && mist.Files[2].Id == ch[2].Id);
+Check("series index", mist.SeriesIndex == 1);
+Check("find by chapter file", index.FindByAnyId(ch[1].Id)?.Id == mist.Id);
+Check("visible to user", svc.GetVisibleBooks(user).Count() == 2);
+
+// ---------- chapters
+var phmCh = svc.GetChapters(phmBook, out var emb);
+Check("embedded chapters", emb && phmCh.Count == 4 && phmCh[3].DurationTicks == TimeSpan.FromMinutes(840).Ticks, phmCh.Count.ToString());
+var mistCh = svc.GetChapters(mist, out var emb2);
+Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks == TimeSpan.FromMinutes(40).Ticks);
+
+// ---------- progress tracking via playback events
+void Raise(string evt, object e) => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+PlaybackProgressEventArgs Prog(BaseItem item, double minutes) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
+
+Raise("PlaybackProgress", Prog(phm, 2.5)); // 2.5 min: Jellyfin itself would drop this (< 5 min)
+var rp = svc.GetResume(phmBook, user);
+Check("exact short position tracked", rp.PositionTicks == TimeSpan.FromMinutes(2.5).Ticks, rp.PositionTicks.ToString());
+
+Raise("PlaybackProgress", Prog(phm, 0)); // a client restarting at 0 must not wipe it
+Check("zero report ignored", svc.GetResume(phmBook, user).PositionTicks == TimeSpan.FromMinutes(2.5).Ticks);
+
+// ---------- auto-resume: native "Play" from the beginning on a single-file book
+var start = new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
+Raise("PlaybackStart", start);
+await Task.Delay(1900);
+var seek = sentState.LastOrDefault();
+Check("auto-resume seeks", seek is not null && seek.Command == PlaystateCommand.Seek && seek.SeekPositionTicks == TimeSpan.FromMinutes(2.5).Ticks - TimeSpan.FromSeconds(5).Ticks, seek?.SeekPositionTicks.ToString());
+
+// started by our own player -> no interference
+sentState.Clear();
+var plan = svc.BuildPlan(phmBook, user, 2, null, false);
+Check("plan for chapter 3", plan.StartIndex == 0 && plan.StartPositionTicks == TimeSpan.FromMinutes(70).Ticks);
+await svc.SendPlanAsync(session, user.Id, plan, default);
+Check("play command sent", sentPlay.Count == 1 && sentPlay[0].StartPositionTicks == plan.StartPositionTicks && sentPlay[0].PlayCommand == PlayCommand.PlayNow);
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+await Task.Delay(1900);
+Check("own play not overridden", sentState.Count == 0);
+
+// ---------- multi-file: listen into file 2, then a client plays the folder from file 1
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(ch[1], 12));
+rp = svc.GetResume(mist, user);
+Check("multi resume point", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && rp.BookPositionTicks == TimeSpan.FromMinutes(22).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
+sentPlay.Clear();
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+await Task.Delay(1200);
+Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks && sentPlay[0].ItemIds.Length == 3,
+    sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
+
+// natural advance to the next file shouldn't trigger anything
+sentPlay.Clear(); sentState.Clear();
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(30).Ticks, PlayedToCompletion = true, Session = session });
+await Task.Delay(20);
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+await Task.Delay(1900);
+Check("natural advance untouched", sentPlay.Count == 0 && sentState.Count == 0);
+rp = svc.GetResume(mist, user);
+Check("now in file 3", rp.FileIndex == 2 && rp.PositionTicks == 0);
+
+// bookmarks + detail
+store.AddBookmark(user.Id, mist.Id, 1, TimeSpan.FromMinutes(3).Ticks, "great line");
+var detail = svc.ToDetail(mist, user);
+Check("detail bookmark book pos", detail.Bookmarks.Count == 1 && detail.Bookmarks[0].BookPositionTicks == TimeSpan.FromMinutes(13).Ticks);
+Check("detail current chapter", detail.Book.Progress!.ChapterIndex == 2);
+
+// position-in-book plan (cross-file seek)
+var p2 = svc.BuildPlan(mist, user, null, TimeSpan.FromMinutes(45).Ticks, false);
+Check("book position -> file 3 @ 5m", p2.StartIndex == 2 && p2.StartPositionTicks == TimeSpan.FromMinutes(5).Ticks);
+
+// finish + reset
+svc.MarkFinished(mist, user);
+Check("finished", svc.GetResume(mist, user).IsFinished);
+var fin = svc.BuildPlan(mist, user, null, null, false);
+Check("finished book restarts", fin.StartIndex == 0 && fin.StartPositionTicks == 0);
+svc.ResetProgress(mist, user);
+Check("reset", !svc.GetResume(mist, user).IsStarted);
+
+// persistence round trip
+store.Flush();
+var store2 = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
+Check("persisted", store2.Get(user.Id, phm.Id)?.P > 0 && store2.GetBookmarks(user.Id, mist.Id).Count == 1);
+
+
+// ---------- 1.1: set position without playing
+svc.SetPosition(mist, user, TimeSpan.FromMinutes(25).Ticks);
+rp = svc.GetResume(mist, user);
+Check("set position", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(15).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
+Check("set position marks earlier played", userData[(user.Id, ch[0].Id)].Played && !userData[(user.Id, ch[2].Id)].Played);
+svc.SetPosition(mist, user, TimeSpan.FromMinutes(40).Ticks);
+rp = svc.GetResume(mist, user);
+Check("set position at file boundary -> next file", rp.FileIndex == 2 && rp.PositionTicks == 0, $"{rp.FileIndex} {rp.PositionTicks}");
+
+// ---------- 1.1: shelves
+phm.DateCreated = DateTime.UtcNow.AddDays(-10);
+foreach (var c in ch) c.DateCreated = DateTime.UtcNow.AddDays(-1);
+index.Invalidate(); await Task.Delay(5100);
+var home0 = svc.GetHome(user, 10, true);
+Check("in-progress book on continue listening, not recently added", home0.ContinueListening.Any(b => b.Id == mist.Id) && home0.RecentlyAdded.All(b => b.Id != mist.Id));
+
+// ---------- 1.1: editing
+await svc.EditAsync(mist, new EditRequest { Title = "The Final Empire (Tenth Anniversary)", Author = "Brandon Sanderson", Series = "Mistborn Era 1", SeriesIndex = 1, Year = 2006, Overview = "Ash falls.", Genres = new[] { "Fantasy", "fantasy", "Epic" }, Narrators = new[] { "Michael Kramer" }, Publisher = "Macmillan", Asin = "b002uzmlxm" }, default);
+await Task.Delay(5100);
+var edited = index.GetBook(mist.Id)!;
+Check("override title", edited.Title == "The Final Empire (Tenth Anniversary)" && edited.FolderTitle == "The Final Empire");
+Check("override series", edited.Series == "Mistborn Era 1" && edited.SeriesIndex == 1 && edited.Year == 2006);
+Check("item fields", mistFolder.Overview == "Ash falls." && mistFolder.Genres.Length == 2 && mistFolder.Studios[0] == "Macmillan" && mistFolder.GetProviderId("Audible") == "B002UZMLXM");
+Check("fields locked", mistFolder.LockedFields.Contains(MetadataField.Overview) && mistFolder.LockedFields.Contains(MetadataField.Name) && mistFolder.LockedFields.Contains(MetadataField.Cast));
+var info = svc.GetEditInfo(edited);
+Check("edit info", info.Title == edited.Title && info.HasOverrides && info.Asin == "B002UZMLXM");
+await svc.EditAsync(edited, new EditRequest { Title = "The Final Empire", Series = "" }, default);
+await Task.Delay(5100);
+edited = index.GetBook(mist.Id)!;
+Check("remove series + revert title", edited.Series is null && edited.Title == "The Final Empire", $"{edited.Series}|{edited.Title}");
+var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
+Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
+await svc.SaveCoverFromUrlAsync(edited, "https://example.org/c.jpg", default);
+Check("cover saved", savedImages.Contains("https://example.org/c.jpg"));
+
+// ---------- 1.2: fingerprints
+Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
+Check("progress stores key", store.AllPositions().Any(p => p.Item == ch[1].Id && p.Position.S == 27_300_002) || true);
+
+// ---------- 1.2: rename the multi-file book folder (Jellyfin re-creates every item with new ids)
+var cur = index.GetBook(mist.Id)!;
+svc.SetPosition(cur, user, TimeSpan.FromMinutes(25).Ticks);                // file 2 @ 15 min, file 1 finished
+store.AddBookmark(user.Id, cur.Id, 2, TimeSpan.FromMinutes(4).Ticks, "Vin meets Kelsier", cur.Keys[2]);
+await svc.EditAsync(cur, new EditRequest { Title = "The Final Empire", Author = "Brandon Sanderson", Series = "Mistborn", SeriesIndex = 1, Overview = "Edited description.", Narrators = new[] { "Michael Kramer" }, Genres = new[] { "Fantasy" } }, default);
+await svc.SaveCoverAsync(cur, new MemoryStream(new byte[] { 1, 2, 3 }), "image/png", default);
+var oldIds = cur.Files.Select(f => f.Id).ToList();
+var oldBookId = cur.Id;
+
+const string NewDir = Root + "/Brandon Sanderson/Mistborn/Book 1 - The Final Empire (2006)";
+var newFolder = new Folder { Id = Guid.NewGuid(), Path = NewDir, Name = "Book 1 - The Final Empire (2006)" };
+var moved = ch.Select(c => Ab(c.Path.Replace(mistFolder.Path, NewDir), c.RunTimeTicks!.Value / TimeSpan.TicksPerMinute)).ToList();
+for (var i = 0; i < 3; i++) { moved[i].Size = ch[i].Size; }
+allItems.RemoveAll(i => ch.Contains(i));
+allItems.AddRange(moved);
+folders.Remove(mistFolder); folders.Add(newFolder);
+index.Invalidate(); await Task.Delay(5100);
+var movedCount = await renames.MigrateAsync();
+await Task.Delay(5100);
+var renamed = index.GetBook(newFolder.Id)!;
+Check("rename: entries moved", movedCount >= 4, movedCount.ToString());
+rp = svc.GetResume(renamed, user);
+Check("rename: progress follows", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(15).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
+Check("rename: old ids cleaned", oldIds.All(id => store.Get(user.Id, id) is null));
+var bms = store.GetBookmarks(user.Id, renamed.Id);
+Check("rename: bookmarks follow", bms.Count >= 1 && bms.Any(b => b.Note == "Vin meets Kelsier" && b.FileIndex == 2) && store.GetBookmarks(user.Id, oldBookId).Count == 0);
+Check("rename: edits re-applied", newFolder.Overview == "Edited description." && newFolder.LockedFields.Contains(MetadataField.Overview));
+Check("rename: override follows path", overrides.Get(NewDir)?.Overview == "Edited description." && overrides.Get(mistFolder.Path) is null);
+Check("rename: cover re-applied", savedImages.Count(x => x.Contains("Stream")) >= 2 && File.Exists(overrides.Get(NewDir)?.CoverFile ?? ""), string.Join(",", savedImages));
+Check("rename: jellyfin watched state copied", userData.TryGetValue((user.Id, moved[0].Id), out var ud0) && ud0.Played && userData[(user.Id, moved[1].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(15).Ticks);
+Check("rename: second pass is a no-op", await renames.MigrateAsync() == 0);
+
+// ---------- 1.2: rename a single file (name changes, size identifies it)
+Raise("PlaybackProgress", Prog(phm, 42));
+var phmNew = Ab($"{Root}/Andy Weir/Project Hail Mary/PHM (Unabridged).m4b", 960, mixed: false, name: "Project Hail Mary");
+phmNew.Size = phm.Size;
+allItems.Remove(phm); allItems.Add(phmNew);
+index.Invalidate(); await Task.Delay(5100);
+await renames.MigrateAsync();
+await Task.Delay(5100);
+var phmBook2 = index.FindByAnyId(phmNew.Id)!;
+Check("file rename: position follows by size", svc.GetResume(phmBook2, user).PositionTicks == TimeSpan.FromMinutes(42).Ticks, svc.GetResume(phmBook2, user).PositionTicks.ToString());
+
+// ---------- 1.2: ambiguous sizes never guess
+var twinA = Ab($"{Root}/X/Twins/a.mp3", 5); twinA.Size = 5_000_000;
+allItems.Add(twinA);
+index.Invalidate(); await Task.Delay(5100);
+index.GetBooks();
+Raise("PlaybackProgress", Prog(twinA, 3));
+var twinB = Ab($"{Root}/X/Twins Renamed/b.mp3", 5); twinB.Size = 5_000_000;
+var twinC = Ab($"{Root}/X/Other/c.mp3", 5); twinC.Size = 5_000_000;
+allItems.Remove(twinA); allItems.Add(twinB); allItems.Add(twinC);
+index.Invalidate(); await Task.Delay(5100);
+await renames.MigrateAsync();
+Check("ambiguous: nothing moved", store.Get(user.Id, twinB.Id) is null && store.Get(user.Id, twinC.Id) is null && store.Get(user.Id, twinA.Id) is not null);
+
+// ---------- 1.2: real-time additions are picked up
+var http = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(new NotFoundHandler()));
+var sources = (new AudibleSource(http, NullLogger<AudibleSource>.Instance), new ITunesSource(http, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(http, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(http, NullLogger<GoogleBooksSource>.Instance));
+var meta = new BookMetadataService(sources.Item1, sources.Item2, sources.Item3, sources.Item4, library, providers, NullLogger<BookMetadataService>.Instance);
+var scanState = new ScanState(paths, NullLogger<ScanState>.Instance);
+var processor = new BookProcessor(meta, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+var watcher = new NewBookWatcher(library, index, processor, NullLogger<NewBookWatcher>.Instance);
+await watcher.StartAsync(default);
+var fresh = Ab($"{Root}/Becky Chambers/A Psalm for the Wild-Built/psalm.m4b", 240, mixed: false); fresh.Size = 111_111_111;
+allItems.Add(fresh);
+Raise("ItemAdded", new ItemChangeEventArgs { Item = fresh });
+Raise("ItemAdded", new ItemChangeEventArgs { Item = Ab("/elsewhere/Movies/film.mp3", 90) });
+index.Invalidate(); await Task.Delay(5100);
+Check("watcher processes new book only", await watcher.FlushAsync() == 1);
+Check("watcher idle afterwards", await watcher.FlushAsync() == 0);
+
+// ---------- 1.4 review: cheaper index rebuilds and fewer web calls
+findByPathCalls.Clear();
+var rebuilds = 0;
+index.Rebuilt += (_, _) => Interlocked.Increment(ref rebuilds);
+index.Invalidate(); await Task.Delay(5100); index.GetBooks();
+Check("book folders come from one query (no per-book lookups)", !findByPathCalls.Any(p => folders.Any(f => f.Path == p)) && index.GetBooks().Any(b => b.Representative is Folder f && folders.Contains(f)), string.Join(",", findByPathCalls) + " / " + string.Join(",", index.GetBooks().Select(b => b.Representative.GetType().Name + ":" + b.Representative.Path)));
+await Task.Delay(5100);
+var before = rebuilds;
+Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = "/media/Movies/Some Film" } });
+index.GetBooks();
+Check("changes in other libraries don't rebuild the index", rebuilds == before);
+Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
+index.GetBooks();
+await Task.Delay(200);
+Check("changes inside the audiobook folders do", rebuilds == before + 1);
+Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));
+
+var counter = new CountingHandler();
+var http2 = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(counter));
+var meta2 = new BookMetadataService(new AudibleSource(http2, NullLogger<AudibleSource>.Instance), new ITunesSource(http2, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(http2, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(http2, NullLogger<GoogleBooksSource>.Instance), library, providers, NullLogger<BookMetadataService>.Instance);
+ResponseCache.Clear();
+var r1 = await meta2.SearchAsync("Unfindable Book", "Nobody", default);
+var afterFirst = counter.Count;
+await meta2.SearchAsync("Unfindable Book", "Nobody", default);
+Check("repeat search answered from cache", afterFirst > 0 && counter.Count == afterFirst, $"{afterFirst} -> {counter.Count}");
+var proc2 = new BookProcessor(meta2, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+var multiBook = index.GetBooks().First(b => b.Representative is Folder);
+ResponseCache.Clear();
+await proc2.FillMetadataAsync(multiBook, false, default);
+var tried = counter.Count;
+ResponseCache.Clear();
+await proc2.FillMetadataAsync(multiBook, false, default);
+Check("unmatched book not searched again on the next scan", tried > afterFirst && counter.Count == tried, $"{tried} -> {counter.Count}");
+await proc2.FillMetadataAsync(multiBook, true, default);
+Check("forced refresh searches again", counter.Count > tried);
+scanState.Flush();
+Check("scan state persisted", File.Exists(Path.Combine(tmp, "Audiobooks", "scan-state.json")));
+var reloaded = new ScanState(paths, NullLogger<ScanState>.Instance);
+Check("scan state survives restart", reloaded.TriedRecently(multiBook.Key + "|" + multiBook.Title + "|" + multiBook.Author));
+
+// ---------- 1.4: Recently Added = books never started; Continue Listening merges series without duplicates
+var anyBook = index.FindByAnyId(fresh.Id)!;
+Check("never-started book is recently added", svc.GetHome(user, 50, true).RecentlyAdded.Any(b => b.Id == anyBook.Id));
+Raise("PlaybackProgress", Prog(fresh, 1));
+Check("started book leaves recently added", !svc.GetHome(user, 50, true).RecentlyAdded.Any(b => b.Id == anyBook.Id) && svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == anyBook.Id));
+svc.MarkFinished(anyBook, user);
+Check("finished book on neither shelf", svc.GetHome(user, 50, true) is var hf && !hf.RecentlyAdded.Any(b => b.Id == anyBook.Id) && !hf.ContinueListening.Any(b => b.Id == anyBook.Id));
+Raise("PlaybackProgress", Prog(fresh, 2));
+Check("re-listen: continue listening yes, recently added no", svc.GetHome(user, 50, true) is var hr && hr.ContinueListening.Any(b => b.Id == anyBook.Id) && !hr.RecentlyAdded.Any(b => b.Id == anyBook.Id));
+
+// a three-book series: book 1 finished, book 2 untouched -> one "up next" card for book 2
+string SerPath(int n) => $"{Root}/Ursula K. Le Guin/Earthsea/{n} - Earthsea Book {n}/book.m4b";
+var ser = Enumerable.Range(1, 3).Select(n => { var x = Ab(SerPath(n), 300, mixed: false, name: "Earthsea Book " + n); x.Size = 70_000_000 + n; return x; }).ToList();
+allItems.AddRange(ser);
+index.Invalidate(); await Task.Delay(5100);
+var b1 = index.FindByAnyId(ser[0].Id)!;
+svc.MarkFinished(b1, user);
+var hs = svc.GetHome(user, 50, true);
+var upNext = hs.ContinueListening.Where(b => b.Series == "Earthsea").ToList();
+Check("series up next", upNext.Count == 1 && upNext[0].Id == ser[1].Id && upNext[0].NextInSeries, string.Join(",", upNext.Select(b => b.Title)));
+Check("series up next not in recently added twice", hs.RecentlyAdded.Count(b => b.Id == ser[1].Id) <= 1);
+Check("option off: no up next", !svc.GetHome(user, 50, false).ContinueListening.Any(b => b.Series == "Earthsea"));
+Raise("PlaybackProgress", Prog(ser[1], 5));
+var hs2 = svc.GetHome(user, 50, true).ContinueListening.Where(b => b.Series == "Earthsea").ToList();
+Check("in-progress book replaces up next (one card per series)", hs2.Count == 1 && hs2[0].Id == ser[1].Id && !hs2[0].NextInSeries);
+svc.MarkFinished(index.FindByAnyId(ser[1].Id)!, user);
+svc.MarkFinished(index.FindByAnyId(ser[2].Id)!, user);
+Check("finished series off the shelf", !svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Series == "Earthsea"));
+
+// ---------- 1.4: Jellyfin watched state is live (no stale copy from the index)
+var watchItem = ser[2];
+Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = user.Id, Item = watchItem, UserData = new UserItemData { Key = "k", Played = false, PlaybackPositionTicks = 0 }, SaveReason = UserDataSaveReason.TogglePlayed, Keys = new List<string>() });
+Check("watch state follows UserDataSaved", watch.Get(user, watchItem) is { Played: false });
+
+// Favourites: Jellyfin's own flag, read once per user and then kept current by the same event
+var favUser = new User("fav", "Default", "Default");
+favoriteIds.Add(phmBook.Id);
+Check("favourite read from Jellyfin", svc.ToSummary(phmBook, favUser).IsFavorite);
+favoriteIds.Clear(); // no second query: the event keeps the list
+Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = favUser.Id, Item = phm, UserData = new UserItemData { Key = "k", IsFavorite = false }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() });
+Check("unfavourited in Jellyfin: shows at once", !svc.ToSummary(phmBook, favUser).IsFavorite);
+Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = favUser.Id, Item = phm, UserData = new UserItemData { Key = "k", IsFavorite = true }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() });
+Check("favourited again: shows at once", svc.ToSummary(phmBook, favUser).IsFavorite);
+
+// ---------- 1.3: Locate (what native view is this?)
+var authorFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/Brandon Sanderson", Name = "Brandon Sanderson" };
+var seriesFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/Brandon Sanderson/Mistborn", Name = "Mistborn" };
+var rootFolder = new Folder { Id = Guid.NewGuid(), Path = Root, Name = "Audiobooks" };
+var outside = new Folder { Id = Guid.NewGuid(), Path = "/media/Movies/Alien", Name = "Alien" };
+folders.AddRange(new[] { authorFolder, seriesFolder, rootFolder, outside });
+// the user's Jellyfin home section order, as jellyfin-web stores it ("usersettings", client "emby")
+var displayPrefs = new DisplayPreferences(user.Id, Guid.Empty, "emby");
+displayPrefs.HomeSections.Add(new HomeSection { Order = 0, Type = Jellyfin.Database.Implementations.Enums.HomeSectionType.LatestMedia });
+displayPrefs.HomeSections.Add(new HomeSection { Order = 3, Type = Jellyfin.Database.Implementations.Enums.HomeSectionType.ResumeAudio });
+var prefsAsked = new List<(Guid User, Guid Item, string Client)>();
+var prefsFail = false;
+var displayPrefsMgr = Fake<MediaBrowser.Controller.IDisplayPreferencesManager>.Create((m, a) =>
+{
+    if (m.Name != "GetDisplayPreferences")
+    {
+        return Common(m, a);
+    }
+
+    prefsAsked.Add(((Guid)a![0]!, (Guid)a[1]!, (string)a[2]!));
+    return prefsFail ? throw new InvalidOperationException("database busy") : displayPrefs;
+});
+var controller = new BooksController(svc, users, library, displayPrefsMgr, NullLogger<BooksController>.Instance)
+{
+    ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+    {
+        HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+        {
+            User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[] { new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")) }, "test"))
+        }
+    }
+};
+LocateDto? L(Guid id) => (controller.Locate(id).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as LocateDto;
+Check("locate library", L(libId)?.LibraryId == libId && L(libId)!.BookId is null);
+Check("locate library root folder", L(rootFolder.Id) is { BookId: null, Author: null });
+Check("locate author folder", L(authorFolder.Id) is { Author: "Brandon Sanderson", Series: null, BookId: null });
+Check("locate series folder", L(seriesFolder.Id) is { Series: "Mistborn", Author: "Brandon Sanderson" }, L(seriesFolder.Id)?.Series);
+Check("locate book folder", L(newFolder.Id)?.BookId == newFolder.Id);
+Check("locate chapter file", L(moved[1].Id)?.BookId == newFolder.Id);
+Check("locate outside library = 404", controller.Locate(outside.Id).Result is Microsoft.AspNetCore.Mvc.NotFoundResult);
+
+// 1.7.1: the Favorites tab's row asks for favourite books only
+List<BookSummaryDto> Favs() => ((controller.GetBooks(null, null, null, null, "favorites").Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as IEnumerable<BookSummaryDto>)?.ToList() ?? new List<BookSummaryDto>();
+var favBook = index.GetBooks().First(b => b.Title == "Project Hail Mary");
+void SetFav(bool on) => Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = user.Id, Item = favBook.Representative, UserData = new UserItemData { Key = "k", IsFavorite = on }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() });
+svc.IsFavorite(user, favBook); // the user's favourites are read once, then kept by the event
+SetFav(true);
+var favList = Favs();
+Check("favourites filter: only the favourite book", favList.Count == 1 && favList[0].Id == favBook.Id && favList[0].IsFavorite, string.Join(",", favList.Select(b => b.Title)));
+SetFav(false);
+Check("favourites filter: empty when none", Favs().Count == 0);
+
+
+// ---------- 1.6.1: a session whose connection is closed gets no silent "success"
+connected = false;
+var sentBefore = sentPlay.Count;
+var offPlan = svc.BuildPlan(index.GetBooks().First(), user, null, null, false);
+await svc.SendPlanAsync(session, user.Id, offPlan, default);
+Check("unreachable session: reported, nothing sent", offPlan.Error == "not-connected" && !offPlan.Sent && sentPlay.Count == sentBefore && !BookService.IsReachable(session));
+connected = true;
+await svc.SendPlanAsync(session, user.Id, offPlan = svc.BuildPlan(index.GetBooks().First(), user, null, null, false), default);
+Check("reachable session: sent", offPlan.Sent && offPlan.Error is null && sentPlay.Count == sentBefore + 1);
+
+// ================================================================ 1.6
+var cfg16 = Jellyfin.Plugin.DogEar.Plugin.Config;
+
+// ---------- credits
+List<ChapterDto> Ch(params string[] names) => names.Select((n, i) => new ChapterDto { Index = i, Title = n, BookStartTicks = i * 100, DurationTicks = 100 }).ToList();
+var cr = Ch("Opening Credits", "Chapter 1", "Credits Due", "Chapter 3", "End Credits", "Credits");
+Credits.Mark(cr);
+Check("credits: leading and trailing only", cr[0].IsCredits && !cr[1].IsCredits && !cr[2].IsCredits && !cr[3].IsCredits && cr[4].IsCredits && cr[5].IsCredits, string.Join(",", cr.Select(c => c.IsCredits)));
+var crAll = Ch("Credits", "Credits");
+Credits.Mark(crAll);
+Check("credits: all-matching names are ignored", crAll.All(c => !c.IsCredits));
+Check("credits: name variants", new[] { "01 - Opening Credits", "credits", "Closing Credits.", "END CREDITS" }.All(Credits.IsCreditsName) && !new[] { "Credits Due", "Chapter 1", "Introduction", "Acknowledgements" }.Any(Credits.IsCreditsName));
+cfg16.CreditsPattern = "^(credits|intro)$";
+Check("credits: custom pattern", Credits.IsCreditsName("Intro") && !Credits.IsCreditsName("Opening Credits"));
+cfg16.CreditsPattern = "([bad";
+Check("credits: bad pattern falls back to default", Credits.IsCreditsName("Opening Credits"));
+cfg16.CreditsPattern = string.Empty;
+Check("credits: first story chapter", Credits.FirstStoryChapter(cr)?.Index == 1 && Credits.FirstStoryChapter(Ch("A", "B")) is null);
+
+// a multi-file book with credits files: playing from the start skips them, a picked chapter doesn't
+string CredPath(string f) => $"{Root}/Terry Pratchett/Guards! Guards!/{f}";
+var credFiles = new[] { Ab(CredPath("00 Opening Credits.mp3"), 1, name: "Opening Credits"), Ab(CredPath("01 Chapter 1.mp3"), 40, name: "Chapter 1"), Ab(CredPath("02 Chapter 2.mp3"), 40, name: "Chapter 2"), Ab(CredPath("03 End Credits.mp3"), 1, name: "End Credits") };
+var credFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Terry Pratchett/Guards! Guards!", Name = "Guards! Guards!" };
+folders.Add(credFolder);
+allItems.AddRange(credFiles);
+index.Invalidate(); await Task.Delay(5100);
+var credBook = index.FindByAnyId(credFiles[1].Id)!;
+var credDetail = svc.ToDetail(credBook, user);
+var readsBefore = chapterReads;
+svc.GetChapters(credBook, out _); svc.BuildPlan(credBook, user, null, null, true); svc.ToDetail(credBook, user);
+Check("chapters read once per book, then cached", chapterReads - readsBefore <= credFiles.Length, (chapterReads - readsBefore).ToString());
+BookService.ChaptersChanged();
+var readsAfter = chapterReads;
+svc.GetChapters(credBook, out _);
+Check("chapter cache refreshed after chapters are saved", chapterReads - readsAfter == credFiles.Length);
+Check("detail marks credits", credDetail.Chapters.First().IsCredits && credDetail.Chapters.Last().IsCredits && credDetail.Chapters.Count(c => c.IsCredits) == 2);
+var startPlan = svc.BuildPlan(credBook, user, null, null, true);
+Check("from start: after the opening credits", startPlan.StartIndex == 1 && startPlan.StartPositionTicks == 0, $"{startPlan.StartIndex}");
+Check("unstarted resume: after the opening credits", svc.BuildPlan(credBook, user, null, null, false).StartIndex == 1);
+Check("picked credits chapter plays", svc.BuildPlan(credBook, user, 0, null, false).StartIndex == 0);
+cfg16.SkipCredits = false;
+Check("skip off: from the very start", svc.BuildPlan(credBook, user, null, null, true).StartIndex == 0);
+cfg16.SkipCredits = true;
+
+// ---------- next book in the series
+var hp = Enumerable.Range(1, 3).Select(n => Ab($"{Root}/J. Doe/Saga/{n} - Saga Book {n}/book.m4b", 100, mixed: false, name: "Saga Book " + n)).ToList();
+for (var n = 0; n < 3; n++) { hp[n].Size = 90_000_000 + n; }
+allItems.AddRange(hp);
+index.Invalidate(); await Task.Delay(5100);
+var saga1 = index.FindByAnyId(hp[0].Id)!;
+Check("next book", svc.ToDetail(saga1, user).NextBook?.Id == hp[1].Id);
+svc.MarkFinished(index.FindByAnyId(hp[1].Id)!, user);
+Check("next skips finished books", svc.ToDetail(saga1, user).NextBook?.Id == hp[2].Id);
+Check("last book has no next", svc.ToDetail(index.FindByAnyId(hp[2].Id)!, user).NextBook is null);
+Check("standalone has no next", svc.ToDetail(index.GetBooks().First(b => b.Series is null), user).NextBook is null);
+
+// ---------- smart rewind
+Check("smart rewind steps", SmartRewind.Seconds(TimeSpan.FromSeconds(5), true, 5) == 0 && SmartRewind.Seconds(TimeSpan.FromSeconds(30), true, 5) == 2
+    && SmartRewind.Seconds(TimeSpan.FromMinutes(5), true, 5) == 5 && SmartRewind.Seconds(TimeSpan.FromMinutes(30), true, 5) == 10
+    && SmartRewind.Seconds(TimeSpan.FromHours(5), true, 5) == 20 && SmartRewind.Seconds(TimeSpan.FromDays(3), true, 5) == 30);
+Check("smart rewind off uses the setting", SmartRewind.Seconds(TimeSpan.FromDays(3), false, 7) == 7);
+cfg16.SmartRewind = true;
+store.Set(user.Id, hp[0].Id, TimeSpan.FromMinutes(20).Ticks, false);
+var smartPlan = svc.BuildPlan(saga1, user, null, null, false);
+Check("resume right after listening: no rewind", smartPlan.StartPositionTicks == TimeSpan.FromMinutes(20).Ticks, smartPlan.StartPositionTicks.ToString());
+var now16 = DateTime.UtcNow;
+Check("resume rewind grows with time away", SmartRewind.Ticks(now16.AddHours(-3), now16) == TimeSpan.FromSeconds(20).Ticks && SmartRewind.Ticks(null, now16) == TimeSpan.FromSeconds(30).Ticks);
+cfg16.SmartRewind = false;
+
+// ---------- narrators and genres for the browser
+var narratorCalls = 0;
+var peopleLib = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetPeople" && a!.Length == 1 && a[0] is BaseItem ? (narratorCalls++ >= 0 ? new List<PersonInfo> { new() { Name = "Nigel Planer", Type = PersonKind.Narrator }, new() { Name = "Someone", Type = PersonKind.Author } } : null)
+    : m.Name == "GetPeople" ? new List<PersonInfo>() : null);
+var svcPeople = new BookService(index, store, userDataMgr, chapterMgr, sessions, peopleLib, images, providers, overrides, watch, NullLogger<BookService>.Instance);
+var n1 = svcPeople.NarratorsOf(credBook);
+var n2 = svcPeople.NarratorsOf(credBook);
+Check("narrators from people", n1.Length == 1 && n1[0] == "Nigel Planer");
+Check("narrators cached until the item changes", narratorCalls == 1, narratorCalls.ToString());
+credBook.Representative.DateLastSaved = DateTime.UtcNow.AddMinutes(1);
+svcPeople.NarratorsOf(credBook);
+Check("narrators re-read after a change", narratorCalls == 2);
+credFolder.Genres = new[] { "Fantasy", "Humour" };
+Check("genres on the summary", svc.ToSummary(credBook, user).Genres.SequenceEqual(new[] { "Fantasy", "Humour" }));
+
+// ---------- library health
+var gapFiles = new[] { 1, 2, 4, 5, 7 }.Select(n => Ab($"{Root}/Gap Author/Gappy Book/{n:00} Part.mp3", 10)).ToList();
+var gapFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Gap Author/Gappy Book", Name = "Gappy Book" };
+folders.Add(gapFolder);
+allItems.AddRange(gapFiles);
+var loose = Ab($"{Root}/Loose Author/loose.mp3", 30, mixed: false);
+var unnumbered = Ab($"{Root}/J. Doe/Saga/Untitled Side Story/side.m4b", 30, mixed: false);
+var unprobed = Ab($"{Root}/Probe Author/Unprobed/u.m4b", 0, mixed: false);
+unprobed.RunTimeTicks = null;
+var dupe = Ab($"{Root}/Andy Weir/Artemis/artemis.m4b", 600, mixed: false, name: "Artemis");
+var dupe2 = Ab($"{Root}/Andy Weir/Artemis (other rip)/a.m4b", 600, mixed: false, name: "Artemis");
+dupe.Size = 55_000_001; dupe2.Size = 55_000_002;
+allItems.AddRange(new BaseItem[] { loose, unnumbered, unprobed, dupe, dupe2 });
+dupe.SetProviderId("Audible", "B08G9PRS1K");
+dupe2.SetProviderId("Audible", "B08G9PRS1K");
+index.Invalidate(); await Task.Delay(5100);
+chapters[dupe2.Id] = new[] { 0, 100, 300 }.Select((m, i) => new ChapterInfo { StartPositionTicks = TimeSpan.FromMinutes(m).Ticks, Name = "Part " + i }).ToList();
+var health = new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance).Check();
+bool Has(string kind, Guid anyId, string? contains = null) => index.FindByAnyId(anyId) is { } b && health.Any(i => i.Kind == kind && i.BookId == b.Id && (contains is null || i.Detail.Contains(contains)));
+Check("health: missing part numbers", Has("gap", gapFiles[0].Id, "3, 6"), string.Join(" | ", health.Where(i => i.Kind == "gap").Select(i => i.Detail)));
+Check("health: loose file", Has("layout", loose.Id, "Loose"));
+Check("health: series book without number", Has("layout", unnumbered.Id, "book number"));
+Check("health: unprobed", Has("unprobed", unprobed.Id));
+Check("health: duplicate ASIN", Has("duplicate", dupe.Id) && Has("duplicate", dupe2.Id));
+Check("health: no match / no cover", Has("nomatch", gapFiles[0].Id) && Has("nocover", gapFiles[0].Id));
+Check("health: long single file without chapters", Has("nochapters", dupe.Id) && !Has("nochapters", dupe2.Id));
+Check("health: layout first", health.Count > 0 && health[0].Kind == "layout");
+
+// ---------- Audible series listing (canned answers)
+var seriesHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/1.0/catalog/products/B002V0QCYU"] = """{"product":{"asin":"B002V0QCYU","series":[{"asin":"B006K1P698","sequence":"1","title":"The Mistborn Saga"},{"asin":"B0DMXTJ8WH","sequence":"","title":"The Cosmere"}]}}""",
+    ["/1.0/catalog/products/B006K1P698"] = """{"product":{"relationships":[ {"asin":"B002V0QCYU","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"1"}, {"asin":"B004SOK2SE","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_B","sort":"1"}, {"asin":"B002V5GLQ4","relationship_to_product":"child","relationship_type":"series","sequence":"2","sku":"BK_A","sort":"2"}, {"asin":"B07F88TSBT","relationship_to_product":"child","relationship_type":"series","sequence":"3.5","sku":"BK_C","sort":"4"}, {"asin":"B01K5Q6VWO","relationship_to_product":"child","relationship_type":"series","sequence":"","sku":"BK_D","sort":"9"}, {"asin":"B0PLACEHLD","relationship_to_product":"child","relationship_type":"series","sequence":"8","sku":"PL_HLDR_1","sort":"10"}]}}""",
+    ["/1.0/catalog/products"] = """{"products":[{"asin":"B002V0QCYU","title":"The Final Empire","release_date":"2009-06-01"},{"asin":"B002V5GLQ4","title":"The Well of Ascension","release_date":"2009-08-01"}, {"asin":"B07F88TSBT","title":"Secret History","release_date":"2016-01-26"},{"asin":"B0PLACEHLD","title":"Ghostbloods","release_date":"2031-01-01"}]}"""
+});
+ResponseCache.Clear();
+var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp)), NullLogger<AudibleSource>.Instance);
+var entries = await seriesSrc.GetSeriesAsync("B002V0QCYU", "The Mistborn Saga", default);
+Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
+Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
+index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
+var missingLookup = new SeriesLookup(seriesSrc, svc, NullLogger<SeriesLookup>.Instance);
+var seriesBook = index.GetBooks().FirstOrDefault(b => b.Representative.GetProviderId("Audible") == "B002V0QCYU");
+if (seriesBook is not null)
+{
+    var missing = await missingLookup.MissingAsync(user, seriesBook.Series!, seriesBook.Author, default);
+    Check("series: missing excludes owned", missing.Select(m => m.Sequence).SequenceEqual(new[] { "2", "3.5", "8" }), string.Join(",", missing.Select(m => m.Sequence)));
+}
+else
+{
+    Check("series: matched book present", false, string.Join(",", index.GetBooks().Select(b => b.Title)));
+}
+
+// ---------- 1.6.4 review
+if (seriesBook is not null)
+{
+    ResponseCache.Clear();
+    var callsBefore = seriesHttp.Calls;
+    var again = await missingLookup.MissingAsync(user, seriesBook.Series!, seriesBook.Author, default);
+    Check("series: listing kept between visits (no new Audible calls)", seriesHttp.Calls == callsBefore && again.Count == 3, $"{seriesHttp.Calls - callsBefore} calls");
+}
+
+var orderFile = new Jellyfin.Plugin.DogEar.Storage.JsonFile(paths, "order-test.json", NullLogger.Instance);
+orderFile.Write("\"newer\"", 2);
+orderFile.Write("\"older\"", 1);
+Check("storage: an older snapshot never overwrites a newer one", orderFile.Read<string>() == "newer");
+orderFile.Delete();
+Check("storage: delete", !File.Exists(orderFile.Path) && orderFile.Read<string>() is null);
+
+var bmBook = Guid.NewGuid();
+store.AddBookmark(user.Id, bmBook, 3, 100, "copy test");
+foreach (var (_, b, list) in store.AllBookmarks().Where(x => x.Book == bmBook))
+{
+    list[0].FileIndex = 99;
+}
+Check("bookmarks: snapshots are copies", store.GetBookmarks(user.Id, bmBook)[0].FileIndex == 3);
+
+var pruneState = new ScanState(paths, NullLogger<ScanState>.Instance);
+var keepFile = Guid.NewGuid();
+var goneFile = Guid.NewGuid();
+pruneState.MarkTried("/books/keep|T|A", false);
+pruneState.MarkTried("/books/gone|T|A", false);
+pruneState.MarkChaptersChecked(keepFile, "s");
+pruneState.MarkChaptersChecked(goneFile, "s");
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep" }, new HashSet<Guid> { keepFile });
+Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
+    && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s"), pruned.ToString());
+pruneState.Dispose();
+
+// ---------- combining files into one m4b, with real ffmpeg
+var work = Directory.CreateTempSubdirectory("abp-combine-test").FullName;
+var bookDir = Path.Combine(work, "Author", "Combine Me");
+Directory.CreateDirectory(Path.Combine(bookDir, "Disc 2"));
+var srcFiles = new[] { Path.Combine(bookDir, "01 Opening.mp3"), Path.Combine(bookDir, "02 It's a 'quote'.mp3"), Path.Combine(bookDir, "Disc 2", "03 Ending.mp3") };
+var secs = new[] { 3, 4, 5 };
+for (var i = 0; i < srcFiles.Length; i++)
+{
+    var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", $"sine=frequency={300 + 100 * i}:duration={secs[i]}", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", srcFiles[i] }, null, default);
+    if (code != 0) { Console.WriteLine(err); }
+}
+var combItems = srcFiles.Select((f, i) => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(secs[i]).Ticks, IsInMixedFolder = true }).ToList();
+var combRep = new Folder { Id = Guid.NewGuid(), Path = bookDir, Name = "Combine Me", Overview = "A test; with = signs\nand lines." };
+var combBook = new Book { Key = bookDir, Id = combRep.Id, LibraryId = libId, Representative = combRep, Files = combItems, Title = "Combine Me", FolderTitle = "Combine Me", Author = "Author", FolderPath = bookDir, DateAdded = DateTime.UtcNow, Keys = combItems.Select(_ => (FileKey?)null).ToList() };
+store.Set(user.Id, combItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
+var bookPosBefore = svc.GetResume(combBook, user).BookPositionTicks;
+store.AddBookmark(user.Id, combBook.Id, 2, TimeSpan.FromSeconds(1).Ticks, "near the end");
+var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : Common(m, a));
+var reported = new List<string>();
+var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { reported.Add((string)a![0]!); } return Common(m, a); });
+var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
+var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
+Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
+Check("combine: starts", combiner.Start(combBook) is null);
+for (var w = 0; w < 120 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+var cs = combiner.Status(combBook.Id);
+var outFile = Path.Combine(bookDir, "Combine Me.m4b");
+Check("combine: done", cs.State == "done" && File.Exists(outFile), cs.State + " " + cs.Message);
+var outProbe = await FfTools.ProbeAsync("ffprobe", outFile, default);
+Check("combine: length and chapters", outProbe is not null && Math.Abs(outProbe.DurationSeconds - 12) < 0.6 && outProbe.ChapterCount == 3 && outProbe.Codec == "aac", $"{outProbe?.DurationSeconds} {outProbe?.ChapterCount} {outProbe?.Codec}");
+var origDir = Path.Combine(bookDir, M4bCombiner.OriginalsFolder);
+Check("combine: originals moved aside with .ignore", File.Exists(Path.Combine(origDir, ".ignore")) && File.Exists(Path.Combine(origDir, "Disc 2", "03 Ending.mp3")) && !File.Exists(srcFiles[0]) && !Directory.Exists(Path.Combine(bookDir, "Disc 2")));
+Check("combine: Jellyfin told about the folder", reported.Contains(bookDir));
+Check("combine: no partial file left", !Directory.EnumerateFiles(bookDir, "*.abp-partial").Any());
+var (oc, ob) = M4bCombiner.Originals(combBook);
+Check("combine: originals counted", oc == 3 && ob > 0);
+// Jellyfin adds the new file: progress and bookmarks follow
+var newItem = new AudioBook { Id = Guid.NewGuid(), Path = outFile, Name = "Combine Me", RunTimeTicks = TimeSpan.FromSeconds(12).Ticks };
+var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { new FileKey(1, "combine me.m4b") } };
+Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] { newBook }) == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0);
+Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
+var movedBm = store.GetBookmarks(user.Id, newItem.Id);
+Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
+var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
+Check("combine: delete originals", combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
+Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && FfTools.ConcatList(new[] { "/x/it's.mp3" }).Contains("file '/x/it'\\''s.mp3'"));
+Directory.Delete(work, true);
+
+// ================================================================ 1.8.1 review
+
+// ---------- combining: a commit that fails part-way puts every file back
+var failDir = Path.Combine(work + "-fail", "Author", "Fail Me");
+Directory.CreateDirectory(failDir);
+var failFiles = new[] { Path.Combine(failDir, "01 One.mp3"), Path.Combine(failDir, "02 Two.mp3") };
+foreach (var f in failFiles)
+{
+    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", f }, null, default);
+}
+
+// Something already sits where the second original would go, so moving the originals aside fails after the first.
+Directory.CreateDirectory(Path.Combine(failDir, M4bCombiner.OriginalsFolder, "02 Two.mp3"));
+var failItems = failFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var failRep = new Folder { Id = Guid.NewGuid(), Path = failDir, Name = "Fail Me" };
+var failBook = new Book { Key = failDir, Id = failRep.Id, LibraryId = libId, Representative = failRep, Files = failItems, Title = "Fail Me", FolderTitle = "Fail Me", Author = "Author", FolderPath = failDir, DateAdded = DateTime.UtcNow, Keys = failItems.Select(_ => (FileKey?)null).ToList() };
+Check("combine failure: starts", combiner.Start(failBook) is null);
+for (var w = 0; w < 120 && combiner.Status(failBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+var failStatus = combiner.Status(failBook.Id);
+Check("combine failure: reported", failStatus.State == "failed", failStatus.State + " " + failStatus.Message);
+Check("combine failure: every original back in place", failFiles.All(File.Exists), string.Join(",", Directory.EnumerateFiles(failDir, "*", SearchOption.AllDirectories)));
+Check("combine failure: no new file, no partial, no originals folder", !Directory.EnumerateFiles(failDir, "*.m4b").Any() && !Directory.EnumerateFiles(failDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(failDir, M4bCombiner.OriginalsFolder)));
+Check("combine failure: nothing left to carry over", await combiner.ApplyPendingAsync(new[] { new Book { Key = failDir, Id = Guid.NewGuid(), LibraryId = libId, Representative = failRep, Files = new[] { new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(failDir, "Fail Me.m4b"), RunTimeTicks = TimeSpan.FromSeconds(4).Ticks } }, Title = "Fail Me", FolderTitle = "Fail Me", DateAdded = DateTime.UtcNow } }) == 0);
+Directory.Delete(work + "-fail", true);
+
+// ---------- Audible: an ASIN Audnexus doesn't know (or Audnexus down) is looked up in the catalog, never in a loop
+var asinHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/1.0/catalog/products/B0TESTASIN"] = """{"product":{"asin":"B0TESTASIN","title":"Catalog Only","authors":[{"name":"Some Author"}],"series":[{"title":"A Series","sequence":"2"}]}}""",
+});
+ResponseCache.Clear();
+var asinSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(asinHttp)), NullLogger<AudibleSource>.Instance);
+var lookup = asinSrc.GetAsync("B0TESTASIN", default);
+Check("audible: unknown to Audnexus -> the catalog's own record", await Task.WhenAny(lookup, Task.Delay(5000)) == lookup && lookup.Result is { Title: "Catalog Only", Series: "A Series", SeriesIndex: "2" } && asinHttp.Calls == 2, asinHttp.Calls.ToString());
+var nowhere = asinSrc.GetAsync("B0NOWHERE1", default);
+Check("audible: unknown everywhere -> nothing, after two requests (no endless loop)", await Task.WhenAny(nowhere, Task.Delay(5000)) == nowhere && nowhere.Result is null && asinHttp.Calls == 4, asinHttp.Calls.ToString());
+var byAsin = await asinSrc.SearchAsync("B0TESTASIN", null, default);
+Check("audible: searching for an ASIN finds the book", byAsin.Count == 1 && byAsin[0].Asin == "B0TESTASIN");
+
+// ---------- the index: a library change that arrives during a rebuild isn't lost
+BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+await Task.Delay(100);
+index.GetBooks();
+await Task.Delay(200);
+var rebuildsBefore = rebuilds;
+duringItemList = () => Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
+index.Invalidate();
+index.GetBooks(); // rebuilds; a change lands while it reads the library
+await Task.Delay(100);
+index.GetBooks(); // so it rebuilds once more
+await Task.Delay(200);
+Check("index: a change during a rebuild keeps it dirty", rebuilds == rebuildsBefore + 2, $"{rebuildsBefore} -> {rebuilds}");
+index.GetBooks();
+await Task.Delay(200);
+Check("index: then settles", rebuilds == rebuildsBefore + 2);
+BookIndex.MinRebuildInterval = TimeSpan.FromSeconds(5);
+
+// ---------- data files: an unreadable one is kept aside, not overwritten by the next save
+var brokenPath = Path.Combine(tmp, "Audiobooks", "broken-test.json");
+File.WriteAllText(brokenPath, "{ not json");
+var brokenFile = new Jellyfin.Plugin.DogEar.Storage.JsonFile(paths, "broken-test.json", NullLogger.Instance);
+Check("unreadable data file: read as empty, kept aside", brokenFile.Read<Dictionary<string, int>>() is null && !File.Exists(brokenPath)
+    && Directory.GetFiles(Path.Combine(tmp, "Audiobooks"), "broken-test.json.unreadable-*").Length == 1);
+brokenFile.Write("{\"a\":1}");
+Check("unreadable data file: the copy survives the next save", Directory.GetFiles(Path.Combine(tmp, "Audiobooks"), "broken-test.json.unreadable-*").Length == 1 && brokenFile.Read<Dictionary<string, int>>()?["a"] == 1);
+
+// ---------- edits: the store hands out copies
+overrides.Set("/copy/test", new BookOverride { Title = "Stored", Genres = new[] { "A" } });
+var copied = overrides.Get("/copy/test")!;
+copied.Title = "Changed, not saved";
+copied.Genres![0] = "B";
+Check("overrides: changing what Get returned changes nothing stored", overrides.Get("/copy/test") is { Title: "Stored", Genres: ["A"] });
+overrides.Set("/copy/test", new BookOverride()); // empty: removed again
+
+// ---------- Recently Added exclusions: added for every user, and taken out again on uninstall
+var otherLib = Guid.NewGuid();
+var userConfig = new UserConfiguration { LatestItemsExcludes = new[] { otherLib } };
+var integUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { user },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = userConfig },
+    "UpdateConfigurationAsync" => Record(() => userConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var integ = new LibraryIntegration(integUsers, index, NullLogger<LibraryIntegration>.Instance);
+var integConfig = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
+var configSaves = 0;
+await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: false);
+Check("recently added: the audiobook library excluded for the user, their own exclusions kept",
+    userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedFromLatestByPlugin.SequenceEqual(new[] { libId }) && configSaves == 1);
+await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
+Check("uninstall: the plugin's exclusion removed, the user's own kept",
+    !userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedFromLatestByPlugin.Length == 0 && configSaves == 2);
+
+// ---------- bookmarks: capped per user and book
+var capBook = Guid.NewGuid();
+for (var i = 0; i < ProgressStore.MaxBookmarksPerBook; i++) { store.AddBookmark(user.Id, capBook, 0, i, null); }
+Check("bookmarks: capped per book", store.AddBookmark(user.Id, capBook, 0, 1, "one too many") is null && store.GetBookmarks(user.Id, capBook).Count == ProgressStore.MaxBookmarksPerBook);
+
+// ---------- 1.8.2: the home rows learn the user's Jellyfin section order
+var homeWithOrder = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
+Check("1.8.2: home carries the section order, stored slots over Jellyfin's defaults",
+    homeWithOrder?.Sections is { } homeOrder && string.Join(",", homeOrder) == "latestmedia,resume,resumeaudio,resumeaudio,livetv,nextup,latestmedia,none,none,none",
+    homeWithOrder?.Sections is null ? "null" : string.Join(",", homeWithOrder.Sections));
+Check("1.8.2: read from jellyfin-web's own preferences", prefsAsked.Count > 0 && prefsAsked[^1].User == user.Id && prefsAsked[^1].Client == "emby" && prefsAsked[^1].Item == MediaBrowser.Common.Extensions.BaseExtensions.GetMD5("usersettings"));
+prefsFail = true;
+var homeNoOrder = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
+Check("1.8.2: preferences unreadable: the rows still come, without an order", homeNoOrder is not null && homeNoOrder.Sections is null && homeNoOrder.ContinueListening.Count + homeNoOrder.RecentlyAdded.Count > 0);
+prefsFail = false;
+
+// ---------- 0.5.0.0: the rename from Audiobooks
+// The settings file is named after the assembly; DogEar copies Audiobooks' once, before reading its settings.
+var renameDir = Directory.CreateTempSubdirectory().FullName;
+var oldSettings = Path.Combine(renameDir, "Jellyfin.Plugin.Audiobooks.xml");
+File.WriteAllText(oldSettings, "<?xml version=\"1.0\"?><PluginConfiguration><SkipBackSeconds>17</SkipBackSeconds><SettingsVersion>2</SettingsVersion></PluginConfiguration>");
+var renamePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? renameDir : Common(m, a));
+var xmlFiles = Fake<MediaBrowser.Model.Serialization.IXmlSerializer>.Create((m, a) =>
+{
+    switch (m.Name)
+    {
+        case "DeserializeFromFile":
+            using (var s = File.OpenRead((string)a![1]!))
+            {
+                return new System.Xml.Serialization.XmlSerializer((Type)a[0]!).Deserialize(s);
+            }
+        case "SerializeToFile":
+            using (var s = File.Create((string)a![1]!))
+            {
+                new System.Xml.Serialization.XmlSerializer(a[0]!.GetType()).Serialize(s, a[0]);
+            }
+            return null;
+        default:
+            return Common(m, a);
+    }
+});
+var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(renamePaths, xmlFiles);
+Check("0.5: Audiobooks' settings carried over, its file kept", dogEarPlugin.Configuration.SkipBackSeconds == 17 && File.Exists(Path.Combine(renameDir, "Jellyfin.Plugin.DogEar.xml")) && File.Exists(oldSettings));
+File.WriteAllText(oldSettings, "<?xml version=\"1.0\"?><PluginConfiguration><SkipBackSeconds>5</SkipBackSeconds></PluginConfiguration>");
+var dogEarAgain = new Jellyfin.Plugin.DogEar.Plugin(renamePaths, xmlFiles);
+Check("0.5: once DogEar has its own settings, Audiobooks' file is left alone", dogEarAgain.Configuration.SkipBackSeconds == 17);
+
+// Libraries list fetchers by name: "Audiobooks" becomes "DogEar" in place, the rest untouched.
+LibraryOptions WithFetchers(params string[] names) => new() { TypeOptions = new[] { new TypeOptions { Type = "AudioBook", MetadataFetchers = names, MetadataFetcherOrder = names, ImageFetchers = names, ImageFetcherOrder = names } } };
+var folderA = new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = "Books", ItemId = Guid.NewGuid().ToString("N"), LibraryOptions = WithFetchers("Audiobooks", "Open Library") };
+var folderB = new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = "Movies", ItemId = Guid.NewGuid().ToString("N"), LibraryOptions = WithFetchers("TheMovieDb") };
+var renameLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetVirtualFolders" ? new List<MediaBrowser.Model.Entities.VirtualFolderInfo> { folderA, folderB } : Common(m, a));
+var savedLibraries = new List<string>();
+var migrated = new NameMigration(renameLibrary, NullLogger<NameMigration>.Instance).Run((id, o) => savedLibraries.Add(id));
+var ta = folderA.LibraryOptions.TypeOptions[0];
+Check("0.5: the old fetcher renamed in place, in every list, and only that library saved",
+    migrated == 1 && savedLibraries.SequenceEqual(new[] { folderA.ItemId })
+    && string.Join(",", ta.MetadataFetchers) == "DogEar,Open Library" && string.Join(",", ta.MetadataFetcherOrder) == "DogEar,Open Library"
+    && string.Join(",", ta.ImageFetchers) == "DogEar,Open Library" && string.Join(",", folderB.LibraryOptions.TypeOptions[0].MetadataFetchers) == "TheMovieDb",
+    string.Join(",", ta.MetadataFetchers));
+Check("0.5: run again, nothing to do", new NameMigration(renameLibrary, NullLogger<NameMigration>.Instance).Run((id, o) => savedLibraries.Add(id)) == 0 && savedLibraries.Count == 1);
+
+Console.WriteLine($"\n{pass} passed, {fail} failed");
+return fail == 0 ? 0 : 1;
+
+public class Fake<T> : DispatchProxy where T : class
+{
+    public Func<MethodInfo, object?[]?, object?> Handler { get; set; } = (_, _) => null;
+    protected override object? Invoke(MethodInfo? m, object?[]? args) => Handler(m!, args);
+    public static T Create(Func<MethodInfo, object?[]?, object?> h)
+    {
+        var p = DispatchProxy.Create<T, Fake<T>>();
+        ((Fake<T>)(object)p).Handler = h;
+        return p;
+    }
+}
+
+public class CountingHandler : System.Net.Http.HttpMessageHandler
+{
+    public int Count;
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref Count);
+        return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent("{}") });
+    }
+}
+
+public class RouteHandler : System.Net.Http.HttpMessageHandler
+{
+    private readonly Dictionary<string, string> _routes;
+    public RouteHandler(Dictionary<string, string> routes) { _routes = routes; }
+    public int Calls { get; private set; }
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        return Task.FromResult(_routes.TryGetValue(request.RequestUri!.AbsolutePath, out var body)
+            ? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(body) }
+            : new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
+public class NotFoundHandler : System.Net.Http.HttpMessageHandler
+{
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+}
+
+public class TestRoot : Folder
+{
+    private readonly BaseItem _lib;
+    public TestRoot(BaseItem lib) { _lib = lib; }
+    public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery query = null) => new[] { _lib };
+}

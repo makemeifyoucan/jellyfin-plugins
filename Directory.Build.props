@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Reproducible builds: the DLLs carry no paths of the machine that built them. -->
+    <PathMap>$(MSBuildThisFileDirectory)=/</PathMap>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

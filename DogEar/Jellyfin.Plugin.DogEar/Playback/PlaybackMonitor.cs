@@ -1,0 +1,188 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.DogEar.Playback;
+
+/// <summary>
+/// Watches every playback session on the server:
+/// records exact audiobook positions, and resumes books that were started from the beginning by any client
+/// (native play buttons, Jellyfin playlists, the Android app, other apps that accept remote control).
+/// </summary>
+public sealed class PlaybackMonitor : IHostedService
+{
+    private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
+    private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
+
+    private readonly ISessionManager _sessions;
+    private readonly BookService _books;
+    private readonly ProgressStore _store;
+    private readonly ILogger<PlaybackMonitor> _logger;
+
+    public PlaybackMonitor(ISessionManager sessions, BookService books, ProgressStore store, ILogger<PlaybackMonitor> logger)
+    {
+        _sessions = sessions;
+        _books = books;
+        _store = store;
+        _logger = logger;
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _sessions.PlaybackStart += OnPlaybackStart;
+        _sessions.PlaybackProgress += OnPlaybackProgress;
+        _sessions.PlaybackStopped += OnPlaybackStopped;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        _sessions.PlaybackStart -= OnPlaybackStart;
+        _sessions.PlaybackProgress -= OnPlaybackProgress;
+        _sessions.PlaybackStopped -= OnPlaybackStopped;
+        _store.Flush();
+        return Task.CompletedTask;
+    }
+
+    private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
+    {
+        if (e.Item is not AudioBook || e.IsAutomated || e.PlaybackPositionTicks is not long pos || e.Users is null)
+        {
+            return;
+        }
+
+        var runtime = e.Item.RunTimeTicks ?? 0;
+        foreach (var user in e.Users)
+        {
+            // Don't let the near-zero reports at the start of a file wipe a real position before the auto-resume seek
+            // lands. If the listener really restarted, the position passes 10 s soon and is recorded from then on.
+            var existing = _store.Get(user.Id, e.Item.Id);
+            if (pos < StartedAtBeginningTicks && existing is not null && !existing.F && existing.P > MinimumWorthResumingTicks)
+            {
+                continue;
+            }
+
+            _store.Set(user.Id, e.Item.Id, pos, runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks, _books.Index.KeyOf(e.Item.Id));
+        }
+    }
+
+    private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
+    {
+        if (e.Item is not AudioBook || e.Users is null)
+        {
+            return;
+        }
+
+        var runtime = e.Item.RunTimeTicks ?? 0;
+        foreach (var user in e.Users)
+        {
+            var prior = _store.Get(user.Id, e.Item.Id);
+            var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
+            var finished = e.PlayedToCompletion || (runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks);
+            if (!finished && pos < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > pos)
+            {
+                // Stopped almost immediately after a resume: keep the earlier position.
+                continue;
+            }
+
+            _store.Set(user.Id, e.Item.Id, finished ? runtime : pos, finished, _books.Index.KeyOf(e.Item.Id));
+        }
+
+        _store.Flush();
+    }
+
+    private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e)
+    {
+        if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
+        {
+            return;
+        }
+
+        var user = e.Users[0];
+        var config = Plugin.Config;
+        if (!config.AutoResumeSingleFile && !config.AutoResumeMultiFile)
+        {
+            return;
+        }
+
+        if (_books.ConsumeIntent(user.Id, item.Id))
+        {
+            return; // started by our own player at an exact point
+        }
+
+        if ((e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks)
+        {
+            return; // the client already resumed (e.g. native Resume button)
+        }
+
+        var book = _books.Index.FindByAnyId(item.Id);
+        if (book is null)
+        {
+            return;
+        }
+
+        var startedIndex = book.IndexOf(item.Id);
+        var rp = _books.GetResume(book, user);
+        if (!rp.IsStarted || rp.IsFinished || startedIndex < 0)
+        {
+            return;
+        }
+
+        var session = e.Session;
+        var rewind = SmartRewind.Ticks(rp.LastActivityUtc, DateTime.UtcNow);
+
+        if (rp.FileIndex == startedIndex && rp.PositionTicks > MinimumWorthResumingTicks)
+        {
+            if (book.Files.Count == 1 ? !config.AutoResumeSingleFile : !config.AutoResumeMultiFile)
+            {
+                return;
+            }
+
+            var target = Math.Max(0, rp.PositionTicks - rewind);
+            _ = SeekLaterAsync(session, item.Name, target);
+        }
+        else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
+        {
+            // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
+            var plan = _books.BuildPlan(book, user, null, null, false);
+            _ = ReplanLaterAsync(session, user.Id, plan, book.Title);
+        }
+    }
+
+    private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)
+    {
+        try
+        {
+            // Give the player a moment to load before seeking.
+            await Task.Delay(TimeSpan.FromMilliseconds(1500)).ConfigureAwait(false);
+            await _books.SendPlaystateAsync(session, PlaystateCommand.Seek, ticks, CancellationToken.None).ConfigureAwait(false);
+            _logger.LogInformation("DogEar: resumed '{Name}' at {Position} on {Device}", name, TimeSpan.FromTicks(ticks), session.DeviceName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "DogEar: could not auto-resume on {Device} (client may not accept remote control)", session.DeviceName);
+        }
+    }
+
+    private async Task ReplanLaterAsync(SessionInfo session, Guid userId, Api.PlayPlanDto plan, string title)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false);
+            await _books.SendPlanAsync(session, userId, plan, CancellationToken.None).ConfigureAwait(false);
+            _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, session.DeviceName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", session.DeviceName);
+        }
+    }
+}

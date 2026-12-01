@@ -1,0 +1,1332 @@
+// Exercises audiobooks.js inside a simulated jellyfin-web page (jsdom), with a fake ApiClient and server.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const TICKS = 10000000;
+const MIN = 60 * TICKS;
+const script = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/audiobooks.js'), 'utf8');
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+// ---- fake library: one big m4b with embedded chapters, one multi-file book
+const single = {
+    Book: { Id: 'book1', Title: 'Project Hail Mary', Author: 'Andy Weir', DurationTicks: 30 * MIN, FileCount: 1, ImageItemId: 'book1', Progress: { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 12 * MIN, BookPositionTicks: 12 * MIN, Percent: 40, ChapterIndex: 1 } },
+    Overview: 'A lone astronaut.', Genres: [], People: [{ Name: 'Ray Porter', Role: 'Narrator' }],
+    Files: [{ Index: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', Name: 'Project Hail Mary', RuntimeTicks: 30 * MIN, BookStartTicks: 0 }],
+    Chapters: [
+        { Index: 0, Title: 'Chapter 1', FileIndex: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', StartTicks: 0, BookStartTicks: 0, DurationTicks: 10 * MIN },
+        { Index: 1, Title: 'Chapter 2', FileIndex: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', StartTicks: 10 * MIN, BookStartTicks: 10 * MIN, DurationTicks: 10 * MIN },
+        { Index: 2, Title: 'Chapter 3', FileIndex: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', StartTicks: 20 * MIN, BookStartTicks: 20 * MIN, DurationTicks: 10 * MIN }
+    ],
+    Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}
+};
+const multiFiles = ['bbbb0001', 'bbbb0002', 'bbbb0003'].map((p, i) => ({ Index: i, ItemId: p + '000000000000000000000000', Name: 'Part ' + (i + 1), RuntimeTicks: 5 * MIN, BookStartTicks: i * 5 * MIN }));
+const multi = {
+    Book: { Id: 'book2', Title: 'The Final Empire', Author: 'Brandon Sanderson', Series: 'Mistborn', SeriesIndex: 1, DurationTicks: 15 * MIN, FileCount: 3, Progress: { IsStarted: false } },
+    Overview: null, Genres: [], People: [], Files: multiFiles,
+    Chapters: multiFiles.map((f, i) => ({ Index: i, Title: f.Name, FileIndex: i, ItemId: f.ItemId, StartTicks: 0, BookStartTicks: f.BookStartTicks, DurationTicks: 5 * MIN })),
+    Bookmarks: [], HasEmbeddedChapters: false, ProviderIds: {}
+};
+
+const CFG16 = { SkipCredits: true, AutoPlayNextInSeries: true, AutoPlayCountdownSeconds: 10, SmartRewind: true, EnableVoiceBoost: true };
+const CRED = 'cccc5555cccc5555cccc5555cccc5555';
+const credits = {
+    Book: { Id: 'book5', Title: 'Saga Book One', Author: 'J. Doe', Series: 'Saga', SeriesIndex: 1, DurationTicks: 30 * MIN, FileCount: 1, Progress: { IsStarted: false } },
+    Overview: null, Genres: [], People: [], HasEmbeddedChapters: true, ProviderIds: {}, Bookmarks: [],
+    Files: [{ Index: 0, ItemId: CRED, Name: 'Saga Book One', RuntimeTicks: 30 * MIN, BookStartTicks: 0 }],
+    Chapters: [
+        { Index: 0, Title: 'Opening Credits', FileIndex: 0, ItemId: CRED, StartTicks: 0, BookStartTicks: 0, DurationTicks: 1 * MIN, IsCredits: true },
+        { Index: 1, Title: 'Chapter 1', FileIndex: 0, ItemId: CRED, StartTicks: 1 * MIN, BookStartTicks: 1 * MIN, DurationTicks: 13 * MIN },
+        { Index: 2, Title: 'Chapter 2', FileIndex: 0, ItemId: CRED, StartTicks: 14 * MIN, BookStartTicks: 14 * MIN, DurationTicks: 14 * MIN },
+        { Index: 3, Title: 'End Credits', FileIndex: 0, ItemId: CRED, StartTicks: 28 * MIN, BookStartTicks: 28 * MIN, DurationTicks: 2 * MIN, IsCredits: true }
+    ],
+    NextBook: { Id: 'book6', Title: 'Saga Book Two', SeriesIndex: 2 }
+};
+const book6 = Object.assign({}, single, { Book: Object.assign({}, single.Book, { Id: 'book6', Title: 'Saga Book Two' }) });
+// Jellyfin 12.4's home page in its default order: ten slots, .section0 … .section9 (homesections.js). Jellyfin's
+// "Recently Added in …" rows sit inside their slot, which loses verticalSection; their titles link to the library tab.
+const DEFAULT_SECTIONS = ['smalllibrarytiles', 'resume', 'resumeaudio', 'resumebook', 'livetv', 'nextup', 'latestmedia', 'none', 'none', 'none'];
+function homeSlots(order, offset = 0) {
+    const inner = {
+        smalllibrarytiles: () => 'Native section',
+        resume: () => '<div class="itemsContainer" data-monitor="videoplayback,markplayed"></div>',
+        resumeaudio: () => '<div class="itemsContainer" data-monitor="audioplayback,markplayed"></div>',
+        resumebook: () => '<div class="itemsContainer" data-monitor="markplayed"></div>',
+        nextup: () => '<div class="itemsContainer" data-monitor="videoplayback,markplayed"></div>',
+        latestmedia: () => '<div class="verticalSection"><div class="sectionTitleContainer"><a href="#/movies?topParentId=m1&collectionType=movies&tab=1">Recently Added in Movies</a></div></div>'
+    };
+    return order.map((type, i) => type === 'latestmedia'
+        ? `<div class="section${i + offset} nativeLatest">${inner.latestmedia()}</div>`
+        : `<div class="verticalSection section${i + offset}">${(inner[type] || (() => ''))()}</div>`).join('');
+}
+const HOME_SLOTS = homeSlots(DEFAULT_SECTIONS);
+const CRED_ROUTES = { 'Audiobooks/Books/book5': credits, ['Audiobooks/Resolve/' + CRED]: credits.Book, 'Audiobooks/Books/book6': book6, __cfg: CFG16 };
+
+async function setup(hash, overrides) {
+    const dom = new JSDOM(`<!DOCTYPE html><html><head></head><body>
+        <div class="page"><div class="homeSectionsContainer">${HOME_SLOTS}</div></div>
+        <div class="page itemDetailPage"><div class="mainDetailButtons"><button class="btnPlay">Play</button></div></div>
+        <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
+        </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
+    const w = dom.window;
+    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { return this.parentNode; } });
+    w.HTMLElement.prototype.scrollIntoView = function () {};
+    w.HTMLElement.prototype.scrollBy = function () {};
+    w.scrollTo = () => {};
+    const calls = [];
+    const routes = {
+        'Audiobooks/Client/Config': { SkipBackSeconds: 30, SkipForwardSeconds: 30, ResumeRewindSeconds: 5, PreviousChapterThresholdSeconds: 5, ShowHomeShelf: true, ShowDetailButtons: true, AlwaysShowNativeStopButton: true, HomeShelfLimit: 12, IsAdmin: true,
+            ShowRecentlyAddedShelf: true, ShowNextInSeries: true, HideNativeContinueListening: true, OpenLibrariesInBrowser: true, LibraryIds: ['abc00000000000000000000000000001'], CardScale: 1.25, TextScale: 1.1 },
+        'Audiobooks/Home': { ContinueListening: [single.Book, Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension', NextInSeries: true, Progress: { IsStarted: false, IsFinished: false, Percent: 0 } })], RecentlyAdded: [multi.Book], Sections: DEFAULT_SECTIONS },
+        'Audiobooks/Locate/fedc0000000000000000000000000001': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book1', Author: 'Andy Weir' },
+        'Audiobooks/Locate/fedc0000000000000000000000000002': { LibraryId: 'abc00000000000000000000000000001', Author: 'Brandon Sanderson', Series: 'Mistborn' },
+        'Audiobooks/Books/book1/Edit': { ItemId: 'book1', Title: 'Project Hail Mary', FolderTitle: 'Project Hail Mary', Author: 'Andy Weir', Series: null, SeriesIndex: null, Year: 2021, Overview: 'A lone astronaut.', Genres: ['Sci-Fi'], Narrators: ['Ray Porter'], Publisher: 'Audible', Asin: 'B08G9PRS1K' },
+        'Audiobooks/Books': [single.Book, multi.Book],
+        'Audiobooks/Books/book1': single,
+        'Audiobooks/Books/book2': multi,
+        'Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111': single.Book,
+        'Audiobooks/Resolve/detailitem': multi.Book,
+        'Audiobooks/NowPlaying': { IsPlaying: false }
+    };
+    multiFiles.forEach(f => { routes['Audiobooks/Resolve/' + f.ItemId] = multi.Book; });
+    const extra = Object.assign({}, overrides || {});
+    if (extra.__cfg) {
+        Object.assign(routes['Audiobooks/Client/Config'], extra.__cfg);
+        delete extra.__cfg;
+    }
+    const withAudio = extra.__audio;
+    delete extra.__audio;
+    const playHook = extra.__play;
+    delete extra.__play;
+    const htmlClass = extra.__htmlClass;
+    delete extra.__htmlClass;
+    if (htmlClass) {
+        w.document.documentElement.className = htmlClass;
+    }
+    const storage = extra.__storage;
+    delete extra.__storage;
+    Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
+    Object.assign(routes, extra);
+    const parse = url => {
+        const u = new URL(url);
+        return { path: u.pathname.replace(/^\//, ''), query: Object.fromEntries(u.searchParams) };
+    };
+    w.ApiClient = {
+        getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v != null)).toString() : ''),
+        getCurrentUserId: () => 'user1',
+        serverId: () => 'srv1',
+        updateFavoriteStatus: (uid, id, fav) => { calls.push({ type: 'FAVORITE', path: id, fav }); return Promise.resolve({ IsFavorite: fav }); },
+        accessToken: () => 'token',
+        getJSON: url => {
+            const { path: p, query } = parse(url);
+            calls.push({ type: 'GET', path: p, query });
+            return p in routes ? Promise.resolve(JSON.parse(JSON.stringify(routes[p]))) : Promise.reject(new Error('404 ' + p));
+        },
+        ajax: req => {
+            const { path: p, query } = parse(req.url);
+            calls.push({ type: req.type, path: p, query, body: req.data ? JSON.parse(req.data) : undefined });
+            if (/\/Play$/.test(p)) {
+                const id = p.split('/')[2];
+                const plan = { BookId: id, ItemIds: ((routes['Audiobooks/Books/' + id] || {}).Files || []).map(f => f.ItemId), StartIndex: 0, StartPositionTicks: 0, Sent: query.deliver !== 'false' };
+                return Promise.resolve(playHook ? playHook(plan, query) : plan);
+            }
+            if (/\/Bookmarks$/.test(p)) {
+                return Promise.resolve({ Id: 'bm1' });
+            }
+            return Promise.resolve({});
+        }
+    };
+    const handlers = {};
+    Object.defineProperty(w.navigator, 'mediaSession', { value: { setActionHandler: (a, h) => { handlers[a] = h; } }, configurable: true });
+    const listeners = [];
+    w.Events = { on: (obj, name, fn) => listeners.push({ obj, name, fn }), trigger: (obj, name, args) => listeners.filter(l => l.obj === obj && l.name === name).forEach(l => l.fn.apply(null, [{}].concat(args))) };
+    w.prompt = () => 'my note';
+    w.confirm = () => true;
+    if (withAudio) {
+        installFakeAudio(w);
+    }
+    w.eval(script);
+    await wait(300);
+    return { w, calls, handlers, doc: w.document, routes };
+}
+
+// A minimal Web Audio: nodes remember what they're connected to.
+function installFakeAudio(w) {
+    class Node {
+        constructor(kind) { this.kind = kind; this.out = []; this.gain = { value: 1 }; this.threshold = { value: 0 }; this.knee = { value: 0 }; this.ratio = { value: 1 }; this.attack = { value: 0 }; this.release = { value: 0 }; }
+        connect(n) { this.out.push(n); return n; }
+        disconnect() { this.out = []; }
+    }
+    class Ctx {
+        constructor() { this.state = 'running'; this.destination = new Node('destination'); w.__contexts = (w.__contexts || 0) + 1; }
+        createMediaElementSource(el) { const n = new Node('source'); n.el = el; return n; }
+        createGain() { return new Node('gain'); }
+        createDynamicsCompressor() { return new Node('compressor'); }
+        resume() { this.state = 'running'; return Promise.resolve(); }
+    }
+    w.AudioContext = Ctx;
+}
+
+function nativeBarOpens(doc) {
+    const bar = doc.querySelector('.nowPlayingBar');
+    if (!bar.__count) {
+        bar.__count = { n: 0 };
+        bar.addEventListener('click', e => { if (!e.target.closest('button, input')) { bar.__count.n++; } });
+    }
+    return bar.__count;
+}
+function tapBar(doc) { nativeBarOpens(doc); doc.querySelector('.nowPlayingBarText a').click(); }
+// Jellyfin's now-playing bar opens its Now Playing route; the plugin's player stands in there while a book plays.
+async function openQueue(w) { w.location.hash = '#/queue'; await wait(150); }
+// An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
+async function pick(doc, id) { doc.querySelector('.abp-menu [data-id="' + id + '"]').click(); await wait(80); }
+
+function addAudio(w, itemId, seconds, opts = {}) {
+    const a = w.document.createElement('audio');
+    a.className = 'mediaPlayerAudio hide';
+    a.setAttribute('src', opts.src || (`http://srv/Audio/${itemId}/stream.m4b?Static=true&DeviceId=x` + (opts.extra || '')));
+    let t = seconds, paused = !!opts.paused, rate = 1;
+    a.__pauses = 0;
+    Object.defineProperty(a, 'currentTime', { get: () => t, set: v => { t = v; } });
+    Object.defineProperty(a, 'paused', { get: () => paused });
+    Object.defineProperty(a, 'playbackRate', { get: () => rate, set: v => { rate = v; } });
+    Object.defineProperty(a, 'readyState', { get: () => 4 });
+    a.play = () => { paused = false; return Promise.resolve(); };
+    a.pause = () => { paused = true; a.__pauses++; };
+    w.document.body.appendChild(a);
+    return a;
+}
+
+(async () => {
+    // ---------------- home shelf, FAB, browser
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        const container = doc.querySelector('.homeSectionsContainer');
+        check('shelf where Jellyfin\'s Continue Listening is set (its slot, default 3rd)', container.querySelector('.abp-shelf-cl').nextElementSibling === container.querySelector('.section2'));
+        check('shelf has card', !!container.querySelector('.abp-card[data-book="book1"]'));
+        check('shelf card tells screen readers what is left', container.querySelector('.abp-card[data-book="book1"] .cardImageContainer').getAttribute('aria-label').includes('18m left'));
+        check('cards in Jellyfin\'s card markup', !!container.querySelector('.card.overflowSquareCard .cardBox .cardScalable .cardImageContainer') && !!container.querySelector('.abp-card .cardText-first'));
+        check('Jellyfin\'s hover menu: play, played, favourite, more', ['play', 'played', 'favorite', 'menu'].every(a => container.querySelector('.abp-card[data-book="book1"] [data-card-act="' + a + '"]')));
+        check('home rows avoid Jellyfin\'s itemsContainer class (its home page calls methods on those)', !container.querySelector('.abp-shelf .itemsContainer'));
+        check('native section kept', container.textContent.includes('Native section'));
+        check('no floating button', !doc.querySelector('.abp-fab'));
+        check('native stop css', !!doc.getElementById('abp-stop-css'));
+        check('mobile stop button', !!doc.querySelector('.nowPlayingBarRight .abp-native-stop'));
+
+        // home re-render wipes our shelf -> it comes back
+        container.innerHTML = '<div class="verticalSection">Re-rendered</div>';
+        await wait(100);
+        check('shelf re-placed after re-render', container.firstChild.classList && container.firstChild.classList.contains('abp-shelf'));
+
+        const native0 = nativeBarOpens(doc);
+        doc.querySelector('.nowPlayingBarText a').click();
+        await wait(50);
+        check('bar tap with nothing playing goes to Jellyfin', native0.n === 1 && !doc.querySelector('.abp-player'));
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        const browser = doc.querySelector('.abp-browser');
+        check('browser opens', !!browser);
+        check('browser groups by author', browser.textContent.includes('Andy Weir') && browser.textContent.includes('Brandon Sanderson'));
+        browser.querySelector('.abp-filter').value = 'mistborn';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(200); // search redraws once typing pauses
+        check('browser filter', browser.querySelectorAll('.abp-card').length === 1);
+
+        // the card's play button plays, and stays on the page as Jellyfin's cards do
+        browser.querySelector('.abp-card[data-book="book2"] [data-card-act="play"]').click();
+        await wait(150);
+        const play = calls.find(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book2/Play');
+        check('card play posts', !!play);
+        check('card play stays on the page', !doc.querySelector('.abp-player') && !!doc.querySelector('.abp-browser'));
+        check('book detail fetched once when playing', calls.filter(c => c.path === 'Audiobooks/Books/book2' && c.type !== 'POST').length === 1, String(calls.filter(c => c.path === 'Audiobooks/Books/book2').length));
+        w.close();
+    }
+
+    // ---------------- a click on the cover opens the book page (Jellyfin's overlay lets clicks through to the cover)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const cover = doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer');
+        check('cover is a link to the item, like cardBuilder\'s', cover.tagName === 'A' && /#\/details\?id=book1&serverId=srv1/.test(cover.getAttribute('href')));
+        const ev = new w.MouseEvent('click', { bubbles: true, cancelable: true });
+        cover.querySelector('img').dispatchEvent(ev);
+        await wait(150);
+        check('click on the cover image opens the book page', !!doc.querySelector('.abp-book'));
+        check('the link itself is not followed', ev.defaultPrevented && /#\/home/.test(w.location.hash));
+        w.close();
+    }
+
+    // ---------------- mobile layout: Jellyfin's bottom-right play button instead of the hover menu
+    {
+        const { w, calls, doc } = await setup('#/home', { __htmlClass: 'layout-mobile' });
+        await wait(900);
+        const card = doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]');
+        const btn = card.querySelector('.cardOverlayButton.cardOverlayButton-br[data-card-act="play"]');
+        check('mobile: play button at the bottom right of the cover', !!btn && !!btn.querySelector('.play_arrow') && btn.previousElementSibling.classList.contains('cardImageContainer'));
+        check('mobile: no hover menu', !card.querySelector('.cardOverlayContainer'));
+        btn.click();
+        await wait(300);
+        check('mobile: the play button plays without opening a page', calls.some(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Play') && !doc.querySelector('.abp-book') && !doc.querySelector('.abp-player'));
+        card.querySelector('.cardImageContainer img').click();
+        await wait(150);
+        check('mobile: a tap on the cover opens the book page', !!doc.querySelector('.abp-book'));
+        w.close();
+    }
+
+    // ---------------- Jellyfin's Favorites tab gets an Audiobooks row after its Books row
+    {
+        const { w, calls, doc } = await setup('#/home?tab=1');
+        await wait(600);
+        const section = (name, type) => '<div class="verticalSection"><div class="sectionTitleContainer sectionTitleContainer-cards padded-left"><a href="#/list?serverId=srv1&type=' + type + '&IsFavorite=true" class="more sectionTitleTextButton"><h2 class="sectionTitle">' + name + '</h2></a></div></div>';
+        const jfSections = section('Movies', 'Movie') + section('Songs', 'Audio') + section('Books', 'Book') + section('Channels', 'LiveTVChannel');
+        const home = doc.createElement('div');
+        home.className = 'homePage';
+        home.innerHTML = '<div class="tabContent" id="favoritesTab" data-index="1"><div class="sections">' + jfSections + '</div></div>';
+        doc.body.appendChild(home);
+        await wait(300);
+        const favCalls = () => calls.filter(c => c.path === 'Audiobooks/Books' && c.query.filter === 'favorites').length;
+        const row = () => doc.querySelector('#favoritesTab .abp-shelf-fav');
+        check('favorites: row asks the server for favourite books', favCalls() === 1);
+        check('favorites: Audiobooks row with the books', !!row() && row().querySelector('.sectionTitle').textContent === 'Audiobooks' && row().querySelectorAll('.abp-card').length === 2);
+        check('favorites: placed right after Jellyfin\'s Books row', !!row() && row().previousElementSibling.querySelector('a[href*="type=Book&"]') && row().nextElementSibling.textContent.includes('Channels'));
+        check('favorites: title opens the library filtered to favourites', row().querySelector('[data-act="browse"]').getAttribute('data-arg') === 'favorites');
+        // Jellyfin rebuilds its sections: the row comes back
+        doc.querySelector('#favoritesTab .sections').innerHTML = jfSections;
+        await wait(300);
+        check('favorites: row re-placed after Jellyfin redraws the tab', !!row() && row().previousElementSibling.querySelector('a[href*="type=Book&"]'));
+        // Showing the tab again refreshes the row, like Jellyfin's rows
+        home.remove();
+        await wait(1100);
+        doc.body.appendChild(home);
+        await wait(300);
+        check('favorites: refreshed when the tab is shown again', favCalls() === 2, String(favCalls()));
+        // Removing a favourite from the card refreshes it
+        row().querySelector('.abp-card[data-book="book1"] [data-card-act="favorite"]').click();
+        await wait(200);
+        check('favorites: changing a favourite from the card updates the row', calls.some(c => c.type === 'FAVORITE' && c.path === 'book1' && c.fav === true) && favCalls() === 3);
+        // The title link: the library browser with the Favorites filter
+        row().querySelector('[data-act="browse"]').click();
+        await wait(200);
+        const browser = doc.querySelector('.abp-browser');
+        check('favorites: library filter shows only favourites', !!browser && browser.querySelectorAll('.abp-card').length === 0 && !browser.querySelector('.abp-badge').classList.contains('hide'));
+        w.close();
+    }
+
+    // ---------------- 1.7.3: a load on home asks for the rows together with the settings, once
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(700);
+        const gets = p => calls.filter(c => c.path === p);
+        const home = gets('Audiobooks/Home'), conf = gets('Audiobooks/Client/Config');
+        check('start-up: settings asked for once', conf.length === 1, String(conf.length));
+        check('start-up: rows asked for once, alongside the settings (server picks the limit)', home.length === 1 && !home[0].query.limit && calls.indexOf(home[0]) < calls.indexOf(conf[0]), JSON.stringify(home.map(h => h.query)));
+        check('start-up: rows shown from that answer', doc.querySelectorAll('.abp-shelf-cl .abp-card').length > 0);
+        doc.dispatchEvent(new w.Event('viewshow'));
+        await wait(200);
+        check('start-up: Jellyfin\'s viewshow right after does not ask again', gets('Audiobooks/Home').length === 1);
+        w.close();
+    }
+    {
+        // the last settings seen on this device had both rows off: no early request
+        const { w, calls } = await setup('#/home', { __cfg: { ShowHomeShelf: false, ShowRecentlyAddedShelf: false }, __storage: { 'abp.homeRows': '0' } });
+        await wait(700);
+        check('start-up: no row request when rows are off', !calls.some(c => c.path === 'Audiobooks/Home'));
+        w.close();
+    }
+    {
+        // a load that starts elsewhere doesn't ask for rows
+        const { w, calls } = await setup('#/details?id=x');
+        await wait(700);
+        check('start-up: no early row request away from home', !calls.some(c => c.path === 'Audiobooks/Home' && !c.query.limit));
+        w.close();
+    }
+
+    // ---------------- other media (music) keeps Jellyfin's own now-playing behaviour
+    {
+        const { w, doc } = await setup('#/home');
+        addAudio(w, 'cccc3333cccc3333cccc3333cccc3333', 30); // not an audiobook: Resolve answers 404
+        await wait(1300);
+        const nat = nativeBarOpens(doc);
+        tapBar(doc);
+        await wait(50);
+        check('music: bar tap goes to Jellyfin', nat.n === 1 && !doc.querySelector('.abp-player') && !doc.querySelector('.nowPlayingBarInfoContainer').title);
+        w.close();
+    }
+
+    // ---------------- single m4b with embedded chapters
+    {
+        const { w, calls, doc, handlers } = await setup('#/home');
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('resolved playing book', calls.some(c => c.path === 'Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111'));
+        const native = nativeBarOpens(doc);
+        doc.querySelector('.nowPlayingBarRight .playPauseButton').click();
+        doc.querySelector('.nowPlayingBarPositionSlider').click();
+        await wait(50);
+        check('bar controls not intercepted', !doc.querySelector('.abp-player'));
+        check('bar hints at the player', doc.querySelector('.nowPlayingBarInfoContainer').title === 'Open the audiobook player');
+        tapBar(doc);
+        await wait(50);
+        check('bar tap is Jellyfin\'s (it opens Now Playing)', native.n === 1 && !doc.querySelector('.abp-player'));
+        await openQueue(w);
+        check('Now Playing shows the audiobook player while a book plays', !!doc.querySelector('.abp-player.nowPlayingPage') && doc.documentElement.classList.contains('abp-cover'));
+        const player = doc.querySelector('.abp-player');
+        check('player open', !!player);
+        check('chapter label', player.querySelector('.abp-chapter-name').textContent.includes('Chapter 2') && player.querySelector('.abp-chapter-name').textContent.includes('2 of 3'));
+        check('elapsed in chapter', player.querySelector('.abp-t-el').textContent === '2:00', player.querySelector('.abp-t-el').textContent);
+        check('book left', player.querySelector('.abp-book-left').textContent.includes('40%'), player.querySelector('.abp-book-left').textContent);
+
+        player.querySelector('[data-act="next"]').click();
+        check('next chapter seeks in file (direct play)', a.currentTime === 20 * 60, a.currentTime);
+
+        a.currentTime = 20 * 60 + 2; // 2 s into chapter 3
+        player.querySelector('[data-act="prev"]').click();
+        check('prev within threshold -> previous chapter', a.currentTime === 10 * 60, a.currentTime);
+
+        a.currentTime = 10 * 60 + 100; // 100 s into chapter 2
+        player.querySelector('[data-act="prev"]').click();
+        check('prev after threshold -> restart chapter', a.currentTime === 10 * 60, a.currentTime);
+
+        player.querySelector('[data-act="back"]').click();
+        check('skip back 30 s', a.currentTime === 10 * 60 - 30, a.currentTime);
+        player.querySelector('[data-act="fwd"]').click();
+        check('skip forward 30 s', a.currentTime === 10 * 60, a.currentTime);
+
+        // media keys -> chapters (embedded)
+        check('media session hooked', typeof handlers.nexttrack === 'function');
+        handlers.nexttrack({ action: 'nexttrack' });
+        check('media key next -> chapter', a.currentTime === 20 * 60, a.currentTime);
+
+        // Android notification -> chapters
+        let origCalled = 0;
+        w.NavigationHelper = { playbackManager: { nextTrack: () => { origCalled++; }, previousTrack: () => { origCalled++; } } };
+        await wait(1100);
+        a.currentTime = 20 * 60 + 1;
+        w.NavigationHelper.playbackManager.previousTrack();
+        check('android prev -> chapter', a.currentTime === 10 * 60 && origCalled === 0, a.currentTime + ' ' + origCalled);
+
+        // speed is applied and remembered
+        player.querySelector('[data-act="speed"]').click();
+        await wait(20);
+        check('speed menu is Jellyfin\'s action sheet', !!doc.querySelector('.dialogContainer .actionSheet.abp-menu .actionSheetMenuItem'));
+        const opt = [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '1.5×');
+        opt.click();
+        await wait(200);
+        check('speed applied', a.playbackRate === 1.5);
+        check('menu closed', !doc.querySelector('.abp-menu'));
+        check('speed remembered', w.localStorage.getItem('abp.speed.book1') === '1.5');
+        await wait(1100);
+        check('remaining scaled by speed', player.querySelector('.abp-book-left').textContent.includes('at 1.5×'), player.querySelector('.abp-book-left').textContent);
+
+        // sleep at end of chapter
+        a.currentTime = 10 * 60 + 5;
+        await wait(1100);
+        player.querySelector('[data-act="sleep"]').click();
+        await wait(20);
+        [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === 'End of chapter').click();
+        await wait(80);
+        a.currentTime = 20 * 60 - 0.2;
+        await wait(1200);
+        check('sleep pauses at chapter end', a.__pauses >= 1 && a.paused);
+
+        // play/pause
+        player.querySelector('[data-act="play"]').click();
+        check('play resumes', !a.paused);
+        player.querySelector('[data-act="play"]').click();
+        check('pause', a.paused);
+
+        // bookmark
+        player.querySelector('[data-act="bookmark"]').click();
+        await wait(50);
+        const promptForm = doc.querySelector('.abp-prompt form');
+        check('bookmark note asked in Jellyfin\'s prompt dialog', promptForm && promptForm.querySelector('input.emby-input').value.includes('Chapter'));
+        promptForm.querySelector('input').value = 'my note';
+        promptForm.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(150);
+        const bm = calls.find(c => c.path === 'Audiobooks/Books/book1/Bookmarks');
+        check('bookmark posted', bm && bm.body.Note === 'my note' && bm.body.FileIndex === 0);
+
+        // the ⋮ menu has only what the page has no button for
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        const menuIds = [...doc.querySelectorAll('.abp-menu [data-id]')].map(b => b.getAttribute('data-id'));
+        check('player menu: no speed, sleep, bookmark or stop (they are on the page)', !['speed', 'sleep', 'bookmark', 'stop'].some(id => menuIds.includes(id)), menuIds.join(','));
+        check('player menu: go to book, more by the author, edit for admins', ['book', 'author', 'edit'].every(id => menuIds.includes(id)), menuIds.join(','));
+        w.history.back();
+        await wait(250);
+        check('player menu closes with Back, player stays', !doc.querySelector('.abp-menu') && !!doc.querySelector('.abp-player'));
+
+        // stop
+        player.querySelector('[data-act="stop"]').click();
+        await wait(50);
+        const stop = calls.find(c => c.path === 'Audiobooks/Control' && c.body.Command === 'Stop');
+        check('stop sends Stop', !!stop);
+
+        // player cleared -> stopped state. Leaving Now Playing is Jellyfin's job (Web Client Fixes does it on phones,
+        // where Jellyfin's own back step fails): no back step of the plugin's own.
+        a.remove();
+        await wait(1700);
+        check('after the stop: no back step of its own', w.location.hash.startsWith('#/queue'), w.location.hash);
+        w.history.back();
+        await wait(200);
+        const nat = nativeBarOpens(doc), before = nat.n;
+        tapBar(doc);
+        await wait(50);
+        check('after stop the bar is Jellyfin\'s again', nat.n === before + 1 && !doc.querySelector('.nowPlayingBarInfoContainer').title);
+        w.close();
+    }
+
+    // ---------------- multi-file book: crossing files, chapter list, transcoding seek
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const a = addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        check('multi chapter label', player.querySelector('.abp-chapter-name').textContent.includes('Part 2'));
+        player.querySelector('[data-act="back"]').click();
+        await wait(50);
+        const cross = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
+        check('skip back across file -> Play bookPositionTicks', cross && Number(cross.query.bookPositionTicks) === (5 * 60 + 10 - 30) * TICKS, JSON.stringify(cross));
+
+        player.querySelector('[data-act="next"]').click();
+        await wait(50);
+        const nextFile = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').pop();
+        check('next chapter in next file -> Play chapterIndex', nextFile && nextFile.query.chapterIndex === '2', JSON.stringify(nextFile));
+
+        // the chapters, listed like Now Playing's queue
+        await wait(1100);
+        const list = player.querySelector('.abp-chapter-list.nowPlayingPlaylist');
+        check('chapter list lists 3', list && list.querySelectorAll('.listItem[data-chapter]').length === 3);
+        check('current chapter marked with Jellyfin\'s equalizer', !!list.querySelector('.abp-current[data-chapter="1"] .playlistIndexIndicatorImage'));
+        w.close();
+    }
+
+    {
+        // transcoded stream: offset from StartTimeTicks, seeks go through the server
+        const { w, calls, doc } = await setup('#/home');
+        const a = w.document.createElement('audio');
+        a.className = 'mediaPlayerAudio';
+        a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.mp3?StartTimeTicks=' + (12 * MIN) + '&AudioCodec=mp3');
+        Object.defineProperty(a, 'currentTime', { get: () => 30, set: () => {} });
+        Object.defineProperty(a, 'paused', { get: () => false });
+        w.document.body.appendChild(a);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        check('transcode offset', player.querySelector('.abp-t-el').textContent === '2:30', player.querySelector('.abp-t-el').textContent);
+        player.querySelector('[data-act="fwd"]').click();
+        await wait(50);
+        const seek = calls.find(c => c.path === 'Audiobooks/Control' && c.body.Command === 'Seek');
+        check('transcoded seek via server', seek && seek.body.PositionTicks === (12 * 60 + 30 + 30) * TICKS, JSON.stringify(seek));
+        w.close();
+    }
+
+    // ---------------- detail page buttons
+    {
+        const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s', { __cfg: { OpenLibrariesInBrowser: false } });
+        await wait(600);
+        const btn = doc.querySelector('.mainDetailButtons .abp-detail-btn');
+        check('detail listen button (Jellyfin\'s round button)', btn && btn.title.includes('Listen') && btn.classList.contains('detailButton'));
+        check('detail chapters button', doc.querySelectorAll('.mainDetailButtons .abp-detail-btn').length === 2);
+        check('detail buttons need only the book card (no chapter list)', !calls.some(c => c.path === 'Audiobooks/Books/book2'));
+        btn.click();
+        await wait(100);
+        check('detail listen plays book', calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
+
+        // a non-audiobook page gets nothing
+        w.location.hash = '#/details?id=movie1';
+        await wait(500);
+        check('no buttons for other items', doc.querySelectorAll('.mainDetailButtons .abp-detail-btn').length === 0);
+        w.close();
+    }
+    {
+        // with the plugin's pages on, Jellyfin's page of a book is the plugin's: no lookups for buttons
+        const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s');
+        await wait(600);
+        check('plugin pages on: no detail buttons, no lookup', !doc.querySelector('.abp-detail-btn') && !calls.some(c => c.path === 'Audiobooks/Resolve/detailitem'));
+        w.close();
+    }
+
+    // ---------------- book sheet actions
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        const sheet = doc.querySelector('.abp-book');
+        check('book page in Jellyfin\'s detail layout', sheet && !!sheet.querySelector('.detailPagePrimaryContainer .detailRibbon .mainDetailButtons') && sheet.querySelector('.nameContainer').textContent.includes('Project Hail Mary'));
+        check('narrator in Jellyfin\'s detail lines', sheet.querySelector('.itemDetailsGroup').textContent.includes('Ray Porter'));
+        check('resume button', sheet.querySelector('[data-act="resume"]').title === 'Resume');
+        check('book page replaces the home page, with a history entry', doc.documentElement.classList.contains('abp-cover') && w.history.state && w.history.state.usr && w.history.state.usr.abp.length === 1);
+        sheet.querySelector('[data-act="more"]').click();
+        await wait(50);
+        check('identify for admins in the menu', !!doc.querySelector('.abp-menu [data-id="match"]'));
+        w.history.back();
+        await wait(250);
+        check('back closes the menu only', !doc.querySelector('.abp-menu') && !!doc.querySelector('.abp-book'));
+        sheet.querySelector('[data-chapter="2"]').click();
+        await wait(100);
+        const p = calls.find(c => c.path === 'Audiobooks/Books/book1/Play');
+        check('chapter row plays chapter', p && p.query.chapterIndex === '2');
+        w.close();
+    }
+
+    // ---------------- 1.1: the doubling bug - transcoded stream whose timeline is already absolute
+    {
+        const { w, doc } = await setup('#/home');
+        const a = w.document.createElement('audio');
+        a.className = 'mediaPlayerAudio';
+        a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.mp3?StartTimeTicks=' + (12 * MIN) + '&AudioCodec=mp3');
+        let t = 12 * 60 + 30;
+        Object.defineProperty(a, 'currentTime', { get: () => t, set: v => { t = v; } });
+        Object.defineProperty(a, 'paused', { get: () => false });
+        Object.defineProperty(a, 'readyState', { get: () => 4 });
+        w.document.body.appendChild(a);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        check('absolute timeline not doubled', player.querySelector('.abp-t-el').textContent === '2:30', player.querySelector('.abp-t-el').textContent);
+        check('absolute timeline percent', player.querySelector('.abp-book-left').textContent.startsWith('42%'), player.querySelector('.abp-book-left').textContent);
+        // transcode restarts after a seek: new src, relative timeline this time
+        a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.mp3?StartTimeTicks=' + (20 * MIN) + '&AudioCodec=mp3');
+        t = 5;
+        await wait(1200);
+        check('new stream re-detected (relative)', player.querySelector('.abp-chapter-name').textContent.includes('Chapter 3') && player.querySelector('.abp-t-el').textContent === '0:05', player.querySelector('.abp-t-el').textContent);
+        // position never exceeds the file
+        t = 99999;
+        a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.m4b?Static=true');
+        await wait(1200);
+        check('position clamped to file', !player.querySelector('.abp-book-left').textContent.startsWith('10') || player.querySelector('.abp-book-left').textContent.startsWith('100%'), player.querySelector('.abp-book-left').textContent);
+        w.close();
+    }
+
+    // ---------------- 1.4: merged Continue Listening, Recently Added above native Latest, arrows, live refresh
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const scrolls = [];
+        w.HTMLElement.prototype.scrollBy = function (o) { scrolls.push(o.left); };
+        await wait(900);
+        const container = doc.querySelector('.homeSectionsContainer');
+        const shelves = [...container.querySelectorAll('.abp-shelf')];
+        const titles = shelves.map(sh => sh.querySelector('.sectionTitle').textContent);
+        check('two shelves, titled as Jellyfin titles its rows', titles.join('|') === 'Continue Listening|Recently Added in Audiobooks', titles.join('|'));
+        check('one home request', calls.filter(c => c.path === 'Audiobooks/Home').length === 1 && !calls.some(c => /Audiobooks\/(Series|ContinueListening|RecentlyAdded)$/.test(c.path)));
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
+        check('continue listening directly above Jellyfin\'s Continue Listening slot', cl.nextElementSibling === container.querySelector('.section2'));
+        check('recently added directly above native latest', ra.nextElementSibling && ra.nextElementSibling.classList.contains('nativeLatest'));
+        check('up next card in continue listening', cl.querySelector('.abp-card[data-book="book9"]') && cl.textContent.includes('Up next'), cl.textContent);
+        check('native continue-listening hidden', (doc.getElementById('abp-native-rows-css') || {}).textContent.includes('audioplayback,markplayed'));
+        check('size variables applied', doc.documentElement.style.getPropertyValue('--abp-card-scale') === '1.25');
+        check('jellyfin row arrows on each shelf', shelves.every(sh => sh.querySelectorAll('.emby-scrollbuttons .paper-icon-button-light.emby-scrollbuttons-button').length === 2));
+        check('arrows pinned like jellyfin\'s (shelf is the positioned container)', shelves.every(sh => sh.classList.contains('emby-scroller-container')));
+        check('arrows hidden when the row fits', shelves.every(sh => sh.querySelector('.abp-scrollbuttons').classList.contains('hide')));
+        // give the row a width: 3000 px of cards in a 1000 px row
+        const raRow = ra.querySelector('.abp-scroller');
+        let left = 0;
+        Object.defineProperty(raRow, 'scrollWidth', { get: () => 3000 });
+        Object.defineProperty(raRow, 'clientWidth', { get: () => 1000 });
+        Object.defineProperty(raRow, 'scrollLeft', { get: () => left });
+        const prevBtn = ra.querySelector('[data-scroll="-1"]'), nextBtn = ra.querySelector('[data-scroll="1"]');
+        const scrolled = async to => { left = to; raRow.dispatchEvent(new w.Event('scroll')); await wait(10); };
+        await scrolled(0);
+        check('at the start: both shown, previous dimmed', !ra.querySelector('.abp-scrollbuttons').classList.contains('hide') && prevBtn.disabled && !nextBtn.disabled);
+        nextBtn.click();
+        await scrolled(900);
+        check('in the middle: both active', !prevBtn.disabled && !nextBtn.disabled);
+        prevBtn.click();
+        await scrolled(2000);
+        check('at the end: next dimmed, not hidden', !prevBtn.disabled && nextBtn.disabled && !ra.querySelector('.abp-scrollbuttons').classList.contains('hide'));
+        check('arrows scroll the row', scrolls.length === 2 && scrolls[0] > 0 && scrolls[1] < 0, JSON.stringify(scrolls));
+        check('arrow click opens nothing', !doc.querySelector('.abp-sheet, .abp-browser'));
+
+        // Jellyfin's Recently Added slot gone, then back (a re-render): Recently Added follows
+        container.querySelector('.nativeLatest').remove();
+        await wait(100);
+        check('fallback: after continue listening', ra.previousElementSibling === cl, ra.previousElementSibling && ra.previousElementSibling.className);
+        const late = doc.createElement('div');
+        late.className = 'section6 lateLatest';
+        late.innerHTML = '<div class="verticalSection"><a href="#/tv?topParentId=t1&collectionType=tvshows&tab=1">Recently Added in Shows</a></div>';
+        container.appendChild(late);
+        await wait(150);
+        check('moves above the re-rendered Recently Added slot', ra.nextElementSibling === late);
+
+        const before = calls.filter(c => c.path === 'Audiobooks/Home').length;
+        w.Events.trigger(w.ApiClient, 'message', [{ MessageType: 'UserDataChanged', Data: {} }]);
+        await wait(2800);
+        check('live refresh on UserDataChanged', calls.filter(c => c.path === 'Audiobooks/Home').length > before);
+        const afterFirst = calls.filter(c => c.path === 'Audiobooks/Home').length;
+        w.Events.trigger(w.ApiClient, 'message', [{ MessageType: 'UserDataChanged', Data: {} }]);
+        w.Events.trigger(w.ApiClient, 'message', [{ MessageType: 'UserDataChanged', Data: {} }]);
+        await wait(2800);
+        check('live refreshes held back while progress streams in (30 s apart)', calls.filter(c => c.path === 'Audiobooks/Home').length === afterFirst);
+        w.close();
+    }
+
+    // ---------------- empty shelves are hidden
+    {
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book] } });
+        await wait(900);
+        const cl = doc.querySelector('.abp-shelf-cl'), ra = doc.querySelector('.abp-shelf-ra');
+        check('empty continue listening hidden', cl.style.display === 'none' && ra.style.display === '');
+        check('browse link moves to recently added', !!ra.querySelector('[data-act="browse"]'));
+        w.close();
+    }
+
+    // ---------------- 1.1: watch state + editing from the book sheet
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        const sheet = doc.querySelector('.abp-book');
+        sheet.querySelector('[data-mark="1"]').click();
+        await wait(80);
+        const pos = calls.find(c => c.path === 'Audiobooks/Books/book1/Position');
+        check('mark listened up to chapter', pos && pos.body.BookPositionTicks === 20 * MIN, JSON.stringify(pos));
+        check('mark does not start playback', !calls.some(c => c.path === 'Audiobooks/Books/book1/Play'));
+
+        sheet.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(100);
+        const form = doc.querySelector('.abp-edit.formDialog form');
+        check('edit form filled', form && form.querySelector('[name="Title"]').value === 'Project Hail Mary' && form.querySelector('[name="Narrators"]').value === 'Ray Porter' && form.querySelector('[name="Asin"]').value === 'B08G9PRS1K');
+        form.querySelector('[name="Series"]').value = 'Standalones';
+        form.querySelector('[name="SeriesIndex"]').value = '2.5';
+        form.querySelector('[name="Genres"]').value = 'Sci-Fi, Space';
+        form.querySelector('[name="coverUrl"]').value = 'https://example.org/c.jpg';
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(150);
+        const img = calls.find(c => c.path === 'Audiobooks/Books/book1/ImageUrl');
+        const edit = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
+        check('cover url saved first', img && img.body.Url === 'https://example.org/c.jpg' && calls.indexOf(img) < calls.indexOf(edit));
+        check('edit posted', edit && edit.body.Series === 'Standalones' && edit.body.SeriesIndex === 2.5 && edit.body.Genres.join() === 'Sci-Fi,Space' && edit.body.Narrators[0] === 'Ray Porter', JSON.stringify(edit && edit.body));
+        w.close();
+    }
+
+    // ---------------- 1.1: opening an audiobook library opens the browser
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(500);
+        w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        check('library opens audiobook browser', !!doc.querySelector('.abp-browser'));
+        check('shown in place of Jellyfin\'s library page, at its URL', w.location.hash.startsWith('#/list?parentId=abc') && doc.documentElement.classList.contains('abp-cover'), w.location.hash);
+        check('browser filtered to library', calls.some(c => c.path === 'Audiobooks/Books' && c.query.libraryId === 'abc00000000000000000000000000001'));
+        w.location.hash = '#/list?parentId=def00000000000000000000000000002&serverId=srv1';
+        await wait(300);
+        check('other libraries untouched', !calls.some(c => c.path === 'Audiobooks/Books' && c.query.libraryId === 'def00000000000000000000000000002'));
+        w.close();
+    }
+
+    // ---------------- 1.3: native book / series pages are replaced, abpNative bypasses
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(500);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        check('book page -> plugin book page at the same URL', !!doc.querySelector('.abp-book') && w.location.hash.startsWith('#/details?id=fedc'), w.location.hash);
+        w.location.hash = '#/list?parentId=fedc0000000000000000000000000002&serverId=srv1';
+        await wait(800);
+        check('series folder -> series page (the book page went with its URL)', !!doc.querySelector('.abp-series') && !doc.querySelector('.abp-book'));
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&abpNative=1&serverId=srv1';
+        await wait(800);
+        check('abpNative keeps the native page', !doc.querySelector('.abp-book') && !doc.querySelector('.abp-series') && w.location.hash.includes('abpNative=1') && !doc.documentElement.classList.contains('abp-cover'));
+        w.close();
+    }
+
+    // ---------------- 1.3: Android back gesture closes plugin screens before leaving the app
+    {
+        const { w, doc } = await setup('#/home');
+        let exits = 0;
+        w.NavigationHelper = { goBack: () => { exits++; }, playbackManager: { nextTrack() {}, previousTrack() {} } };
+        await wait(1200);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        doc.querySelector('.abp-browser [data-card-act="info"]').click();
+        await wait(150);
+        check('two pages open', doc.querySelectorAll('.abp-page').length === 2 && doc.querySelectorAll('.abp-page:not(.hide)').length === 1);
+        w.NavigationHelper.goBack();
+        await wait(300);
+        check('back closes top page only', doc.querySelectorAll('.abp-page').length === 1 && !!doc.querySelector('.abp-browser:not(.hide)') && exits === 0);
+        w.history.forward();
+        await wait(300);
+        check('forward brings the page back', !!doc.querySelector('.abp-book:not(.hide)') && doc.querySelectorAll('.abp-page').length === 2);
+        w.history.back();
+        await wait(300);
+        w.NavigationHelper.goBack();
+        await wait(300);
+        check('back closes next page', doc.querySelectorAll('.abp-page').length === 0 && exits === 0 && !doc.documentElement.classList.contains('abp-cover'));
+        w.NavigationHelper.goBack();
+        check('then back reaches the app', exits === 1);
+        w.close();
+    }
+
+    // ================================================================ 1.6
+    const posted = (calls, path) => calls.filter(c => c.type === 'POST' && c.path === path);
+
+    // ---------------- opening credits are skipped; a picked credits chapter plays
+    {
+        const { w, doc } = await setup('#/home', CRED_ROUTES);
+        const a = addAudio(w, CRED, 10); // 10 s into the opening credits
+        await wait(2600);
+        check('opening credits skipped to chapter 1', a.currentTime === 60, a.currentTime);
+        await openQueue(w);
+        const row = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]');
+        check('credits tagged in the chapter list', row && row.classList.contains('abp-credits') && /credits/i.test(row.querySelector('.secondary').textContent));
+        row.click();
+        await wait(3200);
+        check('picked credits chapter is not skipped', a.currentTime === 0, a.currentTime);
+        w.close();
+    }
+
+    // ---------------- up next during the last chapter, then the next book starts before the end credits
+    {
+        const { w, calls, doc } = await setup('#/home', CRED_ROUTES);
+        const a = addAudio(w, CRED, 28 * 60 - 6); // 6 s before the end credits
+        await wait(1300);
+        const banner = doc.querySelector('.abp-upnext');
+        check('up next shown in the last seconds', banner && banner.classList.contains('abp-open') && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
+        a.currentTime = 28 * 60 + 1; // the story is over
+        await wait(1300);
+        check('book marked finished', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1);
+        check('next book started', posted(calls, 'Audiobooks/Books/book6/Play').length === 1);
+        check('end credits not played to the end (no stop needed)', !calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop'));
+        check('banner closed', !doc.querySelector('.abp-upnext.abp-open'));
+        w.close();
+    }
+
+    // ---------------- cancelled up next: stops at the end credits instead
+    {
+        const { w, calls, doc } = await setup('#/home', CRED_ROUTES);
+        const a = addAudio(w, CRED, 28 * 60 - 6);
+        await wait(1300);
+        doc.querySelector('.abp-upnext [data-act="cancel"]').click();
+        check('cancel hides up next', !doc.querySelector('.abp-upnext.abp-open'));
+        a.currentTime = 28 * 60 + 2;
+        await wait(1300);
+        check('cancelled: no next book', posted(calls, 'Audiobooks/Books/book6/Play').length === 0);
+        check('cancelled: finished and stopped before the credits', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1
+            && calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop'));
+        w.close();
+    }
+
+    // ---------------- auto-play off and skip off: credits play, nothing else happens
+    {
+        const { w, calls } = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: { SkipCredits: false, AutoPlayNextInSeries: false } }));
+        const a = addAudio(w, CRED, 10);
+        await wait(1300);
+        a.currentTime = 28 * 60 + 2;
+        await wait(1300);
+        check('skip off: opening credits play', a.currentTime === 28 * 60 + 2);
+        check('auto-play off: nothing at the credits', !posted(calls, 'Audiobooks/Books/book5/Finished').length && !posted(calls, 'Audiobooks/Books/book6/Play').length);
+        w.close();
+    }
+
+    // ---------------- smart rewind after a pause, however it was resumed
+    {
+        const { w } = await setup('#/home', CRED_ROUTES);
+        let now = Date.now();
+        w.Date.now = () => now;
+        const a = addAudio(w, CRED, 5 * 60);
+        await wait(1300);
+        a.pause();
+        await wait(1200);
+        now += 2 * 60 * 1000; // two minutes away
+        a.play();               // e.g. from the lock screen
+        await wait(1200);
+        check('smart rewind: 5 s after two minutes', a.currentTime === 5 * 60 - 5, a.currentTime);
+        a.pause();
+        await wait(1200);
+        now += 3 * 1000; // a moment
+        a.play();
+        await wait(1200);
+        check('smart rewind: nothing after a moment', a.currentTime === 5 * 60 - 5, a.currentTime);
+        w.close();
+    }
+
+    // ---------------- library browser: collapsible groups, remembered, expand/collapse all, narrator grouping
+    {
+        const { w, calls, doc } = await setup('#/home', { 'Audiobooks/Books': [Object.assign({}, single.Book, { Narrators: ['Ray Porter'], Genres: ['Sci-Fi'] }), Object.assign({}, multi.Book, { Narrators: ['Michael Kramer'], Genres: ['Fantasy'] })] });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        let b = doc.querySelector('.abp-browser');
+        b.querySelector('[data-act="group"]').click();
+        await wait(30);
+        await pick(doc, 'author');
+        const head = () => doc.querySelector('.abp-browser [data-group="Andy Weir"]');
+        head().click();
+        check('group collapses', head().closest('.abp-group').classList.contains('abp-collapsed') && !head().closest('.abp-group').querySelector('.abp-card'));
+        check('collapsed group remembered', JSON.parse(w.localStorage.getItem('abp.browser.collapsed.author')).indexOf('Andy Weir') >= 0);
+        w.history.back();
+        await wait(300);
+        check('back closes the library page', !doc.querySelector('.abp-browser'));
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        check('still collapsed when reopened', head().getAttribute('aria-expanded') === 'false');
+        head().click();
+        check('expands again with its cards', head().getAttribute('aria-expanded') === 'true' && !!head().closest('.abp-group').querySelector('.abp-card'));
+        b = doc.querySelector('.abp-browser');
+        b.querySelector('[data-act="collapse-all"]').click();
+        check('collapse all', b.querySelectorAll('.abp-group.abp-collapsed').length === 2 && !b.querySelector('.abp-card'));
+        b.querySelector('.abp-filter').value = 'final';
+        b.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(200);
+        check('search shows matches even in collapsed groups', b.querySelectorAll('.abp-card').length === 1);
+        b.querySelector('.abp-filter').value = '';
+        b.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(200);
+        b.querySelector('[data-act="expand-all"]').click();
+        check('expand all', !b.querySelector('.abp-group.abp-collapsed') && b.querySelectorAll('.abp-card').length === 2);
+        b.querySelector('[data-act="group"]').click();
+        await wait(30);
+        await pick(doc, 'narrator');
+        await wait(100);
+        check('narrator grouping asks for people', calls.some(c => c.path === 'Audiobooks/Books' && c.query.people === 'true'));
+        check('grouped by narrator', !!b.querySelector('[data-group="Ray Porter"]') && !!b.querySelector('[data-group="Michael Kramer"]'));
+        b.querySelector('[data-act="group"]').click();
+        await wait(30);
+        await pick(doc, 'genre');
+        check('grouped by genre', !!b.querySelector('[data-group="Sci-Fi"]') && !!b.querySelector('[data-group="Fantasy"]'));
+        w.close();
+    }
+
+    // ---------------- series page lists books missing from the library
+    {
+        const { w, doc } = await setup('#/home', {
+            'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }, { Sequence: '8', Title: 'Ghostbloods', Upcoming: true }],
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="info"]').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="series"]').click();
+        await wait(200);
+        const rows = [...doc.querySelectorAll('.abp-series .abp-missing-row')].map(r => r.textContent);
+        check('missing books listed', rows.length === 2 && rows[0].includes('The Well of Ascension') && /coming/i.test(rows[1]), rows.join(' | '));
+        w.close();
+    }
+
+    // ---------------- links from the health report open the book
+    {
+        const hex = 'dddd4444dddd4444dddd4444dddd4444';
+        const { w, doc } = await setup('#/home?abpBook=' + hex, { ['Audiobooks/Books/' + hex]: Object.assign({}, single, { Book: Object.assign({}, single.Book, { Id: hex }) }) });
+        await wait(800);
+        check('health link opens the book', !!doc.querySelector('.abp-book') && !w.location.hash.includes('abpBook'), w.location.hash);
+        w.close();
+    }
+
+    // ---------------- voice boost slots into Jellyfin's Web Audio graph
+    {
+        const { w, doc } = await setup('#/home', { __audio: true, __cfg: CFG16 });
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        // what Jellyfin's player does for audio normalization
+        const ctx = new w.AudioContext();
+        const src = ctx.createMediaElementSource(a);
+        const jfGain = ctx.createGain();
+        src.connect(jfGain);
+        jfGain.connect(ctx.destination);
+        check('our nodes sit between the element and Jellyfin\'s gain', src.out.length === 1 && src.out[0].kind === 'gain' && src.out[0].out[0].out[0] === jfGain);
+        await openQueue(w);
+        const btn = doc.querySelector('.abp-player [data-act="boost"]');
+        check('boost button offered', !!btn);
+        btn.click();
+        const input = src.out[0];
+        check('boost on: compressor in the chain', input.out[0].kind === 'compressor' && input.out[0].out[0].kind === 'gain' && btn.classList.contains('abp-active'));
+        check('boost remembered per book', w.localStorage.getItem('abp.boost.book1') === '1');
+        btn.click();
+        check('boost off: straight through', input.out[0].kind === 'gain' && input.out[0].out[0] === jfGain && w.localStorage.getItem('abp.boost.book1') === null);
+        check('no extra context of ours when Jellyfin has one', w.__contexts === 1);
+        w.close();
+    }
+    {
+        const { w, doc } = await setup('#/home', { __audio: true, __cfg: CFG16 });
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        check('no context until the listener asks', !w.__contexts);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="boost"]').click();
+        check('boost makes its own graph on a tap', w.__contexts === 1 && doc.querySelector('.abp-player [data-act="boost"]').classList.contains('abp-active'));
+        w.close();
+    }
+    {
+        const { w, doc } = await setup('#/home');
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        check('no Web Audio: no boost button', !doc.querySelector('.abp-player [data-act="boost"]'));
+        w.close();
+    }
+
+    // ---------------- combine from the edit sheet (admins)
+    {
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="info"]').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'combine');
+        await wait(150);
+        const box = doc.querySelector('.abp-combine-dialog .abp-combine');
+        check('combine offered for multi-file books', box && box.textContent.includes('3 files') && !!box.querySelector('[data-act="combine"]'));
+        box.querySelector('[data-act="combine"]').click();
+        await wait(50);
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(150);
+        check('combine started', posted(calls, 'Audiobooks/Books/book2/Combine').length === 1);
+        w.close();
+    }
+
+    // ================================================================ 1.6.1: reaching the player reliably
+    const fakePm = (w, startsAudio) => {
+        const pm = { plays: [], seeks: [], stops: 0, pauses: 0,
+            play(o) { this.plays.push(o); if (startsAudio) { addAudio(w, o.ids[o.startIndex], 0); } return Promise.resolve(); },
+            seek(t) { this.seeks.push(t); }, stop() { this.stops++; }, pause() { this.pauses++; }, unpause() {}, playPause() {}, nextTrack() {}, previousTrack() {} };
+        w.NavigationHelper = { goBack() {}, playbackManager: pm };
+        return pm;
+    };
+
+    // ---------------- Android: the app's own player starts the book, no server round trip
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const pm = fakePm(w, true);
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(400);
+        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
+        check('android: server only plans', play && play.query.deliver === 'false');
+        check('android: started locally', pm.plays.length === 1 && pm.plays[0].ids.length === 3 && pm.plays[0].serverId === 'srv1' && pm.plays[0].startIndex === 0);
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="stop"]').click();
+        check('android: stop is local', pm.stops === 1 && !calls.some(c => c.path === 'Audiobooks/Control'));
+        await wait(8200);
+        check('android: no retry once it started', pm.plays.length === 1);
+        w.close();
+    }
+
+    // ---------------- browsers: jellyfin-web hands the bridge its playbackManager; play, skip and stop stay on the device
+    {
+        const { w, calls, doc } = await setup('#/home');
+        check('bridge offered to jellyfin-web', typeof w.AudiobooksBridge === 'function');
+        let audio = null;
+        const pm = { plays: [], seeks: [], stops: 0,
+            play(o) {
+                this.plays.push(o);
+                // jellyfin-web 12 plays audiobooks from the universal URL (no Static=true), so the element can't be seeked directly
+                audio = addAudio(w, o.ids[o.startIndex], 0, { src: `http://srv/Audio/${o.ids[o.startIndex]}/universal?UserId=u&DeviceId=x&StartTimeTicks=${o.startPositionTicks || 0}&EnableRedirection=true` });
+                setTimeout(() => { audio.currentTime = 2; }, 300);
+                return Promise.resolve();
+            },
+            seek(t) { this.seeks.push(t); setTimeout(() => audio.dispatchEvent(new w.Event('seeked')), 50); },
+            stop() { this.stops++; }, pause() {}, unpause() {}, playPause() {}, nextTrack() {}, previousTrack() {} };
+        const Bridge = await w.AudiobooksBridge(); // what jellyfin-web's pluginManager does
+        const plugin = new Bridge({ playbackManager: pm, events: {}, loading: {} });
+        check('bridge is a plugin of its own type', plugin.id === 'audiobooks-bridge' && plugin.type === 'audiobooks');
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(400);
+        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
+        check('browser: server only plans', play && play.query.deliver === 'false');
+        check('browser: started on the device', pm.plays.length === 1 && pm.plays[0].serverId === 'srv1');
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await wait(150);
+        check('browser: skip seeks on the device', pm.seeks.length === 1 && !calls.some(c => c.path === 'Audiobooks/Control'), JSON.stringify(pm.seeks));
+        check('browser: quick response logged, not reported', !calls.some(c => c.path === 'Audiobooks/Diagnostics'));
+        doc.querySelector('.abp-player [data-act="stop"]').click();
+        check('browser: stop on the device', pm.stops === 1 && !calls.some(c => c.path === 'Audiobooks/Control'));
+        // the player takes 3.5 s to react to the stop: that gets reported
+        await wait(3500);
+        audio.dispatchEvent(new w.Event('emptied'));
+        await wait(50);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('browser: slow stop reported with its time', report && /^slow stop: 3\.\d s$/.test(report.body.Reason) && report.body.Events.some(e => e.includes('responded')), report && report.body.Reason);
+        w.close();
+    }
+
+    // ---------------- a book that doesn't start is retried once, then reported
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const pm = fakePm(w, false); // the play goes nowhere
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(8600);
+        check('not started: retried once', pm.plays.length === 2);
+        await wait(8300);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('still not started: reported to the server log', report && report.body.Reason === 'book did not start' && report.body.Events.some(e => e.includes('play')) && report.body.Events.some(e => e.includes('not started')));
+        check('still not started: told the listener', /didn't start/.test(doc.body.textContent));
+        w.close();
+    }
+
+    // ---------------- browser: a closed connection is reopened before the server sends Play
+    {
+        const order = [];
+        const { w, calls, doc } = await setup('#/home');
+        let open = false;
+        w.ApiClient.isWebSocketOpen = () => open;
+        w.ApiClient.ensureWebSocket = () => { order.push('reopen'); setTimeout(() => { open = true; }, 300); };
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push('play'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(900);
+        check('browser: reconnects first, then plays', order.join(',') === 'reopen,play', order.join(','));
+        check('browser: server delivers', calls.find(c => c.path === 'Audiobooks/Books/book2/Play').query.deliver === undefined);
+        w.close();
+    }
+
+    // ---------------- the server says the device isn't connected: reconnect and send again
+    {
+        let attempts = 0;
+        const { w, calls, doc } = await setup('#/home', { __play: plan => (++attempts === 1 ? Object.assign({}, plan, { Sent: false, Error: 'not-connected' }) : plan) });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(600);
+        check('not connected: sent again', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 2);
+        w.close();
+    }
+
+    // ---------------- an audio error is reported
+    {
+        const { w, calls } = await setup('#/home');
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        Object.defineProperty(a, 'error', { value: { code: 3, message: 'DEMUXER_ERROR' }, configurable: true });
+        a.dispatchEvent(new w.Event('error'));
+        await wait(50);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('audio error reported', report && report.body.Reason === 'audio error: decode' && report.body.Events.some(e => e.includes('DEMUXER_ERROR')));
+        w.close();
+    }
+
+    // ================================================================ 1.6.2
+    // ---------------- stopping within the first seconds doesn't bring the book back
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const pm = fakePm(w, true);
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(1500);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(9000);
+        check('stop from the player: not restarted', pm.plays.length === 1 && !calls.some(c => c.path === 'Audiobooks/Diagnostics'), pm.plays.length);
+        w.close();
+    }
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const pm = fakePm(w, true);
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(1500);
+        const a = doc.querySelector('audio.mediaPlayerAudio');
+        a.removeAttribute('src'); // stopped from Jellyfin's bar or the notification
+        a.setAttribute('src', '');
+        await wait(9000);
+        check('stop from elsewhere: not restarted', pm.plays.length === 1 && !calls.some(c => c.path === 'Audiobooks/Diagnostics'), pm.plays.length);
+        w.close();
+    }
+
+    // ---------------- loaded but frozen after Play: wake the audio, don't send the book again
+    {
+        const { w, calls, doc } = await setup('#/home', { __audio: true });
+        const pm = fakePm(w, false);
+        let ctx = null;
+        pm.play = function (o) {
+            this.plays.push(o);
+            const a = addAudio(w, o.ids[0], 0, { paused: false });
+            if (!ctx) { ctx = new w.AudioContext(); ctx.createMediaElementSource(a).connect(ctx.createGain()); }
+            ctx.state = 'suspended';
+            ctx.resume = () => Promise.resolve(); // Android says yes but stays asleep
+            return Promise.resolve();
+        };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(17500);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('frozen: not sent again', pm.plays.length === 1, pm.plays.length);
+        check('frozen: reported with the context state', report && report.body.Reason === 'book loaded but not moving' && report.body.Events.some(e => e.includes('suspended')));
+        check('frozen: listener told', /stuck/.test(doc.body.textContent));
+        w.close();
+    }
+
+    // ================================================================ 1.8: Jellyfin's bugs are Web Client Fixes' job
+    {
+        // installed: asked to wake the audio output when Play is pressed and when a start looks frozen
+        const woken = [];
+        const { w, calls, doc } = await setup('#/home', { __audio: true });
+        w.__webClientFixes = { wakeAudio(r) { woken.push(r); return false; }, contextStates: () => 'suspended' };
+        const pm = fakePm(w, false);
+        pm.play = function (o) { this.plays.push(o); addAudio(w, o.ids[0], 0, { paused: false }); return Promise.resolve(); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(9500);
+        check('fixes plugin: asked to wake the audio on Play', woken[0] === 'play pressed', woken.join(','));
+        check('fixes plugin: asked again when the start looks frozen', woken.includes('not moving'), woken.join(','));
+        check('fixes plugin: its context states in diagnostics', calls.length > 0 && w.__webClientFixes.contextStates() === 'suspended');
+        w.close();
+    }
+    {
+        // not installed: Audiobooks no longer touches Jellyfin's playbackManager or Events
+        const { w } = await setup('#/home');
+        const pm = fakePm(w, false);
+        const play = pm.play;
+        const trigger = w.Events.trigger;
+        await wait(1500);
+        check('without the fixes plugin: playbackManager and Events left as they are', pm.play === play && w.Events.trigger === trigger && !w.__audiobooksGuardStopEvents);
+        w.close();
+    }
+
+    // ================================================================ 1.8.1 review
+    // ---------------- the library's filter menu is in Jellyfin's language, whose words arrive after the script loads
+    {
+        const { w, doc } = await setup('#/home');
+        const words = { Unplayed: 'Non lus', Played: 'Lus', Favorites: 'Favoris' };
+        const Bridge = await w.AudiobooksBridge();
+        const plugin = new Bridge({ playbackManager: null, globalize: { translate: k => words[k] || k } });
+        await wait(600);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-act="filter"]').click();
+        await wait(80);
+        const names = Array.from(doc.querySelectorAll('.abp-menu .actionSheetItemText')).map(e => e.textContent);
+        check('filter menu: Jellyfin\'s words, handed over after the script loaded', !!plugin && names.includes('Non lus') && names.includes('Lus') && names.includes('Favoris'), names.join(','));
+        w.close();
+    }
+
+    // ---------------- someone else signs in without the page reloading: nothing of the last user's shows
+    {
+        const { w, calls, doc, routes } = await setup('#/home');
+        await wait(500);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        w.location.hash = '#/home';
+        await wait(3200); // the rows are over 3 s old now, so the next visit home asks for them again
+        const locates = () => calls.filter(c => c.path === 'Audiobooks/Locate/fedc0000000000000000000000000001').length;
+        check('user switch: the book page looked up once', locates() === 1, locates());
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => { const r = getJSON(url); return url.includes('Audiobooks/Home') ? wait(1000).then(() => r) : r; };
+        w.location.hash = '#/home?r=1'; // the first user's rows are on their way (a second)
+        await wait(150);
+        w.ApiClient.getCurrentUserId = () => 'user2';
+        routes['Audiobooks/Home'] = { ContinueListening: [Object.assign({}, multi.Book, { Id: 'book7', Title: 'Second Listener Book', Progress: { IsStarted: true, IsFinished: false, Percent: 10 } })], RecentlyAdded: [] };
+        w.location.hash = '#/home?u=2';
+        await wait(60);
+        const cl = () => doc.querySelector('.abp-shelf-cl');
+        check('user switch: the last user\'s rows go at once', !/Project Hail Mary/.test(cl().textContent) && cl().style.display === 'none', cl().textContent.slice(0, 80));
+        await wait(1100);
+        check('user switch: rows that arrive for the last user are dropped', !/Project Hail Mary/.test(cl().textContent), cl().textContent.slice(0, 80));
+        await wait(2500);
+        check('user switch: the new user\'s rows', /Second Listener Book/.test(cl().textContent) && cl().style.display !== 'none', cl().textContent.slice(0, 80));
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        check('user switch: where items lead is looked up again', locates() === 2, locates());
+        w.close();
+    }
+
+    // ================================================================ 1.8.2: the rows follow Jellyfin's home section order
+    {
+        // the order set in Settings › Home: Recently Added Media 2nd, Continue Listening 4th
+        const order = ['smalllibrarytiles', 'latestmedia', 'nextup', 'resumeaudio', 'resume', 'none', 'none', 'none', 'none', 'none'];
+        const { w, doc, routes } = await setup('#/home');
+        await wait(600);
+        routes['Audiobooks/Home'] = Object.assign({}, routes['Audiobooks/Home'], { Sections: order });
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = homeSlots(order); // Jellyfin re-renders home with the new order
+        w.location.hash = '#/home?o=1';
+        await wait(3400);
+        w.location.hash = '#/home';
+        await wait(400);
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
+        check('order: continue listening above Jellyfin\'s Continue Listening (4th slot)', cl && cl.nextElementSibling === container.querySelector('.section3'), cl && cl.nextElementSibling && cl.nextElementSibling.className);
+        check('order: recently added above Jellyfin\'s Recently Added (2nd slot)', ra && ra.nextElementSibling === container.querySelector('.section1'), ra && ra.nextElementSibling && ra.nextElementSibling.className);
+        check('order: Jellyfin\'s sections untouched and in order', [...container.children].filter(c => /\bsection\d/.test(c.className)).map(c => c.className.match(/section(\d)/)[1]).join('') === '0123456789');
+        w.close();
+    }
+    {
+        // Continue Listening set to None: the plugin's row goes to the top; Recently Added stays with Jellyfin's
+        const order = ['smalllibrarytiles', 'resume', 'none', 'latestmedia', 'none', 'none', 'none', 'none', 'none', 'none'];
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': Object.assign({}, { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], Sections: order }) });
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = homeSlots(order);
+        await wait(900);
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
+        check('none: continue listening at the top', container.firstElementChild === cl);
+        check('none: recently added above Jellyfin\'s Recently Added', ra.nextElementSibling === container.querySelector('.section3'));
+        w.close();
+    }
+    {
+        // Recently Added Media set to None: the plugin's Recently Added goes under its Continue Listening
+        const order = ['smalllibrarytiles', 'resume', 'resumeaudio', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], Sections: order } });
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = homeSlots(order);
+        await wait(900);
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
+        check('no latest: continue listening above its slot, recently added right under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
+        w.close();
+    }
+    {
+        // TV layout without a library section: Jellyfin puts library tiles in front, one slot more
+        const order = ['resumeaudio', 'latestmedia', 'none', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], Sections: order } });
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = homeSlots(['smalllibrarytiles'].concat(order));
+        await wait(900);
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
+        check('tv: rows follow the shifted slots', cl.nextElementSibling === container.querySelector('.section1') && ra.nextElementSibling === container.querySelector('.section2'));
+        w.close();
+    }
+    {
+        // order unknown (a server before 1.8.2's answer): Jellyfin's own Continue Listening still marks the spot
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book] } });
+        await wait(900);
+        const container = doc.querySelector('.homeSectionsContainer');
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
+        check('unknown order: continue listening at Jellyfin\'s, recently added under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
+        w.close();
+    }
+
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

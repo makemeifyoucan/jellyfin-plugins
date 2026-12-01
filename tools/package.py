@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Packages each plugin's Release build as artifacts/<plugin>_<version>.zip (the DLL and a meta.json) and prints the
+MD5 checksums Jellyfin checks. A plugin is any top-level folder with a build.yaml; its project is the folder named
+after the DLL in build.yaml's artifacts (DogEar/Jellyfin.Plugin.DogEar).
+
+With --manifest it also records new versions in manifest.json, the plugin repository Jellyfin reads. Every plugin
+version is its own GitHub release, tagged <plugin>-<version> (for example dogear-0.5.0.0), with the zip as its only
+asset; for each new version the script writes the release notes next to the zip and prints the release to create.
+The GitHub repository is the one manifest.json already points at, or --repo OWNER/NAME. Older versions stay listed.
+
+The zips are reproducible: an unchanged version rebuilds to the same bytes and checksum (the DLL is deterministic, and
+the zip's dates come from the version's timestamp). A listed version whose build no longer matches its checksum is
+refused, since a published zip can't change under the same version number: bump the version, or, if that version was
+never published, pass --replace. Standard library only."""
+import argparse, datetime, hashlib, json, pathlib, re, sys, zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / 'manifest.json'
+
+
+def read_build_yaml(path):
+    """The small subset of YAML build.yaml uses: key: "value", key: > (folded lines), and a list of "- item"."""
+    data, key, folded, items = {}, None, [], None
+    def close():
+        if key and folded:
+            data[key] = ' '.join(folded)
+        elif key and items is not None:
+            data[key] = items
+    for line in path.read_text().splitlines():
+        if line.startswith((' ', '\t')) and key:
+            s = line.strip()
+            if s.startswith('- ') and not folded:
+                items = (items or []) + [s[2:].strip().strip('"')]
+            elif s:
+                folded.append(s)
+            continue
+        close()
+        key, folded, items = None, [], None
+        m = re.match(r'^(\w+):\s*(.*)$', line)
+        if not m:
+            continue
+        k, v = m.group(1), m.group(2).strip()
+        if v in ('>', '|', ''):
+            key, items = k, ([] if v == '' else None)
+        else:
+            data[k] = v.strip('"')
+    close()
+    return data
+
+
+def latest_entry(changelog, version):
+    """The current version's line of the changelog (entries start with "<version>: ")."""
+    m = re.search(re.escape(version) + r':\s*(.*?)(?=\s(?:\w+ )?\d+\.\d+\.\d+\.\d+: |$)', changelog)
+    return m.group(1).strip() if m else changelog
+
+
+def version_key(v):
+    return tuple(int(x) for x in v.split('.'))
+
+
+def listed(manifest, guid, version):
+    entry = next((p for p in manifest if p['guid'] == guid), None)
+    return next((v for v in entry['versions'] if v['version'] == version), None) if entry else None
+
+
+def repo_from(manifest):
+    for p in manifest:
+        for v in p.get('versions', []):
+            m = re.match(r'https://github\.com/([^/]+/[^/]+)/releases/download/', v.get('sourceUrl', ''))
+            if m:
+                return m.group(1)
+    return None
+
+
+def package(folder, y, timestamp):
+    """Writes the zip; the same inputs always give the same bytes."""
+    version, dll_name = y['version'], y['artifacts'][0]
+    dll = ROOT / folder / pathlib.Path(dll_name).stem / 'bin' / 'Release' / y.get('framework', 'net10.0') / dll_name
+    if not dll.exists():
+        raise SystemExit(f'{dll.relative_to(ROOT)} is missing: build first')
+    changelog = latest_entry(y.get('changelog', ''), version)
+    meta = {'category': y['category'], 'changelog': changelog, 'description': y['description'], 'guid': y['guid'],
+            'name': y['name'], 'overview': y['overview'], 'owner': y['owner'], 'targetAbi': y['targetAbi'],
+            'timestamp': timestamp, 'version': version, 'status': 'Active', 'autoUpdate': False, 'imagePath': '',
+            'assemblies': []}
+    when = datetime.datetime.strptime(timestamp, '%Y-%m-%dT%H:%M:%SZ').timetuple()[:6]
+    zip_path = ROOT / 'artifacts' / f'{folder.lower()}_{version}.zip'
+    with zipfile.ZipFile(zip_path, 'w') as z:
+        for name, data in ((dll_name, dll.read_bytes()), ('meta.json', (json.dumps(meta, indent=2, ensure_ascii=True) + '\n').encode())):
+            info = zipfile.ZipInfo(name, date_time=when)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, data)
+    return zip_path, changelog, hashlib.md5(zip_path.read_bytes()).hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--manifest', action='store_true', help='record new versions in manifest.json')
+    ap.add_argument('--repo', help='GitHub OWNER/NAME of this repository (implies --manifest)')
+    ap.add_argument('--replace', action='store_true', help='let a listed version that was never published take the new build')
+    args = ap.parse_args()
+    update = args.manifest or bool(args.repo)
+    (ROOT / 'artifacts').mkdir(exist_ok=True)
+    manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else []
+    now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    repo = args.repo or repo_from(manifest)
+    if update and not repo:
+        raise SystemExit('manifest.json names no GitHub repository yet: pass --repo OWNER/NAME')
+
+    new, refused = [], []
+    for yaml in sorted(ROOT.glob('*/build.yaml')):
+        folder, y = yaml.parent.name, read_build_yaml(yaml)
+        old = listed(manifest, y['guid'], y['version'])
+        zip_path, changelog, md5 = package(folder, y, old['timestamp'] if old else now)
+        state = 'new' if old is None else 'unchanged' if old['checksum'] == md5 else 'CHANGED'
+        print(f'{zip_path.relative_to(ROOT)}  md5 {md5}  ({state})')
+        if not update or state == 'unchanged':
+            continue
+        if state == 'CHANGED' and not args.replace:
+            refused.append(f"{y['name']} {y['version']}: the build no longer matches the listed checksum {old['checksum']}")
+            continue
+        tag = f"{folder.lower()}-{y['version']}"
+        version = {'version': y['version'], 'changelog': changelog, 'targetAbi': y['targetAbi'],
+                   'sourceUrl': f'https://github.com/{repo}/releases/download/{tag}/{zip_path.name}',
+                   'checksum': md5, 'timestamp': old['timestamp'] if old else now}
+        entry = next((p for p in manifest if p['guid'] == y['guid']), None)
+        if entry is None:
+            entry = {'guid': y['guid'], 'versions': []}
+            manifest.append(entry)
+        entry.update(name=y['name'], description=y['description'], overview=y['overview'], owner=y['owner'],
+                     category=y['category'], imageUrl='')
+        entry['versions'] = sorted([version] + [v for v in entry['versions'] if v['version'] != y['version']],
+                                   key=lambda v: version_key(v['version']), reverse=True)
+        notes = zip_path.with_name(f'{tag}.notes.md')
+        notes.write_text(changelog + '\n')
+        new.append((tag, f"{y['name']} {y['version']}", zip_path, notes))
+
+    if update:
+        MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')
+        for tag, title, zip_path, notes in new:
+            print(f'Release to create: {tag}\n  gh release create {tag} {zip_path.relative_to(ROOT)} --repo {repo} '
+                  f'--title "{title}" --notes-file {notes.relative_to(ROOT)}')
+        if not new:
+            print('manifest.json: no new versions')
+    if refused:
+        print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

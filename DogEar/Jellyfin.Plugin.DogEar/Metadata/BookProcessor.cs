@@ -1,0 +1,267 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+
+namespace Jellyfin.Plugin.DogEar.Metadata;
+
+/// <summary>
+/// Fills in what Jellyfin's own pipeline doesn't cover for one book: metadata and cover for multi-file book folders,
+/// and chapters from .cue / chapters.txt side-cars (or Audible). Used by the scheduled task and the real-time watcher.
+/// </summary>
+public sealed class BookProcessor
+{
+    private readonly BookMetadataService _metadata;
+    private readonly IChapterManager _chapters;
+    private readonly ScanState _state;
+    private readonly ILogger<BookProcessor> _logger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public BookProcessor(BookMetadataService metadata, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
+    {
+        _metadata = metadata;
+        _chapters = chapters;
+        _state = state;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Processes one book. Returns true when metadata was matched and applied.
+    /// </summary>
+    public async Task<bool> ProcessAsync(Book book, bool overwrite, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (Plugin.Config.ReadSidecarChapters || Plugin.Config.UseAudibleChapters)
+            {
+                await FillChaptersAsync(book, ct).ConfigureAwait(false);
+            }
+
+            var matched = await FillMetadataAsync(book, overwrite, ct).ConfigureAwait(false);
+            if (matched)
+            {
+                await Task.Delay(250, ct).ConfigureAwait(false); // be polite to free services
+            }
+
+            return matched;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Multi-file books are plain folders, which Jellyfin's AudioBook providers never see. Single-file books are left
+    /// to the normal pipeline (enable the "DogEar" fetcher on the library).
+    /// </summary>
+    public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
+    {
+        if (book.Representative is not Folder folder)
+        {
+            return false;
+        }
+
+        static bool Complete(Folder f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
+        if (!overwrite && Complete(folder))
+        {
+            return false;
+        }
+
+        // A book that found nothing last time is left alone for a while (unless its title or author changed).
+        var attempt = book.Key + "|" + book.Title + "|" + book.Author;
+        if (!overwrite && _state.TriedRecently(attempt))
+        {
+            return false;
+        }
+
+        var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
+        if (c is not null)
+        {
+            await _metadata.ApplyAsync(folder, c, overwrite, ct).ConfigureAwait(false);
+        }
+
+        _state.MarkTried(attempt, complete: Complete(folder));
+        return c is not null;
+    }
+
+    public async Task FillChaptersAsync(Book book, CancellationToken ct)
+    {
+        // A book's files usually share one folder: read its time once. The daily scan visits every file, so the
+        // in-memory "already looked" check comes before the database query for embedded chapters.
+        var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
+        book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
+        foreach (var file in book.Files)
+        {
+            if (string.IsNullOrEmpty(file.Path))
+            {
+                continue;
+            }
+
+            // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
+            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
+            if (_state.ChaptersChecked(file.Id, stamp))
+            {
+                continue;
+            }
+
+            try
+            {
+                await FillFileChaptersAsync(book, file, bookAsin, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "Could not read chapters for {Name}", file.Name);
+            }
+
+            // Marked once the look is over (a cancelled one is retried next time, a failed one isn't repeated).
+            _state.MarkChaptersChecked(file.Id, stamp);
+        }
+    }
+
+    private async Task FillFileChaptersAsync(Book book, BaseItem file, string? bookAsin, CancellationToken ct)
+    {
+        if (_chapters.GetChapters(file.Id).Count > 1)
+        {
+            return; // embedded chapters win
+        }
+
+        IReadOnlyList<ParsedChapter> parsed = Array.Empty<ParsedChapter>();
+        if (Plugin.Config.ReadSidecarChapters)
+        {
+            parsed = ReadSidecar(file.Path, book.Files.Count == 1);
+        }
+
+        if (parsed.Count < 2 && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
+        {
+            parsed = await FromAudibleAsync(bookAsin, file.RunTimeTicks ?? 0, ct).ConfigureAwait(false);
+        }
+
+        if (parsed.Count < 2)
+        {
+            return;
+        }
+
+        var runtime = file.RunTimeTicks ?? long.MaxValue;
+        var infos = parsed.Where(p => p.StartTicks < runtime)
+            .Select(p => new ChapterInfo { StartPositionTicks = p.StartTicks, Name = p.Title })
+            .ToList();
+        if (infos.Count > 1)
+        {
+            _chapters.SaveChapters(file, infos);
+            BookService.ChaptersChanged();
+            _logger.LogInformation("DogEar: saved {Count} chapters for '{Name}'", infos.Count, file.Name);
+        }
+    }
+
+    private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>
+        string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin ?? string.Empty, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
+
+    private static long FolderTime(Dictionary<string, long> seen, string filePath)
+    {
+        var dir = Path.GetDirectoryName(filePath) ?? string.Empty;
+        if (!seen.TryGetValue(dir, out var ticks))
+        {
+            try
+            {
+                ticks = dir.Length == 0 ? 0 : Directory.GetLastWriteTimeUtc(dir).Ticks;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ticks = 0;
+            }
+
+            seen[dir] = ticks;
+        }
+
+        return ticks;
+    }
+
+    private async Task<IReadOnlyList<ParsedChapter>> FromAudibleAsync(string asin, long runtimeTicks, CancellationToken ct)
+    {
+        var chapters = await _metadata.Audible.GetChaptersAsync(asin, ct).ConfigureAwait(false);
+        if (chapters.Count < 2 || runtimeTicks <= 0)
+        {
+            return Array.Empty<ParsedChapter>();
+        }
+
+        // Only trust Audible timings when the file is the same edition (last chapter starts well inside the file).
+        var lastStart = TimeSpan.FromMilliseconds(chapters[^1].StartMs).Ticks;
+        if (lastStart >= runtimeTicks || lastStart < runtimeTicks * 0.8)
+        {
+            _logger.LogDebug("Audible chapters for {Asin} don't fit this file's runtime; skipped", asin);
+            return Array.Empty<ParsedChapter>();
+        }
+
+        return chapters.Select(c => new ParsedChapter(TimeSpan.FromMilliseconds(c.StartMs).Ticks, c.Title)).ToList();
+    }
+
+    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
+    {
+        var dir = Path.GetDirectoryName(audioPath);
+        if (dir is null || !Directory.Exists(dir))
+        {
+            return Array.Empty<ParsedChapter>();
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(audioPath);
+        var candidates = new List<string>
+        {
+            Path.Combine(dir, stem + ".cue"),
+            Path.Combine(dir, stem + ".chapters.txt"),
+            Path.Combine(dir, stem + ".txt")
+        };
+
+        if (onlyFileInBook)
+        {
+            candidates.Add(Path.Combine(dir, "chapters.txt"));
+            try
+            {
+                var cues = Directory.GetFiles(dir, "*.cue");
+                if (cues.Length == 1)
+                {
+                    candidates.Add(cues[0]);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Could not list {Folder}", dir);
+            }
+        }
+
+        foreach (var path in candidates.Distinct())
+        {
+            try
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length > 1_000_000)
+                {
+                    continue;
+                }
+
+                var text = File.ReadAllText(path);
+                var parsed = path.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)
+                    ? ChapterFileParser.ParseCue(text)
+                    : ChapterFileParser.ParseText(text);
+                if (parsed.Count > 1)
+                {
+                    return parsed;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Could not read {Path}", path);
+            }
+        }
+
+        return Array.Empty<ParsedChapter>();
+    }
+}

@@ -1,0 +1,197 @@
+# DogEar: audiobooks for Jellyfin 12.x
+
+DogEar was called Audiobooks until it was published (see [Upgrading from Audiobooks](#upgrading-from-audiobooks)).
+
+Turns a Jellyfin **Books** library into a proper audiobook player:
+
+- **Continue Listening per book**, not per file. Works across single-file m4b/mp3 books and folders of chapter files.
+- **Exact positions.** Jellyfin normally forgets the first and last 5 minutes of an audiobook. This plugin records the real position, so short chapter files and the end of a book resume correctly.
+- **Auto-resume from anywhere.** If a book is started from the beginning by any client (a native Play button, a Jellyfin playlist, the Android app, another app that accepts remote control), the server jumps it to where you left off. For multi-file books it jumps to the right file.
+- **Chapters.** Uses m4b/m4a/mp3 chapter markers (Jellyfin 12 extracts these) and falls back to one chapter per file. It can also read `.cue` / `chapters.txt` side-cars, and optionally uses Audible's chapter times.
+- **A dedicated player** in the web client and the Android app, on Jellyfin's own Now Playing page (it opens wherever Now Playing does, such as a tap on the now-playing bar):
+  - previous/next chapter
+  - skip back/forward (30 s by default)
+  - chapter scrubber, plus book progress and time left (adjusted for speed)
+  - speed 0.75×–3×, remembered per book
+  - sleep timer (minutes or end of chapter, with a fade-out)
+  - bookmarks with notes
+  - **Voice boost**, per book: evens out quiet or uneven narration (not on iPhone or iPad, where it would break speed control)
+  - **Stop**
+- **Credits are skipped.** Opening and end credits chapters are found by name and skipped, unless you pick one from the chapter list. Only chapters at the very start or end of a book count, and the name pattern can be changed in the settings.
+- **Next book in the series plays automatically.** In the last seconds of a book's last chapter, an "Up next" banner counts down (10 s by default), with **Play now** and **Cancel**. The next book then starts before any end credits. If you cancel, playback stops at the end credits and the book is marked finished.
+- **Smart rewind.** When you resume, the player steps back further the longer you were away: nothing after a few seconds, 2 s after a short pause, up to 30 s after a day. It works however you resume, including from the lock screen or a headset.
+- **Navigation:**
+  - a "Continue Listening" shelf on Home, where Jellyfin's own Continue Listening is set in Settings › Home › Home screen sections
+  - while an audiobook is playing, Jellyfin's Now Playing (a tap on the now-playing bar) shows the audiobook player; other media still gets Jellyfin's own
+  - the library page opens from the audiobook library in the header or sidebar, or from the home rows' titles. It looks like Jellyfin's library page: pick authors, series, narrators, genres or books from the title menu, search (narrators too), filter by progress, and fold groups (remembered, with expand/collapse all)
+  - with the plugin's pages off, Listen and Chapters buttons on Jellyfin's own book pages
+  - a Stop button that always shows in Jellyfin's now-playing bar
+- **Lock screen and media keys.** On Android (notification/lock screen) and for desktop media keys, next/previous skip **chapters** inside a single-file book.
+- **Home rows**, each optional, made of Jellyfin's own row and card markup (a click on the cover opens the book; hover for play, played, favourite and more; on phones Jellyfin's play button on the cover and a long-press for the menu); empty rows are hidden:
+  - **Continue Listening:** books in progress (a re-listen counts), plus an **Up next** card for the next book of a series you're part-way through. A series only ever has one card. Finished books and finished series drop off.
+  - **Recently Added in Audiobooks:** only books you've never started. It sits directly above Jellyfin's own "Recently Added in …" rows.
+  - Each row takes the place of its Jellyfin counterpart in **Settings › Home › Home screen sections** (Continue Listening, Recently Added Media) and moves when you reorder them. With that section set to None, Continue Listening goes to the top and Recently Added under it.
+  - On a desktop, both rows have Jellyfin's own ‹ › row arrows: same look and place, the arrow at the end of the row dimmed, and none when the whole row fits.
+- **Favourites:** books you mark favourite get an **Audiobooks** row on Jellyfin's Favorites tab, right after its Books row (Jellyfin's tab has no row for audiobooks). The row's title opens the library page filtered to favourites.
+- **Series pages** list the books you don't have yet, with "coming" for unreleased ones. This uses Audible's catalog and needs one book of the series matched to Audible. Each series listing is kept for 12 hours, so opening a series again doesn't ask Audible again.
+- **Library health check (admins):** a button on the settings page lists folders that don't follow the layout, duplicates, missing part numbers, files Jellyfin hasn't measured yet, books with no metadata match or cover, and long single files without chapters. Each entry opens the book.
+- **Combine chapter files into one m4b (admins):** from a multi-file book's ⋮ menu, using the ffmpeg that comes with Jellyfin. You get one m4b with chapters, tags and cover; AAC files are joined without re-encoding, MP3s are converted to AAC. The originals are kept in a hidden folder until you delete them from the same screen, and everyone's progress and bookmarks move to the new file.
+- **Edit everything (admins):** title, author, series and book number, year, narrators, genres, publisher, ASIN, description and cover (upload or URL). Title, author and series override the folder names. Edited fields are locked so metadata refreshes keep them.
+- **Watch state:** mark finished or unplayed, start over, and **listened up to here** on any chapter, without playing anything.
+- **File changes:** with Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, edits and uploaded cover. (Jellyfin itself treats a rename as a new item and forgets all of that.)
+- **Audiobook libraries:** Jellyfin's library content types are fixed by the server, so plugins can't add an "Audiobooks" type. Instead, the Books libraries you pick get audiobook behaviour:
+  - Jellyfin's own Continue Listening row is hidden.
+  - The libraries are kept out of Jellyfin's Recently Added rows.
+  - Jellyfin's own audiobook views show the plugin's pages instead. Opening the library, an author or series folder, or a book or chapter page from anywhere (header, sidebar, search, links) shows the plugin's page at that same address, so Back and Forward work as everywhere else. The ⋮ menu's **Open in Jellyfin** still reaches Jellyfin's own page.
+
+  Each of these is a toggle.
+- **Metadata without logins or API keys:** Audible (public catalog plus Audnexus), iTunes Search, Open Library and Google Books. Matching is automatic, and admins get an **Identify** screen.
+
+Nothing in Jellyfin itself is modified. The player script is added to the web page in memory as it's served, so it survives container rebuilds and server updates. The Android app loads the same page, so it gets the player too.
+
+---
+
+## Requirements
+
+- **Jellyfin 12.0 or newer** (built against the 12.4 source). Jellyfin 12 needs plugins built for .NET 10, so this won't load on 10.11.
+- Audiobooks in a library whose content type is **Books**.
+
+## Folder layout
+
+```
+/Audiobooks/
+  Andy Weir/
+    Project Hail Mary/              <- not in a series: Author/Book/
+      Project Hail Mary.m4b         <- one file, chapters inside
+  Brandon Sanderson/
+    Mistborn/                       <- series: Author/Series/Book/
+      01 - The Final Empire/
+        01 Prologue.mp3             <- or one file per chapter
+        02 Chapter One.mp3
+      02 - The Well of Ascension/
+        The Well of Ascension.m4b
+```
+
+- Series order is read from the book folder name: `01 - Title`, `Book 2 - Title`, `#3 Title`, `Title, Book 4`, `1.5 - Novella`.
+- A year in brackets (`Title (2021)`) is used as the year.
+- `Disc 1` / `CD 2` sub-folders fold into their book.
+- Chapter files are ordered naturally by filename (`2` before `10`), or by track tags if the names have no numbers.
+
+## Install
+
+**From the plugin repository (recommended):** in Jellyfin, Dashboard › Plugins › Repositories, add a repository with any
+name and the URL `https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`. Then open
+the Catalog, install **DogEar** and restart Jellyfin. Later versions show up there as updates. **Web Client Fixes**,
+which DogEar recommends, is in the same repository.
+
+**By hand:** download `dogear_<version>.zip` from the repository's Releases page, unzip it into a new folder called
+`DogEar_<version>` in Jellyfin's `plugins` folder, and restart Jellyfin. The `plugins` folder is in Jellyfin's
+configuration folder: `/config/plugins` in the official Docker image, `/config/data/plugins` in the linuxserver.io
+image, `/var/lib/jellyfin/plugins` for the Debian and Ubuntu packages. If Jellyfin runs as its own user, give that
+user the new folder (`chown -R`).
+
+**Dashboard › Plugins** then lists **DogEar** as Active.
+
+### Upgrading from Audiobooks
+
+DogEar is the plugin that was called Audiobooks (up to 1.8.2.0), with the same plugin id. It starts again at 0.5, so
+Jellyfin won't offer it as an update:
+
+1. Stop Jellyfin and delete the `Audiobooks_<version>` folder from the `plugins` folder.
+2. Install DogEar as above and start Jellyfin.
+
+Settings, progress, bookmarks and edits carry over (the data stays in `plugins/configurations/Audiobooks`), and
+libraries that used the Audiobooks metadata fetcher use DogEar's in its place, in the same position, about 15 seconds
+after start-up.
+
+## Set up
+
+1. **Library:** Dashboard › Libraries › (your audiobook library). Its content type must be **Books**. Under the **AudioBook** metadata and image fetchers, tick **DogEar** and move it to the top. Save, then scan.
+2. **Plugin settings** (Dashboard side panel › **DogEar**): pick which Books libraries to use and set skip lengths, rewind-on-resume, home shelf and metadata sources/region.
+3. **Recommended:** in the library's settings, turn on **Real-time monitoring**. The plugin settings page shows whether it's on for each audiobook library. It works reliably on a local disk, including through Docker bind mounts and files copied onto the server over NFS or Samba.
+4. **Optional but recommended:** in Dashboard › Playback › Resume, lower **Minimum audiobook resume** to 1 so Jellyfin's own resume (used by other apps) also keeps short listens.
+5. **Optional:** each user can turn off Jellyfin's own *Continue Listening* row (Settings › Home) to avoid a duplicate. That row lists individual chapter files.
+6. Run **Dashboard › Scheduled Tasks › DogEar: fetch metadata and chapters** once. After that it runs daily and after each library scan. It matches multi-file books (which Jellyfin's pipeline skips), downloads covers, and reads side-car chapters.
+
+## Using it
+
+| Where | What |
+|---|---|
+| Home | **Continue Listening** and **Recently Added in Audiobooks** rows, like Jellyfin's. Click or tap a cover or title for the book's page; hover for play, mark played, favourite and the ⋮ menu. On a phone, the ▶ on the cover plays and a long-press opens the ⋮ menu. Each row's title opens the library page. ‹ › arrows on desktop. |
+| Favorites tab | An **Audiobooks** row after Jellyfin's Books row, with the books you marked favourite. |
+| Now-playing bar | Jellyfin's own. A tap opens Now Playing, which shows the audiobook player while a book plays. |
+| Book page | Laid out like Jellyfin's item page: cover, title and author, year, length, chapters and time left, then Jellyfin's round buttons (resume, play from beginning, played, favourite, ⋮). Overview with *Show more*, author, series, narrator and genres, the chapter list (number, title, length, a **listened up to here** tick and a ⋮ menu per chapter; credits chapters are marked), bookmarks, "More from <series>", books not in your library, and People. |
+| ⋮ menu | Resume or play, play from beginning, chapters, go to series, more by the author, mark played, favourite; for admins Edit metadata, Identify, Combine into one file and Open in Jellyfin. |
+| Player | Jellyfin's Now Playing layout: cover, title, chapter (tap for the list), author, book progress, chapter slider, ⟲ back, ⏮ chapter, ⏯, ⏹, ⏭ chapter, ⟳ forward; speed, sleep timer, bookmark, voice boost and favourite; ⋮ for go to book, series or author (and Edit metadata for admins); the chapter list below (Jellyfin's equalizer marks the one playing). On a phone the list opens from the bottom bar, as Jellyfin's does. |
+| Up next | Jellyfin's "Up next" card, in the last seconds of a book when the series has a next book: **Start now** or **Hide**. |
+| Edit metadata (admins) | Jellyfin's metadata editor layout: cover (upload or URL), title, authors, series and number, year, publisher, narrators, genres, ASIN, description. |
+| Settings › Library health | **Check library** lists books that need attention; tap one to open it. |
+| Back (browser, mouse, Android) | Closes the top plugin page or menu, as Jellyfin's own pages and dialogs do; Forward reopens it. |
+| Android notification / lock screen | Play/pause and seek as usual. Next/previous skip chapters in single-file books. |
+| Jellyfin playlists | Add books or chapter files to normal playlists. When a book starts from 0, the server resumes it at your saved position. |
+
+Card and text size: Dashboard › Plugins › DogEar › **Card size** and **Text size**. Both default to **Same as Jellyfin**; Medium, Large and Extra large make the plugin's cards (and text) bigger. Fine-tune in Custom CSS with `:root { --abp-card-scale: 1.4; --abp-text-scale: 1.2; }`.
+
+Colours, fonts and layout come from Jellyfin itself and your theme: the plugin's screens use Jellyfin's own components, so a theme or Custom CSS that restyles Jellyfin restyles them too.
+
+## Compatibility and limits
+
+- **Clients.** The player UI appears in the web client and the official Android app. Native apps such as Android TV, Finamp and Swiftfin don't load web pages, but they still benefit from exact progress tracking and server-side auto-resume (if the app accepts remote control).
+- **Future updates.** It uses only public plugin interfaces, and resolution of AudioBook items is left to Jellyfin's core. The web script reads jellyfin-web only through stable hooks: the `audio.mediaPlayerAudio` element, `ApiClient`, the plugin hand-over in `config.json`, the hash routes and the classes of the components it builds its screens from. Jellyfin loads some of those components' styles only on demand, so the plugin carries copies (`jellyfin-fallback.css`, generated from the jellyfin-web source with `tools/jellyfin-css.js` and loaded just where Jellyfin's own would be); Jellyfin's own always win once loaded. After a jellyfin-web update, run `node tools/jellyfin-css.js <jellyfin-web>` and rebuild. A new **major** Jellyfin version (13.x) will need a rebuild, like every plugin.
+- **Playback** goes through Jellyfin's own player, which the plugin drives directly on the device, so play, stop and seek are as quick as Jellyfin's own buttons. The Android app hands that player to the page. In a browser, the server adds a small entry (`AudiobooksBridge`) to jellyfin-web's `config.json` plugin list as it is served, and jellyfin-web passes its player to it, as it does for its own plugins. Nothing on disk changes. If that entry is missing (for example, a custom `config.json` without a plugin list), the browser falls back to the server's remote-control commands, which are slower. Progress reporting, transcoding, the Android media notification and background playback all behave as normal.
+- **Jellyfin's own playback bugs** are handled by a separate plugin, **Web Client Fixes**, which DogEar recommends. It covers no audio or video on Android after a video interrupted audio, the audio output Android puts to sleep, and the stuck now-playing bar after stopping on a phone. It works for all media, and each fix can be switched off once Jellyfin fixes the bug. Earlier versions had these fixes built in. Its settings page shows a note while Web Client Fixes isn't installed, and when it is, DogEar asks it to wake the audio output before starting a book.
+- **Troubleshooting:** if a book doesn't start within a few seconds, the plugin tries once more. If that also fails, or the audio element reports an error, the device's recent playback events go to Jellyfin's log as a warning starting with **DogEar diagnostics** (Dashboard › Logs, at most once every two minutes per device). A play, stop, seek or pause that takes more than 3 seconds to reach the player is reported the same way. Send that entry along with the time it happened.
+
+## Renames, moves and new files
+
+Jellyfin builds item ids from file paths, so a renamed or moved book becomes a new item. The plugin recognises each file by its size (and name) and moves its data across:
+- listening position and finished state, written back into Jellyfin's own watched state for the new items too
+- bookmarks
+- edits and uploaded covers
+
+This also works if you rename a single m4b, as long as no other audiobook file has exactly the same size. When that's ambiguous it leaves the data alone rather than guess. Covers set from a URL are re-downloaded, and uploaded covers are restored from a copy kept in the plugin's data folder.
+
+## Upgrading
+
+Installed from the repository, Jellyfin offers new versions in its catalog. Installed by hand: stop Jellyfin, delete the old `DogEar_<version>` folder, unzip the new version into a new one, and start Jellyfin. Progress and settings are kept: they live in `plugins/configurations/`.
+
+## Files and data
+
+- Progress and bookmarks: `<config>/plugins/configurations/Audiobooks/progress.json`
+- Edits and cover copies: `overrides.json` and `covers/` in the same folder
+- `scan-state.json` in the same folder: books no source could match and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days, straight away if you change its title or author, or whenever you run the scheduled task with "overwrite" on. Entries for books and files that are no longer in the library are dropped after each run of the scheduled task. Delete the file to forget all of it.
+- `combine-pending.json` in the same folder: progress and bookmarks waiting to move to a newly combined m4b until Jellyfin adds it (usually a few seconds; entries expire after 30 days)
+- Original files of a combined book: `<book folder>/.audiobooks-originals/` (with an empty `.ignore` file so Jellyfin skips it)
+- Voice boost and speed per book, collapsed browser groups: the browser's local storage
+- Settings: `<config>/plugins/configurations/Jellyfin.Plugin.DogEar.xml`
+- Uninstall: delete the plugin folder and restart.
+
+## Build from source
+
+```
+dotnet build Jellyfin.Plugin.DogEar/Jellyfin.Plugin.DogEar.csproj -c Release
+```
+
+This uses the `Jellyfin.Controller` / `Jellyfin.Model` 12.x NuGet packages. To build offline against a Jellyfin install, use:
+
+```
+dotnet build ... -c Release -p:JellyfinRefDir=/path/to/jellyfin
+```
+
+That path is the folder holding `MediaBrowser.Controller.dll`, e.g. `/jellyfin` inside the official container. Copy only `Jellyfin.Plugin.DogEar.dll` (plus `meta.json`) into the plugin folder.
+
+Tests (build the plugin in Release first; the .NET tests take the same `-p:JellyfinRefDir=...` switch, or use NuGet without it):
+- `tests/Harness`: parsing, resume maths, chapter files, matching, and a live HTTP test of the page injection (run it from its own folder: `cd tests/Harness && dotnet run -c Release`)
+- `tests/Integration`: the book index, resume and auto-resume, credits, next book, smart rewind, health report, series listing, metadata fallbacks, and a real ffmpeg combine (including putting everything back when it fails), against Jellyfin entities (`cd tests/Integration && dotnet run -c Release`)
+- `tests/js`: the web player in a simulated jellyfin-web page (`npm ci` at the repository root, then `node tests/js/player.test.js`)
+
+From the repository root, `./build.sh` builds and tests every plugin and writes the release zips to `artifacts/`.
+
+## REST API (all under `/Audiobooks`, normal user auth)
+
+- `GET Books?libraryId&author&series&search&filter=inprogress|unplayed|finished|favorites&people=true` (people adds narrators), `GET Home?limit` (both shelves), `GET Books/{id}` (chapters carry `IsCredits`; `NextBook`), `GET Resolve/{anyItemId}`, `GET Locate/{anyItemId}`, `GET Series/Missing?series&author`
+- `POST Books/{id}/Play?chapterIndex|bookPositionTicks|fromStart&sessionId`: starts on the calling device, or on another of your sessions
+- `POST Control {Command: Seek|Stop|Pause|Unpause|PlayPause|NextTrack|PreviousTrack, PositionTicks}`, `GET NowPlaying`
+- `POST Books/{id}/Finished`, `DELETE Books/{id}/Progress`, `POST|DELETE Books/{id}/Bookmarks[/{bookmarkId}]` (at most 1,000 per book: 409 when full)
+- `POST Diagnostics {Reason, UserAgent, Events}`: a device's playback report for the server log, at most one a minute per device (429)
+- Admin: `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`, `GET Health`, `GET|POST Books/{id}/Combine`, `DELETE Books/{id}/Originals`

@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.DogEar.Metadata;
+
+/// <summary>
+/// Runs <see cref="BookProcessor"/> over every book: as a scheduled task and (optionally) after full library scans.
+/// Books added by real-time monitoring are handled sooner by <see cref="NewBookWatcher"/>.
+/// </summary>
+public sealed class AudiobookScanTask : IScheduledTask, ILibraryPostScanTask
+{
+    private readonly BookIndex _index;
+    private readonly BookProcessor _processor;
+    private readonly ScanState _state;
+    private readonly ILogger<AudiobookScanTask> _logger;
+
+    public AudiobookScanTask(BookIndex index, BookProcessor processor, ScanState state, ILogger<AudiobookScanTask> logger)
+    {
+        _index = index;
+        _processor = processor;
+        _state = state;
+        _logger = logger;
+    }
+
+    public string Name => "DogEar: fetch metadata and chapters";
+
+    public string Key => "AudiobooksScan";
+
+    public string Description => "Matches multi-file audiobooks against Audible, iTunes, Open Library and Google Books (no accounts needed), downloads covers, and reads chapters from .cue and chapters.txt files.";
+
+    public string Category => "Library";
+
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
+    {
+        return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromDays(1).Ticks } };
+    }
+
+    public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        return RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
+    }
+
+    public Task Run(IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        return Plugin.Config.FetchMetadataAfterScan ? RunAsync(progress, false, cancellationToken) : Task.CompletedTask;
+    }
+
+    private async Task RunAsync(IProgress<double> progress, bool overwrite, CancellationToken ct)
+    {
+        _index.Invalidate();
+        var books = _index.GetBooks();
+        var done = 0;
+        var matched = 0;
+        foreach (var book in books)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (await _processor.ProcessAsync(book, overwrite, ct).ConfigureAwait(false))
+                {
+                    matched++;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "DogEar: failed to process '{Title}'", book.Title);
+            }
+
+            progress.Report(100.0 * ++done / Math.Max(1, books.Count));
+        }
+
+        _index.Invalidate();
+        if (books.Count > 0)
+        {
+            // Every book was visited: forget books and files that are gone.
+            _state.Prune(books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal), books.SelectMany(b => b.Files).Select(f => f.Id).ToHashSet());
+        }
+
+        _logger.LogInformation("DogEar: checked {Count} books, matched {Matched}", books.Count, matched);
+    }
+}

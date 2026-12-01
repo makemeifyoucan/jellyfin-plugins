@@ -1,0 +1,38 @@
+using System.Collections.Generic;
+using MediaBrowser.Model.Plugins;
+
+namespace Jellyfin.Plugin.WebClientFixes.Configuration;
+
+public class PluginConfiguration : BasePluginConfiguration
+{
+    /// <summary>Gets or sets a value indicating whether to clear the audio player that playbackManager leaves current after a video (jellyfin-web #8900).</summary>
+    public bool FixStalePlayer { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether to stop Now Playing's failing stop handler (phone layout) from cutting short Jellyfin's stop cleanup, and close Now Playing as it meant to.</summary>
+    public bool FixNowPlayingStop { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether to wake Web Audio contexts that Android suspended while media plays.</summary>
+    public bool WakeAudio { get; set; } = true;
+
+    /// <summary>The ids of the fixes switched on, as the device script reads them.</summary>
+    public IReadOnlyList<string> EnabledFixes()
+    {
+        var list = new List<string>();
+        if (FixStalePlayer)
+        {
+            list.Add("stale-player");
+        }
+
+        if (FixNowPlayingStop)
+        {
+            list.Add("nowplaying-stop");
+        }
+
+        if (WakeAudio)
+        {
+            list.Add("wake-audio");
+        }
+
+        return list;
+    }
+}

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=...] [-p:ProbeDll=...]
+       The other two plugins are optional: when their DLLs exist, the live test checks that all page injections stack. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>CS1591;CS8602</NoWarn>
+    <!-- In this repository the other plugins sit next door: built, they are used; -p:DogEarDll=… / -p:ProbeDll=… point elsewhere. -->
+    <DogEarDll Condition="'$(DogEarDll)' == ''">$(MSBuildThisFileDirectory)../../../DogEar/Jellyfin.Plugin.DogEar/bin/Release/net10.0/Jellyfin.Plugin.DogEar.dll</DogEarDll>
+    <ProbeDll Condition="'$(ProbeDll)' == ''">$(MSBuildThisFileDirectory)../../../HomeLoadProbe/Jellyfin.Plugin.HomeLoadProbe/bin/Release/net10.0/Jellyfin.Plugin.HomeLoadProbe.dll</ProbeDll>
+    <DefineConstants Condition="'$(DogEarDll)' != '' And Exists('$(DogEarDll)')">$(DefineConstants);WITH_DOGEAR</DefineConstants>
+    <DefineConstants Condition="'$(ProbeDll)' != '' And Exists('$(ProbeDll)')">$(DefineConstants);WITH_PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Reference Include="Jellyfin.Plugin.WebClientFixes"><HintPath>../../Jellyfin.Plugin.WebClientFixes/bin/Release/net10.0/Jellyfin.Plugin.WebClientFixes.dll</HintPath></Reference>
+    <Reference Include="Jellyfin.Plugin.DogEar" Condition="'$(DogEarDll)' != '' And Exists('$(DogEarDll)')"><HintPath>$(DogEarDll)</HintPath></Reference>
+    <Reference Include="Jellyfin.Plugin.HomeLoadProbe" Condition="'$(ProbeDll)' != '' And Exists('$(ProbeDll)')"><HintPath>$(ProbeDll)</HintPath></Reference>
+  </ItemGroup>
+  <!-- Jellyfin's assemblies: NuGet's Jellyfin.Controller 12.* by default, or a folder of them offline:
+       dotnet run -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls (the same switch the plugin's own build takes). -->
+  <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
+    <PackageReference Include="Jellyfin.Controller" Version="12.*" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
+    <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/MediaBrowser.Controller.dll</HintPath></Reference>
+    <Reference Include="MediaBrowser.Model"><HintPath>$(JellyfinRefDir)/MediaBrowser.Model.dll</HintPath></Reference>
+    <Reference Include="MediaBrowser.Common"><HintPath>$(JellyfinRefDir)/MediaBrowser.Common.dll</HintPath></Reference>
+    <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/Jellyfin.Data.dll</HintPath></Reference>
+    <Reference Include="Jellyfin.Database.Implementations"><HintPath>$(JellyfinRefDir)/Jellyfin.Database.Implementations.dll</HintPath></Reference>
+    <Reference Include="Jellyfin.Extensions"><HintPath>$(JellyfinRefDir)/Jellyfin.Extensions.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

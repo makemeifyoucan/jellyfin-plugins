@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Web Client Fixes</title>
+</head>
+<body>
+<div id="WebClientFixesPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="WebClientFixesForm">
+                <div class="sectionTitleContainer flex align-items-center">
+                    <h2 class="sectionTitle">Web Client Fixes</h2>
+                </div>
+                <p>Works around bugs in Jellyfin's web client, which the Android app also runs, until Jellyfin fixes them. The fixes
+                    apply to all media: music, video and audiobooks. When Jellyfin ships its own fix, switch that one off here. If
+                    it never steps in again after a Jellyfin update (see <i>Last stepped in</i>), it is no longer needed.</p>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixStalePlayer"><span>No audio or video on Android after a video interrupted audio</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">Starting a video while audio plays leaves Jellyfin's audio player behind
+                        with nothing loaded, and every later play fails silently until the app is restarted. The fix clears that
+                        leftover before each play, and after 3 seconds of idling. Android app only. Jellyfin issue:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8900" target="_blank" rel="noopener">jellyfin-web #8900</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixNowPlayingStop"><span>Now-playing bar stuck after stopping on a phone</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">In the phone layout, Now Playing fails when playback stops while it is open,
+                        and that failure also stops Jellyfin's own clean-up. The bar comes back showing the stopped item, and its
+                        play button does nothing. The fix lets the clean-up finish, then closes Now Playing as Jellyfin meant to.
+                        This affects phones and the Android app, and any browser set to the mobile layout.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="WakeAudio"><span>Wake the audio output when Android puts it to sleep</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">With audio normalization on (Jellyfin's default), audio plays through an audio
+                        engine that Android can put to sleep when something else takes the audio, such as a video, a call or
+                        another app. Jellyfin never wakes it, so audio stays silent. The fix wakes it whenever media plays, or on the
+                        next tap if Android insists on one.</div>
+                </div>
+                <div class="fieldDescription">Changes apply to the next page load on each device: reload the browser tab, or close the Android app
+                    from the recent apps screen and open it again. With every fix off, nothing is added to the page.</div>
+                <div style="margin-top:1em;">
+                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                </div>
+            </form>
+
+            <div class="flex align-items-center" style="margin-top:2em;gap:.5em;">
+                <h3 style="margin:0;flex-grow:1;">Last stepped in</h3>
+                <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
+            </div>
+            <div id="wcfStatus" style="overflow-x:auto;margin-top:1em;"></div>
+            <div class="fieldDescription">Since the server last started. The server log also gets one line per device and fix, at most every 10 minutes.</div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
+            var page = document.querySelector('#WebClientFixesPage');
+            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output' };
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+            function loadStatus() {
+                return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) {
+                    q('wcfStatus').innerHTML = '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
+                        '<th style="padding:.35em .6em;">Fix</th><th style="padding:.35em .6em;">On</th><th style="padding:.35em .6em;">Times</th><th style="padding:.35em .6em;">Last</th><th style="padding:.35em .6em;">Device</th><th style="padding:.35em .6em;">Detail</th></tr></thead><tbody>' +
+                        (list || []).map(function (f) {
+                            return '<tr><td style="padding:.35em .6em;">' + esc(names[f.Id] || f.Id) + '</td><td style="padding:.35em .6em;">' + (f.Enabled ? 'yes' : 'no') + '</td><td style="padding:.35em .6em;">' + f.Count + '</td>' +
+                                '<td style="padding:.35em .6em;">' + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'not since the server started') + '</td>' +
+                                '<td style="padding:.35em .6em;">' + esc(f.LastDevice || '') + (f.LastClient ? '<br><small>' + esc(f.LastClient) + '</small>' : '') + '</td>' +
+                                '<td style="padding:.35em .6em;"><small>' + esc(f.LastDetail || '') + '</small></td></tr>';
+                        }).join('') + '</tbody></table>';
+                });
+            }
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                Promise.all([ApiClient.getPluginConfiguration(pluginId), loadStatus()]).then(function (r) {
+                    var c = r[0];
+                    q('FixStalePlayer').checked = c.FixStalePlayer !== false;
+                    q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
+                    q('WakeAudio').checked = c.WakeAudio !== false;
+                    Dashboard.hideLoadingMsg();
+                }, function () { Dashboard.hideLoadingMsg(); });
+            });
+
+            q('WebClientFixesForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    c.FixStalePlayer = q('FixStalePlayer').checked;
+                    c.FixNowPlayingStop = q('FixNowPlayingStop').checked;
+                    c.WakeAudio = q('WakeAudio').checked;
+                    return ApiClient.updatePluginConfiguration(pluginId, c);
+                }).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                    loadStatus();
+                }, function () { Dashboard.hideLoadingMsg(); });
+                return false;
+            });
+
+            q('wcfRefresh').addEventListener('click', loadStatus);
+        })();
+    </script>
+</div>
+</body>
+</html>

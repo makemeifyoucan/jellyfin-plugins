@@ -1,0 +1,441 @@
+using System;
+using System.Collections.Generic;
+
+namespace Jellyfin.Plugin.DogEar.Api;
+
+#pragma warning disable CA2227, CA1002 // DTOs
+
+public sealed class ProgressDto
+{
+    public int FileIndex { get; set; }
+
+    public long PositionTicks { get; set; }
+
+    public long BookPositionTicks { get; set; }
+
+    public double Percent { get; set; }
+
+    public bool IsStarted { get; set; }
+
+    public bool IsFinished { get; set; }
+
+    public DateTime? LastActivityUtc { get; set; }
+
+    public int? ChapterIndex { get; set; }
+}
+
+public sealed class BookSummaryDto
+{
+    public Guid Id { get; set; }
+
+    public Guid LibraryId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public string? Author { get; set; }
+
+    public string? Series { get; set; }
+
+    public decimal? SeriesIndex { get; set; }
+
+    public int? Year { get; set; }
+
+    public long DurationTicks { get; set; }
+
+    public int FileCount { get; set; }
+
+    /// <summary>Gets or sets the item whose Primary image is the cover.</summary>
+    public Guid? ImageItemId { get; set; }
+
+    public string? ImageTag { get; set; }
+
+    public DateTime DateAdded { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether this is the next book of a series on the Continue Listening shelf.</summary>
+    public bool NextInSeries { get; set; }
+
+    public string[] Genres { get; set; } = Array.Empty<string>();
+
+    /// <summary>Gets or sets the narrators; only filled when the list was asked for with people=true.</summary>
+    public string[]? Narrators { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the user marked the book a favourite (Jellyfin's own flag on <see cref="Id"/>).</summary>
+    public bool IsFavorite { get; set; }
+
+    public ProgressDto? Progress { get; set; }
+}
+
+public sealed class HomeDto
+{
+    public List<BookSummaryDto> ContinueListening { get; set; } = new();
+
+    public List<BookSummaryDto> RecentlyAdded { get; set; } = new();
+
+    /// <summary>The user's Jellyfin home section types in slot order (see <see cref="Library.HomeLayout"/>); null if unknown.</summary>
+    public IReadOnlyList<string>? Sections { get; set; }
+}
+
+public sealed class FileDto
+{
+    public int Index { get; set; }
+
+    public Guid ItemId { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public long RuntimeTicks { get; set; }
+
+    public long BookStartTicks { get; set; }
+}
+
+public sealed class ChapterDto
+{
+    public int Index { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public int FileIndex { get; set; }
+
+    public Guid ItemId { get; set; }
+
+    /// <summary>Gets or sets the start inside its file.</summary>
+    public long StartTicks { get; set; }
+
+    /// <summary>Gets or sets the start from the beginning of the book.</summary>
+    public long BookStartTicks { get; set; }
+
+    public long DurationTicks { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether this is an opening or end credits chapter.</summary>
+    public bool IsCredits { get; set; }
+}
+
+public sealed class PersonDto
+{
+    /// <summary>Gets or sets the person's Jellyfin item, for its page and photo (empty when unknown).</summary>
+    public Guid? Id { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public string Role { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the photo's cache tag; null when the person has no photo.</summary>
+    public string? ImageTag { get; set; }
+}
+
+public sealed class BookmarkDto
+{
+    public string Id { get; set; } = string.Empty;
+
+    public int FileIndex { get; set; }
+
+    public long PositionTicks { get; set; }
+
+    public long BookPositionTicks { get; set; }
+
+    public string Note { get; set; } = string.Empty;
+
+    public DateTime CreatedUtc { get; set; }
+}
+
+public sealed class BookDetailDto
+{
+    public BookSummaryDto Book { get; set; } = new();
+
+    public string? Overview { get; set; }
+
+    public string[] Genres { get; set; } = Array.Empty<string>();
+
+    public List<PersonDto> People { get; set; } = new();
+
+    public List<FileDto> Files { get; set; } = new();
+
+    public List<ChapterDto> Chapters { get; set; } = new();
+
+    public List<BookmarkDto> Bookmarks { get; set; } = new();
+
+    /// <summary>Gets or sets a value indicating whether chapters came from embedded markers rather than one-per-file.</summary>
+    public bool HasEmbeddedChapters { get; set; }
+
+    public Dictionary<string, string> ProviderIds { get; set; } = new();
+
+    /// <summary>Gets or sets the next book of the series not yet finished, if any.</summary>
+    public NextBookDto? NextBook { get; set; }
+}
+
+public sealed class NextBookDto
+{
+    public Guid Id { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public decimal? SeriesIndex { get; set; }
+}
+
+public sealed class MissingBookDto
+{
+    public string Sequence { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    public string? Asin { get; set; }
+
+    public int? Year { get; set; }
+
+    public bool Upcoming { get; set; }
+}
+
+public sealed class HealthIssueDto
+{
+    /// <summary>Gets or sets the issue kind: nomatch, nocover, layout, duplicate, gap, unprobed, nochapters.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    public Guid BookId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public string? Author { get; set; }
+
+    public string Detail { get; set; } = string.Empty;
+
+    public string? Path { get; set; }
+}
+
+public sealed class CombineStatusDto
+{
+    /// <summary>Gets or sets one of: none, queued, running, verifying, done, failed.</summary>
+    public string State { get; set; } = "none";
+
+    public double Percent { get; set; }
+
+    public string? Message { get; set; }
+
+    public string? OutputPath { get; set; }
+
+    /// <summary>Gets or sets why the book can't be combined (null = it can).</summary>
+    public string? CannotCombine { get; set; }
+
+    public int FileCount { get; set; }
+
+    /// <summary>Gets or sets the number of original files kept aside after an earlier combine (0 = none).</summary>
+    public int OriginalFiles { get; set; }
+
+    public long OriginalBytes { get; set; }
+}
+
+public sealed class PlayPlanDto
+{
+    public Guid BookId { get; set; }
+
+    public Guid[] ItemIds { get; set; } = Array.Empty<Guid>();
+
+    public int StartIndex { get; set; }
+
+    public long StartPositionTicks { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the server already sent the play command to the caller's session.</summary>
+    public bool Sent { get; set; }
+
+    public string? Error { get; set; }
+}
+
+public sealed class DiagnosticsRequest
+{
+    public string? Reason { get; set; }
+
+    public string? UserAgent { get; set; }
+
+    public string[]? Events { get; set; }
+}
+
+public sealed class NowPlayingDto
+{
+    public bool IsPlaying { get; set; }
+
+    public Guid? ItemId { get; set; }
+
+    public long PositionTicks { get; set; }
+
+    public bool IsPaused { get; set; }
+
+    public Guid? BookId { get; set; }
+
+    public int FileIndex { get; set; }
+}
+
+public sealed class ClientConfigDto
+{
+    public int SkipBackSeconds { get; set; }
+
+    public int SkipForwardSeconds { get; set; }
+
+    public int ResumeRewindSeconds { get; set; }
+
+    public int PreviousChapterThresholdSeconds { get; set; }
+
+    public bool ShowHomeShelf { get; set; }
+
+    public bool ShowDetailButtons { get; set; }
+
+    public bool AlwaysShowNativeStopButton { get; set; }
+
+    public int HomeShelfLimit { get; set; }
+
+    /// <summary>Gets or sets the card size relative to Jellyfin's own (1 = the same).</summary>
+    public double CardScale { get; set; } = 1;
+
+    /// <summary>Gets or sets the text size relative to Jellyfin's own (1 = the same).</summary>
+    public double TextScale { get; set; } = 1;
+
+    /// <summary>Gets or sets the name of the audiobook library, when there is exactly one (for "Recently Added in …").</summary>
+    public string? LibraryName { get; set; }
+
+    public bool ShowRecentlyAddedShelf { get; set; }
+
+    public bool ShowNextInSeries { get; set; }
+
+    public bool SmartRewind { get; set; }
+
+    public bool SkipCredits { get; set; }
+
+    public bool AutoPlayNextInSeries { get; set; }
+
+    public int AutoPlayCountdownSeconds { get; set; }
+
+    public bool EnableVoiceBoost { get; set; }
+
+    public bool HideNativeContinueListening { get; set; }
+
+    public bool OpenLibrariesInBrowser { get; set; }
+
+    public Guid[] LibraryIds { get; set; } = Array.Empty<Guid>();
+
+    public bool IsAdmin { get; set; }
+
+    public string Version { get; set; } = string.Empty;
+}
+
+public sealed class ControlRequest
+{
+    /// <summary>Gets or sets one of: Seek, Stop, Pause, Unpause, PlayPause, NextTrack, PreviousTrack.</summary>
+    public string Command { get; set; } = string.Empty;
+
+    public long? PositionTicks { get; set; }
+}
+
+public sealed class BookmarkRequest
+{
+    public int FileIndex { get; set; }
+
+    public long PositionTicks { get; set; }
+
+    public string? Note { get; set; }
+}
+
+public sealed class MatchRequest
+{
+    public string Source { get; set; } = string.Empty;
+
+    public string Id { get; set; } = string.Empty;
+}
+
+public sealed class SearchResultDto
+{
+    public string Source { get; set; } = string.Empty;
+
+    public string Id { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    public string? Subtitle { get; set; }
+
+    public string[] Authors { get; set; } = Array.Empty<string>();
+
+    public string[] Narrators { get; set; } = Array.Empty<string>();
+
+    public string? Series { get; set; }
+
+    public string? SeriesIndex { get; set; }
+
+    public int? Year { get; set; }
+
+    public string? CoverUrl { get; set; }
+
+    public int? DurationMinutes { get; set; }
+
+    public double Score { get; set; }
+}
+
+public sealed class EditInfoDto
+{
+    public Guid ItemId { get; set; }
+
+    public string Title { get; set; } = string.Empty;
+
+    public string FolderTitle { get; set; } = string.Empty;
+
+    public string? Author { get; set; }
+
+    public string? Series { get; set; }
+
+    public decimal? SeriesIndex { get; set; }
+
+    public int? Year { get; set; }
+
+    public string? Overview { get; set; }
+
+    public string[] Genres { get; set; } = Array.Empty<string>();
+
+    public string[] Narrators { get; set; } = Array.Empty<string>();
+
+    public string? Publisher { get; set; }
+
+    public string? Asin { get; set; }
+
+    public bool HasOverrides { get; set; }
+}
+
+public sealed class EditRequest
+{
+    public string? Title { get; set; }
+
+    public string? Author { get; set; }
+
+    /// <summary>Gets or sets the series. Null keeps the folder's series; empty string removes it.</summary>
+    public string? Series { get; set; }
+
+    public decimal? SeriesIndex { get; set; }
+
+    public int? Year { get; set; }
+
+    public string? Overview { get; set; }
+
+    public string[]? Genres { get; set; }
+
+    public string[]? Narrators { get; set; }
+
+    public string? Publisher { get; set; }
+
+    public string? Asin { get; set; }
+}
+
+public sealed class ImageUrlRequest
+{
+    public string Url { get; set; } = string.Empty;
+}
+
+public sealed class PositionRequest
+{
+    public long BookPositionTicks { get; set; }
+}
+
+public sealed class LocateDto
+{
+    public Guid LibraryId { get; set; }
+
+    public Guid? BookId { get; set; }
+
+    public string? Author { get; set; }
+
+    public string? Series { get; set; }
+}

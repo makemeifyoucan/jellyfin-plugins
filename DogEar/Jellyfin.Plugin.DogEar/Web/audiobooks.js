@@ -1,0 +1,4143 @@
+/*
+ * DogEar (audiobooks for Jellyfin) - web client.
+ * Injected into jellyfin-web by the server (browser and the Android app, which loads the same page). It plays books
+ * with Jellyfin's own player on the device (the playbackManager the Android app exposes, or the one jellyfin-web hands
+ * the plugin's bridge in browsers), so progress reporting, background playback, the Android notification and casting
+ * keep working; commands through the server are only the fallback. No jellyfin-web internals are imported.
+ *
+ * One script, one closure, in three parts (marked "// ===="), each in sections (marked "// ----"):
+ *   playback   (first, the bridge hand-over and the shared state) utilities and diagnostics · book data ·
+ *              the player element · smart rewind, credits, up next · reaching the player reliably · commands ·
+ *              voice boost · speed · sleep timer · media keys / Android notification
+ *   UI         Jellyfin's parts (translations, icons, toasts) · history: pages and dialogs · pages · dialogs ·
+ *              cards, rows and lists · book actions · home rows · the Favorites tab · the book page · the series page ·
+ *              the library page · the player · the now-playing bar · up next · edit metadata · identify · combine ·
+ *              Jellyfin's own detail pages
+ *   start-up   routing · sizes and styles from the settings · live updates · start-up and boot
+ */
+(function () {
+    'use strict';
+
+    // jellyfin-web loads the plugins listed in config.json (the server adds this one) and gives each its
+    // playbackManager. With it the player plays, stops and seeks on this device directly, as the Android app always
+    // could, instead of asking the server to send the command back over the websocket (seconds of delay, or lost,
+    // whenever that connection is down or reconnecting). The script runs before jellyfin-web's own (see the server's
+    // index.html injection), so the name exists when jellyfin-web looks for it.
+    var bridgedPm = null;
+    var bridgeDeps = null; // Jellyfin's toast, confirm, loading, globalize and appRouter, from the same hand-over
+    if (!window.AudiobooksBridge) {
+        window.AudiobooksBridge = function () {
+            return Promise.resolve(function AudiobooksBridgePlugin(deps) {
+                this.name = 'DogEar';
+                this.id = 'audiobooks-bridge';
+                this.type = 'audiobooks'; // no jellyfin-web feature looks for this type
+                this.priority = 1000;
+                bridgedPm = (deps && deps.playbackManager) || null;
+                bridgeDeps = deps || null;
+            });
+        };
+    }
+
+    if (window.__audiobooksPlugin) {
+        return;
+    }
+    var scriptSrc = (document.currentScript && document.currentScript.src) || '';
+    window.__audiobooksPlugin = { version: '1.0.0' };
+
+    var TICKS = 10000000;
+    var cfg = null;
+    var userId = null;         // whose settings are loaded (cleared to retry when loading them fails)
+    var knownUser = null;      // who is signed in, as last seen; the caches below hold this user's data
+    var configLoading = false;
+    var state = {
+        detail: null,          // BookDetailDto of the book currently playing / shown in the player
+        itemId: null,          // file item id playing
+        fileIndex: 0,
+        pos: 0,                // ticks inside current file
+        paused: true,
+        playing: false,        // something from a book is loaded in the player
+        offsetTicks: 0,        // transcoding offset correction
+        lastServerSync: 0,
+        pausedAt: 0,
+        pausedSrc: null,
+        creditsAllowed: null,  // {book, index, at}: a credits chapter the listener picked on purpose
+        endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
+        upNextCancelled: null  // book id whose "up next" countdown was cancelled
+    };
+    var resolveCache = {};     // itemId -> bookId | false
+    var detailCache = {};      // bookId -> {t, detail}
+    var sleep = null;          // {mode:'time', endAt} | {mode:'chapter', chapter}
+    var settingRate = false;
+    // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), Audiobooks (Favorites tab)
+    var shelves = { cl: null, ra: null, fav: null };
+    var shelfLoading = false;
+    var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
+    var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
+    var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
+
+    // ================================================================== playback
+
+    // ------------------------------------------------------------------ utilities
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function fmt(ticks) {
+        var t = Math.max(0, Math.floor((ticks || 0) / TICKS));
+        var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+        return (h > 0 ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+    }
+
+    function human(ticks) {
+        var mins = Math.round((ticks || 0) / TICKS / 60);
+        if (mins < 1) {
+            return '<1m';
+        }
+        var h = Math.floor(mins / 60), m = mins % 60;
+        return h > 0 ? h + 'h ' + m + 'm' : m + 'm';
+    }
+
+    function store(key, value) {
+        try {
+            if (value === undefined) {
+                return window.localStorage.getItem('abp.' + key);
+            }
+            if (value === null) {
+                window.localStorage.removeItem('abp.' + key);
+            } else {
+                window.localStorage.setItem('abp.' + key, String(value));
+            }
+        } catch (e) { /* storage unavailable */ }
+        return null;
+    }
+
+    // ---- diagnostics: a short rolling log of playback events, sent to the server log when something goes wrong
+
+    var diagLog = [];
+    var diagSentAt = 0;
+
+    function diag(event, data) {
+        var line = new Date().toISOString().slice(11, 23) + ' ' + event;
+        if (data !== undefined) {
+            try {
+                line += ' ' + (typeof data === 'string' ? data : JSON.stringify(data));
+            } catch (e) { /* unserialisable */ }
+        }
+        diagLog.push(line);
+        if (diagLog.length > 150) {
+            diagLog.shift();
+        }
+    }
+
+    // At most once every two minutes; it ends up in Jellyfin's log (Dashboard › Logs) as "DogEar diagnostics".
+    function sendDiagnostics(reason) {
+        if (Date.now() - diagSentAt < 120000 || !client()) {
+            return;
+        }
+        diagSentAt = Date.now();
+        diag('report', reason);
+        api.post('Diagnostics', null, { Reason: reason, UserAgent: navigator.userAgent, Events: diagLog.slice() }).catch(function () {});
+    }
+
+    var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
+
+    function watchAudioElement() {
+        var a = document.querySelector('audio.mediaPlayerAudio');
+        if (!a || a.__abpDiag) {
+            return;
+        }
+        a.__abpDiag = true;
+        ['play', 'pause', 'ended', 'stalled', 'emptied', 'waiting'].forEach(function (name) {
+            a.addEventListener(name, function () {
+                var g = graphs && graphs.get(a);
+                diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: itemIdFromSrc(a.src), webAudio: g ? g.ctx.state + (g.on ? ', boost on' : '') : undefined });
+            });
+        });
+        ['seeked', 'playing', 'pause', 'emptied'].forEach(function (name) {
+            a.addEventListener(name, function () { responded(name); });
+        });
+        a.addEventListener('error', function () {
+            var err = a.error;
+            diag('audio error', { code: err && err.code, kind: err && MEDIA_ERRORS[err.code], msg: err && err.message, item: itemIdFromSrc(a.src) });
+            if (state.detail || itemIdFromSrc(a.src)) {
+                sendDiagnostics('audio error: ' + ((err && MEDIA_ERRORS[err.code]) || 'unknown'));
+            }
+        });
+    }
+
+    function watchEnvironment() {
+        document.addEventListener('visibilitychange', function () {
+            diag('page ' + (document.hidden ? 'hidden' : 'visible'), { webAudio: contextStates() });
+            refreshStaleShelf();
+        });
+        window.addEventListener('online', function () { diag('network online'); });
+        window.addEventListener('offline', function () { diag('network offline'); });
+        if (window.Events && client()) {
+            ['websocketopen', 'websocketclose'].forEach(function (name) {
+                window.Events.on(client(), name, function () { diag(name.replace('websocket', 'connection ')); });
+            });
+        }
+    }
+
+    function el(html) {
+        var d = document.createElement('div');
+        d.innerHTML = html.trim();
+        return d.firstChild;
+    }
+
+    function client() {
+        return window.ApiClient;
+    }
+
+    function imageUrl(book, height) {
+        if (!book || !book.ImageItemId) {
+            return null;
+        }
+        var q = { fillHeight: height || 300, fillWidth: height || 300, quality: 90 };
+        if (book.ImageTag) {
+            q.tag = book.ImageTag;
+        }
+        return client().getUrl('Items/' + book.ImageItemId + '/Images/Primary', q);
+    }
+
+    var api = {
+        url: function (path, query) {
+            return client().getUrl('Audiobooks/' + path, query);
+        },
+        get: function (path, query) {
+            return client().getJSON(api.url(path, query));
+        },
+        post: function (path, query, body, json) {
+            var req = { type: 'POST', url: api.url(path, query) };
+            if (body !== undefined) {
+                req.data = JSON.stringify(body);
+                req.contentType = 'application/json';
+            }
+            if (json) {
+                req.dataType = 'json';
+            }
+            return client().ajax(req);
+        },
+        del: function (path) {
+            return client().ajax({ type: 'DELETE', url: api.url(path) });
+        }
+    };
+
+    // ------------------------------------------------------------------ book data
+
+    // Starting a book asks for its detail from two places at once (the play request and the player noticing the new
+    // file); a request already on its way is shared instead of sent twice.
+    var detailPending = {};
+
+    function loadDetail(bookId, force) {
+        var c = detailCache[bookId];
+        if (!force && c && Date.now() - c.t < 15000) {
+            return Promise.resolve(c.detail);
+        }
+        if (detailPending[bookId]) {
+            return detailPending[bookId];
+        }
+        // The maps of the user who asked: an answer that arrives after someone else signed in goes nowhere (forgetUser).
+        var cache = detailCache, pending = detailPending;
+        var p = pending[bookId] = api.get('Books/' + bookId).then(function (d) {
+            delete pending[bookId];
+            cache[bookId] = { t: Date.now(), detail: d };
+            return d;
+        }, function (err) {
+            delete pending[bookId];
+            throw err;
+        });
+        return p;
+    }
+
+    function resolveItem(itemId) {
+        if (resolveCache[itemId] !== undefined) {
+            return Promise.resolve(resolveCache[itemId]);
+        }
+        var cache = resolveCache;
+        return api.get('Resolve/' + itemId).then(function (s) {
+            cache[itemId] = s.Id;
+            return s.Id;
+        }, function () {
+            cache[itemId] = false;
+            return false;
+        });
+    }
+
+    function chapters() {
+        return (state.detail && state.detail.Chapters) || [];
+    }
+
+    function fileStart(fileIndex) {
+        var f = state.detail && state.detail.Files[fileIndex];
+        return f ? f.BookStartTicks : 0;
+    }
+
+    function bookPos() {
+        return fileStart(state.fileIndex) + state.pos;
+    }
+
+    function currentChapter() {
+        var list = chapters(), found = null;
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
+            if (c.FileIndex < state.fileIndex || (c.FileIndex === state.fileIndex && c.StartTicks <= state.pos + 5000)) {
+                found = c;
+            } else {
+                break;
+            }
+        }
+        return found || list[0] || null;
+    }
+
+    function rate() {
+        var a = audioEl();
+        return (a && a.playbackRate) || 1;
+    }
+
+    // ------------------------------------------------------------------ the player element
+
+    function audioEl() {
+        var a = document.querySelector('audio.mediaPlayerAudio');
+        // Jellyfin clears the element with src = '' on stop, which reads back as the page URL.
+        return a && a.getAttribute('src') && itemIdFromSrc(a.src) ? a : null;
+    }
+
+    function itemIdFromSrc(src) {
+        var m = /\/Audio\/([0-9a-fA-F-]{32,36})\//.exec(src || '');
+        return m ? m[1].replace(/-/g, '').toLowerCase() : null;
+    }
+
+    // The StartTimeTicks a transcoded stream was started at (0 for direct play / HLS / copied timestamps).
+    function srcOffsetTicks(src) {
+        if (/static=true/i.test(src) || /\.m3u8/i.test(src) || /copytimestamps=true/i.test(src)) {
+            return 0;
+        }
+        var m = /[?&]StartTimeTicks=(\d+)/i.exec(src);
+        return m ? parseInt(m[1], 10) : 0;
+    }
+
+    function isDirect(src) {
+        return /static=true/i.test(src || '');
+    }
+
+    function normId(id) {
+        return String(id || '').replace(/-/g, '').toLowerCase();
+    }
+
+    // Reads the live player state; loads the book when a new file shows up.
+    function tick() {
+        watchAudioElement();
+        var a = audioEl();
+        if (!a) {
+            if (state.playing || state.itemId) {
+                state.playing = false;
+                state.paused = true;
+                onStopped();
+            }
+            return;
+        }
+
+        var id = itemIdFromSrc(a.src);
+        if (state.resolving) {
+            return;
+        }
+
+        trackStream(a);
+
+        if (id !== state.itemId) {
+            state.itemId = id;
+            var known = state.detail && state.detail.Files.some(function (f) { return normId(f.ItemId) === id; });
+            if (!known) {
+                // A different book (or not a book at all) started.
+                state.playing = false;
+                state.resolving = true;
+                resolveItem(id).then(function (bookId) {
+                    if (!bookId) {
+                        state.detail = null;
+                        return;
+                    }
+                    return loadDetail(bookId, true).then(function (d) {
+                        if (state.itemId === id) {
+                            state.detail = d;
+                            locateFile(id);
+                            state.playing = true;
+                            applySavedRate();
+                            applySavedBoost();
+                        }
+                    });
+                }).catch(function () {
+                    state.detail = null;
+                }).then(function () {
+                    state.resolving = false;
+                    tick(); // show the real position straight away
+                });
+                return;
+            }
+            locateFile(id);
+            applySavedRate();
+            applySavedBoost();
+        }
+
+        if (!state.detail) {
+            return;
+        }
+
+        state.playing = true;
+        locateFile(id);
+        var wasPaused = state.paused;
+        state.paused = a.paused;
+        if (!wasPaused && a.paused) {
+            state.pausedAt = Date.now();
+            state.pausedSrc = a.src;
+        }
+
+        if (!state.offsetKnown) {
+            render(); // keep showing the last known / planned position until the stream's timeline is known
+            return;
+        }
+        state.pos = livePos(a);
+        validateOffset(a);
+
+        rewindAfterPause(a, wasPaused);
+        checkSleep();
+        checkCreditsAndEnd();
+        render();
+    }
+
+    // ------------------------------------------------------------------ smart rewind, credits, up next
+
+    // How far to step back after a pause: more the longer you were away (same steps as the server's resume).
+    function rewindSeconds(awayMs) {
+        if (!cfg.SmartRewind) {
+            return awayMs > 5 * 60 * 1000 ? (cfg.ResumeRewindSeconds || 0) : 0;
+        }
+        var s = awayMs / 1000;
+        return s < 10 ? 0 : s < 60 ? 2 : s < 600 ? 5 : s < 3600 ? 10 : s < 86400 ? 20 : 30;
+    }
+
+    // Catches every way of unpausing (player, now-playing bar, lock screen, headset button).
+    function rewindAfterPause(a, wasPaused) {
+        if (!wasPaused || a.paused || !state.pausedAt) {
+            return;
+        }
+        var away = Date.now() - state.pausedAt, sameStream = state.pausedSrc === a.src;
+        state.pausedAt = 0;
+        if (!sameStream || Date.now() - (state.lastSeekAt || 0) < 2500) {
+            return;
+        }
+        var secs = rewindSeconds(away);
+        if (secs > 0) {
+            seekInFile(Math.max(0, state.pos - secs * TICKS));
+        }
+    }
+
+    // Where the story ends: the start of the end credits, or the end of the book.
+    function storyEnd() {
+        var list = chapters(), end = state.detail.Book.DurationTicks;
+        for (var i = list.length - 1; i > 0 && list[i].IsCredits; i--) {
+            end = list[i].BookStartTicks;
+        }
+        return end;
+    }
+
+    function checkCreditsAndEnd() {
+        var d = state.detail;
+        if (!d || state.paused || Date.now() - (state.lastSeekAt || 0) < 2500) {
+            return; // right after a seek the position can still be the old one
+        }
+        var c = currentChapter(), pos = bookPos(), end = storyEnd();
+        var allowed = state.creditsAllowed;
+        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && Date.now() - allowed.at > 3000))) {
+            state.creditsAllowed = allowed = null;
+        }
+        if (pos < end - (Math.max(cfg.AutoPlayCountdownSeconds || 0, 0) + 15) * TICKS) {
+            state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
+            if (state.upNextCancelled === d.Book.Id) {
+                state.upNextCancelled = null;
+            }
+        }
+
+        var next = autoNext(d);
+        var left = (end - pos) / rate();
+        if (next && state.endHandledFor !== d.Book.Id) {
+            var countdown = Math.max(0, cfg.AutoPlayCountdownSeconds || 0) * TICKS;
+            if (left <= countdown && left > 0) {
+                showUpNext(next, Math.max(1, Math.ceil(left / TICKS)));
+            } else {
+                hideUpNext();
+            }
+        } else {
+            hideUpNext();
+        }
+
+        var inCredits = c && c.IsCredits && !(allowed && allowed.index === c.Index);
+        if (inCredits && cfg.SkipCredits && c.BookStartTicks < end) {
+            // Opening credits: on to the first real chapter.
+            var list = chapters();
+            for (var i = c.Index + 1; i < list.length; i++) {
+                if (!list[i].IsCredits) {
+                    goChapter(i, true);
+                    return;
+                }
+            }
+        }
+        if (pos >= end - TICKS / 2 && end < d.Book.DurationTicks - TICKS && (next || (inCredits && cfg.SkipCredits))) {
+            bookEnded(); // the last chapter is over and only credits are left
+        }
+    }
+
+    function autoNext(d) {
+        return cfg.AutoPlayNextInSeries && d.NextBook && state.upNextCancelled !== d.Book.Id ? d.NextBook : null;
+    }
+
+    // The story is over: mark it finished, then start the next book of the series or stop before the credits.
+    function bookEnded(fromStop) {
+        var d = state.detail;
+        if (!d || state.endHandledFor === d.Book.Id) {
+            return;
+        }
+        state.endHandledFor = d.Book.Id;
+        var next = autoNext(d);
+        hideUpNext();
+        api.post('Books/' + d.Book.Id + '/Finished').catch(function () {}).then(function () {
+            if (next) {
+                return playBook(next.Id, {}).then(function () { toast('Now playing: ' + next.Title); });
+            }
+            if (!fromStop && audioEl()) {
+                control('Stop');
+                toast('Finished: ' + d.Book.Title);
+            }
+        }).then(function () { setTimeout(refreshShelf, 1500); });
+    }
+
+    // A transcoded stream started at StartTimeTicks=S reports currentTime either from 0 (relative) or from S
+    // (absolute timestamps), depending on server and container. Jellyfin's own client assumes relative, which is
+    // wrong for some setups and made the position read double. Decide per stream from its first readings.
+    function trackStream(a) {
+        if (a.src === state.src) {
+            if (!state.offsetKnown && (a.currentTime > 0.3 || (a.readyState >= 1 && Date.now() - state.srcSeenAt > 5000))) {
+                var local = a.currentTime * TICKS;
+                state.offsetTicks = Math.abs(local - state.urlStart) < Math.abs(local) ? 0 : state.urlStart;
+                state.offsetKnown = true;
+                state.lastServerSync = Date.now() - 7000; // double-check with the server ~3 s later
+            }
+            return;
+        }
+        state.src = a.src;
+        state.urlStart = srcOffsetTicks(a.src);
+        state.offsetTicks = 0;
+        state.offsetKnown = state.urlStart === 0;
+        state.srcSeenAt = Date.now();
+        state.lastServerSync = Date.now();
+        if (!state.offsetKnown) {
+            trackStream(a);
+        }
+    }
+
+    function livePos(a) {
+        var pos = Math.floor(a.currentTime * TICKS) + state.offsetTicks;
+        var f = state.detail && state.detail.Files[state.fileIndex];
+        return f && f.RuntimeTicks > 0 ? Math.max(0, Math.min(pos, f.RuntimeTicks)) : Math.max(0, pos);
+    }
+
+    // For transcoded streams only: confirm the choice against the position Jellyfin's player reports to the server.
+    // Only ever picks between the two plausible timelines, and never right after a seek (the server lags behind).
+    function validateOffset(a) {
+        if (!state.urlStart || Date.now() - state.lastServerSync < 10000 || Date.now() - (state.lastSeekAt || 0) < 15000) {
+            return;
+        }
+        state.lastServerSync = Date.now();
+        var src = state.src;
+        api.get('NowPlaying').then(function (np) {
+            if (!np || !np.IsPlaying || normId(np.ItemId) !== state.itemId || src !== state.src || Date.now() - (state.lastSeekAt || 0) < 15000) {
+                return;
+            }
+            var local = Math.floor(a.currentTime * TICKS);
+            var best = Math.abs(local - np.PositionTicks) <= Math.abs(local + state.urlStart - np.PositionTicks) ? 0 : state.urlStart;
+            var gain = Math.abs(local + state.offsetTicks - np.PositionTicks) - Math.abs(local + best - np.PositionTicks);
+            if (best !== state.offsetTicks && gain > 20 * TICKS) {
+                state.offsetTicks = best;
+            }
+        }, function () { /* ignore */ });
+    }
+
+    document.addEventListener('seeking', function (e) {
+        if (e.target && e.target.classList && e.target.classList.contains('mediaPlayerAudio')) {
+            state.lastSeekAt = Date.now();
+        }
+    }, true);
+
+    // Refresh position from the element right before acting on a button press.
+    function syncNow() {
+        var a = audioEl();
+        if (a && state.detail && itemIdFromSrc(a.src) === state.itemId && state.offsetKnown) {
+            locateFile(state.itemId);
+            state.pos = livePos(a);
+            state.paused = a.paused;
+        }
+    }
+
+    function locateFile(id) {
+        if (!state.detail) {
+            return;
+        }
+        for (var i = 0; i < state.detail.Files.length; i++) {
+            if (normId(state.detail.Files[i].ItemId) === id) {
+                state.fileIndex = i;
+                return;
+            }
+        }
+    }
+
+    function onStopped() {
+        hideUpNext();
+        var d = state.detail;
+        if (d && state.endHandledFor !== d.Book.Id && bookPos() >= d.Book.DurationTicks - 3 * TICKS) {
+            bookEnded(true); // played to the very end
+        }
+        state.itemId = null;
+        state.src = null;
+        sleep = null;
+        render();
+        updateBar();
+        if (state.detail) {
+            delete detailCache[state.detail.Book.Id];
+        }
+        setTimeout(refreshShelf, 1500);
+    }
+
+    // ------------------------------------------------------------------ reaching the player reliably
+
+    // Commands sent through the server reach this device over its live connection, and Jellyfin drops them without
+    // a word when that connection is closed (phones after sleep, Wi-Fi/mobile switches, the app coming back from the
+    // background). So: in the Android app, drive Jellyfin's own player directly (it exposes it to the page); in a
+    // browser, reopen the connection first, and if the server says the device isn't connected, reconnect and retry.
+    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop', Pause: 'pause', Unpause: 'unpause', PlayPause: 'playPause', NextTrack: 'nextTrack', PreviousTrack: 'previousTrack' };
+
+    function localPlayer() {
+        var nav = window.NavigationHelper, pm = (nav && nav.playbackManager) || bridgedPm;
+        return pm && typeof pm.play === 'function' ? pm : null;
+    }
+
+    function connectionOpen() {
+        var c = client();
+        return !c || typeof c.isWebSocketOpen !== 'function' || c.isWebSocketOpen();
+    }
+
+    function ensureConnection() {
+        if (connectionOpen()) {
+            return Promise.resolve(true);
+        }
+        diag('connection closed, reopening');
+        var c = client();
+        try {
+            (c.ensureWebSocket || c.openWebSocket).call(c);
+        } catch (e) {
+            diag('reopen failed', String(e));
+        }
+        return new Promise(function (resolve) {
+            var started = Date.now();
+            (function check() {
+                if (connectionOpen()) {
+                    diag('connection open', { ms: Date.now() - started });
+                    resolve(true);
+                } else if (Date.now() - started > 4000) {
+                    diag('connection still closed');
+                    resolve(false);
+                } else {
+                    setTimeout(check, 200);
+                }
+            })();
+        });
+    }
+
+    function viaServer(send) {
+        return ensureConnection().then(send).catch(function (err) {
+            if (err && err.status === 409) {
+                diag('server: device not connected, retrying');
+                return ensureConnection().then(send);
+            }
+            throw err;
+        });
+    }
+
+    function control(command, positionTicks) {
+        var ticks = positionTicks == null ? null : Math.max(0, Math.floor(positionTicks));
+        var pm = localPlayer(), fn = pm && pm[LOCAL_COMMANDS[command]];
+        diag('control', { c: command, t: ticks, local: typeof fn === 'function' });
+        expectResponse(command);
+        if (typeof fn === 'function') {
+            try {
+                fn.apply(pm, command === 'Seek' ? [ticks] : []);
+                return Promise.resolve();
+            } catch (e) {
+                diag('local control failed', { c: command, e: String(e) });
+            }
+        }
+        return viaServer(function () { return api.post('Control', null, { Command: command, PositionTicks: ticks }); });
+    }
+
+    // ---- how long the player takes to respond: logged, and reported when it's slow
+
+    var SLOW_MS = 3000;
+    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'], Pause: ['pause'], Unpause: ['playing'], PlayPause: ['pause', 'playing'] };
+    var awaiting = null; // {command, at}
+
+    function expectResponse(command) {
+        awaiting = RESPONSE_EVENTS[command] ? { command: command, at: Date.now() } : null;
+    }
+
+    function responded(eventName) {
+        if (!awaiting || RESPONSE_EVENTS[awaiting.command].indexOf(eventName) < 0) {
+            return;
+        }
+        var ms = Date.now() - awaiting.at, command = awaiting.command;
+        awaiting = null;
+        diag('responded', { c: command, ms: ms });
+        if (ms > SLOW_MS) {
+            sendDiagnostics('slow ' + command.toLowerCase() + ': ' + Math.round(ms / 100) / 10 + ' s');
+        }
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    function playingOneOf(ids) {
+        var a = audioEl(), id = a && itemIdFromSrc(a.src);
+        return !!id && (ids || []).some(function (x) { return normId(x) === id; });
+    }
+
+    // Jellyfin's own bugs around playback (a leftover player after a video, a sleeping audio output, Now Playing's
+    // stop on phones) are worked around by the Web Client Fixes plugin, when installed; it also wraps pm.play.
+    function startLocally(pm, plan) {
+        try {
+            var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
+            if (r && r.catch) {
+                r.catch(function (e) { diag('local play failed', String(e && e.message || e)); });
+            }
+        } catch (e) {
+            diag('local play failed', String(e && e.message || e));
+        }
+    }
+
+    // A few seconds after Play, check that the book really started; retry once, then report.
+    var playToken = 0;
+
+    // Watches the first seconds after Play. Only a book that never reached the player is sent again; one that
+    // arrived but doesn't move gets its audio output woken up; one that was stopped or paused is left alone.
+    function watchStart(plan, retry) {
+        var token = ++playToken;
+        if (!plan.ItemIds || !plan.ItemIds.length) {
+            return;
+        }
+        var startedAt = Date.now(), pressedAt = plan.pressedAt || startedAt, seen = false, t0 = 0, woke = 0;
+        (function poll() {
+            if (token !== playToken) {
+                return; // stopped, or something else was started since
+            }
+            var a = audioEl(), loaded = playingOneOf(plan.ItemIds), waited = Date.now() - startedAt;
+            if (loaded && !seen) {
+                seen = true;
+                t0 = a.currentTime || 0;
+            }
+            if (seen && !loaded) {
+                diag('stopped before it got going; no retry');
+                return;
+            }
+            if (loaded && Math.abs((a.currentTime || 0) - t0) > 0.25) {
+                diag('started', { ms: Date.now() - pressedAt });
+                if (Date.now() - pressedAt > SLOW_MS + 1000) {
+                    sendDiagnostics('slow start: ' + Math.round((Date.now() - pressedAt) / 100) / 10 + ' s');
+                }
+                return;
+            }
+            if (loaded && a.paused && waited > 1500) {
+                diag('paused before starting', { webAudio: contextStates() });
+                wakeAudio('paused before starting');
+                return; // the listener (or the system) paused it: their call
+            }
+            if (waited < 8000) {
+                setTimeout(poll, 500);
+                return;
+            }
+            if (!seen) {
+                diag('not started after 8 s', { retry: retry.tried });
+                if (!retry.tried) {
+                    retry.tried = true;
+                    retry.run().then(function () { watchStart(plan, retry); });
+                    return;
+                }
+                toast('Playback didn\'t start on this device. Please try again.');
+                sendDiagnostics('book did not start');
+                return;
+            }
+            // Loaded and "playing" but the clock isn't moving: the audio output is asleep.
+            if (woke < 2) {
+                woke++;
+                diag('loaded but not moving', { webAudio: contextStates(), t: a.currentTime });
+                wakeAudio('not moving');
+                startedAt = Date.now() - 4000; // look again in 4 s
+                setTimeout(poll, 500);
+                return;
+            }
+            toast('The audio on this device is stuck. Tap play, or reopen the app if it stays silent.');
+            sendDiagnostics('book loaded but not moving');
+        })();
+    }
+
+    function playBook(bookId, opts) {
+        opts = opts || {};
+        var q = {};
+        if (opts.chapterIndex != null) {
+            q.chapterIndex = opts.chapterIndex;
+        }
+        if (opts.bookPositionTicks != null) {
+            q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
+        }
+        if (opts.fromStart) {
+            q.fromStart = true;
+        }
+        var pm = localPlayer();
+        if (pm) {
+            q.deliver = false; // we start it here; the server only works out where
+        }
+        wakeAudio('play pressed'); // while the tap still counts
+        var pressedAt = Date.now();
+        diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
+        var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
+        var request = (pm ? send() : viaServer(send)).then(function (plan) {
+            if (plan && plan.Error === 'not-connected') {
+                diag('server: device not connected, retrying');
+                return ensureConnection().then(send);
+            }
+            return plan;
+        });
+        return request.then(function (plan) {
+            if (plan && plan.Error) {
+                toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
+                diag('play error', plan.Error);
+                sendDiagnostics('play error: ' + plan.Error);
+                return;
+            }
+            plan.pressedAt = pressedAt;
+            diag('plan', { ms: Date.now() - pressedAt });
+            if (pm) {
+                startLocally(pm, plan);
+            }
+            delete q.fromStart; // a retry resumes where the first attempt put the book
+            watchStart(plan, {
+                tried: false,
+                run: function () {
+                    if (pm) {
+                        startLocally(pm, plan);
+                        return Promise.resolve();
+                    }
+                    return viaServer(send).catch(function () {});
+                }
+            });
+            delete detailCache[bookId];
+            return loadDetail(bookId, true).then(function (d) {
+                state.detail = d;
+                state.fileIndex = plan.StartIndex || 0;
+                state.pos = plan.StartPositionTicks || 0;
+                state.lastSeekAt = Date.now();
+                var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
+                state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index, at: Date.now() } : null;
+                render();
+            });
+        }, function () {
+            toast('Could not start playback');
+        });
+    }
+
+    // Seek anywhere in the book; crosses files when needed.
+    function seekBook(targetBookTicks) {
+        if (!state.detail) {
+            return;
+        }
+        var total = state.detail.Book.DurationTicks;
+        targetBookTicks = Math.max(0, Math.min(targetBookTicks, total - TICKS));
+        var start = fileStart(state.fileIndex);
+        var f = state.detail.Files[state.fileIndex];
+        if (f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
+            seekInFile(targetBookTicks - start);
+        } else {
+            playBook(state.detail.Book.Id, { bookPositionTicks: targetBookTicks });
+        }
+    }
+
+    function seekInFile(ticks) {
+        state.lastSeekAt = Date.now();
+        var a = audioEl();
+        if (a && isDirect(a.src) && state.offsetTicks === 0) {
+            a.currentTime = ticks / TICKS;   // instant for direct play
+        } else {
+            control('Seek', ticks);
+        }
+        state.pos = ticks;
+        render();
+    }
+
+    function skip(seconds) {
+        seekBook(bookPos() + seconds * TICKS);
+    }
+
+    function togglePlay() {
+        var a = audioEl();
+        if (!a) {
+            if (state.detail) {
+                playBook(state.detail.Book.Id);
+            }
+            return;
+        }
+        if (a.paused) {
+            wakeAudio('play pressed');
+            var p = a.play();
+            if (p && p.catch) {
+                p.catch(function () { control('Unpause'); });
+            }
+        } else {
+            playToken++; // paused on purpose: no start-up retry
+            a.pause();
+        }
+    }
+
+    // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
+    function goChapter(index, auto) {
+        var list = chapters();
+        if (!state.detail || index < 0 || index >= list.length) {
+            return;
+        }
+        var c = list[index];
+        if (!auto && c.IsCredits) {
+            state.creditsAllowed = { book: state.detail.Book.Id, index: index, at: Date.now() };
+        }
+        if (c.FileIndex === state.fileIndex && audioEl()) {
+            seekInFile(c.StartTicks);
+        } else {
+            playBook(state.detail.Book.Id, { chapterIndex: index });
+        }
+    }
+
+    function prevChapter() {
+        var c = currentChapter();
+        if (!c) {
+            return;
+        }
+        var into = bookPos() - c.BookStartTicks;
+        var threshold = ((cfg && cfg.PreviousChapterThresholdSeconds) || 5) * TICKS;
+        goChapter(into > threshold ? c.Index : c.Index - 1);
+    }
+
+    function nextChapter() {
+        var c = currentChapter();
+        if (c && c.Index + 1 < chapters().length) {
+            goChapter(c.Index + 1);
+        }
+    }
+
+    function stop() {
+        sleep = null;
+        playToken++; // the listener stopped it: no start-up retry
+        control('Stop').catch(function () {
+            var a = audioEl();
+            if (a) {
+                a.pause();
+            }
+        });
+        setTimeout(refreshShelf, 1500);
+    }
+
+    // ------------------------------------------------------------------ voice boost
+
+    // A compressor plus make-up gain that lifts quiet narration and tames loud passages. An audio element can be
+    // routed into Web Audio only once, and Jellyfin's player already does that for audio normalization, so our
+    // nodes are slipped in between the element and whatever Jellyfin connects it to. If Jellyfin didn't route the
+    // element, we route it ourselves, but only from a tap (a context created without one would start silent).
+    var graphs = window.WeakMap ? new WeakMap() : null;
+    var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+    function audioContextClass() {
+        return window.AudioContext || window.webkitAudioContext || null;
+    }
+
+    function boostSupported() {
+        return !!(cfg && cfg.EnableVoiceBoost && graphs && audioContextClass() && !IOS); // Web Audio breaks speed on iOS
+    }
+
+    function hookWebAudio() {
+        var AC = audioContextClass();
+        if (!AC || !graphs || !AC.prototype || AC.prototype.__abpHooked || !AC.prototype.createMediaElementSource) {
+            return;
+        }
+        var orig = AC.prototype.createMediaElementSource;
+        AC.prototype.__abpHooked = true;
+        AC.prototype.createMediaElementSource = function (elem) {
+            var src = orig.call(this, elem);
+            if (cfg && cfg.EnableVoiceBoost && !IOS) {
+                try {
+                    addBoostNodes(this, src, elem);
+                    setTimeout(applySavedBoost, 0); // Jellyfin builds its graph a moment after the book loads
+                } catch (e) { /* leave Jellyfin's graph as it is */ }
+            } else {
+                graphs.set(elem, { ctx: this, plain: true, on: false });
+            }
+            return src;
+        };
+    }
+
+    function addBoostNodes(ctx, src, elem) {
+        var input = ctx.createGain(), output = ctx.createGain(), comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
+        comp.threshold.value = -32;
+        comp.knee.value = 12;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.3;
+        makeup.gain.value = 2; // about +6 dB
+        var connect = src.connect, disconnect = src.disconnect;
+        connect.call(src, input);
+        input.connect(output);
+        // Whatever Jellyfin connects the element to now hangs off our output.
+        src.connect = function () { return output.connect.apply(output, arguments); };
+        src.disconnect = function () { return output.disconnect.apply(output, arguments); };
+        src.__abpRaw = { connect: connect, disconnect: disconnect };
+        graphs.set(elem, { ctx: ctx, input: input, output: output, comp: comp, makeup: makeup, on: false });
+    }
+
+    // The Web Client Fixes plugin keeps Jellyfin's audio output awake (Android suspends it, Jellyfin never resumes
+    // it); when installed, the plugin asks it before starting a book and when a start looks frozen.
+    function wakeAudio(reason) {
+        var fixes = window.__webClientFixes;
+        return !!(fixes && typeof fixes.wakeAudio === 'function' && fixes.wakeAudio(reason));
+    }
+
+    function contextStates() {
+        var fixes = window.__webClientFixes;
+        if (fixes && typeof fixes.contextStates === 'function') {
+            return fixes.contextStates();
+        }
+        var a = audioEl(), g = a && graphs && graphs.get(a);
+        return g ? g.ctx.state : 'none';
+    }
+
+    function setBoost(on, fromTap) {
+        var a = audioEl();
+        if (!a || !boostSupported()) {
+            return false;
+        }
+        var g = graphs.get(a);
+        if (g && g.plain) {
+            return false; // Jellyfin's graph was built while boost was turned off in the settings
+        }
+        if (!g && on && fromTap) {
+            var AC = audioContextClass(), ctx = new AC();
+            var src = ctx.createMediaElementSource(a); // hooked: adds our nodes
+            src.connect(ctx.destination);
+            g = graphs.get(a);
+        }
+        if (!g) {
+            return false;
+        }
+        if (g.ctx.state === 'suspended' && g.ctx.resume) {
+            g.ctx.resume();
+        }
+        g.input.disconnect();
+        g.comp.disconnect();
+        g.makeup.disconnect();
+        if (on) {
+            g.input.connect(g.comp);
+            g.comp.connect(g.makeup);
+            g.makeup.connect(g.output);
+        } else {
+            g.input.connect(g.output);
+        }
+        g.on = on;
+        return true;
+    }
+
+    function boostOn() {
+        var a = audioEl(), g = a && graphs && graphs.get(a);
+        return !!(g && g.on);
+    }
+
+    // Per book, like speed. Never creates a context on its own (see above).
+    function applySavedBoost() {
+        if (state.detail && boostSupported()) {
+            setBoost(store('boost.' + state.detail.Book.Id) === '1', false);
+        }
+    }
+
+    function toggleBoost() {
+        var on = !boostOn();
+        if (setBoost(on, true)) {
+            store('boost.' + state.detail.Book.Id, on ? '1' : null);
+            toast(on ? 'Voice boost on' : 'Voice boost off');
+        } else {
+            toast('Voice boost isn\'t available in this browser');
+        }
+        render();
+    }
+
+    // ------------------------------------------------------------------ speed
+
+    var SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3];
+
+    function applySavedRate() {
+        var a = audioEl();
+        if (!a || !state.detail) {
+            return;
+        }
+        var saved = parseFloat(store('speed.' + state.detail.Book.Id) || store('speed.default') || '');
+        if (saved > 0 && Math.abs(a.playbackRate - saved) > 0.001) {
+            setRate(saved, true);
+        }
+    }
+
+    function setRate(r, silent) {
+        var a = audioEl();
+        if (!a) {
+            return;
+        }
+        settingRate = true;
+        a.defaultPlaybackRate = r;
+        a.playbackRate = r;
+        try {
+            a.preservesPitch = true;
+        } catch (e) { /* older engines */ }
+        settingRate = false;
+        if (state.detail && !silent) {
+            store('speed.' + state.detail.Book.Id, r);
+            store('speed.default', r);
+        }
+        render();
+    }
+
+    // New files reset the element's rate; reapply. Changes made by Jellyfin's own menu are adopted.
+    document.addEventListener('loadedmetadata', function (e) {
+        if (e.target && e.target.classList && e.target.classList.contains('mediaPlayerAudio')) {
+            setTimeout(applySavedRate, 50);
+        }
+    }, true);
+    document.addEventListener('ratechange', function (e) {
+        var a = e.target;
+        if (!settingRate && a && a.classList && a.classList.contains('mediaPlayerAudio') && state.detail && a.playbackRate > 0 && a.readyState > 0) {
+            store('speed.' + state.detail.Book.Id, a.playbackRate);
+        }
+    }, true);
+
+    // ------------------------------------------------------------------ sleep timer
+
+    function setSleep(option) {
+        if (option === 'off') {
+            sleep = null;
+            toast('Sleep timer off');
+        } else if (option === 'chapter') {
+            var c = currentChapter();
+            sleep = c ? { mode: 'chapter', chapter: c.Index, end: c.BookStartTicks + c.DurationTicks } : null;
+            toast('Pausing at the end of this chapter');
+        } else {
+            sleep = { mode: 'time', endAt: Date.now() + option * 60000 };
+            toast('Pausing in ' + option + ' minutes');
+        }
+        render();
+    }
+
+    function sleepLabel() {
+        if (!sleep) {
+            return 'Sleep';
+        }
+        if (sleep.mode === 'chapter') {
+            return 'End of ch.';
+        }
+        var left = Math.max(0, sleep.endAt - Date.now());
+        return Math.floor(left / 60000) + ':' + String(Math.floor((left % 60000) / 1000)).padStart(2, '0');
+    }
+
+    function checkSleep() {
+        if (!sleep || state.paused) {
+            return;
+        }
+        var a = audioEl();
+        if (!a) {
+            return;
+        }
+        var due = false;
+        if (sleep.mode === 'time') {
+            var left = sleep.endAt - Date.now();
+            if (left < 10000 && left > 0) {
+                // Fade out over the last 10 s.
+                if (sleep.vol == null) {
+                    sleep.vol = a.volume;
+                }
+                a.volume = Math.max(0.05, sleep.vol * (left / 10000));
+            }
+            due = left <= 0;
+        } else if (sleep.mode === 'chapter') {
+            due = bookPos() >= sleep.end - TICKS / 2;
+        }
+        if (due) {
+            a.pause();
+            if (sleep.vol != null) {
+                a.volume = sleep.vol;
+            }
+            sleep = null;
+            toast('Sleep timer: paused');
+        }
+    }
+
+    // ------------------------------------------------------------------ media keys / Android notification
+
+    // Next/previous jump chapters in books whose chapters live inside a file (e.g. one big m4b).
+    function chapterNavActive() {
+        return !!(state.playing && state.detail && state.detail.HasEmbeddedChapters);
+    }
+
+    function hookMediaSession() {
+        var ms = navigator.mediaSession;
+        if (!ms || !ms.setActionHandler || ms.__abpHooked) {
+            return;
+        }
+        ms.__abpHooked = true;
+        var original = ms.setActionHandler.bind(ms);
+        var saved = {};
+        var wrap = function (action) {
+            return function (details) {
+                if (chapterNavActive()) {
+                    syncNow();
+                    return action === 'nexttrack' ? nextChapter() : prevChapter();
+                }
+                if (saved[action]) {
+                    return saved[action](details);
+                }
+                control(action === 'nexttrack' ? 'NextTrack' : 'PreviousTrack');
+            };
+        };
+        ms.setActionHandler = function (action, handler) {
+            if (action === 'nexttrack' || action === 'previoustrack') {
+                saved[action] = handler;
+                return original(action, handler ? wrap(action) : null);
+            }
+            return original(action, handler);
+        };
+        ['nexttrack', 'previoustrack'].forEach(function (a) {
+            try {
+                original(a, wrap(a));
+            } catch (e) { /* unsupported */ }
+        });
+    }
+
+    function hookAndroid() {
+        var nav = window.NavigationHelper;
+        // The Android app sends its back button / side swipe to NavigationHelper.goBack(), which exits the app when
+        // Jellyfin's router is on a start page. Close our screens first.
+        if (nav && typeof nav.goBack === 'function' && !nav.__abpBack) {
+            nav.__abpBack = true;
+            var originalBack = nav.goBack;
+            nav.goBack = function () {
+                if (closeTop()) {
+                    return;
+                }
+                return originalBack.apply(nav, arguments);
+            };
+        }
+        // Lock-screen / notification next and previous (Android), and keyboard or remote next/previous (browsers).
+        var pm = (nav && nav.playbackManager) || bridgedPm;
+        if (!pm || pm.__abpHooked) {
+            return;
+        }
+        pm.__abpHooked = true;
+        ['nextTrack', 'previousTrack'].forEach(function (name) {
+            var orig = pm[name];
+            if (typeof orig !== 'function') {
+                return;
+            }
+            pm[name] = function () {
+                if (chapterNavActive()) {
+                    syncNow();
+                    return name === 'nextTrack' ? nextChapter() : prevChapter();
+                }
+                return orig.apply(pm, arguments);
+            };
+        });
+    }
+
+    // ================================================================== UI: built from Jellyfin's own parts
+    //
+    // Every plugin screen uses the markup and classes of the Jellyfin screen it stands in for: the home rows and
+    // cards, the item detail page, the library page, the Now Playing page, Jellyfin's lists, menus (action sheets),
+    // dialogs and toasts. So the screens look like the rest of Jellyfin, follow the user's theme and layout
+    // (desktop, mobile, TV) and change along with Jellyfin. jellyfin-web loads some of those styles only when its own
+    // screens first need them; jellyfin-fallback.css holds copies for the moments before they're loaded, placed where
+    // Jellyfin's own copies would sit in <head> (see loadStyles), so Jellyfin's newer rules win once they arrive.
+    //
+    // Plugin pages are shown in Jellyfin's content area in place of the current page. Like Jellyfin's own dialogs they
+    // get a history entry at the same URL, so Back (browser, mouse, Android) closes them, and Back/Forward bring them
+    // back. Jellyfin's own audiobook routes (the library, book and folder pages, and Now Playing while a book plays)
+    // are taken over in place: the plugin page simply covers Jellyfin's.
+
+    // Jellyfin's own translation where it has the same words (so menus read the same in any language), else English.
+    function L(key, fallback, arg) {
+        var g = bridgeDeps && bridgeDeps.globalize;
+        if (g && typeof g.translate === 'function') {
+            try {
+                var s = arg === undefined ? g.translate(key) : g.translate(key, arg);
+                if (s && s !== key) {
+                    return s;
+                }
+            } catch (e) { /* not ready yet */ }
+        }
+        return arg === undefined ? fallback : fallback.replace('{0}', arg);
+    }
+
+    function icon(name, cls) {
+        return '<span class="material-icons ' + (cls ? cls + ' ' : '') + name + '" aria-hidden="true"></span>';
+    }
+
+    function isMobileLayout() {
+        return document.documentElement.classList.contains('layout-mobile');
+    }
+
+    function serverId() {
+        var c = client();
+        return (c && c.serverId && c.serverId()) || '';
+    }
+
+    // Jellyfin's toast when the bridge handed it over, else the same markup.
+    function toast(text) {
+        var native = bridgeDeps && bridgeDeps.toast;
+        if (typeof native === 'function') {
+            try {
+                native(text);
+                return;
+            } catch (e) { /* fall through */ }
+        }
+        var box = document.querySelector('.abp-toasts');
+        if (!box) {
+            box = el('<div class="toastContainer abp-toasts"></div>');
+            document.body.appendChild(box);
+        }
+        var t = el('<div class="toast abp-toast">' + esc(text) + '</div>');
+        box.appendChild(t);
+        setTimeout(function () { t.classList.add('toastVisible'); }, 30);
+        setTimeout(function () {
+            t.classList.add('toastHide');
+            setTimeout(function () { t.remove(); }, 300);
+        }, 3300);
+    }
+
+    function spinner(on) {
+        var l = bridgeDeps && bridgeDeps.loading;
+        if (l) {
+            try {
+                if (on) {
+                    l.show();
+                } else {
+                    l.hide();
+                }
+            } catch (e) { /* no spinner */ }
+        }
+    }
+
+    // ------------------------------------------------------------------ history: pages and dialogs
+
+    var screens = [];       // open plugin pages, bottom to top: {key, kind, arg, el, bound, entry}
+    var dialogs = [];       // open dialogs and menus, bottom to top
+    var closedKeys = {};    // pages closed while their history entry stayed behind: never reopened by Back/Forward
+    var itemSeq = 0;
+    var pageHref = location.href;   // the page the open plugin pages belong to
+    var nativeScroll = 0;
+    var nativePushState = window.history.pushState;
+
+    function newKey(prefix) {
+        return prefix + Date.now().toString(36) + (++itemSeq);
+    }
+
+    function historyChain() {
+        var st = window.history.state;
+        return (st && st.usr && Array.isArray(st.usr.abp)) ? st.usr.abp : [];
+    }
+
+    // A history entry at the same URL, as Jellyfin's dialogs add (its router keeps its own state in usr): the chain
+    // of plugin pages open at this entry goes with it, so Back closes the newest and Forward/Back can reopen them.
+    function pushEntry(item) {
+        try {
+            var st = window.history.state || {};
+            var usr = Object.assign({}, st.usr);
+            usr.abp = historyChain().concat([{ key: item.key, kind: item.kind, arg: item.arg || null }]);
+            nativePushState.call(window.history, Object.assign({}, st, { usr: usr }), '');
+            item.entry = true;
+        } catch (e) {
+            item.entry = false;
+        }
+    }
+
+    // Closes a page or dialog the way Back would, so the history stays in step; without an entry, directly.
+    function closeItem(item) {
+        if (!item || item.closed) {
+            return;
+        }
+        var chain = historyChain();
+        for (var i = chain.length - 1; item.entry && i >= 0; i--) {
+            if (chain[i].key === item.key) {
+                window.history.go(i - chain.length);
+                return;
+            }
+        }
+        closedKeys[item.key] = true;
+        drop(item);
+    }
+
+    function drop(item) {
+        if (item.kind === 'dialog') {
+            dropDialog(item);
+        } else {
+            dropScreen(item, true);
+        }
+    }
+
+    // After Back/Forward: close what this entry doesn't have, reopen what it has.
+    function syncHistory() {
+        var chain = historyChain();
+        var has = {};
+        chain.forEach(function (c) { has[c.key] = true; });
+        dialogs.slice().reverse().forEach(function (d) {
+            if (d.entry && !has[d.key]) {
+                dropDialog(d);
+            }
+        });
+        screens.slice().reverse().forEach(function (s) {
+            if (!s.bound && !has[s.key]) {
+                dropScreen(s, true);
+            }
+        });
+        chain.forEach(function (c) {
+            if (c.kind !== 'dialog' && SCREENS[c.kind] && !closedKeys[c.key] && !screens.some(function (s) { return s.key === c.key; })) {
+                openScreen(c.kind, c.arg, { key: c.key, replay: true });
+            }
+        });
+    }
+
+    // The app moved to another page (link, header button, Back to another URL): what was open belonged to the old one.
+    function onLocation() {
+        if (location.href === pageHref) {
+            return false;
+        }
+        pageHref = location.href;
+        dialogs.slice().reverse().forEach(dropDialog);
+        screens.slice().reverse().forEach(function (s) { dropScreen(s, false); });
+        if (cfg) {
+            takeOver();
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ pages
+
+    var SCREENS = {};       // kind -> renderer, filled in below
+    var SCREEN_CLASSES = {
+        book: 'libraryPage itemDetailPage noSecondaryNavPage selfBackdropPage abp-book',
+        series: 'libraryPage itemDetailPage noSecondaryNavPage selfBackdropPage abp-series',
+        browser: 'libraryPage noSecondaryNavPage abp-browser',
+        player: 'libraryPage nowPlayingPage noSecondaryNavPage selfBackdropPage abp-player'
+    };
+    var host = null;
+
+    // Next to Jellyfin's own pages, so its layout (header offset, padding, breakpoints) applies the same way.
+    function pageHost() {
+        var pages = document.querySelector('.mainAnimatedPages');
+        var parent = (pages && pages.parentNode) || document.body;
+        if (!host) {
+            host = el('<div class="abp-host"></div>');
+        }
+        if (host.parentNode !== parent) {
+            parent.appendChild(host);
+        }
+        return host;
+    }
+
+    function topScreen() {
+        return screens[screens.length - 1] || null;
+    }
+
+    function findScreen(kind) {
+        for (var i = screens.length - 1; i >= 0; i--) {
+            if (screens[i].kind === kind) {
+                return screens[i];
+            }
+        }
+        return null;
+    }
+
+    // opts.bound: the page stands in for the current route (no history entry of its own); opts.replay: reopened by
+    // Back/Forward under its old key.
+    function openScreen(kind, arg, opts) {
+        opts = opts || {};
+        var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
+        s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
+        var top = topScreen();
+        if (!top) {
+            nativeScroll = window.scrollY || 0;
+        }
+        if (s.bound && top) {
+            // The route's page goes underneath anything opened on top of it.
+            s.el.classList.add('hide');
+            screens.unshift(s);
+        } else {
+            if (top) {
+                top.scroll = window.scrollY || 0;
+                top.el.classList.add('hide');
+            }
+            screens.push(s);
+        }
+        pageHost().appendChild(s.el);
+        document.documentElement.classList.add('abp-cover');
+        if (topScreen() === s) {
+            window.scrollTo(0, 0);
+        }
+        if (!s.bound && !opts.replay) {
+            pushEntry(s);
+        }
+        SCREENS[kind](s);
+        return s;
+    }
+
+    function dropScreen(s, restore) {
+        var i = screens.indexOf(s);
+        if (i < 0) {
+            return;
+        }
+        screens.splice(i, 1);
+        s.closed = true;
+        if (s.onClose) {
+            try {
+                s.onClose();
+            } catch (e) { /* page already gone */ }
+        }
+        s.el.remove();
+        var top = topScreen();
+        if (top) {
+            if (top.el.classList.contains('hide')) {
+                top.el.classList.remove('hide');
+                if (top.onShow) {
+                    top.onShow();
+                }
+                window.scrollTo(0, top.scroll || 0);
+            }
+        } else {
+            document.documentElement.classList.remove('abp-cover');
+            if (restore) {
+                window.scrollTo(0, nativeScroll);
+            }
+        }
+    }
+
+    // Opens a page, or brings up the open one of the same kind and argument.
+    function showScreen(kind, arg) {
+        var top = topScreen();
+        if (top && top.kind === kind && JSON.stringify(top.arg) === JSON.stringify(arg || null)) {
+            return top;
+        }
+        return openScreen(kind, arg);
+    }
+
+    function openBook(bookId) {
+        return showScreen('book', { id: bookId });
+    }
+
+    function openSeries(series, author) {
+        return showScreen('series', { series: series, author: author || null });
+    }
+
+    function openBrowser(opts) {
+        return showScreen('browser', opts || {});
+    }
+
+    // Now Playing is Jellyfin's own route; while a book plays the plugin's player stands in for it there.
+    function openPlayer() {
+        if (/^#\/queue\b/i.test(location.hash)) {
+            syncPlayerRoute();
+            return;
+        }
+        var r = bridgeDeps && bridgeDeps.appRouter;
+        if (r && typeof r.showNowPlaying === 'function') {
+            try {
+                r.showNowPlaying();
+                return;
+            } catch (e) { /* fall back to the URL */ }
+        }
+        location.hash = '#/queue';
+    }
+
+    function syncPlayerRoute() {
+        var onQueue = /^#\/queue\b/i.test(location.hash);
+        var player = findScreen('player');
+        var book = !!(state.playing && state.detail);
+        if (onQueue && book && !player) {
+            openScreen('player', null, { bound: true });
+        } else if (player && (!onQueue || !state.detail)) {
+            dropScreen(player, false);
+        }
+    }
+
+    // ------------------------------------------------------------------ dialogs
+
+    // Jellyfin's dialog: backdrop, container and the dialog itself, with its opening animation and a history entry.
+    // opts: html, cls, size ('small' | 'fullscreen'), anchor (menus), animation, onClose
+    function openDialog(opts) {
+        var d = { key: newKey('d'), kind: 'dialog', onClose: opts.onClose };
+        d.backdrop = el('<div class="dialogBackdrop"></div>');
+        d.container = el('<div class="dialogContainer abp-ui"></div>');
+        d.el = el('<div class="focuscontainer dialog ' + (opts.size ? 'dialog-fixedSize dialog-' + opts.size : 'centeredDialog') + ' ' + (opts.cls || '') + ' abp-dialog opened" role="dialog" aria-modal="true"></div>');
+        d.el.innerHTML = opts.html;
+        d.el.style.animation = opts.animation || ((opts.size === 'fullscreen' ? 'scaleup 280ms' : 'scaleup 180ms') + ' ease-out normal both');
+        d.container.appendChild(d.el);
+        document.body.appendChild(d.backdrop);
+        document.body.appendChild(d.container);
+        void d.backdrop.offsetWidth;
+        d.backdrop.classList.add('dialogBackdropOpened');
+        var downOn = null;
+        d.container.addEventListener('mousedown', function (e) { downOn = e.target; });
+        d.container.addEventListener('click', function (e) {
+            if (e.target === d.container && downOn === d.container) {
+                closeItem(d);
+            }
+        });
+        d.container.addEventListener('contextmenu', function (e) {
+            if (e.target === d.container) {
+                e.preventDefault();
+                closeItem(d);
+            }
+        });
+        d.el.addEventListener('focusin', inputFocus);
+        d.el.addEventListener('focusout', inputFocus);
+        d.el.addEventListener('click', function (e) {
+            if (e.target.closest('[data-act="close"], .btnCancel')) {
+                e.preventDefault();
+                closeItem(d);
+            }
+        });
+        dialogs.push(d);
+        pushEntry(d);
+        return d;
+    }
+
+    function dropDialog(d) {
+        var i = dialogs.indexOf(d);
+        if (i < 0) {
+            return;
+        }
+        dialogs.splice(i, 1);
+        d.closed = true;
+        d.backdrop.classList.remove('dialogBackdropOpened');
+        d.el.style.animation = 'scaledown 120ms ease-out normal both';
+        setTimeout(function () {
+            d.backdrop.remove();
+            d.container.remove();
+        }, 150);
+        if (d.onClose) {
+            d.onClose(d.result);
+        }
+    }
+
+    function closeDialog(d, result) {
+        if (!d || d.closed) {
+            return;
+        }
+        d.result = result;
+        closeItem(d);
+    }
+
+    // Jellyfin's inputs colour their label while focused.
+    function inputFocus(e) {
+        var input = e.target;
+        var label = input && input.classList && (input.classList.contains('emby-input') || input.classList.contains('emby-textarea')) && input.previousElementSibling;
+        if (label && label.tagName === 'LABEL') {
+            var on = e.type === 'focusin';
+            var base = input.classList.contains('emby-textarea') ? 'textareaLabel' : 'inputLabel';
+            label.classList.toggle(base + 'Focused', on);
+            label.classList.toggle(base + 'Unfocused', !on);
+        }
+    }
+
+    // Jellyfin's action sheet (the "⋮" menus): next to the button that opened it, or centred.
+    // items: {id, name, icon, selected, divider, secondaryText, asideText}. Resolves with the picked id, or null.
+    function actionSheet(opts) {
+        return new Promise(function (resolve) {
+            var items = opts.items;
+            var withIcons = items.some(function (it) { return it.icon || it.selected; });
+            var center = !!opts.title && !withIcons;
+            var itemClass = 'listItem listItem-button actionSheetMenuItem emby-button' + (isMobileLayout() ? ' actionsheet-xlargeFont' : '');
+            var html = '<div class="actionSheetContent' + (center ? ' actionSheetContent-centered' : '') + '">' +
+                (opts.title ? '<h1 class="actionSheetTitle">' + esc(opts.title) + '</h1>' : '') +
+                (opts.text ? '<p class="actionSheetText">' + esc(opts.text) + '</p>' : '') +
+                '<div class="actionSheetScroller scrollY"' + (items.length > 20 ? ' style="min-width:240px"' : '') + '>' +
+                items.map(function (it) {
+                    if (it.divider) {
+                        return '<div class="actionsheetDivider"></div>';
+                    }
+                    var ic = it.icon || (it.selected ? 'check' : '');
+                    return '<button type="button" class="' + itemClass + '" data-id="' + esc(it.id) + '">' +
+                        (ic ? icon(ic, 'actionsheetMenuItemIcon listItemIcon listItemIcon-transparent')
+                            : (withIcons && !center ? '<span class="actionsheetMenuItemIcon listItemIcon listItemIcon-transparent material-icons check" aria-hidden="true" style="visibility:hidden;"></span>' : '')) +
+                        '<div class="listItemBody actionsheetListItemBody"><div class="listItemBodyText actionSheetItemText">' + esc(it.name) + '</div>' +
+                        (it.secondaryText ? '<div class="listItemBodyText secondary">' + esc(it.secondaryText) + '</div>' : '') + '</div>' +
+                        (it.asideText ? '<div class="listItemAside actionSheetItemAsideText">' + esc(it.asideText) + '</div>' : '') +
+                        '</button>';
+                }).join('') + '</div></div>';
+            var picked = null;
+            var d = openDialog({
+                html: html,
+                cls: 'actionsheet-not-fullscreen actionSheet abp-menu',
+                animation: 'scaleup 140ms ease-out normal both',
+                onClose: function () { resolve(picked); }
+            });
+            if (opts.anchor && opts.anchor.getBoundingClientRect) {
+                positionMenu(d.el, opts.anchor);
+            }
+            d.el.addEventListener('click', function (e) {
+                var b = e.target.closest('.actionSheetMenuItem');
+                if (b) {
+                    picked = b.getAttribute('data-id');
+                    closeDialog(d);
+                }
+            });
+        });
+    }
+
+    // The same placement as Jellyfin's: centred on the button, kept inside the window.
+    function positionMenu(dlg, anchor) {
+        var r = anchor.getBoundingClientRect();
+        var w = dlg.offsetWidth || 160, h = dlg.offsetHeight || 300;
+        var top = r.top + r.height / 2 - h / 2, left = r.left + r.width / 2 - w / 2;
+        var overX = left + w - window.innerWidth, overY = top + h - window.innerHeight;
+        if (overX > 0) {
+            left -= overX + 20;
+        }
+        if (overY > 0) {
+            top -= overY + 20;
+        }
+        dlg.style.position = 'fixed';
+        dlg.style.margin = '0';
+        dlg.style.left = Math.max(left, 10) + 'px';
+        dlg.style.top = Math.max(top, 10) + 'px';
+    }
+
+    // Jellyfin's confirm dialog (its own when the bridge handed it over). Resolves true when confirmed.
+    function confirmDialog(o) {
+        var native = bridgeDeps && bridgeDeps.confirm;
+        if (typeof native === 'function') {
+            try {
+                return native({ title: o.title || '', text: o.text, confirmText: o.confirmText, primary: o.danger ? 'delete' : '' })
+                    .then(function () { return true; }, function () { return false; });
+            } catch (e) { /* use the copy */ }
+        }
+        return new Promise(function (resolve) {
+            var width = Math.min(500, window.innerWidth - 50);
+            var d = openDialog({
+                cls: 'formDialog align-items-center justify-content-center dialog-fullscreen-lowres abp-confirm',
+                html: '<div class="formDialogHeader formDialogHeader-clear justify-content-center">' +
+                        (o.title ? '<h1 class="formDialogHeaderTitle" style="margin-top:.5em;padding:0 1em;">' + esc(o.title) + '</h1>' : '') + '</div>' +
+                    '<div class="formDialogContent smoothScrollY no-grow" style="max-width:' + width + 'px">' +
+                        '<div class="dialogContentInner dialog-content-centered" style="padding-top:1em;padding-bottom:1em;text-align:center;"><div class="text">' + esc(o.text) + '</div></div></div>' +
+                    '<div class="formDialogFooter formDialogFooter-clear formDialogFooter-flex" style="margin:1em">' +
+                        '<button type="button" class="btnOption raised formDialogFooterItem formDialogFooterItem-autosize button-cancel emby-button" data-id="cancel">' + esc(L('ButtonCancel', 'Cancel')) + '</button>' +
+                        '<button type="button" class="btnOption raised formDialogFooterItem formDialogFooterItem-autosize button-' + (o.danger ? 'delete' : 'submit') + ' emby-button" data-id="ok">' + esc(o.confirmText || L('ButtonOk', 'OK')) + '</button>' +
+                    '</div>',
+                onClose: function (result) { resolve(result === 'ok'); }
+            });
+            d.el.addEventListener('click', function (e) {
+                var b = e.target.closest('[data-id]');
+                if (b) {
+                    closeDialog(d, b.getAttribute('data-id'));
+                }
+            });
+        });
+    }
+
+    // Jellyfin's prompt dialog. Resolves with the text, or null when cancelled.
+    function promptDialog(o) {
+        return new Promise(function (resolve) {
+            var value = null;
+            var d = openDialog({
+                cls: 'formDialog dialog-fullscreen-lowres abp-prompt',
+                html: formHeader(o.title) +
+                    '<div class="formDialogContent smoothScrollY"><div class="dialogContentInner dialog-content-centered dialogContentInner-mini" style="padding-top:2em;">' +
+                    '<form>' + inputField('abpPrompt', o.label || '', o.value || '', '', o.description) +
+                    '<div class="formDialogFooter"><button type="submit" class="raised btnSubmit block formDialogFooterItem button-submit emby-button"><span class="submitText">' + esc(o.submitText || L('ButtonOk', 'OK')) + '</span></button></div>' +
+                    '</form></div></div>',
+                onClose: function () { resolve(value); }
+            });
+            var input = d.el.querySelector('input');
+            d.el.querySelector('form').addEventListener('submit', function (e) {
+                e.preventDefault();
+                value = input.value;
+                closeDialog(d);
+            });
+            setTimeout(function () {
+                try {
+                    input.focus();
+                    input.select();
+                } catch (e) { /* not focusable */ }
+            }, 200);
+        });
+    }
+
+    function formHeader(title) {
+        return '<div class="formDialogHeader">' +
+            '<button type="button" class="btnCancel autoSize paper-icon-button-light" title="' + esc(L('ButtonBack', 'Back')) + '">' + icon('arrow_back') + '</button>' +
+            '<h3 class="formDialogHeaderTitle">' + esc(title || '') + '</h3></div>';
+    }
+
+    // A full form dialog like Jellyfin's metadata editor: full screen on small screens, a large panel otherwise.
+    function formDialog(title, contentHtml, cls) {
+        return openDialog({
+            size: isMobileLayout() ? 'fullscreen' : 'small',
+            cls: 'formDialog ' + (cls || ''),
+            html: formHeader(title) +
+                '<div class="formDialogContent smoothScrollY"><div class="dialogContentInner dialog-content-centered">' + contentHtml + '</div></div>'
+        });
+    }
+
+    // Jellyfin's input and textarea as they look once its custom elements have set them up.
+    function inputField(name, label, value, attrs, description) {
+        var id = 'abp-' + name;
+        return '<div class="inputContainer"><label class="inputLabel inputLabelUnfocused" for="' + id + '">' + esc(label) + '</label>' +
+            '<input id="' + id + '" name="' + name + '" class="emby-input" value="' + esc(value == null ? '' : value) + '"' + (attrs || '') + '>' +
+            (description ? '<div class="fieldDescription">' + esc(description) + '</div>' : '') + '</div>';
+    }
+
+    function textareaField(name, label, value, rows) {
+        var id = 'abp-' + name;
+        return '<div class="inputContainer"><label class="textareaLabel textareaLabelUnfocused" for="' + id + '">' + esc(label) + '</label>' +
+            '<textarea id="' + id + '" name="' + name + '" class="emby-textarea" rows="' + (rows || 4) + '">' + esc(value || '') + '</textarea></div>';
+    }
+
+    // A dialog of Jellyfin's own (its confirm, say) is closed by Jellyfin, not taken for one of ours.
+    function nativeDialogOpen() {
+        return !!document.querySelector('.dialogContainer:not(.abp-ui)');
+    }
+
+    document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || nativeDialogOpen()) {
+            return;
+        }
+        var d = dialogs[dialogs.length - 1];
+        var s = topScreen();
+        if (d) {
+            closeItem(d);
+        } else if (s && !s.bound) {
+            closeItem(s);
+        } else {
+            return;
+        }
+        e.preventDefault(); // Jellyfin's TV layout would go back as well
+        e.stopPropagation();
+    }, true);
+
+    // Closes the topmost plugin dialog or page (the Android back button). Returns true when something was closed.
+    function closeTop() {
+        if (nativeDialogOpen()) {
+            return false;
+        }
+        var d = dialogs[dialogs.length - 1];
+        if (d) {
+            closeItem(d);
+            return true;
+        }
+        var s = topScreen();
+        if (s && !s.bound) {
+            closeItem(s);
+            return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ cards, rows and lists
+
+    function seriesLine(b) {
+        if (!b.Series) {
+            return '';
+        }
+        return b.Series + (b.SeriesIndex != null ? ' #' + b.SeriesIndex : '');
+    }
+
+    function leftLabel(b) {
+        var p = b.Progress;
+        if (!p || !p.IsStarted) {
+            return human(b.DurationTicks);
+        }
+        if (p.IsFinished) {
+            return L('Played', 'Played');
+        }
+        return human(b.DurationTicks - p.BookPositionTicks) + ' left';
+    }
+
+    function isStarted(b) {
+        var p = b.Progress;
+        return !!(p && p.IsStarted && !p.IsFinished);
+    }
+
+    // The cover, as cardBuilder draws it: a link to the item (the card's main click target; Jellyfin's hover overlay
+    // lets clicks through to it), or a plain box in the TV layout, where the card itself takes focus. Inside, an
+    // <img loading="lazy"> rather than a background image, so a big library only fetches the covers in view; the media
+    // icon when there's no cover.
+    function cardImageHtml(b, size, extra, label) {
+        var url = imageUrl(b, size);
+        var tag = document.documentElement.classList.contains('layout-tv') ? 'div' : 'a';
+        return '<' + tag + (tag === 'a' ? ' href="#/details?id=' + esc(b.Id) + '&serverId=' + esc(serverId()) + '"' : '') +
+            ' class="cardImageContainer coveredImage cardContent itemAction' + (url ? '' : ' defaultCardBackground defaultCardBackground' + (1 + (b.Title || '').length % 5)) + ' abp-card-image" data-card-act="info" role="img" aria-label="' + esc(label || b.Title) + '">' +
+            (url ? '<img class="abp-img" loading="lazy" alt="" src="' + esc(url) + '">' : icon('headphones', 'cardImageIcon')) +
+            (extra || '') + '</' + tag + '>';
+    }
+
+    function progressBarHtml(b, containerClass) {
+        if (!isStarted(b)) {
+            return '';
+        }
+        return '<div class="' + containerClass + '"><div class="itemProgressBar"><div class="itemProgressBarForeground" style="width:' + (b.Progress.Percent || 0) + '%;"></div></div></div>';
+    }
+
+    function playedIndicatorHtml(b) {
+        return b.Progress && b.Progress.IsFinished
+            ? '<div class="cardIndicators"><div class="playedIndicator indicator">' + icon('check', 'indicatorIcon') + '</div></div>'
+            : '';
+    }
+
+    function overlayButton(act, iconName, title, extraIconClass) {
+        return '<button type="button" class="cardOverlayButton cardOverlayButton-hover itemAction paper-icon-button-light" data-card-act="' + act + '" title="' + esc(title) + '">' +
+            icon(iconName, 'cardOverlayButtonIcon cardOverlayButtonIcon-hover' + (extraIconClass ? ' ' + extraIconClass : '')) + '</button>';
+    }
+
+    // Jellyfin's card (cardBuilder markup), square like its music cards. With a mouse, hover shows play in the middle
+    // and played / favourite / more at the bottom right; in the mobile layout a play button sits at the bottom right
+    // (cardBuilder's overlayPlayButton, which Jellyfin's home and favourites rows turn on).
+    // shape: 'overflowSquareCard' in rows, 'squareCard' in grids.
+    function cardHtml(b, shape) {
+        shape = shape || 'overflowSquareCard';
+        var secondary = b.NextInSeries ? 'Up next' + (b.Series ? ' \u00b7 ' + seriesLine(b) : '') : (b.Author || seriesLine(b));
+        return '<div class="card ' + shape + ' card-hoverable card-withuserdata abp-card" data-book="' + esc(b.Id) + '">' +
+            '<div class="cardBox cardBox-bottompadded"><div class="cardScalable">' +
+                '<div class="cardPadder cardPadder-' + (shape === 'squareCard' ? 'square' : 'overflowSquare') + ' lazy-hidden-children">' + icon('headphones', 'cardImageIcon') + '</div>' +
+                cardImageHtml(b, 300, playedIndicatorHtml(b) + progressBarHtml(b, 'innerCardFooter fullInnerCardFooter innerCardFooterClear'), b.Title + ', ' + leftLabel(b)) +
+                (isMobileLayout() ? mobilePlayButtonHtml(b) : hoverMenus() ? hoverMenuHtml(b) : '') +
+            '</div>' +
+            '<div class="cardText cardTextCentered cardText-first" data-card-act="info"><bdi>' + esc(b.Title) + '</bdi></div>' +
+            '<div class="cardText cardTextCentered cardText-secondary" data-card-act="info"><bdi>' + (secondary ? esc(secondary) : '&nbsp;') + '</bdi></div>' +
+            '</div></div>';
+    }
+
+    function mobilePlayButtonHtml(b) {
+        return '<button type="button" class="cardOverlayButton cardOverlayButton-br itemAction paper-icon-button-light" data-card-act="play" title="' +
+            esc(isStarted(b) ? L('ButtonResume', 'Resume') : L('Play', 'Play')) + '">' + icon('play_arrow', 'cardOverlayButtonIcon') + '</button>';
+    }
+
+    // Like Jellyfin, the hover menu only with a mouse layout; on phones and TVs a long press opens the menu instead.
+    function hoverMenus() {
+        var c = document.documentElement.classList;
+        return !c.contains('layout-mobile') && !c.contains('layout-tv');
+    }
+
+    function hoverMenuHtml(b) {
+        var finished = !!(b.Progress && b.Progress.IsFinished), fav = !!b.IsFavorite;
+        return '<div class="cardOverlayContainer itemAction" data-card-act="info">' +
+            '<button type="button" class="cardOverlayButton cardOverlayButton-hover itemAction paper-icon-button-light cardOverlayFab-primary" data-card-act="play" title="' + esc(isStarted(b) ? L('ButtonResume', 'Resume') : L('Play', 'Play')) + '">' +
+                icon('play_arrow', 'cardOverlayButtonIcon cardOverlayButtonIcon-hover') + '</button>' +
+            '<div class="cardOverlayButton-br flex">' +
+                overlayButton('played', 'check', finished ? L('MarkUnplayed', 'Mark unplayed') : L('MarkPlayed', 'Mark played'), finished ? 'playstatebutton-icon-played' : 'playstatebutton-icon-unplayed') +
+                overlayButton('favorite', 'favorite', fav ? 'Remove from favorites' : L('AddToFavorites', 'Add to favorites'), fav ? 'ratingbutton-icon-withrating' : '') +
+                overlayButton('menu', 'more_vert', L('ButtonMore', 'More')) +
+            '</div></div>';
+    }
+
+    // Jellyfin's person card (the People row of a detail page); it opens Jellyfin's own page for the person.
+    function personCardHtml(p) {
+        var url = p.Id && p.ImageTag ? client().getUrl('Items/' + p.Id + '/Images/Primary', { fillHeight: 300, fillWidth: 200, quality: 90, tag: p.ImageTag }) : null;
+        var link = p.Id ? '#/details?id=' + esc(p.Id) + '&serverId=' + esc(serverId()) : null;
+        var bg = url ? '' : ' defaultCardBackground defaultCardBackground' + (1 + p.Name.length % 5);
+        return '<div class="card overflowPortraitCard personCard card-hoverable abp-person">' +
+            '<div class="cardBox cardBox-bottompadded"><div class="cardScalable">' +
+                '<div class="cardPadder cardPadder-overflowPortrait"></div>' +
+                (link ? '<a href="' + link + '"' : '<div') + ' class="cardImageContainer coveredImage cardContent itemAction' + bg + '" aria-label="' + esc(p.Name) + '" role="img">' +
+                    (url ? '<img class="abp-img" loading="lazy" alt="" src="' + esc(url) + '">' : icon('person', 'cardImageIcon')) + (link ? '</a>' : '</div>') +
+            '</div>' +
+            '<div class="cardText cardTextCentered cardText-first"><bdi>' + (link ? '<a href="' + link + '" class="itemAction textActionButton">' + esc(p.Name) + '</a>' : esc(p.Name)) + '</bdi></div>' +
+            '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + esc(p.Role || '') + '</bdi></div>' +
+            '</div></div>';
+    }
+
+    // Jellyfin's row arrows (emby-scrollbuttons): top right of the row, shown when the row overflows, the one that
+    // can't move dimmed.
+    function scrollButtonsHtml() {
+        return '<div class="emby-scrollbuttons padded-right abp-scrollbuttons hide">' +
+            [-1, 1].map(function (dir) {
+                return '<button type="button" class="emby-scrollbuttons-button paper-icon-button-light" data-scroll="' + dir + '" title="' + (dir < 0 ? 'Previous' : 'Next') + '">' +
+                    icon(dir < 0 ? 'chevron_left' : 'chevron_right') + '</button>';
+            }).join('') + '</div>';
+    }
+
+    function updateScrollButtons(section) {
+        var row = section.querySelector('.abp-scroller'), box = section.querySelector('.abp-scrollbuttons');
+        if (!row || !box) {
+            return;
+        }
+        var max = row.scrollWidth - row.clientWidth;
+        box.classList.toggle('hide', row.scrollWidth <= row.clientWidth + 20);
+        box.querySelector('[data-scroll="-1"]').disabled = row.scrollLeft <= 2;
+        box.querySelector('[data-scroll="1"]').disabled = row.scrollLeft >= max - 2;
+    }
+
+    // A horizontal row of cards as on Jellyfin's home page and detail pages. link: a [data-act] for the title.
+    function rowHtml(title, cardsHtml, opts) {
+        opts = opts || {};
+        var head = opts.link
+            ? '<a href="#" class="more button-flat button-flat-mini sectionTitleTextButton emby-button" data-act="' + opts.link + '"' + (opts.linkArg ? ' data-arg="' + esc(opts.linkArg) + '"' : '') + '>' +
+                '<h2 class="sectionTitle sectionTitle-cards">' + esc(title) + '</h2>' + icon('chevron_right') + '</a>'
+            : '<h2 class="sectionTitle sectionTitle-cards">' + esc(title) + '</h2>';
+        var inPage = !!opts.inPage; // detail-page rows sit inside the page's left padding
+        return '<div class="sectionTitleContainer sectionTitleContainer-cards ' + (inPage ? 'padded-right' : 'padded-left') + '">' + head + '</div>' +
+            scrollButtonsHtml() +
+            '<div class="emby-scroller padded-top-focusscale padded-bottom-focusscale scrollX hiddenScrollX abp-scroller' + (inPage ? ' no-padding' : '') + '">' +
+            // Not "itemsContainer": inside Jellyfin's home page that class means its own item lists (it calls their
+            // methods when the page pauses), so the row copies that class's layout in audiobooks.css instead.
+            '<div class="scrollSlider focuscontainer-x abp-shelf-row">' + cardsHtml + '</div></div>';
+    }
+
+    function wireRow(section) {
+        section.addEventListener('click', function (e) {
+            var sb = e.target.closest('[data-scroll]');
+            if (sb) {
+                var row = section.querySelector('.abp-scroller');
+                row.scrollBy({ left: parseInt(sb.getAttribute('data-scroll'), 10) * Math.max(200, row.clientWidth * 0.9), behavior: 'smooth' });
+            }
+        });
+        section.addEventListener('scroll', function () { updateScrollButtons(section); }, true);
+        setTimeout(function () { updateScrollButtons(section); }, 0);
+    }
+
+    function chapterIndexAt(d, bookTicks) {
+        var list = d.Chapters, idx = 0;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].BookStartTicks <= bookTicks) {
+                idx = i;
+            }
+        }
+        return idx;
+    }
+
+    // Chapters as Jellyfin lists an album's tracks: number, title, length, then played (listened up to here) and more.
+    // The chapter playing now shows Jellyfin's equalizer in place of its number, as in its Now Playing list.
+    function chapterRowsHtml(d) {
+        var p = d.Book.Progress || {};
+        var playingThis = state.playing && state.detail && state.detail.Book.Id === d.Book.Id;
+        var cur = playingThis ? (currentChapter() || {}).Index : (p.IsStarted && !p.IsFinished ? chapterIndexAt(d, p.BookPositionTicks || 0) : -1);
+        return d.Chapters.map(function (c) {
+            var done = p.IsFinished || (p.BookPositionTicks >= c.BookStartTicks + c.DurationTicks);
+            var now = c.Index === cur;
+            return '<div class="listItem listItem-border abp-row' + (now ? ' abp-current' : '') + (done ? ' abp-done' : '') + (c.IsCredits ? ' abp-credits' : '') + '" data-chapter="' + c.Index + '">' +
+                '<div class="listItem-indexnumberleft">' + (now && playingThis
+                    ? '<span class="playlistIndexIndicatorImage abp-eq' + (state.paused ? ' playlistIndexIndicatorPausedImage' : '') + '"></span>'
+                    : (c.Index + 1)) + '</div>' +
+                '<div class="listItemBody itemAction listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(c.Title) + '</bdi></div>' +
+                    (c.IsCredits ? '<div class="listItemBodyText secondary">Credits' + (cfg.SkipCredits ? ' · skipped unless picked' : '') + '</div>' : '') + '</div>' +
+                '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + fmt(c.DurationTicks) + '</div></div>' +
+                '<div class="listViewUserDataButtons">' +
+                    '<button type="button" class="listItemButton paper-icon-button-light emby-button" data-mark="' + c.Index + '" title="' + (done ? 'Listened' : 'Mark listened up to here') + '">' +
+                        icon('check', done ? 'playstatebutton-icon-played' : 'playstatebutton-icon-unplayed') + '</button>' +
+                    '<button type="button" class="listItemButton itemAction paper-icon-button-light" data-chapter-menu="' + c.Index + '" title="' + esc(L('ButtonMore', 'More')) + '">' + icon('more_vert') + '</button>' +
+                '</div></div>';
+        }).join('');
+    }
+
+    function bookmarkRowsHtml(d) {
+        return d.Bookmarks.map(function (bm) {
+            var c = d.Chapters[chapterIndexAt(d, bm.BookPositionTicks)];
+            return '<div class="listItem listItem-border abp-row abp-bm" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '">' +
+                '<div class="listItem-indexnumberleft">' + icon('bookmark') + '</div>' +
+                '<div class="listItemBody itemAction listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(bm.Note || 'Bookmark') + '</bdi></div>' +
+                    (c ? '<div class="listItemBodyText secondary">' + esc(c.Title) + ' \u00b7 ' + fmt(bm.BookPositionTicks - c.BookStartTicks) + '</div>' : '') + '</div>' +
+                '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + fmt(bm.BookPositionTicks) + '</div></div>' +
+                '<div class="listViewUserDataButtons"><button type="button" class="listItemButton paper-icon-button-light abp-bm-del" title="' + esc(L('Delete', 'Delete')) + '">' + icon('delete') + '</button></div>' +
+                '</div>';
+        }).join('');
+    }
+
+    // ------------------------------------------------------------------ book actions (cards, buttons, menus)
+
+    function togglePlayed(b) {
+        var finished = b.Progress && b.Progress.IsFinished;
+        var req = finished ? api.del('Books/' + b.Id + '/Progress') : api.post('Books/' + b.Id + '/Finished');
+        return req.then(function () {
+            delete detailCache[b.Id];
+            refreshAll();
+        }, function () { toast('Could not update progress'); });
+    }
+
+    function toggleFavorite(b) {
+        var c = client();
+        if (!c || !c.updateFavoriteStatus) {
+            return Promise.resolve();
+        }
+        return c.updateFavoriteStatus(c.getCurrentUserId(), b.Id, !b.IsFavorite).then(function () {
+            delete detailCache[b.Id];
+            refreshAll();
+        }, function () { toast('Could not update favorites'); });
+    }
+
+    function playOrOpen(bookId) {
+        if (state.playing && state.detail && state.detail.Book.Id === bookId) {
+            openPlayer();
+            return Promise.resolve();
+        }
+        return playBook(bookId, {});
+    }
+
+    // The "⋮" menu of a book, with what Jellyfin's item menu would have for it.
+    function bookMenu(b, anchor) {
+        var started = isStarted(b), finished = b.Progress && b.Progress.IsFinished;
+        var items = [];
+        items.push({ id: 'resume', name: started ? L('ButtonResume', 'Resume') : L('Play', 'Play'), icon: 'play_arrow' });
+        if (started || finished) {
+            items.push({ id: 'restart', name: L('PlayFromBeginning', 'Play from beginning'), icon: 'replay' });
+        }
+        items.push({ id: 'open', name: 'Chapters and bookmarks', icon: 'list' });
+        if (b.Series) {
+            items.push({ id: 'series', name: 'Go to series', icon: 'collections_bookmark' });
+        }
+        if (b.Author) {
+            items.push({ id: 'author', name: 'More by ' + b.Author, icon: 'person' });
+        }
+        items.push({ divider: true });
+        items.push({ id: 'played', name: finished ? L('MarkUnplayed', 'Mark unplayed') : L('MarkPlayed', 'Mark played'), icon: finished ? 'remove_done' : 'check' });
+        items.push({ id: 'favorite', name: b.IsFavorite ? 'Remove from favorites' : L('AddToFavorites', 'Add to favorites'), icon: b.IsFavorite ? 'heart_broken' : 'favorite' });
+        if (cfg.IsAdmin) {
+            items.push({ divider: true });
+            items.push({ id: 'edit', name: L('EditMetadata', 'Edit metadata'), icon: 'edit' });
+            items.push({ id: 'match', name: L('Identify', 'Identify'), icon: 'travel_explore' });
+            if (b.FileCount > 1) {
+                items.push({ id: 'combine', name: 'Combine into one file', icon: 'merge' });
+            }
+            items.push({ id: 'native', name: 'Open in Jellyfin', icon: 'open_in_new' });
+        }
+        return actionSheet({ items: items, anchor: anchor }).then(function (id) {
+            switch (id) {
+                case 'resume': return playOrOpen(b.Id);
+                case 'restart': return restartBook(b);
+                case 'open': return openBook(b.Id);
+                case 'series': return openSeries(b.Series, b.Author);
+                case 'author': return openBrowser({ libraryId: b.LibraryId, search: b.Author });
+                case 'played': return togglePlayed(b);
+                case 'favorite': return toggleFavorite(b);
+                case 'edit': return openEdit(b);
+                case 'match': return openMatch(b);
+                case 'combine': return openCombine(b);
+                case 'native':
+                    location.hash = '#/details?id=' + b.Id + '&serverId=' + serverId() + '&abpNative=1';
+                    return null;
+            }
+            return null;
+        });
+    }
+
+    function restartBook(b) {
+        return confirmDialog({
+            title: L('PlayFromBeginning', 'Play from beginning'),
+            text: 'Start "' + b.Title + '" from the beginning? Your current position will be cleared.',
+            confirmText: L('Play', 'Play')
+        }).then(function (ok) {
+            if (ok) {
+                return playBook(b.Id, { fromStart: true });
+            }
+            return null;
+        });
+    }
+
+    // Clicks on cards anywhere (rows, grids): the card's book comes from the list it was drawn from.
+    function cardClick(e, lookup) {
+        var btn = e.target.closest('[data-card-act]');
+        if (!btn) {
+            return false;
+        }
+        var card = btn.closest('[data-book]');
+        if (!card) {
+            return false;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        var id = card.getAttribute('data-book');
+        var b = (lookup && lookup(id)) || { Id: id, Title: '' };
+        switch (btn.getAttribute('data-card-act')) {
+            case 'play': playOrOpen(id); break;
+            case 'played': togglePlayed(b); break;
+            case 'favorite': toggleFavorite(b); break;
+            case 'menu': bookMenu(b, btn); break;
+            default: openBook(id);
+        }
+        return true;
+    }
+
+    // Cards in a container: clicks, plus the long press (context menu) that opens the menu on phones and TVs.
+    function wireCards(container, lookup) {
+        container.addEventListener('click', function (e) { cardClick(e, lookup); });
+        container.addEventListener('contextmenu', function (e) {
+            var card = e.target.closest('[data-book]');
+            if (!card || hoverMenus()) {
+                return;
+            }
+            e.preventDefault();
+            var id = card.getAttribute('data-book');
+            bookMenu((lookup && lookup(id)) || { Id: id, Title: '' }, card);
+        });
+    }
+
+    // Progress, favourites or metadata changed: redraw what shows books.
+    function refreshAll() {
+        refreshShelf();
+        if (shelves.fav) {
+            refreshFavorites();
+        }
+        screens.forEach(function (s) {
+            if (s.refresh) {
+                s.refresh();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ home rows
+
+    var shelfBooks = {}; // id -> book summary, for the cards' menus
+
+    function makeShelf(key) {
+        var shelf = el('<div class="verticalSection emby-scroller-container abp-shelf abp-shelf-' + key + '"></div>');
+        wireRow(shelf);
+        wireCards(shelf, function (id) { return shelfBooks[id]; });
+        shelf.addEventListener('click', function (e) {
+            var link = e.target.closest('[data-act="browse"]');
+            if (link) {
+                e.preventDefault();
+                openBrowser(link.getAttribute('data-arg') ? { mode: link.getAttribute('data-arg') } : {});
+            }
+        });
+        return shelf;
+    }
+
+    function fillShelf(key, title, books, mode) {
+        var shelf = shelves[key] || (shelves[key] = makeShelf(key));
+        books.forEach(function (b) { shelfBooks[b.Id] = b; });
+        shelf.innerHTML = books.length ? rowHtml(title, books.map(function (b) { return cardHtml(b); }).join(''), { link: 'browse', linkArg: mode }) : '';
+        shelf.style.display = books.length ? '' : 'none'; // an empty row is hidden, as Jellyfin's are
+    }
+
+    // One request builds both rows. Titles as Jellyfin's own: "Continue Listening", "Recently Added in <library>".
+    function refreshShelf() {
+        if (!cfg || shelfLoading || !(cfg.ShowHomeShelf || cfg.ShowRecentlyAddedShelf)) {
+            return;
+        }
+        shelfLoading = true;
+        shelfAt = Date.now();
+        var forUser = knownUser;
+        var early = earlyHome && Date.now() - earlyHome.at < 15000 ? earlyHome.promise : null;
+        earlyHome = null; // used once; later refreshes ask again
+        (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
+            shelfLoading = false;
+            if (knownUser !== forUser) {
+                return; // asked for the user who has since signed out
+            }
+            homeSections = Array.isArray(home.Sections) ? home.Sections : null;
+            fillShelf('cl', L('HeaderContinueListening', 'Continue Listening'), cfg.ShowHomeShelf ? home.ContinueListening : [], 'inprogress');
+            fillShelf('ra', L('LatestFromLibrary', 'Recently Added in {0}', cfg.LibraryName || 'Audiobooks'), cfg.ShowRecentlyAddedShelf ? home.RecentlyAdded : [], 'recent');
+            placeShelf();
+        }, function () {
+            shelfLoading = false;
+        });
+    }
+
+    function visible(selector) {
+        var nodes = document.querySelectorAll(selector);
+        for (var i = 0; i < nodes.length; i++) {
+            if (nodes[i].offsetParent !== null || nodes[i].getClientRects().length) {
+                return nodes[i];
+            }
+        }
+        return null;
+    }
+
+    function isHome() {
+        return /^#\/(home|home\.html)?(\?|$)/i.test(location.hash) || location.hash === '' || location.hash === '#/';
+    }
+
+    // Jellyfin's home screen is a column of ten slots (.section0 … .section9, one more in the TV layout), filled in the
+    // order set in Settings › Home › Home screen sections; unused slots stay as empty divs. Each plugin row goes directly
+    // above the slot of its Jellyfin counterpart, so it follows that setting: Continue Listening above Jellyfin's
+    // "Continue Listening", Recently Added above "Recently Added Media" (the "Recently Added in …" rows). The order comes
+    // with the rows (Home.Sections, from the user's Jellyfin settings). A section set to None (or an unknown order)
+    // leaves Continue Listening at the top and Recently Added under it.
+    function homeSlot(container, type) {
+        var order = homeSections || [];
+        var i = order.indexOf(type);
+        if (i < 0) {
+            return null;
+        }
+        // The TV layout puts library tiles first when no library section was chosen (homesections.js).
+        if (document.documentElement.classList.contains('layout-tv') && order.indexOf('smalllibrarytiles') < 0 && order.indexOf('librarybuttons') < 0) {
+            i++;
+        }
+        for (var c = container.firstElementChild; c; c = c.nextElementSibling) {
+            if (c.classList.contains('section' + i)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    // The slot a row goes above. Jellyfin's own Continue Listening row (its audio resume list) marks its slot even
+    // before the order is known.
+    function shelfSpot(container, key) {
+        if (key === 'cl') {
+            var native = container.querySelector('.itemsContainer[data-monitor="audioplayback,markplayed"]');
+            while (native && native.parentNode !== container) {
+                native = native.parentNode;
+            }
+            return native || homeSlot(container, 'resumeaudio');
+        }
+        return homeSlot(container, 'latestmedia');
+    }
+
+    function shelfInPlace(container, key) {
+        var row = shelves[key], spot = shelfSpot(container, key);
+        if (row.parentNode !== container) {
+            return false;
+        }
+        if (spot) {
+            return row.nextSibling === spot;
+        }
+        var cl = shelves.cl;
+        return key === 'ra' && cl && cl.parentNode === container ? row.previousSibling === cl : container.firstChild === row;
+    }
+
+    function placeShelf() {
+        if (!isHome()) {
+            return;
+        }
+        var container = visible('.homeSectionsContainer');
+        if (!container) {
+            return;
+        }
+        ['cl', 'ra'].forEach(function (key) { // Continue Listening first: Recently Added may follow it
+            var row = shelves[key];
+            if (!row || shelfInPlace(container, key)) {
+                return;
+            }
+            var spot = shelfSpot(container, key), cl = shelves.cl;
+            if (spot) {
+                container.insertBefore(row, spot);
+            } else if (key === 'ra' && cl && cl.parentNode === container) {
+                container.insertBefore(row, cl.nextSibling);
+            } else {
+                container.insertBefore(row, container.firstChild);
+            }
+        });
+        [shelves.cl, shelves.ra].forEach(function (sh) {
+            if (sh) {
+                updateScrollButtons(sh);
+            }
+        });
+    }
+
+    // Cheap check run on every DOM change: a row was wiped by a re-render, or isn't above its slot any more.
+    function shelfMisplaced() {
+        if (!isHome()) {
+            return false;
+        }
+        var container = null;
+        return ['cl', 'ra'].some(function (key) {
+            var row = shelves[key];
+            if (!row || !row.innerHTML) {
+                return false;
+            }
+            if (!row.isConnected) {
+                return true;
+            }
+            container = container || visible('.homeSectionsContainer');
+            return !!container && !shelfInPlace(container, key);
+        });
+    }
+
+    // ------------------------------------------------------------------ the Favorites tab
+    // Jellyfin's Favorites tab lists favourites by type, and audiobooks (AudioBook items and book folders) are not
+    // among its types, so the plugin adds an "Audiobooks" row in its markup, directly after Jellyfin's "Books" row.
+
+    var FAVORITES_LIMIT = 20; // Jellyfin's favourites rows show 20 items
+    var favLoading = false, favVisible = false;
+
+    function favoritesTab() {
+        return visible('.homePage #favoritesTab .sections');
+    }
+
+    function refreshFavorites() {
+        if (!cfg || favLoading) {
+            return;
+        }
+        favLoading = true;
+        var forUser = knownUser;
+        api.get('Books', { filter: 'favorites' }).then(function (books) {
+            favLoading = false;
+            if (knownUser !== forUser) {
+                return;
+            }
+            // Jellyfin sorts favourites by series, then name.
+            books.sort(function (a, b) {
+                return (a.Series || a.Title).localeCompare(b.Series || b.Title, undefined, { numeric: true, sensitivity: 'base' }) ||
+                    (a.SeriesIndex == null ? 1e9 : a.SeriesIndex) - (b.SeriesIndex == null ? 1e9 : b.SeriesIndex) ||
+                    a.Title.localeCompare(b.Title, undefined, { numeric: true });
+            });
+            fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
+            placeFavorites();
+        }, function () {
+            favLoading = false;
+        });
+    }
+
+    function placeFavorites() {
+        var container = favoritesTab(), row = shelves.fav;
+        if (!container || !row) {
+            return;
+        }
+        var books = container.querySelector('a[href*="type=Book&"]');
+        var anchor = books;
+        while (anchor && anchor.parentNode !== container) {
+            anchor = anchor.parentNode;
+        }
+        if (anchor) {
+            if (anchor.nextSibling !== row) {
+                container.insertBefore(row, anchor.nextSibling);
+            }
+        } else if (row.parentNode !== container) {
+            container.appendChild(row);
+        }
+    }
+
+    // Like Jellyfin's rows, the row refreshes each time the tab is shown.
+    function watchFavorites() {
+        var shown = !!favoritesTab();
+        if (shown && !favVisible) {
+            refreshFavorites();
+        }
+        favVisible = shown;
+        if (shown && shelves.fav && shelves.fav.parentNode !== favoritesTab()) {
+            placeFavorites();
+        }
+    }
+
+    // ------------------------------------------------------------------ the book page (Jellyfin's item detail page)
+
+    function detailButton(act, iconName, title, cls, iconCls) {
+        return '<button type="button" class="button-flat detailButton emby-button ' + (cls || '') + '" data-act="' + act + '" title="' + esc(title) + '">' +
+            '<div class="detailButton-content">' + icon(iconName, 'detailButton-icon' + (iconCls ? ' ' + iconCls : '')) + '</div></button>';
+    }
+
+    function detailImageHtml(b) {
+        var url = imageUrl(b, 360);
+        if (!url) {
+            return '';
+        }
+        return '<div class="card squareCard"><div class="cardBox"><div class="cardScalable">' +
+            '<div class="cardPadder cardPadder-square">' + icon('headphones', 'cardImageIcon') + '</div>' +
+            '<div class="cardImageContainer coveredImage cardContent" style="cursor:default;"><img class="abp-img" alt="" src="' + esc(url) + '"></div>' +
+            '</div></div></div>';
+    }
+
+    // The top of a detail page: backdrop, cover, name, misc info and the round buttons, as Jellyfin lays them out.
+    function detailTopHtml(o) {
+        var mobileBackdrop = isMobileLayout() && o.backdrop ? ' style="background-image:url(&quot;' + esc(o.backdrop) + '&quot;)"' : '';
+        return '<div class="itemBackdrop"' + mobileBackdrop + '></div>' +
+            '<div class="detailPageWrapperContainer"><div class="detailPagePrimaryContainer">' +
+                '<div class="detailImageContainer hide-mobile">' + o.image + '</div>' +
+                '<div class="detailRibbon padded-left padded-right">' +
+                    '<div class="infoWrapper">' +
+                        '<div class="detailImageContainer hide-desktop hide-tv">' + o.image + '</div>' +
+                        // As Jellyfin names an audiobook: the title large, the author under it in bold.
+                        '<div class="nameContainer"><h1 class="parentName focuscontainer-x"><bdi>' + esc(o.name) + '</bdi></h1>' +
+                            (o.parent ? '<h3 class="itemName infoText subtitle focuscontainer-x"><bdi>' + o.parent + '</bdi></h3>' : '') + '</div>' +
+                        '<div class="itemMiscInfo itemMiscInfo-primary" style="margin-bottom:0.6em;">' +
+                            o.misc.filter(Boolean).map(function (m) { return '<div class="mediaInfoItem">' + esc(m) + '</div>'; }).join('') + '</div>' +
+                    '</div>' +
+                    '<div class="mainDetailButtons focuscontainer-x">' + o.buttons + '</div>' +
+                '</div>' +
+                '<div class="detailPagePrimaryContent padded-right"><div class="detailSection">' + o.content + '</div></div>' +
+            '</div></div>' +
+            '<div class="detailPageSecondaryContainer padded-left padded-bottom-page">' + (o.secondary || '') + '</div>';
+    }
+
+    function linkButton(act, text, arg) {
+        return '<a href="#" class="button-link emby-button" style="color:inherit;" data-act="' + act + '"' + (arg != null ? ' data-arg="' + esc(arg) + '"' : '') + '>' + esc(text) + '</a>';
+    }
+
+    // Jellyfin's "Genres / Directors / Writers" lines under the overview.
+    function detailsGroup(rows) {
+        rows = rows.filter(function (r) { return r && r.value; });
+        if (!rows.length) {
+            return '';
+        }
+        return '<div class="itemDetailsGroup">' + rows.map(function (r) {
+            return '<div class="detailsGroupItem"><div class="label">' + esc(r.label) + '</div><div class="content focuscontainer-x">' + r.value + '</div></div>';
+        }).join('') + '</div>';
+    }
+
+    function overviewHtml(text) {
+        if (!text) {
+            return '';
+        }
+        return '<div class="detailSectionContent"><p class="overview detail-clamp-text"><bdi>' + esc(text).replace(/\n/g, '<br>') + '</bdi></p>' +
+            '<div class="overview-controls"><a href="#" class="overview-expand emby-button hide" data-act="overview">' + esc(L('ShowMore', 'Show more')) + '</a></div></div>';
+    }
+
+    // As Jellyfin does: "Show more" only when the clamped overview actually overflows.
+    function checkOverview(page) {
+        var ov = page.querySelector('.overview'), btn = page.querySelector('.overview-expand');
+        if (ov && btn) {
+            btn.classList.toggle('hide', Math.abs(ov.scrollHeight - ov.offsetHeight) <= 2);
+        }
+    }
+
+    function listSection(title, rowsHtml, cls) {
+        return '<div class="verticalSection detailVerticalSection ' + (cls || '') + '">' +
+            '<h2 class="sectionTitle sectionTitle-cards">' + esc(title) + '</h2>' +
+            '<div class="itemsContainer padded-right vertical-list" style="text-align:left;">' + rowsHtml + '</div></div>';
+    }
+
+    SCREENS.book = function (s) {
+        var id = s.arg.id;
+        s.books = {};
+        var load = function (force) {
+            spinner(true);
+            return loadDetail(id, force).then(function (d) {
+                spinner(false);
+                if (!s.closed) {
+                    drawBook(s, d);
+                }
+            }, function () {
+                spinner(false);
+                if (!s.closed) {
+                    s.el.innerHTML = '<div class="padded-left padded-right abp-empty">Could not load this book.</div>';
+                }
+            });
+        };
+        s.refresh = function () {
+            delete detailCache[id];
+            return load(true);
+        };
+        s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
+        wireCards(s.el, function (bid) { return s.books[bid]; });
+        load(true);
+    };
+
+    function drawBook(s, d) {
+        var b = d.Book, p = b.Progress || {};
+        s.detail = d;
+        s.books[b.Id] = b;
+        var started = isStarted(b), finished = !!p.IsFinished;
+        var narrators = d.People.filter(function (x) { return x.Role === 'Narrator'; });
+        var people = d.People.filter(function (x) { return x.Id; });
+        var content = overviewHtml(d.Overview) +
+            detailsGroup([
+                b.Author ? { label: L('Author', 'Author'), value: b.Author.split(/\s*[,&]\s*/).map(function (a) { return linkButton('author', a, a); }).join(', ') } : null,
+                b.Series ? { label: L('Series', 'Series'), value: linkButton('series', seriesLine(b)) } : null,
+                narrators.length ? { label: 'Narrator', value: narrators.map(function (n) { return n.Id ? '<a href="#/details?id=' + esc(n.Id) + '&serverId=' + esc(serverId()) + '" class="button-link emby-button" style="color:inherit;">' + esc(n.Name) + '</a>' : esc(n.Name); }).join(', ') } : null,
+                d.Genres.length ? { label: L(d.Genres.length > 1 ? 'Genres' : 'Genre', d.Genres.length > 1 ? 'Genres' : 'Genre'), value: d.Genres.map(esc).join(', ') } : null
+            ]) +
+            listSection('Chapters', chapterRowsHtml(d), 'abp-chapters') +
+            (d.Bookmarks.length ? listSection('Bookmarks', bookmarkRowsHtml(d), 'abp-bookmarks') : '');
+        s.el.innerHTML = detailTopHtml({
+            backdrop: imageUrl(b, 800),
+            image: detailImageHtml(b),
+            name: b.Title,
+            parent: b.Author ? linkButton('author', b.Author, b.Author) : '',
+            misc: [b.Year ? String(b.Year) : null, human(b.DurationTicks), d.Chapters.length > 1 ? d.Chapters.length + ' chapters' : null, started ? human(b.DurationTicks - p.BookPositionTicks) + ' left' : null],
+            buttons: detailButton('resume', 'play_arrow', started ? L('ButtonResume', 'Resume') : L('Play', 'Play'), 'btnPlay') +
+                (started || finished ? detailButton('restart', 'replay', L('PlayFromBeginning', 'Play from beginning'), 'btnReplay') : '') +
+                detailButton('played', 'check', finished ? L('MarkUnplayed', 'Mark unplayed') : L('MarkPlayed', 'Mark played'), 'btnPlaystate', finished ? 'playstatebutton-icon-played' : 'playstatebutton-icon-unplayed') +
+                detailButton('favorite', 'favorite', b.IsFavorite ? 'Remove from favorites' : L('AddToFavorites', 'Add to favorites'), 'btnUserRating', b.IsFavorite ? 'ratingbutton-icon-withrating' : '') +
+                detailButton('more', 'more_vert', L('ButtonMore', 'More'), 'btnMoreCommands'),
+            content: content,
+            secondary: '<div class="abp-series-row"></div><div class="abp-missing"></div>' +
+                (people.length ? '<div class="verticalSection detailVerticalSection emby-scroller-container abp-people">' +
+                    rowHtml(L('People', 'People'), people.map(personCardHtml).join(''), { inPage: true }) + '</div>' : '')
+        });
+        var peopleRow = s.el.querySelector('.abp-people');
+        if (peopleRow) {
+            wireRow(peopleRow);
+        }
+        setTimeout(function () { checkOverview(s.el); }, 0);
+        if (b.Series) {
+            seriesRow(s, b);
+        }
+    }
+
+    // "More from <series>": the other books of the series as a card row, then the ones not in the library.
+    function seriesRow(s, b) {
+        var q = { series: b.Series };
+        if (b.Author) {
+            q.author = b.Author;
+        }
+        api.get('Books', q).then(function (books) {
+            var box = s.el.querySelector('.abp-series-row');
+            if (!box || s.closed) {
+                return;
+            }
+            sortSeries(books);
+            books.forEach(function (x) { s.books[x.Id] = x; });
+            var others = books.filter(function (x) { return x.Id !== b.Id; });
+            if (others.length) {
+                box.className = 'verticalSection detailVerticalSection emby-scroller-container abp-series-row';
+                box.innerHTML = rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' });
+                wireRow(box);
+            }
+        }, function () {});
+        missingBooks(s.el.querySelector('.abp-missing'), b.Series, b.Author);
+    }
+
+    function sortSeries(books) {
+        books.sort(function (a, b) {
+            var ai = a.SeriesIndex == null ? 1e9 : a.SeriesIndex, bi = b.SeriesIndex == null ? 1e9 : b.SeriesIndex;
+            return ai - bi || a.Title.localeCompare(b.Title, undefined, { numeric: true });
+        });
+        return books;
+    }
+
+    function bookPageClick(s, e) {
+        var d = s.detail;
+        var t = e.target;
+        if (!d || t.closest('.card')) {
+            return; // cards handle themselves (and person cards are plain links)
+        }
+        var b = d.Book;
+        var playingThis = state.playing && state.detail && state.detail.Book.Id === b.Id;
+        var del = t.closest('.abp-bm-del');
+        if (del) {
+            var row = del.closest('[data-bm]');
+            api.del('Books/' + b.Id + '/Bookmarks/' + row.getAttribute('data-bm')).then(function () {
+                row.remove();
+                delete detailCache[b.Id];
+            });
+            return;
+        }
+        var mark = t.closest('[data-mark]');
+        if (mark) {
+            markListened(b, d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)]);
+            return;
+        }
+        var menu = t.closest('[data-chapter-menu]');
+        if (menu) {
+            chapterMenu(d, d.Chapters[parseInt(menu.getAttribute('data-chapter-menu'), 10)], menu);
+            return;
+        }
+        var bm = t.closest('[data-bm]');
+        if (bm) {
+            playBook(b.Id, { bookPositionTicks: parseInt(bm.getAttribute('data-pos'), 10) });
+            return;
+        }
+        var ch = t.closest('[data-chapter]');
+        if (ch) {
+            var idx = parseInt(ch.getAttribute('data-chapter'), 10);
+            if (playingThis) {
+                goChapter(idx);
+            } else {
+                playBook(b.Id, { chapterIndex: idx });
+            }
+            return;
+        }
+        var act = t.closest('[data-act]');
+        if (!act) {
+            return;
+        }
+        e.preventDefault();
+        switch (act.getAttribute('data-act')) {
+            case 'resume': playOrOpen(b.Id); break;
+            case 'restart': restartBook(b); break;
+            case 'played': togglePlayed(b); break;
+            case 'favorite': toggleFavorite(b); break;
+            case 'more': bookMenu(b, act); break;
+            case 'series': openSeries(b.Series, b.Author); break;
+            case 'author': openBrowser({ libraryId: b.LibraryId, search: act.getAttribute('data-arg') || b.Author }); break;
+            case 'overview':
+                var ov = s.el.querySelector('.overview');
+                var clamped = ov.classList.toggle('detail-clamp-text');
+                act.textContent = clamped ? L('ShowMore', 'Show more') : L('ShowLess', 'Show less');
+                break;
+        }
+    }
+
+    function markListened(b, c) {
+        api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: c.BookStartTicks + c.DurationTicks }).then(function () {
+            toast('Listened up to ' + c.Title);
+            delete detailCache[b.Id];
+            refreshAll();
+        }, function () { toast('Could not update progress'); });
+    }
+
+    function chapterMenu(d, c, anchor) {
+        var playingThis = state.playing && state.detail && state.detail.Book.Id === d.Book.Id;
+        return actionSheet({
+            anchor: anchor,
+            items: [
+                { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
+                { id: 'mark', name: 'Mark listened up to here', icon: 'check' },
+                { id: 'bookmark', name: 'Add bookmark here', icon: 'bookmark_add' }
+            ]
+        }).then(function (id) {
+            if (id === 'play') {
+                if (playingThis) {
+                    goChapter(c.Index);
+                } else {
+                    playBook(d.Book.Id, { chapterIndex: c.Index });
+                }
+            } else if (id === 'mark') {
+                markListened(d.Book, c);
+            } else if (id === 'bookmark') {
+                saveBookmark(d, c.FileIndex, c.StartTicks, c.Title);
+            }
+        });
+    }
+
+    // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
+    function missingBooks(box, series, author) {
+        if (!box) {
+            return;
+        }
+        var q = { series: series };
+        if (author) {
+            q.author = author;
+        }
+        api.get('Series/Missing', q).then(function (list) {
+            if (!list || !list.length || !box.isConnected) {
+                return;
+            }
+            box.innerHTML = listSection('Not in your library', list.map(function (m) {
+                return '<div class="listItem listItem-border abp-row abp-missing-row">' +
+                    '<div class="listItem-indexnumberleft">' + esc(m.Sequence) + '</div>' +
+                    '<div class="listItemBody listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(m.Title) + '</bdi></div>' +
+                        (m.Upcoming ? '<div class="listItemBodyText secondary">Coming soon</div>' : '') + '</div>' +
+                    '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + (m.Year || '') + '</div></div></div>';
+            }).join(''), 'abp-missing-list');
+        }, function () { /* no Audible match or offline: show nothing */ });
+    }
+
+    // ------------------------------------------------------------------ the series page
+
+    SCREENS.series = function (s) {
+        var name = s.arg.series, author = s.arg.author;
+        s.books = {};
+        var load = function () {
+            var q = { series: name };
+            if (author) {
+                q.author = author;
+            }
+            spinner(true);
+            return api.get('Books', q).then(function (books) {
+                spinner(false);
+                if (!s.closed) {
+                    drawSeries(s, sortSeries(books));
+                }
+            }, function () {
+                spinner(false);
+                if (!s.closed) {
+                    s.el.innerHTML = '<div class="padded-left padded-right abp-empty">Could not load this series.</div>';
+                }
+            });
+        };
+        s.refresh = load;
+        wireCards(s.el, function (id) { return s.books[id]; });
+        s.el.addEventListener('click', function (e) {
+            var act = e.target.closest('[data-act]');
+            if (!act || e.target.closest('.card')) {
+                return;
+            }
+            e.preventDefault();
+            if (act.getAttribute('data-act') === 'next') {
+                playOrOpen(act.getAttribute('data-arg'));
+            } else if (act.getAttribute('data-act') === 'author') {
+                openBrowser({ search: author });
+            }
+        });
+        load();
+    };
+
+    function drawSeries(s, books) {
+        var name = s.arg.series, author = s.arg.author;
+        books.forEach(function (b) { s.books[b.Id] = b; });
+        var finished = books.filter(function (b) { return b.Progress && b.Progress.IsFinished; }).length;
+        var next = books.filter(isStarted)[0] || books.filter(function (b) { return !(b.Progress && b.Progress.IsFinished); })[0];
+        var total = books.reduce(function (t, b) { return t + (b.DurationTicks || 0); }, 0);
+        var cover = next || books[0];
+        s.el.innerHTML = detailTopHtml({
+            backdrop: cover ? imageUrl(cover, 800) : null,
+            image: cover ? detailImageHtml(cover) : '',
+            name: name,
+            parent: author ? linkButton('author', author) : '',
+            misc: [books.length + (books.length === 1 ? ' book' : ' books'), finished ? finished + ' finished' : null, human(total)],
+            buttons: next ? detailButton('next', 'play_arrow', (isStarted(next) ? 'Continue: ' : 'Start: ') + next.Title, 'btnPlay').replace('data-act="next"', 'data-act="next" data-arg="' + esc(next.Id) + '"') : '',
+            content: '',
+            // Full width under the cover, as Jellyfin lists a collection's items.
+            secondary: '<div class="verticalSection detailVerticalSection"><h2 class="sectionTitle sectionTitle-cards padded-right">' + esc(L('Books', 'Books')) + '</h2>' +
+                '<div class="itemsContainer vertical-wrap padded-right abp-grid">' + books.map(function (b) { return cardHtml(b, 'squareCard'); }).join('') + '</div></div>' +
+                '<div class="abp-missing padded-right"></div>'
+        });
+        missingBooks(s.el.querySelector('.abp-missing'), name, author);
+    }
+
+    // ------------------------------------------------------------------ the library page
+
+    // Collapsed groups are remembered per grouping (author, series, narrator, genre, title).
+    function collapsedSet(group) {
+        try {
+            return JSON.parse(store('browser.collapsed.' + group) || '[]');
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function saveCollapsed(group, list) {
+        store('browser.collapsed.' + group, list.length ? JSON.stringify(list) : null);
+    }
+
+    var GROUPS = [
+        { id: 'author', name: 'Authors' },
+        { id: 'series', name: 'Series' },
+        { id: 'narrator', name: 'Narrators' },
+        { id: 'genre', name: 'Genres' },
+        { id: 'title', name: 'Books' }
+    ];
+    // Built when the menu opens: jellyfin-web hands over its translations only after this script has loaded.
+    function filterModes() {
+        return [
+            { id: 'all', name: 'All' },
+            { id: 'inprogress', name: 'In progress' },
+            { id: 'unplayed', name: L('Unplayed', 'Unplayed') },
+            { id: 'finished', name: L('Played', 'Played') },
+            { id: 'recent', name: 'Recently added' },
+            { id: 'favorites', name: L('Favorites', 'Favorites') }
+        ];
+    }
+
+    function groupKeys(b, group) {
+        switch (group) {
+            case 'author': return [b.Author || 'Unknown author'];
+            case 'series': return [b.Series || 'Standalone'];
+            case 'narrator': return b.Narrators && b.Narrators.length ? b.Narrators : ['Unknown narrator'];
+            case 'genre': return b.Genres && b.Genres.length ? b.Genres : ['No genre'];
+            default: return [(b.Title.charAt(0) || '#').toUpperCase()];
+        }
+    }
+
+    function nameOf(list, id) {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].id === id) {
+                return list[i].name;
+            }
+        }
+        return '';
+    }
+
+    function toolButton(act, iconName, title) {
+        return '<button type="button" class="abp-tool" data-act="' + act + '" title="' + esc(title) + '">' + icon(iconName) + '</button>';
+    }
+
+    // Laid out like Jellyfin's library page: the view title with its menu and the item count on the left, the tool
+    // buttons on the right, then the cards; here in collapsible groups (author, series, …) that are remembered.
+    SCREENS.browser = function (s) {
+        var opts = s.arg || {};
+        var st = s.view = {
+            group: opts.group || store('browser.group') || 'author',
+            mode: opts.mode || 'all',
+            search: opts.search || '',
+            all: [],
+            withPeople: false,
+            shownKeys: [],
+            groups: {}
+        };
+        if (!nameOf(GROUPS, st.group)) {
+            st.group = 'author';
+        }
+        s.el.innerHTML =
+            '<div class="abp-toolbar padded-left padded-right">' +
+                '<button type="button" class="abp-view-button" data-act="group" title="' + esc(L('ButtonMore', 'More')) + '"><span class="abp-view-title"></span>' + icon('arrow_drop_down') + '</button>' +
+                '<span class="abp-chip abp-count"></span>' +
+                '<span class="abp-toolbar-spacer"></span>' +
+                '<div class="abp-searchbox' + (st.search ? '' : ' hide') + '"><input type="search" class="emby-input abp-filter" placeholder="' + esc(L('Search', 'Search')) + '" value="' + esc(st.search) + '"></div>' +
+                '<div class="abp-tool-group">' +
+                    toolButton('search', 'search', L('Search', 'Search')) +
+                    toolButton('filter', 'filter_alt', L('Filter', 'Filter')).replace('</button>', '<span class="abp-badge hide"></span></button>') +
+                '</div>' +
+                '<div class="abp-tool-group">' +
+                    toolButton('expand-all', 'unfold_more', 'Expand all') +
+                    toolButton('collapse-all', 'unfold_less', 'Collapse all') +
+                '</div>' +
+            '</div>' +
+            '<div class="abp-groups"></div>';
+        var wrap = s.el.querySelector('.abp-groups');
+        var filter = s.el.querySelector('.abp-filter');
+
+        var load = function (people) {
+            var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
+            if (people) {
+                q.people = true;
+            }
+            return api.get('Books', q).then(function (books) {
+                st.all = books;
+                st.withPeople = st.withPeople || !!people;
+                draw();
+            }, function () {
+                wrap.innerHTML = '<div class="padded-left padded-right abp-empty">Could not load audiobooks.</div>';
+            });
+        };
+
+        var draw = function () {
+            var qtext = st.search.trim().toLowerCase();
+            store('browser.group', st.group);
+            if ((st.group === 'narrator' || qtext) && !st.withPeople) {
+                st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
+                load(true);
+            }
+            s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
+            s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
+            var list = st.all.filter(function (b) {
+                var p = b.Progress || {};
+                if (st.mode === 'inprogress' && !(p.IsStarted && !p.IsFinished)) { return false; }
+                if (st.mode === 'unplayed' && p.IsStarted) { return false; }
+                if (st.mode === 'finished' && !p.IsFinished) { return false; }
+                if (st.mode === 'favorites' && !b.IsFavorite) { return false; }
+                return !qtext || [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).some(function (x) { return x && x.toLowerCase().indexOf(qtext) >= 0; });
+            });
+            if (st.mode === 'recent') {
+                list = list.slice().sort(function (a, b) { return (b.DateAdded || '').localeCompare(a.DateAdded || ''); }).slice(0, 50);
+            }
+            var count = s.el.querySelector('.abp-count');
+            count.textContent = list.length;
+            count.classList.toggle('hide', !st.all.length);
+            if (!list.length) {
+                wrap.innerHTML = '<div class="padded-left padded-right abp-empty">' + (st.all.length
+                    ? 'Nothing matches.'
+                    : 'No audiobooks found. Books need to be in a library with content type “Books”.') + '</div>';
+                st.shownKeys = [];
+                return;
+            }
+            var groups = {}, order = [];
+            list.forEach(function (b) {
+                groupKeys(b, st.group).forEach(function (key) {
+                    if (!groups[key]) {
+                        groups[key] = [];
+                        order.push(key);
+                    }
+                    groups[key].push(b);
+                });
+            });
+            if (st.mode !== 'recent' || st.group !== 'title') {
+                order.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }); });
+            }
+            st.shownKeys = order;
+            st.groups = groups;
+            var collapsed = qtext ? [] : collapsedSet(st.group); // while searching, show every match
+            wrap.innerHTML = order.map(function (k) {
+                var shut = collapsed.indexOf(k) >= 0;
+                return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
+                    '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left padded-right">' +
+                        '<button type="button" class="sectionTitleTextButton button-flat abp-group-title" data-group="' + esc(k) + '" aria-expanded="' + !shut + '">' +
+                            '<h2 class="sectionTitle sectionTitle-cards">' + esc(k) + '</h2>' +
+                            '<span class="abp-group-count">' + groups[k].length + '</span>' + icon(shut ? 'chevron_right' : 'expand_more', 'abp-chev') +
+                        '</button></div>' +
+                    '<div class="itemsContainer vertical-wrap padded-left padded-right abp-grid">' + (shut ? '' : groups[k].map(function (b) { return cardHtml(b, 'squareCard'); }).join('')) + '</div></div>';
+            }).join('');
+        };
+
+        var setGroupOpen = function (btn, open) {
+            var key = btn.getAttribute('data-group');
+            var list = collapsedSet(st.group).filter(function (x) { return x !== key; });
+            if (!open) {
+                list.push(key);
+            }
+            saveCollapsed(st.group, list);
+            var box = btn.closest('.abp-group');
+            box.classList.toggle('abp-collapsed', !open);
+            btn.setAttribute('aria-expanded', String(open));
+            var chev = btn.querySelector('.abp-chev');
+            chev.classList.toggle('expand_more', open);
+            chev.classList.toggle('chevron_right', !open);
+            // Collapsed groups hold no cards.
+            box.querySelector('.abp-grid').innerHTML = open ? (st.groups[key] || []).map(function (b) { return cardHtml(b, 'squareCard'); }).join('') : '';
+        };
+
+        // Redraws once typing pauses: a big library is a lot of cards to rebuild for every letter.
+        var typing = null;
+        filter.addEventListener('input', function () {
+            clearTimeout(typing);
+            typing = setTimeout(function () {
+                st.search = filter.value;
+                draw();
+            }, 150);
+        });
+        wireCards(s.el, function (id) {
+            for (var i = 0; i < st.all.length; i++) {
+                if (st.all[i].Id === id) {
+                    return st.all[i];
+                }
+            }
+            return null;
+        });
+        s.el.addEventListener('click', function (e) {
+            if (e.target.closest('.card')) {
+                return;
+            }
+            var head = e.target.closest('[data-group]');
+            if (head) {
+                setGroupOpen(head, head.getAttribute('aria-expanded') !== 'true');
+                return;
+            }
+            var act = e.target.closest('[data-act]');
+            if (!act) {
+                return;
+            }
+            switch (act.getAttribute('data-act')) {
+                case 'group':
+                    actionSheet({ anchor: act, items: GROUPS.map(function (g) { return { id: g.id, name: g.name, selected: g.id === st.group }; }) }).then(function (id) {
+                        if (id) {
+                            st.group = id;
+                            draw();
+                        }
+                    });
+                    break;
+                case 'filter':
+                    actionSheet({ anchor: act, items: filterModes().map(function (m) { return { id: m.id, name: m.name, selected: m.id === st.mode }; }) }).then(function (id) {
+                        if (id) {
+                            st.mode = id;
+                            draw();
+                        }
+                    });
+                    break;
+                case 'search':
+                    var box = s.el.querySelector('.abp-searchbox');
+                    box.classList.toggle('hide', !box.classList.contains('hide') && !filter.value);
+                    if (!box.classList.contains('hide')) {
+                        filter.focus();
+                    }
+                    break;
+                case 'expand-all':
+                case 'collapse-all':
+                    saveCollapsed(st.group, act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys.slice() : []);
+                    draw();
+                    break;
+            }
+        });
+        s.refresh = function () {
+            return load(st.withPeople);
+        };
+        load(st.group === 'narrator' || !!st.search);
+    };
+
+    // ------------------------------------------------------------------ the player (Jellyfin's Now Playing page)
+
+    function skipIcon(dir, seconds) {
+        if ([5, 10, 30].indexOf(seconds) >= 0) {
+            return icon((dir < 0 ? 'replay_' : 'forward_') + seconds);
+        }
+        return icon(dir < 0 ? 'replay' : 'forward', 'abp-skip-icon') + '<span class="abp-skip-n">' + seconds + '</span>';
+    }
+
+    function npButton(act, cls, title, inner) {
+        return '<button type="button" class="' + cls + ' autoSize paper-icon-button-light" data-act="' + act + '" title="' + esc(title) + '">' + inner + '</button>';
+    }
+
+    SCREENS.player = function (s) {
+        s.el.addEventListener('click', function (e) { onPlayerClick(s, e); });
+        s.onShow = function () { buildPlayer(s); };
+        buildPlayer(s);
+    };
+
+    function buildPlayer(s) {
+        var d = state.detail;
+        if (!d) {
+            return;
+        }
+        var b = d.Book;
+        var back = cfg.SkipBackSeconds, fwd = cfg.SkipForwardSeconds;
+        var url = imageUrl(b, 600);
+        var mobile = isMobileLayout();
+        // Speed, sleep, bookmark and voice boost: next to the volume on a desktop, in the bottom bar on a phone,
+        // where Jellyfin's Now Playing keeps its playlist and volume controls.
+        var tools = npButton('speed', 'abp-speed', 'Playback speed', '<span class="abp-speed-label"></span>') +
+            npButton('sleep', 'abp-sleep', 'Sleep timer', icon('bedtime') + '<span class="abp-sleep-label"></span>') +
+            npButton('bookmark', 'abp-bookmark', 'Add bookmark', icon('bookmark_add')) +
+            (boostSupported() ? npButton('boost', 'abp-boost', 'Voice boost: evens out quiet narration', icon('graphic_eq')) : '');
+        var fav = npButton('favorite', 'btnUserRating', L('AddToFavorites', 'Add to favorites'), icon('favorite', 'abp-fav-icon'));
+        s.el.innerHTML =
+            '<div class="remoteControlContent padded-left padded-right' + (mobile ? '' : ' padded-bottom') + '">' +
+                '<div class="nowPlayingInfoContainer">' +
+                    '<div class="nowPlayingPageImageContainer">' + (url
+                        ? '<img class="nowPlayingPageImage abp-player-cover" alt="" src="' + esc(url) + '">'
+                        : '<div class="nowPlayingPageImageContainerNoAlbum"><div class="cardImageContainer coveredImage defaultCardBackground defaultCardBackground1">' + icon('headphones', 'cardImageIcon') + '</div></div>') +
+                    '</div>' +
+                    '<div class="nowPlayingInfoControls">' +
+                        '<div class="infoContainer flex">' +
+                            '<div class="nowPlayingInfoContainerMedia">' +
+                                '<div style="font-weight:bold;" class="nowPlayingSongName abp-title">' + esc(b.Title) + '</div>' +
+                                '<div class="nowPlayingAlbum"><a href="#" class="abp-chapter-name" data-act="chapters"></a></div>' +
+                                '<div class="nowPlayingArtist"><a href="#" data-act="info">' + esc([b.Author, seriesLine(b)].filter(Boolean).join(' \u00b7 ')) + '</a></div>' +
+                                '<div class="nowPlayingArtist abp-book-left"></div>' +
+                            '</div>' +
+                            '<div class="nowPlayingPageUserDataButtonsTitle">' + fav + '</div>' +
+                        '</div>' +
+                        '<div class="sliderContainer flex" dir="ltr">' +
+                            '<div class="positionTime abp-t-el"></div>' +
+                            '<div class="nowPlayingPositionSliderContainer"><input type="range" class="nowPlayingPositionSlider abp-range" min="0" max="1000" step="1" value="0" aria-label="Position in chapter"></div>' +
+                            '<div class="runtime abp-t-rem"></div>' +
+                        '</div>' +
+                        '<div class="nowPlayingButtonsContainer focuscontainer-x justify-content-space-between">' +
+                            '<div class="nowPlayingInfoButtons" dir="ltr">' +
+                                npButton('back', 'btnRewind btnPlayStateCommand', 'Back ' + back + ' s', skipIcon(-1, back)) +
+                                npButton('prev', 'btnPreviousTrack btnPlayStateCommand', 'Previous chapter', icon('skip_previous')) +
+                                npButton('play', 'btnPlayPause btnPlayStateCommand', L('ButtonPause', 'Pause'), icon('pause_circle_filled')) +
+                                npButton('stop', 'btnPlayStateCommand btnStop abp-stop', L('ButtonStop', 'Stop'), icon('stop')) +
+                                npButton('next', 'btnPlayStateCommand btnNextTrack', 'Next chapter', icon('skip_next')) +
+                                npButton('fwd', 'btnPlayStateCommand btnFastForward', 'Forward ' + fwd + ' s', skipIcon(1, fwd)) +
+                            '</div>' +
+                            '<div class="nowPlayingSecondaryButtons">' + (mobile ? '' : tools) +
+                                '<div class="nowPlayingPageUserDataButtons">' + fav + '</div>' +
+                            '</div>' +
+                        '</div>' +
+                    '</div>' +
+                '</div>' +
+                '<div class="playlistSection">' +
+                    (mobile
+                        ? '<div class="playlistSectionButton flex align-items-center justify-content-space-between focuscontainer-x playlistSectionButtonTransparent">' +
+                            '<button type="button" class="btnTogglePlaylist paper-icon-button-light" data-act="playlist" title="Chapters">' + icon('queue_music') + '</button>' + tools
+                        : '<div class="playlistSectionButton flex align-items-right justify-content-flex-end focuscontainer-x">') +
+                        '<button type="button" class="btnToggleContextMenu paper-icon-button-light" data-act="more" title="' + esc(L('ButtonMore', 'More')) + '">' + icon('more_vert') + '</button>' +
+                    '</div>' +
+                    '<div class="playlist itemsContainer vertical-list nowPlayingPlaylist abp-chapter-list' + (mobile ? ' hide' : '') + '"></div>' +
+                '</div>' +
+            '</div>';
+        if (mobile) {
+            // Jellyfin's page fills the space under the header; the layout's percentages depend on that height.
+            s.el.style.height = 'calc(100dvh - ' + Math.max(0, Math.round(s.el.getBoundingClientRect().top + window.scrollY)) + 'px)';
+        }
+        var range = s.el.querySelector('.abp-range');
+        var dragging = false;
+        range.addEventListener('input', function () {
+            dragging = true;
+            var c = currentChapter();
+            if (c) {
+                s.el.querySelector('.abp-t-el').textContent = fmt(c.DurationTicks * range.value / 1000);
+            }
+            paintRange(range);
+        });
+        range.addEventListener('change', function () {
+            dragging = false;
+            var c = currentChapter();
+            if (c) {
+                seekBook(c.BookStartTicks + Math.floor(c.DurationTicks * range.value / 1000));
+            }
+        });
+        range.__isDragging = function () { return dragging; };
+        s.bookId = b.Id;
+        s.parts = playerParts(s.el);
+        s.chapterKey = null;
+        render();
+    }
+
+    // The played part of the slider in the theme's accent, as Jellyfin's slider shows it.
+    function paintRange(range) {
+        range.style.setProperty('--abp-fill', (range.value / 10) + '%');
+    }
+
+    // Writes only what changed: render runs every second while the player is open.
+    function setText(node, text) {
+        if (node && node.textContent !== text) {
+            node.textContent = text;
+        }
+    }
+
+    function playerParts(root) {
+        var q = function (sel) { return root.querySelector(sel); };
+        return {
+            chapter: q('.abp-chapter-name'),
+            range: q('.abp-range'),
+            elapsed: q('.abp-t-el'),
+            remaining: q('.abp-t-rem'),
+            left: q('.abp-book-left'),
+            playIcon: q('[data-act="play"] .material-icons'),
+            playBtn: q('[data-act="play"]'),
+            speed: q('.abp-speed-label'),
+            sleepLabel: q('.abp-sleep-label'),
+            sleepBtn: q('[data-act="sleep"]'),
+            boost: q('[data-act="boost"]'),
+            favs: root.querySelectorAll('.abp-fav-icon'),
+            list: q('.abp-chapter-list')
+        };
+    }
+
+    function playerScreen() {
+        var s = topScreen();
+        return s && s.kind === 'player' ? s : null;
+    }
+
+    function render() {
+        updateBar();
+        syncPlayerRoute();
+        var s = playerScreen();
+        if (s && state.detail) {
+            renderPlayer(s);
+        }
+        var page = topScreen();
+        if (page && page.kind === 'book' && page.detail && state.detail && page.detail.Book.Id === state.detail.Book.Id) {
+            markNowPlaying(page.el.querySelector('.abp-chapters'), page.detail);
+        }
+    }
+
+    function renderPlayer(s) {
+        if (!s.parts || s.bookId !== state.detail.Book.Id) {
+            buildPlayer(s);
+            return;
+        }
+        var parts = s.parts, d = state.detail, c = currentChapter(), r = rate(), list = chapters(), pos = bookPos();
+        setText(parts.chapter, c ? c.Title + (list.length > 1 ? '  ·  ' + (c.Index + 1) + ' of ' + list.length : '') : '');
+        if (c) {
+            var into = Math.max(0, pos - c.BookStartTicks);
+            if (!(parts.range.__isDragging && parts.range.__isDragging())) {
+                var v = String(c.DurationTicks > 0 ? Math.round(1000 * into / c.DurationTicks) : 0);
+                if (parts.range.value !== v) {
+                    parts.range.value = v;
+                    paintRange(parts.range);
+                }
+                setText(parts.elapsed, fmt(into));
+            }
+            setText(parts.remaining, '-' + fmt((c.DurationTicks - into) / r));
+        }
+        var total = d.Book.DurationTicks || 1;
+        setText(parts.left, Math.round(100 * pos / total) + '% · ' + human((total - pos) / r) + ' left' + (Math.abs(r - 1) > 0.01 ? ' at ' + r + '×' : ''));
+        var playing = state.playing && !state.paused;
+        var iconClass = 'material-icons ' + (playing ? 'pause_circle_filled' : 'play_circle_filled');
+        if (parts.playIcon.className !== iconClass) {
+            parts.playIcon.className = iconClass;
+            parts.playBtn.title = playing ? L('ButtonPause', 'Pause') : L('Play', 'Play');
+        }
+        setText(parts.speed, (Math.round(r * 100) / 100) + '×');
+        setText(parts.sleepLabel, sleep ? sleepLabel() : '');
+        // Jellyfin's "on" colour for toggles (buttonActive), as its repeat and shuffle buttons use.
+        parts.sleepBtn.classList.toggle('buttonActive', !!sleep);
+        parts.sleepBtn.classList.toggle('abp-active', !!sleep);
+        if (parts.boost) {
+            parts.boost.classList.toggle('buttonActive', boostOn());
+            parts.boost.classList.toggle('abp-active', boostOn());
+        }
+        for (var i = 0; i < parts.favs.length; i++) {
+            parts.favs[i].classList.toggle('ratingbutton-icon-withrating', !!d.Book.IsFavorite);
+        }
+        markNowPlaying(parts.list, d);
+    }
+
+    // The chapter list redraws only when the chapter, progress or pause state changes.
+    function markNowPlaying(list, d) {
+        if (!list) {
+            return;
+        }
+        var c = currentChapter();
+        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + (state.paused ? 1 : 0) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0);
+        if (list.__abpKey === key) {
+            return;
+        }
+        list.__abpKey = key;
+        list.innerHTML = chapterRowsHtml(d);
+    }
+
+    function onPlayerClick(s, e) {
+        var t = e.target;
+        var d = state.detail;
+        if (!d) {
+            return;
+        }
+        var mark = t.closest('[data-mark]');
+        if (mark) {
+            markListened(d.Book, d.Chapters[parseInt(mark.getAttribute('data-mark'), 10)]);
+            return;
+        }
+        var menu = t.closest('[data-chapter-menu]');
+        if (menu) {
+            chapterMenu(d, d.Chapters[parseInt(menu.getAttribute('data-chapter-menu'), 10)], menu);
+            return;
+        }
+        var ch = t.closest('[data-chapter]');
+        if (ch) {
+            syncNow();
+            goChapter(parseInt(ch.getAttribute('data-chapter'), 10));
+            return;
+        }
+        var btn = t.closest('[data-act]');
+        if (!btn) {
+            return;
+        }
+        e.preventDefault();
+        syncNow();
+        switch (btn.getAttribute('data-act')) {
+            case 'info': openBook(d.Book.Id); break;
+            case 'chapters':
+            case 'playlist':
+                var list = s.el.querySelector('.abp-chapter-list');
+                if (isMobileLayout()) {
+                    list.classList.toggle('hide');
+                } else {
+                    list.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+                break;
+            case 'prev': prevChapter(); break;
+            case 'next': nextChapter(); break;
+            case 'back': skip(-cfg.SkipBackSeconds); break;
+            case 'fwd': skip(cfg.SkipForwardSeconds); break;
+            case 'play': togglePlay(); break;
+            case 'speed': speedMenu(btn); break;
+            case 'sleep': sleepMenu(btn); break;
+            case 'bookmark': addBookmark(); break;
+            case 'boost': toggleBoost(); break;
+            case 'stop': stop(); break;
+            case 'favorite':
+                toggleFavorite(d.Book).then(function () {
+                    return loadDetail(d.Book.Id, true).then(function (fresh) {
+                        if (state.detail && state.detail.Book.Id === fresh.Book.Id) {
+                            state.detail.Book.IsFavorite = fresh.Book.IsFavorite;
+                            render();
+                        }
+                    });
+                });
+                break;
+            case 'more': playerMenu(btn); break;
+        }
+    }
+
+    function playerMenu(anchor) {
+        var d = state.detail;
+        // Only what the page doesn't already have a button for (speed, sleep, bookmark and stop are on it).
+        var b = d.Book;
+        var items = [{ id: 'book', name: 'Go to book', icon: 'info' }];
+        if (b.Series) {
+            items.push({ id: 'series', name: 'Go to series', icon: 'collections_bookmark' });
+        }
+        if (b.Author) {
+            items.push({ id: 'author', name: 'More by ' + b.Author, icon: 'person' });
+        }
+        if (cfg.IsAdmin) {
+            items.push({ divider: true }, { id: 'edit', name: L('EditMetadata', 'Edit metadata'), icon: 'edit' });
+        }
+        return actionSheet({ anchor: anchor, items: items }).then(function (id) {
+            switch (id) {
+                case 'book': return openBook(b.Id);
+                case 'series': return openSeries(b.Series, b.Author);
+                case 'author': return openBrowser({ libraryId: b.LibraryId, search: b.Author });
+                case 'edit': return openEdit(b);
+            }
+            return null;
+        });
+    }
+
+    function speedMenu(anchor) {
+        var cur = rate();
+        return actionSheet({
+            anchor: anchor,
+            title: 'Playback speed',
+            items: SPEEDS.map(function (sp) { return { id: String(sp), name: sp + '×', selected: Math.abs(sp - cur) < 0.001 }; })
+        }).then(function (v) {
+            if (v) {
+                setRate(parseFloat(v));
+            }
+        });
+    }
+
+    function sleepMenu(anchor) {
+        var items = [5, 10, 15, 30, 45, 60, 90].map(function (m) { return { id: String(m), name: m + ' minutes' }; });
+        items.push({ id: 'chapter', name: 'End of chapter' });
+        if (sleep) {
+            items.unshift({ id: 'off', name: L('Off', 'Off'), asideText: sleepLabel() });
+        }
+        return actionSheet({ anchor: anchor, title: 'Sleep timer', items: items }).then(function (v) {
+            if (v) {
+                setSleep(v === 'off' || v === 'chapter' ? v : parseInt(v, 10));
+            }
+        });
+    }
+
+    function addBookmark() {
+        if (!state.detail) {
+            return Promise.resolve();
+        }
+        var c = currentChapter();
+        return saveBookmark(state.detail, state.fileIndex, state.pos, c ? c.Title + ' @ ' + fmt(bookPos() - c.BookStartTicks) : '');
+    }
+
+    function saveBookmark(d, fileIndex, positionTicks, note) {
+        return promptDialog({ title: 'Add bookmark', label: 'Note (optional)', value: note, submitText: L('Save', 'Save') }).then(function (text) {
+            if (text === null) {
+                return null;
+            }
+            return api.post('Books/' + d.Book.Id + '/Bookmarks', null, { FileIndex: fileIndex, PositionTicks: positionTicks, Note: text }, true).then(function () {
+                delete detailCache[d.Book.Id];
+                toast('Bookmark added');
+                screens.forEach(function (s) {
+                    if (s.kind === 'book' && s.refresh) {
+                        s.refresh();
+                    }
+                });
+            }, function () { toast('Could not save bookmark'); });
+        });
+    }
+
+    // ------------------------------------------------------------------ the now-playing bar
+
+    // Jellyfin's now-playing bar opens Now Playing (its own route), where the plugin's player stands in while a book
+    // plays. The tooltip says so.
+    function updateBar() {
+        var info = document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer');
+        if (!info) {
+            return;
+        }
+        var book = !!(state.playing && state.detail);
+        if (book && info.title !== 'Open the audiobook player') {
+            info.title = 'Open the audiobook player';
+        } else if (!book && info.title === 'Open the audiobook player') {
+            info.removeAttribute('title');
+        }
+    }
+
+    // ------------------------------------------------------------------ up next (Jellyfin's "Up next" card)
+
+    var upNextEl = null;
+
+    function showUpNext(next, seconds) {
+        if (!upNextEl) {
+            upNextEl = el('<div class="upNextContainer upNextDialog abp-upnext upNextDialog-hidden" role="status">' +
+                '<div class="flex flex-direction-column flex-grow">' +
+                    '<h2 class="upNextDialog-nextVideoText" style="margin:.25em 0;"></h2>' +
+                    '<h3 class="upNextDialog-title" style="margin:.25em 0 .5em;"></h3>' +
+                    '<div class="flex flex-direction-row upNextDialog-buttons" style="margin-top:1em;">' +
+                        '<button type="button" class="raised raised-mini btnStartNow upNextDialog-button emby-button" data-act="now">Start now</button>' +
+                        '<button type="button" class="raised raised-mini btnHide upNextDialog-button emby-button" data-act="cancel">' + esc(L('Hide', 'Hide')) + '</button>' +
+                    '</div></div></div>');
+            upNextEl.addEventListener('click', function (e) {
+                var act = e.target.closest('[data-act]');
+                if (!act || !state.detail) {
+                    return;
+                }
+                if (act.getAttribute('data-act') === 'now') {
+                    bookEnded();
+                } else {
+                    state.upNextCancelled = state.detail.Book.Id;
+                    hideUpNext();
+                }
+            });
+            document.body.appendChild(upNextEl);
+        }
+        setText(upNextEl.querySelector('.upNextDialog-nextVideoText'), 'Up next in ' + seconds + ' s');
+        setText(upNextEl.querySelector('.upNextDialog-title'), next.Title);
+        upNextEl.classList.remove('upNextDialog-hidden');
+        upNextEl.classList.add('abp-open');
+    }
+
+    function hideUpNext() {
+        if (upNextEl) {
+            upNextEl.classList.add('upNextDialog-hidden');
+            upNextEl.classList.remove('abp-open');
+        }
+    }
+
+    // ------------------------------------------------------------------ edit metadata (admins): Jellyfin's metadata editor layout
+
+    function openEdit(book) {
+        spinner(true);
+        return api.get('Books/' + book.Id + '/Edit').then(function (e) {
+            spinner(false);
+            var d = formDialog(L('EditMetadata', 'Edit metadata'),
+                '<form class="abp-form">' +
+                    '<div class="abp-edit-cover">' +
+                        '<div class="abp-edit-image">' + (imageUrl(book, 300) ? '<img class="abp-img" alt="" src="' + esc(imageUrl(book, 300)) + '">' : icon('headphones', 'cardImageIcon')) + '</div>' +
+                        '<div class="abp-edit-cover-fields">' +
+                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/*" hidden></label>' +
+                            inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
+                            '<div class="fieldDescription abp-cover-note"></div>' +
+                        '</div>' +
+                    '</div>' +
+                    inputField('Title', 'Title', e.Title, ' placeholder="' + esc(e.FolderTitle) + '"') +
+                    inputField('Author', 'Authors', e.Author, '', 'Separate several with commas.') +
+                    '<div class="inlineForm">' + inputField('Series', L('Series', 'Series'), e.Series, '', 'Leave empty for none.') +
+                        inputField('SeriesIndex', 'Book number', e.SeriesIndex, ' inputmode="decimal"') + '</div>' +
+                    '<div class="inlineForm">' + inputField('Year', 'Year', e.Year, ' inputmode="numeric"') + inputField('Publisher', 'Publisher', e.Publisher) + '</div>' +
+                    inputField('Narrators', 'Narrators', (e.Narrators || []).join(', '), '', 'Separate several with commas.') +
+                    inputField('Genres', L('Genres', 'Genres'), (e.Genres || []).join(', '), '', 'Separate several with commas.') +
+                    inputField('Asin', 'Audible ASIN', e.Asin) +
+                    textareaField('Overview', L('Overview', 'Overview'), e.Overview, 6) +
+                    '<div class="fieldDescription">Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.</div>' +
+                    '<div class="formDialogFooter"><button type="submit" class="raised button-submit block formDialogFooterItem emby-button">' + esc(L('Save', 'Save')) + '</button></div>' +
+                '</form>',
+                'abp-edit');
+            var form = d.el.querySelector('form');
+            var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
+            var coverFile = null;
+            f('cover').addEventListener('change', function () {
+                coverFile = f('cover').files && f('cover').files[0];
+                d.el.querySelector('.abp-cover-note').textContent = coverFile ? coverFile.name : '';
+                if (coverFile && window.URL && URL.createObjectURL) {
+                    d.el.querySelector('.abp-edit-image').innerHTML = '<img class="abp-img" alt="" src="' + URL.createObjectURL(coverFile) + '">';
+                }
+            });
+            form.addEventListener('submit', function (ev) {
+                ev.preventDefault();
+                var list = function (v) { return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
+                var num = function (v) { var n = parseFloat(v); return isNaN(n) ? null : n; };
+                var body = {
+                    Title: f('Title').value.trim() || null,
+                    Author: f('Author').value.trim() || null,
+                    Series: f('Series').value.trim(),
+                    SeriesIndex: num(f('SeriesIndex').value),
+                    Year: f('Year').value.trim() ? parseInt(f('Year').value, 10) || null : null,
+                    Publisher: f('Publisher').value.trim() || null,
+                    Narrators: list(f('Narrators').value),
+                    Genres: list(f('Genres').value),
+                    Asin: f('Asin').value.trim() || null,
+                    Overview: f('Overview').value
+                };
+                var saveBtn = form.querySelector('[type=submit]');
+                saveBtn.disabled = true;
+                var steps = Promise.resolve();
+                if (coverFile) {
+                    steps = steps.then(function () {
+                        return client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' });
+                    });
+                } else if (f('coverUrl').value.trim()) {
+                    steps = steps.then(function () {
+                        return api.post('Books/' + book.Id + '/ImageUrl', null, { Url: f('coverUrl').value.trim() });
+                    });
+                }
+                steps.then(function () {
+                    return api.post('Books/' + book.Id + '/Edit', null, body);
+                }).then(function () {
+                    toast('Saved');
+                    detailCache = {};
+                    closeDialog(d);
+                    if (state.detail && state.detail.Book.Id === book.Id) {
+                        loadDetail(book.Id, true).then(function (fresh) {
+                            state.detail = fresh;
+                            render();
+                        });
+                    }
+                    refreshAll();
+                }, function () {
+                    saveBtn.disabled = false;
+                    toast('Could not save changes');
+                });
+            });
+        }, function () {
+            spinner(false);
+            toast('Could not load this book for editing (admins only).');
+        });
+    }
+
+    // ------------------------------------------------------------------ identify (admins): Jellyfin's Identify dialog layout
+
+    function openMatch(book) {
+        var d = formDialog(L('Identify', 'Identify'),
+            '<form class="abp-search">' +
+                '<div class="fieldDescription" style="margin-bottom:1.5em;">Search Audible, iTunes, Open Library and Google Books, then pick the right book.</div>' +
+                inputField('t', 'Title or ASIN', book.Title) +
+                inputField('a', L('Author', 'Author'), book.Author || '') +
+                '<button type="submit" class="raised button-submit block emby-button">' + esc(L('Search', 'Search')) + '</button>' +
+            '</form>' +
+            '<div class="abp-results"></div>',
+            'abp-match');
+        var results = d.el.querySelector('.abp-results');
+        var found = [];
+        var search = function () {
+            results.innerHTML = '<div class="fieldDescription abp-searching">Searching…</div>';
+            api.get('Books/' + book.Id + '/Metadata/Search', { title: d.el.querySelector('[name=t]').value, author: d.el.querySelector('[name=a]').value }).then(function (list) {
+                found = list;
+                if (!list.length) {
+                    results.innerHTML = '<div class="fieldDescription">No results.</div>';
+                    return;
+                }
+                results.innerHTML = '<h2 class="sectionTitle">Results</h2><div class="itemsContainer vertical-list">' + list.map(function (r, i) {
+                    return '<div class="listItem listItem-border abp-result" data-result="' + i + '">' +
+                        '<div class="listItemImage listItemImage-large">' + (r.CoverUrl ? '<img class="abp-img" alt="" loading="lazy" src="' + esc(r.CoverUrl) + '">' : '') + '</div>' +
+                        '<div class="listItemBody three-line">' +
+                            '<div class="listItemBodyText">' + esc(r.Title) + (r.Subtitle ? ': ' + esc(r.Subtitle) : '') + '</div>' +
+                            '<div class="listItemBodyText secondary">' + esc(r.Authors.join(', ')) + (r.Year ? ' · ' + r.Year : '') +
+                                (r.Narrators.length ? ' · narrated by ' + esc(r.Narrators.join(', ')) : '') + '</div>' +
+                            '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex ? ' #' + esc(r.SeriesIndex) : '') : '') +
+                                (r.DurationMinutes ? ' · ' + human(r.DurationMinutes * 60 * TICKS) : '') + ' · match ' + Math.round(r.Score * 100) + '%</div>' +
+                        '</div></div>';
+                }).join('') + '</div>';
+            }, function () {
+                results.innerHTML = '<div class="fieldDescription">Search failed.</div>';
+            });
+        };
+        d.el.querySelector('form').addEventListener('submit', function (e) {
+            e.preventDefault();
+            search();
+        });
+        results.addEventListener('click', function (e) {
+            var row = e.target.closest('[data-result]');
+            if (!row) {
+                return;
+            }
+            var r = found[parseInt(row.getAttribute('data-result'), 10)];
+            confirmDialog({ title: L('Identify', 'Identify'), text: 'Use "' + r.Title + '"? The description, cover and people will be replaced.', confirmText: L('ButtonOk', 'OK') }).then(function (ok) {
+                if (!ok) {
+                    return;
+                }
+                api.post('Books/' + book.Id + '/Metadata/Apply', null, { Source: r.Source, Id: r.Id }).then(function () {
+                    toast('Metadata updated');
+                    delete detailCache[book.Id];
+                    closeDialog(d);
+                    refreshAll();
+                }, function () { toast('Could not apply that match'); });
+            });
+        });
+        search();
+        return d;
+    }
+
+    // ------------------------------------------------------------------ combine a multi-file book into one m4b (admins)
+
+    function openCombine(book) {
+        var d = formDialog('Combine into one file', '<div class="abp-combine"><div class="fieldDescription">Loading…</div></div>', 'abp-combine-dialog');
+        var box = d.el.querySelector('.abp-combine');
+        var poll = null;
+        var show = function (s) {
+            if (d.closed) {
+                clearInterval(poll);
+                return;
+            }
+            var busy = s.State === 'queued' || s.State === 'running' || s.State === 'verifying';
+            var html = '';
+            if (busy) {
+                html += '<p>' + esc(s.Message || 'Working…') + '</p>' +
+                    '<div class="itemProgressBar abp-combine-progress"><div class="itemProgressBarForeground" style="width:' + (s.Percent || 0) + '%;"></div></div>' +
+                    '<p class="fieldDescription">' + Math.round(s.Percent || 0) + '%</p>';
+            } else if (s.State === 'done' || s.State === 'failed') {
+                html += '<p' + (s.State === 'failed' ? ' class="abp-error"' : '') + '>' + esc(s.Message || '') + '</p>';
+            }
+            if (!busy && s.CannotCombine) {
+                html += '<p class="fieldDescription">' + esc(s.CannotCombine) + '</p>';
+            }
+            if (!busy && !s.CannotCombine && s.State !== 'done') {
+                html += '<p>This book is ' + s.FileCount + ' files. Combining makes one m4b with chapters, tags and cover, so it resumes and skips like a single file everywhere.</p>' +
+                    '<p class="fieldDescription">AAC files are joined without re-encoding; MP3s are converted to AAC. The originals are kept in a hidden folder until you delete them, and everyone\'s progress and bookmarks move to the new file.</p>' +
+                    '<button type="button" class="raised button-submit block emby-button" data-act="combine">Combine into one m4b</button>';
+            }
+            if (s.OriginalFiles > 0) {
+                html += '<p class="fieldDescription" style="margin-top:2em;">Original files kept: ' + s.OriginalFiles + ' (' + (s.OriginalBytes / 1073741824).toFixed(2) + ' GB).</p>' +
+                    '<button type="button" class="raised button-delete block emby-button" data-act="delete-originals">Delete original files</button>';
+            }
+            box.innerHTML = html;
+            if (busy && !poll) {
+                poll = setInterval(function () { api.get('Books/' + book.Id + '/Combine').then(show, function () {}); }, 2000);
+            } else if (!busy && poll) {
+                clearInterval(poll);
+                poll = null;
+                if (s.State === 'done') {
+                    toast('Combined. Jellyfin will pick up the new file shortly.');
+                }
+            }
+        };
+        d.onClose = function () { clearInterval(poll); };
+        box.addEventListener('click', function (e) {
+            var act = e.target.closest('[data-act]');
+            if (!act) {
+                return;
+            }
+            if (act.getAttribute('data-act') === 'combine') {
+                confirmDialog({ title: 'Combine into one file', text: 'Combine the files of "' + book.Title + '" into one m4b? This can take a few minutes for MP3 books.', confirmText: 'Combine' }).then(function (ok) {
+                    if (!ok) {
+                        return;
+                    }
+                    act.disabled = true;
+                    api.post('Books/' + book.Id + '/Combine').then(show, function () {
+                        toast('Could not start (is the book playing?)');
+                        act.disabled = false;
+                    });
+                });
+            } else if (act.getAttribute('data-act') === 'delete-originals') {
+                confirmDialog({ title: L('Delete', 'Delete'), text: 'Delete the original files of "' + book.Title + '" for good?', confirmText: L('Delete', 'Delete'), danger: true }).then(function (ok) {
+                    if (!ok) {
+                        return;
+                    }
+                    api.del('Books/' + book.Id + '/Originals').then(function () {
+                        toast('Original files deleted');
+                        api.get('Books/' + book.Id + '/Combine').then(show);
+                    }, function () { toast('Could not delete the original files'); });
+                });
+            }
+        });
+        api.get('Books/' + book.Id + '/Combine').then(show, function () {
+            box.innerHTML = '<p class="fieldDescription">Could not load the files of this book.</p>';
+        });
+        return d;
+    }
+
+    // ------------------------------------------------------------------ Jellyfin's own detail pages
+
+    // With "Open audiobooks in the plugin" off, Jellyfin's own pages stay; a book's page gets two more of its round
+    // buttons: listen (resume) and chapters.
+    function detailButtons() {
+        // With the plugin's pages on, a book's own page is the plugin's; only "Open in Jellyfin" shows Jellyfin's.
+        if (!cfg || !cfg.ShowDetailButtons || (cfg.OpenLibrariesInBrowser && !/[?&]abpNative=1/.test(location.hash))) {
+            return;
+        }
+        var m = /^#\/details\?(.*)$/i.exec(location.hash);
+        if (!m) {
+            return;
+        }
+        var id = new URLSearchParams(m[1]).get('id');
+        if (!id) {
+            return;
+        }
+        var attempt = 0;
+        var tryInsert = function () {
+            var bar = visible('.itemDetailPage .mainDetailButtons');
+            if (!bar) {
+                if (++attempt < 20) {
+                    setTimeout(tryInsert, 250);
+                }
+                return;
+            }
+            var existing = bar.querySelector('.abp-detail-btn');
+            if (existing && existing.getAttribute('data-for') === id) {
+                return;
+            }
+            bar.querySelectorAll('.abp-detail-btn').forEach(function (n) { n.remove(); });
+            // The book's card carries its progress, which is all the buttons need (no chapter list).
+            var cache = resolveCache;
+            api.get('Resolve/' + normId(id)).then(function (book) {
+                cache[normId(id)] = book.Id;
+                addDetailButtons(bar, id, book);
+            }, function () {
+                cache[normId(id)] = false;
+            });
+        };
+        tryInsert();
+    }
+
+    function addDetailButtons(bar, id, book) {
+        var bookId = book && book.Id;
+        if (!bookId || !location.hash.includes(id) || bar.querySelector('.abp-detail-btn[data-for="' + id + '"]')) {
+            return;
+        }
+        var label = isStarted(book) ? L('ButtonResume', 'Resume') + ' · ' + human(book.DurationTicks - book.Progress.BookPositionTicks) + ' left' : 'Listen';
+        var listen = el('<button type="button" class="button-flat detailButton emby-button abp-detail-btn abp-detail-primary" data-for="' + esc(id) + '" title="' + esc(label) + '">' +
+            '<div class="detailButton-content">' + icon('headphones', 'detailButton-icon') + '</div></button>');
+        var chap = el('<button type="button" class="button-flat detailButton emby-button abp-detail-btn" data-for="' + esc(id) + '" title="Chapters and bookmarks">' +
+            '<div class="detailButton-content">' + icon('list', 'detailButton-icon') + '</div></button>');
+        listen.addEventListener('click', function () { playOrOpen(bookId); });
+        chap.addEventListener('click', function () { openBook(bookId); });
+        bar.insertBefore(chap, bar.firstChild);
+        bar.insertBefore(listen, bar.firstChild);
+    }
+
+    // ================================================================== start-up
+
+    // ------------------------------------------------------------------ routing
+
+    // Jellyfin's own audiobook views (the library, author and series folders, book and chapter pages) show the
+    // plugin's page in their place, at the same URL, so Back and Forward work as they do everywhere in Jellyfin.
+    // A link with abpNative=1 (the menu's "Open in Jellyfin") still reaches Jellyfin's page.
+    var locateCache = {};
+
+    function routeItemId(hash) {
+        var details = /^#\/details\?(?:.*&)?id=([0-9a-fA-F-]{32,36})/i.exec(hash);
+        if (details) {
+            return normId(details[1]);
+        }
+        var parent = /[?&](?:parentId|topParentId)=([0-9a-fA-F-]{32,36})/i.exec(hash);
+        return parent ? normId(parent[1]) : null;
+    }
+
+    function locate(id) {
+        if (locateCache[id] !== undefined) {
+            return Promise.resolve(locateCache[id]);
+        }
+        if (cfg.LibraryIds && cfg.LibraryIds.some(function (l) { return normId(l) === id; })) {
+            locateCache[id] = { LibraryId: id };
+            return Promise.resolve(locateCache[id]);
+        }
+        var cache = locateCache;
+        return api.get('Locate/' + id).then(function (r) {
+            cache[id] = r;
+            return r;
+        }, function () {
+            cache[id] = false;
+            return false;
+        });
+    }
+
+    function screenFor(loc) {
+        if (loc.BookId) {
+            return { kind: 'book', arg: { id: loc.BookId } };
+        }
+        if (loc.Series) {
+            return { kind: 'series', arg: { series: loc.Series, author: loc.Author || null } };
+        }
+        if (loc.Author) {
+            return { kind: 'browser', arg: { libraryId: loc.LibraryId, search: loc.Author } };
+        }
+        return { kind: 'browser', arg: { libraryId: loc.LibraryId } };
+    }
+
+    function takeOver() {
+        var href = location.href, hash = location.hash;
+        if (/^#\/queue\b/i.test(hash)) {
+            syncPlayerRoute();
+            return;
+        }
+        if (!cfg.OpenLibrariesInBrowser || /[?&]abpNative=1/.test(hash)) {
+            return;
+        }
+        var id = routeItemId(hash);
+        if (!id) {
+            return;
+        }
+        if (locateCache[id]) {
+            document.documentElement.classList.add('abp-cover'); // known: hide Jellyfin's page from the start
+        }
+        locate(id).then(function (loc) {
+            if (location.href !== href) {
+                return;
+            }
+            if (!loc) {
+                if (!screens.length) {
+                    document.documentElement.classList.remove('abp-cover');
+                }
+                return;
+            }
+            var target = screenFor(loc);
+            if (!screens.some(function (s) { return s.bound; })) {
+                openScreen(target.kind, target.arg, { bound: true });
+            }
+        });
+    }
+
+    function onRoute() {
+        if (!cfg) {
+            return;
+        }
+        // Links from the settings page's health report: #/home?abpBook=<id>
+        var linked = /[?&]abpBook=([0-9a-fA-F-]{32,36})/.exec(location.hash);
+        if (linked) {
+            location.replace(location.href.replace(/([?&])abpBook=[^&]*&?/, '$1').replace(/[?&]$/, ''));
+            setTimeout(function () { openBook(normId(linked[1])); }, 300);
+        }
+        updateBar();
+        if (isHome()) {
+            // One page load reaches here several times (settings arriving, Jellyfin's viewshow): rows fetched in the
+            // last 3 s with no change reported since are current.
+            if (shelfStale || Date.now() - shelfAt > 3000) {
+                shelfStale = false;
+                refreshShelf();
+            }
+            placeShelf();
+            setTimeout(placeShelf, 600);
+            setTimeout(placeShelf, 2000);
+        }
+        detailButtons();
+    }
+
+    // ------------------------------------------------------------------ sizes and styles from the settings
+
+    // Card and text size from the plugin settings; 1 is Jellyfin's own size (Custom CSS can override the variables).
+    function applySizes() {
+        var root = document.documentElement;
+        var card = cfg.CardScale > 0 ? cfg.CardScale : 1, text = cfg.TextScale > 0 ? cfg.TextScale : 1;
+        root.style.setProperty('--abp-card-scale', String(card));
+        root.style.setProperty('--abp-text-scale', String(text));
+        root.classList.toggle('abp-card-scaled', Math.abs(card - 1) > 0.01);
+        root.classList.toggle('abp-text-scaled', Math.abs(text - 1) > 0.01);
+    }
+
+    function addStyle(id, css) {
+        if (document.getElementById(id)) {
+            return;
+        }
+        var s = document.createElement('style');
+        s.id = id;
+        s.textContent = css;
+        document.head.appendChild(s);
+    }
+
+    // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it.
+    function nativeRowsCss() {
+        if (cfg.HideNativeContinueListening) {
+            addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(.itemsContainer[data-monitor="audioplayback,markplayed"]){display:none !important}');
+        }
+    }
+
+    function nativeStopCss() {
+        if (cfg.AlwaysShowNativeStopButton) {
+            addStyle('abp-stop-css', '@media all and (max-width: 80em){.nowPlayingBarCenter .stopButton{display:inline-flex !important}}' +
+                '.layout-mobile .nowPlayingBarRight .abp-native-stop{display:inline-flex !important}');
+        }
+    }
+
+    // Mobile layout hides the centre controls; add a stop button next to play/pause there.
+    function mobileStopButton() {
+        if (!cfg || !cfg.AlwaysShowNativeStopButton) {
+            return;
+        }
+        var right = document.querySelector('.layout-mobile .nowPlayingBar .nowPlayingBarRight');
+        if (!right || right.querySelector('.abp-native-stop')) {
+            return;
+        }
+        var b = el('<button type="button" class="mediaButton abp-native-stop paper-icon-button-light" title="' + esc(L('ButtonStop', 'Stop')) + '">' + icon('stop') + '</button>');
+        b.addEventListener('click', function (e) {
+            e.stopPropagation();
+            control('Stop').catch(function () {
+                var a = audioEl();
+                if (a) {
+                    a.pause();
+                }
+            });
+        });
+        var pp = right.querySelector('.playPauseButton');
+        right.insertBefore(b, pp ? pp.nextSibling : right.firstChild);
+    }
+
+    // ------------------------------------------------------------------ live updates
+
+    // Refresh what shows books when progress changes on another device (Jellyfin pushes UserDataChanged over its
+    // websocket). While anything plays, Jellyfin sends these every few seconds, and each refresh works out progress for
+    // every book, so: a short pause to catch the burst, at most one refresh per 30 s from these messages, and none
+    // while the page is hidden or elsewhere (it catches up when the home page is shown again).
+    var LIVE_GAP = 30000;
+    var liveTimer = null, liveAt = 0, shelfStale = false;
+
+    function refreshStaleShelf() {
+        clearTimeout(liveTimer);
+        liveTimer = null;
+        if (!shelfStale || document.hidden || !isHome()) {
+            return;
+        }
+        var wait = Math.max(2500 - (Date.now() - shelfStale), LIVE_GAP - (Date.now() - liveAt));
+        if (wait > 0) {
+            liveTimer = setTimeout(refreshStaleShelf, wait);
+            return;
+        }
+        shelfStale = false;
+        liveAt = Date.now();
+        refreshShelf();
+    }
+
+    function hookLiveUpdates() {
+        var c = client();
+        if (!window.Events || !c || c.__abpLive) {
+            return;
+        }
+        c.__abpLive = true;
+        window.Events.on(c, 'message', function (e, msg) {
+            var type = msg && msg.MessageType;
+            if (type !== 'UserDataChanged' && type !== 'LibraryChanged') {
+                return;
+            }
+            detailCache = {};
+            shelfStale = shelfStale || Date.now();
+            if (!liveTimer) {
+                refreshStaleShelf();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ start-up and boot
+
+    // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
+    // may show, not the cached books, the rows, nor where their items lead.
+    function forgetUser() {
+        resolveCache = {};
+        detailCache = {};
+        detailPending = {};
+        locateCache = {};
+        shelfBooks = {};
+        earlyHome = null;
+        shelfAt = 0;
+        homeSections = null;
+        [shelves.cl, shelves.ra, shelves.fav].forEach(function (sh) {
+            if (sh) {
+                sh.innerHTML = '';
+                sh.style.display = 'none';
+            }
+        });
+    }
+
+    function start() {
+        var c = client();
+        if (!c || !c.getCurrentUserId || !c.getCurrentUserId() || !c.accessToken || !c.accessToken()) {
+            return false;
+        }
+        var uid = normId(c.getCurrentUserId());
+        if (knownUser && knownUser !== uid) {
+            forgetUser();
+        }
+        knownUser = uid;
+        if (uid === userId || configLoading) {
+            return true; // this user's settings are loaded, or on their way (a failed request clears userId to retry)
+        }
+        userId = uid;
+        configLoading = true;
+        // A load that starts on home asks for the rows right away, alongside the settings, instead of after them (one
+        // round trip fewer before the rows show). Skipped when the last settings seen on this device had both rows off.
+        if (isHome() && !earlyHome && store('homeRows') !== '0') {
+            earlyHome = { at: Date.now(), promise: api.get('Home') };
+            earlyHome.promise.catch(function () {});
+        }
+        api.get('Client/Config').then(function (conf) {
+            configLoading = false;
+            cfg = conf;
+            store('homeRows', conf.ShowHomeShelf || conf.ShowRecentlyAddedShelf ? '1' : '0');
+            window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
+            applySizes();
+            nativeStopCss();
+            nativeRowsCss();
+            hookLiveUpdates();
+            hookMediaSession();
+            if (!watchEnvironment.done) {
+                watchEnvironment.done = true;
+                watchEnvironment();
+            }
+            takeOver();
+            onRoute();
+        }, function () {
+            configLoading = false;
+            userId = null; // retry later (plugin disabled or not logged in yet)
+        });
+        return true;
+    }
+
+    // Jellyfin's router changes pages with pushState, which fires no event; catch it right away so the plugin's pages
+    // close (or take over) before Jellyfin's next page shows. A new entry at the same URL is a link to the page that's
+    // already showing (the header's Home on the home page, say), so it closes the plugin's pages too; only Jellyfin's
+    // dialogs, which add entries of their own (marked "dialogs"), leave them.
+    function watchNavigation() {
+        var h = window.history;
+        ['pushState', 'replaceState'].forEach(function (name) {
+            var original = h[name];
+            if (typeof original !== 'function' || original.__abp) {
+                return;
+            }
+            var wrapped = function (st) {
+                var r = original.apply(this, arguments);
+                if (onLocation()) {
+                    setTimeout(onRoute, 50);
+                } else if (!(st && st.usr && st.usr.dialogs && st.usr.dialogs.length)) {
+                    syncHistory();
+                }
+                return r;
+            };
+            wrapped.__abp = true;
+            h[name] = wrapped;
+        });
+    }
+
+    // Jellyfin's styles for the components the plugin's screens use (jellyfin-fallback.css), then the plugin's own,
+    // at the end of <head>: after Jellyfin's main stylesheet, before its theme and the stylesheets it loads later.
+    // That is where Jellyfin's own copies of those rules would sit, so the cascade treats them the same.
+    function loadStyles() {
+        var own = document.querySelector('link[href*="Audiobooks/Client/audiobooks.css"]');
+        var base = own ? own.href : scriptSrc.replace(/audiobooks\.js/, 'audiobooks.css');
+        if (!base || document.querySelector('link[data-abp-fallback]')) {
+            return;
+        }
+        var fallback = document.createElement('link');
+        fallback.rel = 'stylesheet';
+        fallback.href = base.replace('audiobooks.css', 'jellyfin-fallback.css');
+        fallback.setAttribute('data-abp-fallback', '');
+        document.head.appendChild(fallback);
+        if (!own) {
+            own = document.createElement('link');
+            own.rel = 'stylesheet';
+            own.href = base;
+        }
+        document.head.appendChild(own);
+    }
+
+    function boot() {
+        loadStyles();
+        hookWebAudio();
+        watchNavigation();
+        // Jellyfin restores the session shortly after this script runs; start the moment it has, rather than at the
+        // next tick of the 1 s timer below (that wait put the rows up to a second behind Jellyfin's own).
+        var tries = 0;
+        var startSoon = setInterval(function () {
+            if (start() || ++tries > 1200) {
+                clearInterval(startSoon);
+            }
+        }, 50);
+        window.addEventListener('popstate', function () {
+            if (onLocation()) {
+                setTimeout(onRoute, 50);
+            }
+            syncHistory();
+        });
+        window.addEventListener('hashchange', function () {
+            start();
+            if (onLocation()) {
+                setTimeout(onRoute, 50);
+            }
+        });
+        document.addEventListener('viewshow', function () { setTimeout(onRoute, 50); }, true);
+        window.addEventListener('resize', function () {
+            document.querySelectorAll('.abp-shelf, .emby-scroller-container.abp-series-row, .abp-people').forEach(function (sh) {
+                if (sh.isConnected) {
+                    updateScrollButtons(sh);
+                }
+            });
+        });
+
+        // The home page re-renders its sections; keep the rows in place.
+        // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms.
+        var moQueued = false;
+        var mo = new MutationObserver(function () {
+            if (moQueued) {
+                return;
+            }
+            moQueued = true;
+            setTimeout(function () {
+                moQueued = false;
+                if (onLocation()) {
+                    onRoute();
+                }
+                if (shelfMisplaced()) {
+                    placeShelf();
+                }
+                if (cfg) {
+                    watchFavorites();
+                }
+                mobileStopButton();
+                updateBar();
+            }, 50);
+        });
+        mo.observe(document.body, { childList: true, subtree: true });
+
+        setInterval(function () {
+            if (!start()) {
+                return;
+            }
+            if (cfg) {
+                tick();
+                hookAndroid();
+                watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
+                // Live updates keep the rows current; polling is the fallback for when the connection is down.
+                if (isHome() && !document.hidden && Date.now() - shelfAt > (connectionOpen() ? 300000 : 60000)) {
+                    refreshShelf();
+                }
+            }
+        }, 1000);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+})();

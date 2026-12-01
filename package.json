@@ -1,0 +1,8 @@
+{
+  "name": "jellyfin-plugins-tests",
+  "private": true,
+  "description": "jsdom for the plugins' browser tests (node <Plugin>/tests/js/*.test.js)",
+  "devDependencies": {
+    "jsdom": "^24.1.3"
+  }
+}

@@ -1,0 +1,261 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.DogEar.Library;
+
+/// <summary>
+/// Jellyfin derives item ids from file paths, so renaming or moving a book (or fixing a typo in a folder name)
+/// creates brand-new items and orphans everything stored against the old ones. After each index rebuild this
+/// finds data whose items no longer exist and moves it to the file with the same size (and name): listening
+/// positions, finished state, bookmarks, edits and uploaded covers. It also writes the progress back into
+/// Jellyfin's own watched state for the new items.
+/// </summary>
+public sealed class RenameTracker : IHostedService
+{
+    private readonly BookIndex _index;
+    private readonly BookService _books;
+    private readonly ProgressStore _store;
+    private readonly BookOverrides _overrides;
+    private readonly ILibraryManager _library;
+    private readonly IUserManager _users;
+    private readonly IUserDataManager _userData;
+    private readonly ILogger<RenameTracker> _logger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public RenameTracker(
+        BookIndex index,
+        BookService books,
+        ProgressStore store,
+        BookOverrides overrides,
+        ILibraryManager library,
+        IUserManager users,
+        IUserDataManager userData,
+        ILogger<RenameTracker> logger)
+    {
+        _index = index;
+        _books = books;
+        _store = store;
+        _overrides = overrides;
+        _library = library;
+        _users = users;
+        _userData = userData;
+        _logger = logger;
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _index.Rebuilt += OnRebuilt;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        _index.Rebuilt -= OnRebuilt;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Picks the one current file that is the same file as <paramref name="wanted"/>: an exact size+name match,
+    /// otherwise a unique size match (covers renamed files). Returns null when ambiguous or absent.
+    /// </summary>
+    public static T? Match<T>(IReadOnlyList<(T Id, FileKey Key)> current, FileKey wanted)
+        where T : struct
+    {
+        var exact = current.Where(c => c.Key.SameFile(wanted)).Take(2).ToList();
+        if (exact.Count == 1)
+        {
+            return exact[0].Id;
+        }
+
+        if (exact.Count > 1)
+        {
+            return null;
+        }
+
+        var bySize = current.Where(c => c.Key.Size == wanted.Size).Take(2).ToList();
+        return bySize.Count == 1 ? bySize[0].Id : null;
+    }
+
+    /// <summary>
+    /// Runs one pass. Returns the number of things moved.
+    /// </summary>
+    public async Task<int> MigrateAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var books = _index.GetBooks();
+            var files = new Dictionary<Guid, (Book Book, int Index)>();
+            var keyed = new Dictionary<long, List<(Guid Id, FileKey Key)>>();
+            foreach (var b in books)
+            {
+                for (var i = 0; i < b.Files.Count; i++)
+                {
+                    files[b.Files[i].Id] = (b, i);
+                    if (b.KeyAt(i) is { } k)
+                    {
+                        if (!keyed.TryGetValue(k.Size, out var bucket))
+                        {
+                            keyed[k.Size] = bucket = new List<(Guid, FileKey)>(1);
+                        }
+
+                        bucket.Add((b.Files[i].Id, k));
+                    }
+                }
+            }
+
+            if (keyed.Count == 0)
+            {
+                return 0;
+            }
+
+            var moved = 0;
+            moved += MovePositions(files, keyed);
+            moved += MoveBookmarks(books, files, keyed);
+            moved += await MoveOverridesAsync(books, keyed, files, ct).ConfigureAwait(false);
+
+            if (moved > 0)
+            {
+                _store.Flush();
+                _index.Invalidate();
+                _logger.LogInformation("DogEar: carried {Count} progress/bookmark/edit entries over to renamed or moved files", moved);
+            }
+
+            return moved;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private bool Gone(Guid itemId) => _library.GetItemById(itemId) is null;
+
+    // Every match shares the wanted size, so only that size's files need comparing.
+    private static Guid? Find(Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, FileKey wanted) =>
+        keyed.TryGetValue(wanted.Size, out var bucket) ? Match(bucket, wanted) : null;
+
+    // Cheapest checks first: in-memory lookups, and the database only for an entry that has somewhere to go.
+    private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    {
+        var moved = 0;
+        foreach (var (userId, itemId, pos) in _store.AllPositions())
+        {
+            if (files.ContainsKey(itemId) || pos.Key is not { } key || Find(keyed, key) is not Guid target
+                || !Gone(itemId) || !_store.MovePosition(userId, itemId, target))
+            {
+                continue;
+            }
+
+            moved++;
+            PushToJellyfin(userId, files[target].Book.Files[files[target].Index], pos);
+        }
+
+        return moved;
+    }
+
+    /// <summary>
+    /// Jellyfin's own watched state for the old item is gone too; give the new item the same state so native
+    /// screens and other apps agree. Only fills in a blank state, never overwrites newer listening.
+    /// </summary>
+    private void PushToJellyfin(Guid userId, BaseItem file, TrackedPosition pos) => WatchSync.Push(_users, _userData, _logger, userId, file, pos);
+
+    private int MoveBookmarks(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    {
+        var bookIds = books.Select(b => b.Id).ToHashSet();
+        var moved = 0;
+        foreach (var (userId, bookId, list) in _store.AllBookmarks())
+        {
+            if (bookIds.Contains(bookId))
+            {
+                continue;
+            }
+
+            Book? targetBook = null;
+            var remapped = new List<Bookmark>();
+            foreach (var bm in list)
+            {
+                if (bm.S is not > 0 || bm.N is null || Find(keyed, new FileKey(bm.S.Value, bm.N)) is not Guid fileId)
+                {
+                    continue;
+                }
+
+                var (book, index) = files[fileId];
+                if (targetBook is not null && targetBook.Id != book.Id)
+                {
+                    continue; // bookmarks of one book should land in one book
+                }
+
+                targetBook = book;
+                bm.FileIndex = index;
+                remapped.Add(bm);
+            }
+
+            if (targetBook is not null && remapped.Count > 0 && Gone(bookId))
+            {
+                _store.MoveBookmarks(userId, bookId, targetBook.Id, remapped);
+                moved += remapped.Count;
+            }
+        }
+
+        return moved;
+    }
+
+    private async Task<int> MoveOverridesAsync(IReadOnlyList<Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files, CancellationToken ct)
+    {
+        var moved = 0;
+        var bookKeys = books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var (path, o) in _overrides.All())
+        {
+            if (bookKeys.Contains(path) || o.FirstFile is not { } first || Find(keyed, first) is not Guid fileId
+                || Directory.Exists(path) || File.Exists(path))
+            {
+                continue;
+            }
+
+            var target = files[fileId].Book;
+            if (_overrides.Get(target.Key) is not null)
+            {
+                continue; // the new location already has its own edits
+            }
+
+            _overrides.Rekey(path, target.Key);
+            moved++;
+            try
+            {
+                await _books.ReapplyAsync(target, o, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved", target.Title);
+            }
+        }
+
+        return moved;
+    }
+
+    private void OnRebuilt(object? sender, EventArgs e)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await MigrateAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "DogEar: rename tracking failed");
+            }
+        });
+    }
+}

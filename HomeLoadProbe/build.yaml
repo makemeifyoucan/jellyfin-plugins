@@ -1,0 +1,18 @@
+name: "Home Load Probe"
+guid: "32e8a48d-49a8-4202-bf80-2a6b94545b6a"
+version: "1.0.2.0"
+targetAbi: "12.0.0.0"
+framework: "net10.0"
+owner: "DogEar"
+category: "General"
+overview: "Times how long the home screen takes to load on each device"
+description: >
+  While switched on, every device that opens Jellyfin's web client (browsers and the Android app) times its home
+  screen load and reports it to the server. The plugin's page lists the results per device, with and without other
+  plugins such as DogEar, warm and cold cache. Switched off, it adds nothing to the page.
+artifacts:
+  - "Jellyfin.Plugin.HomeLoadProbe.dll"
+changelog: >
+  1.0.2.0: first public release. Names DogEar, the new name of the Audiobooks plugin.
+  1.0.1.0: code review. Reports larger than 64 KB are refused even when sent without a length, and reports that aren't a probe's are refused; the plugin page skips anything malformed instead of going blank. Two saves at once can no longer leave older results on disk. Errors elsewhere in the server no longer turn into a blank web page, and page loads a phone abandons are no longer logged as errors.
+  1.0.0.0: first version.

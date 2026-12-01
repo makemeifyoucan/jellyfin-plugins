@@ -1,0 +1,295 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Metadata;
+using MediaBrowser.Common.Api;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Session;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
+
+namespace Jellyfin.Plugin.DogEar.Api;
+
+/// <summary>
+/// Browsing books and keeping your place in them: the lists and pages, the home rows, what a Jellyfin item is in
+/// audiobook terms, progress and bookmarks.
+/// </summary>
+public sealed class BooksController : AudiobooksControllerBase
+{
+    private readonly ILibraryManager _library;
+    private readonly IDisplayPreferencesManager _displayPreferences;
+    private readonly ILogger<BooksController> _logger;
+
+    public BooksController(BookService books, IUserManager users, ILibraryManager library, IDisplayPreferencesManager displayPreferences, ILogger<BooksController> logger)
+        : base(books, users)
+    {
+        _library = library;
+        _displayPreferences = displayPreferences;
+        _logger = logger;
+    }
+
+    /// <summary>Lists books, optionally filtered.</summary>
+    [HttpGet("Books")]
+    public ActionResult<IEnumerable<BookSummaryDto>> GetBooks(
+        [FromQuery] Guid? libraryId,
+        [FromQuery] string? author,
+        [FromQuery] string? series,
+        [FromQuery] string? search,
+        [FromQuery] string? filter,
+        [FromQuery] bool people = false)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        // A series view asks for one series: filter by it before the per-book visibility check.
+        IEnumerable<Book> books = string.IsNullOrWhiteSpace(series)
+            ? Books.GetVisibleBooks(user, libraryId)
+            : Books.GetSeriesBooks(user, series, string.IsNullOrWhiteSpace(author) ? null : author).Where(b => libraryId is null || b.LibraryId == libraryId);
+        if (!string.IsNullOrWhiteSpace(author) && string.IsNullOrWhiteSpace(series))
+        {
+            books = books.Where(b => string.Equals(b.Author, author, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var s = search.Trim();
+            books = books.Where(b => Contains(b.Title, s) || Contains(b.Author, s) || Contains(b.Series, s));
+        }
+
+        // Progress decides the filter; the card (cover tag, genres, narrators) is only built for books that pass.
+        Func<Playback.ResumePoint, bool> keep = filter?.ToLowerInvariant() switch
+        {
+            "unplayed" => r => !r.IsStarted,
+            "inprogress" => r => r.IsStarted && !r.IsFinished,
+            "finished" => r => r.IsFinished,
+            _ => _ => true
+        };
+
+        // Favourites (the Favorites tab's row) are a set lookup per book, checked before anything else.
+        var favoritesOnly = string.Equals(filter, "favorites", StringComparison.OrdinalIgnoreCase);
+        var list = new List<BookSummaryDto>();
+        foreach (var b in books)
+        {
+            if (favoritesOnly && !Books.IsFavorite(user, b))
+            {
+                continue;
+            }
+
+            var resume = Books.GetResume(b, user);
+            if (!keep(resume))
+            {
+                continue;
+            }
+
+            var dto = Books.ToSummary(b, user, resume);
+            if (people)
+            {
+                dto.Narrators = Books.NarratorsOf(b);
+            }
+
+            list.Add(dto);
+        }
+
+        return Ok(list);
+    }
+
+    /// <summary>Full detail for one book: files, chapters, bookmarks, progress.</summary>
+    [HttpGet("Books/{id}")]
+    public ActionResult<BookDetailDto> GetBook([FromRoute] Guid id)
+    {
+        var (user, book, error) = Resolve(id);
+        return error ?? Ok(Books.ToDetail(book!, user!));
+    }
+
+    /// <summary>Maps any item id (chapter file, book folder, disc folder) to its book id. 404 when it isn't part of an audiobook.</summary>
+    [HttpGet("Resolve/{itemId}")]
+    public ActionResult<BookSummaryDto> ResolveItem([FromRoute] Guid itemId)
+    {
+        var (user, book, error) = Resolve(itemId);
+        return error ?? Ok(Books.ToSummary(book!, user!));
+    }
+
+    /// <summary>
+    /// Both home shelves in one request: Continue Listening (in progress, plus the next book of series you're
+    /// part-way through) and Recently Added (newest books you have never started), with the order of the user's
+    /// Jellyfin home sections, which places them.
+    /// </summary>
+    [HttpGet("Home")]
+    public ActionResult<HomeDto> GetHome([FromQuery] int? limit)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var home = Books.GetHome(user, Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100), Plugin.Config.ShowNextInSeries);
+        try
+        {
+            home.Sections = HomeLayout.Read(_displayPreferences, user.Id);
+        }
+        catch (Exception ex)
+        {
+            // The rows still come; the web client then places them as before 1.8.2 (top of the page).
+            _logger.LogDebug(ex, "DogEar: could not read the home section order of {User}", user.Username);
+        }
+
+        return Ok(home);
+    }
+
+    /// <summary>
+    /// What an item is in audiobook terms, so the web client can show the plugin's screen instead of Jellyfin's:
+    /// a book, an author or series folder, or a whole audiobook library. 404 when it isn't in an audiobook library.
+    /// </summary>
+    [HttpGet("Locate/{itemId}")]
+    public ActionResult<LocateDto> Locate([FromRoute] Guid itemId)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var visible = Books.GetUserLibraryIds(user);
+        var libraries = Books.Index.GetLibraries().Where(l => visible.Contains(l.Id)).ToList();
+        if (libraries.Any(l => l.Id.Equals(itemId)))
+        {
+            return Ok(new LocateDto { LibraryId = itemId });
+        }
+
+        var book = Books.Index.FindByAnyId(itemId);
+        if (book is not null && libraries.Any(l => l.Id.Equals(book.LibraryId)) && Books.CanAccess(book, user))
+        {
+            return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
+        }
+
+        var item = _library.GetItemById(itemId);
+        if (item is not Folder || string.IsNullOrEmpty(item.Path))
+        {
+            return NotFound();
+        }
+
+        foreach (var (id, _, locations) in libraries)
+        {
+            foreach (var root in locations)
+            {
+                var r = root.TrimEnd('/', '\\');
+                if (string.Equals(item.Path.TrimEnd('/', '\\'), r, StringComparison.Ordinal))
+                {
+                    return Ok(new LocateDto { LibraryId = id });
+                }
+
+                if (!item.Path.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var parts = Path.GetRelativePath(r, item.Path).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+                var dto = new LocateDto { LibraryId = id, Author = BookPathParser.CleanName(parts[0]) };
+                if (parts.Length >= 2)
+                {
+                    // Prefer the series name as the books in it are indexed (handles edits and odd folder names).
+                    var seriesFolder = Path.Combine(r, parts[0], parts[1]);
+                    var inSeries = Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && b.FolderPath.StartsWith(seriesFolder + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+                    dto.Series = inSeries?.Series ?? BookPathParser.CleanName(parts[1]);
+                    dto.Author = inSeries?.Author ?? dto.Author;
+                }
+                else if (Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && b.FolderPath.StartsWith(item.Path.TrimEnd('/', '\\') + Path.DirectorySeparatorChar, StringComparison.Ordinal)) is { } byAuthor)
+                {
+                    dto.Author = byAuthor.Author ?? dto.Author;
+                }
+
+                return Ok(dto);
+            }
+        }
+
+        return NotFound();
+    }
+
+    /// <summary>Sets your position in a book without playing (e.g. "listened up to here").</summary>
+    [HttpPost("Books/{id}/Position")]
+    public ActionResult SetPosition([FromRoute] Guid id, [FromBody] PositionRequest request)
+    {
+        var (user, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        Books.SetPosition(book!, user!, request.BookPositionTicks);
+        return NoContent();
+    }
+
+    [HttpPost("Books/{id}/Finished")]
+    public ActionResult MarkFinished([FromRoute] Guid id)
+    {
+        var (user, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        Books.MarkFinished(book!, user!);
+        return NoContent();
+    }
+
+    [HttpDelete("Books/{id}/Progress")]
+    public ActionResult ResetProgress([FromRoute] Guid id)
+    {
+        var (user, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        Books.ResetProgress(book!, user!);
+        return NoContent();
+    }
+
+    [HttpPost("Books/{id}/Bookmarks")]
+    public ActionResult<BookmarkDto> AddBookmark([FromRoute] Guid id, [FromBody] BookmarkRequest request)
+    {
+        var (user, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var fi = Math.Clamp(request.FileIndex, 0, book!.Files.Count - 1);
+        var bm = Books.Store.AddBookmark(user!.Id, book.Id, fi, request.PositionTicks, request.Note, book.KeyAt(fi));
+        if (bm is null)
+        {
+            return Conflict("This book already has " + Playback.ProgressStore.MaxBookmarksPerBook + " bookmarks.");
+        }
+
+        return Ok(new BookmarkDto { Id = bm.Id, FileIndex = bm.FileIndex, PositionTicks = bm.PositionTicks, Note = bm.Note, CreatedUtc = bm.CreatedUtc });
+    }
+
+    [HttpDelete("Books/{id}/Bookmarks/{bookmarkId}")]
+    public ActionResult DeleteBookmark([FromRoute] Guid id, [FromRoute] string bookmarkId)
+    {
+        var (user, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        return Books.Store.DeleteBookmark(user!.Id, book!.Id, bookmarkId) ? NoContent() : NotFound();
+    }
+
+    private static bool Contains(string? haystack, string needle) =>
+        haystack is not null && haystack.Contains(needle, StringComparison.OrdinalIgnoreCase);
+}

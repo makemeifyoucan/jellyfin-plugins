@@ -1,0 +1,65 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using MediaBrowser.Controller.Entities;
+
+namespace Jellyfin.Plugin.DogEar.Library;
+
+/// <summary>
+/// One audiobook: either a single AudioBook item, or a folder of chapter files.
+/// </summary>
+public sealed class Book
+{
+    public required string Key { get; init; }
+
+    /// <summary>Gets the id clients use for this book: the AudioBook item for single-file books, otherwise the book folder.</summary>
+    public required Guid Id { get; init; }
+
+    public required Guid LibraryId { get; init; }
+
+    public required BaseItem Representative { get; init; }
+
+    public required IReadOnlyList<BaseItem> Files { get; init; }
+
+    public required string Title { get; init; }
+
+    public string? Author { get; init; }
+
+    public string? Series { get; init; }
+
+    public decimal? SeriesIndex { get; init; }
+
+    public int? Year { get; init; }
+
+    public string? FolderPath { get; init; }
+
+    /// <summary>Gets when the newest file of the book was added to the library.</summary>
+    public DateTime DateAdded { get; init; }
+
+    /// <summary>Gets path-independent keys of the files, in the same order as <see cref="Files"/> (null when unknown).</summary>
+    public IReadOnlyList<FileKey?> Keys { get; init; } = Array.Empty<FileKey?>();
+
+    /// <summary>Gets the title as derived from the folder, before any edit.</summary>
+    public string FolderTitle { get; init; } = string.Empty;
+
+    // Files never change for a Book (a library change builds new Book objects), so the sum is taken once.
+    private long _duration = -1;
+
+    public long DurationTicks => _duration >= 0 ? _duration : _duration = Files.Sum(f => f.RunTimeTicks ?? 0);
+
+    /// <summary>The path-independent key of the file at <paramref name="index"/>, if known.</summary>
+    public FileKey? KeyAt(int index) => index >= 0 && index < Keys.Count ? Keys[index] : null;
+
+    public int IndexOf(Guid fileId)
+    {
+        for (var i = 0; i < Files.Count; i++)
+        {
+            if (Files[i].Id.Equals(fileId))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+}

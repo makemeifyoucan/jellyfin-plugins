@@ -1,0 +1,95 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.WebClientFixes.Api;
+
+/// <summary>
+/// When and where each fix last stepped in, since the server started, for the settings page; and one line in the
+/// server log per device and fix at most every 10 minutes. A fix that no longer steps in after a Jellyfin update is
+/// one Jellyfin has fixed.
+/// </summary>
+public sealed class FixLog
+{
+    public static readonly TimeSpan LogEvery = TimeSpan.FromMinutes(10);
+
+    /// <summary>The fixes a device may report, with what the log calls them.</summary>
+    public static readonly IReadOnlyDictionary<string, string> Fixes = new Dictionary<string, string>
+    {
+        ["stale-player"] = "cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900)",
+        ["nowplaying-stop"] = "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup",
+        ["wake-audio"] = "woke a suspended audio output"
+    };
+
+    private readonly ConcurrentDictionary<string, Entry> _entries = new();
+    private readonly ConcurrentDictionary<string, DateTime> _logged = new();
+    private readonly ILogger<FixLog> _logger;
+
+    public FixLog(ILogger<FixLog> logger)
+    {
+        _logger = logger;
+    }
+
+    /// <summary>Records one report. Returns false for an unknown fix id.</summary>
+    public bool Record(string fix, string? device, string? client, string? detail, DateTime? now = null)
+    {
+        if (!Fixes.TryGetValue(fix, out var what))
+        {
+            return false;
+        }
+
+        var at = now ?? DateTime.UtcNow;
+        // All three come from the device (its sign-in names the device and app): one log line each, nothing forged.
+        detail = Clean(detail, 200);
+        device = Clean(device, 100);
+        client = Clean(client, 100);
+        _entries.AddOrUpdate(
+            fix,
+            _ => new Entry(1, at, device, client, detail),
+            (_, e) => new Entry(e.Count + 1, at, device, client, detail));
+        var key = fix + "|" + device;
+        var last = _logged.GetValueOrDefault(key);
+        if (at - last >= LogEvery)
+        {
+            _logged[key] = at;
+            _logger.LogInformation("Web Client Fixes {What} on {Device} ({Client}){Detail}", what, device ?? "a device", client ?? "?", string.IsNullOrEmpty(detail) ? string.Empty : ": " + detail);
+        }
+
+        return true;
+    }
+
+    public IReadOnlyList<FixStatus> Status()
+    {
+        var on = Plugin.Config.EnabledFixes();
+        return Fixes.Keys.Select(id =>
+        {
+            _entries.TryGetValue(id, out var e);
+            return new FixStatus(id, on.Contains(id), e?.Count ?? 0, e?.LastUtc, e?.Device, e?.Client, e?.Detail);
+        }).ToList();
+    }
+
+    /// <summary>Capped, with control characters (line breaks included) as spaces.</summary>
+    public static string? Clean(string? s, int max)
+    {
+        if (s is null)
+        {
+            return null;
+        }
+
+        var cut = s.Length > max ? s[..max] : s;
+        return string.Create(cut.Length, cut, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                span[i] = char.IsControl(source[i]) ? ' ' : source[i];
+            }
+        });
+    }
+
+    private sealed record Entry(int Count, DateTime LastUtc, string? Device, string? Client, string? Detail);
+}
+
+/// <summary>One fix on the settings page.</summary>
+public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? LastUtc, string? LastDevice, string? LastClient, string? LastDetail);

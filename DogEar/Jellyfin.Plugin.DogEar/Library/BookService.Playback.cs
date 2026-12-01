@@ -1,0 +1,270 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.DogEar.Api;
+using Jellyfin.Plugin.DogEar.Playback;
+using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Drawing;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.DogEar.Library;
+
+/// <summary>
+/// Play plans, remote commands to the listener's own session, and watch-state changes.
+/// </summary>
+public sealed partial class BookService
+{
+    /// <summary>
+    /// Builds the queue and start point for a book.
+    /// </summary>
+    public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart)
+    {
+        var plan = new PlayPlanDto { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
+        if (fromStart)
+        {
+            return StartOfStory(book, plan);
+        }
+
+        if (chapterIndex is int ci)
+        {
+            var chapters = GetChapters(book, out _);
+            if (ci >= 0 && ci < chapters.Count)
+            {
+                plan.StartIndex = chapters[ci].FileIndex;
+                plan.StartPositionTicks = chapters[ci].StartTicks;
+            }
+
+            return plan;
+        }
+
+        if (bookPositionTicks is long bp)
+        {
+            long acc = 0;
+            for (var i = 0; i < book.Files.Count; i++)
+            {
+                var rt = book.Files[i].RunTimeTicks ?? 0;
+                if (bp < acc + rt || i == book.Files.Count - 1)
+                {
+                    plan.StartIndex = i;
+                    plan.StartPositionTicks = Math.Clamp(bp - acc, 0, Math.Max(0, rt - TimeSpan.TicksPerSecond));
+                    break;
+                }
+
+                acc += rt;
+            }
+
+            return plan;
+        }
+
+        var rp = GetResume(book, user);
+        if (rp.IsFinished || !rp.IsStarted)
+        {
+            return StartOfStory(book, plan); // finished: start again
+        }
+
+        plan.StartIndex = rp.FileIndex;
+        var rewind = SmartRewind.Ticks(rp.LastActivityUtc, DateTime.UtcNow);
+        plan.StartPositionTicks = rp.PositionTicks > rewind ? rp.PositionTicks - rewind : 0;
+        return plan;
+    }
+
+    // A book played from the beginning starts after its opening credits when credits are skipped.
+    private PlayPlanDto StartOfStory(Book book, PlayPlanDto plan)
+    {
+        if (Plugin.Config.SkipCredits && Credits.FirstStoryChapter(GetChapters(book, out _)) is { } first)
+        {
+            plan.StartIndex = first.FileIndex;
+            plan.StartPositionTicks = first.StartTicks;
+        }
+
+        return plan;
+    }
+
+    /// <summary>
+    /// Finds the session that made the current API request.
+    /// </summary>
+    public SessionInfo? FindSession(Guid userId, string? deviceId)
+    {
+        return _sessions.Sessions
+            .Where(s => s.UserId.Equals(userId) && (string.IsNullOrEmpty(deviceId) || string.Equals(s.DeviceId, deviceId, StringComparison.Ordinal)))
+            .OrderByDescending(s => s.LastActivityDate)
+            .FirstOrDefault();
+    }
+
+    public SessionInfo? FindSessionById(Guid userId, string sessionId)
+    {
+        return _sessions.Sessions.FirstOrDefault(s => s.UserId.Equals(userId) && string.Equals(s.Id, sessionId, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Notes that these files are about to start at a planned position, so auto-resume leaves them alone.
+    /// </summary>
+    public void RecordIntent(Guid userId, PlayPlanDto plan)
+    {
+        foreach (var id in plan.ItemIds)
+        {
+            _intents[(userId, id)] = DateTime.UtcNow;
+        }
+    }
+
+    /// <summary>
+    /// Whether the server can reach the session right now. Jellyfin drops commands for a session without an open
+    /// connection without saying so (common on phones after sleep or a network change).
+    /// </summary>
+    public static bool IsReachable(SessionInfo session) => session.SessionControllers.Any(c => c.IsSessionActive);
+
+    public async Task SendPlanAsync(SessionInfo session, Guid userId, PlayPlanDto plan, CancellationToken ct)
+    {
+        if (!IsReachable(session))
+        {
+            plan.Error = "not-connected";
+            return;
+        }
+
+        RecordIntent(userId, plan);
+        await _sessions.SendPlayCommand(
+            null!,
+            session.Id,
+            new PlayRequest
+            {
+                ItemIds = plan.ItemIds,
+                PlayCommand = PlayCommand.PlayNow,
+                StartIndex = plan.StartIndex,
+                StartPositionTicks = plan.StartPositionTicks,
+                ControllingUserId = userId
+            },
+            ct).ConfigureAwait(false);
+        plan.Sent = true;
+    }
+
+    public Task SendPlaystateAsync(SessionInfo session, PlaystateCommand command, long? seekTicks, CancellationToken ct)
+    {
+        return _sessions.SendPlaystateCommand(
+            null!,
+            session.Id,
+            new PlaystateRequest { Command = command, SeekPositionTicks = seekTicks },
+            ct);
+    }
+
+    /// <summary>
+    /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone.
+    /// </summary>
+    public bool ConsumeIntent(Guid userId, Guid itemId)
+    {
+        if (_intents.TryRemove((userId, itemId), out var when))
+        {
+            return DateTime.UtcNow - when < IntentLifetime;
+        }
+
+        // Tidy old entries now and then.
+        if (_intents.Count > 500)
+        {
+            foreach (var kv in _intents.Where(kv => DateTime.UtcNow - kv.Value > IntentLifetime).ToList())
+            {
+                _intents.TryRemove(kv.Key, out _);
+            }
+        }
+
+        return false;
+    }
+
+    public void MarkFinished(Book book, User user)
+    {
+        foreach (var f in book.Files)
+        {
+            _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, KeyAt(book, f));
+            var ud = LiveUserData(user, f, out var live);
+            if (ud is not null)
+            {
+                ud.Played = true;
+                ud.PlaybackPositionTicks = 0;
+                ud.LastPlayedDate = DateTime.UtcNow;
+                _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
+            }
+        }
+    }
+
+    public void ResetProgress(Book book, User user)
+    {
+        _store.Remove(user.Id, book.Files.Select(f => f.Id));
+        foreach (var f in book.Files)
+        {
+            var ud = LiveUserData(user, f, out var live);
+            if (ud is not null && (ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue))
+            {
+                ud.Played = false;
+                ud.PlaybackPositionTicks = 0;
+                ud.LastPlayedDate = null;
+                _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ watch state
+
+    /// <summary>
+    /// Sets where the user is in a book without playing it: earlier files become listened, later ones unlistened.
+    /// </summary>
+    public void SetPosition(Book book, User user, long bookPositionTicks)
+    {
+        var total = book.DurationTicks;
+        bookPositionTicks = Math.Clamp(bookPositionTicks, 0, Math.Max(0, total));
+        long acc = 0;
+        var now = DateTime.UtcNow;
+        for (var i = 0; i < book.Files.Count; i++)
+        {
+            var f = book.Files[i];
+            var rt = f.RunTimeTicks ?? 0;
+            var ud = LiveUserData(user, f, out var live);
+            if (bookPositionTicks >= acc + rt && rt > 0)
+            {
+                _store.Set(user.Id, f.Id, rt, true, KeyAt(book, f));
+                if (ud is not null)
+                {
+                    ud.Played = true;
+                    ud.PlaybackPositionTicks = 0;
+                    ud.LastPlayedDate = now.AddSeconds(-(book.Files.Count - i));
+                    _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
+                }
+            }
+            else if (bookPositionTicks > acc)
+            {
+                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, KeyAt(book, f));
+                if (ud is not null)
+                {
+                    ud.Played = false;
+                    ud.PlaybackPositionTicks = bookPositionTicks - acc;
+                    ud.LastPlayedDate = now;
+                    _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
+                }
+            }
+            else
+            {
+                _store.Remove(user.Id, new[] { f.Id });
+
+                if (ud is not null && (ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue))
+                {
+                    ud.Played = false;
+                    ud.PlaybackPositionTicks = 0;
+                    ud.LastPlayedDate = null;
+                    _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
+                }
+            }
+
+            acc += rt;
+        }
+    }
+}

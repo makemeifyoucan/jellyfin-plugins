@@ -1,0 +1,187 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.DogEar.Web;
+
+/// <summary>
+/// Adds the player to jellyfin-web as it is served, so nothing on disk changes: it survives container rebuilds and
+/// server updates, and the Android app (which loads the same page) gets it too.
+/// <list type="bullet">
+/// <item>index.html gets the player's script and stylesheet.</item>
+/// <item>config.json gets <see cref="BridgePluginName"/> in its plugin list. jellyfin-web then constructs the plugin's
+/// tiny bridge class like any of its own plugins and hands it its playbackManager, so the player can play, stop and
+/// seek on the device directly in a browser too, instead of through the server and back over the websocket.</item>
+/// </list>
+/// </summary>
+public sealed class WebClientInjectionStartupFilter : IStartupFilter
+{
+    /// <summary>The name jellyfin-web looks up on <c>window</c> (see its pluginManager.loadPlugin).</summary>
+    public const string BridgePluginName = "AudiobooksBridge";
+
+    private readonly ILogger<WebClientInjectionStartupFilter> _logger;
+
+    public WebClientInjectionStartupFilter(ILogger<WebClientInjectionStartupFilter> logger)
+    {
+        _logger = logger;
+    }
+
+    private enum Target
+    {
+        None,
+        Index,
+        Config
+    }
+
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+    {
+        return app =>
+        {
+            app.Use(InjectAsync);
+            next(app);
+        };
+    }
+
+    /// <summary>
+    /// Inserts the tags ahead of jellyfin-web's own scripts in &lt;head&gt;, so the bridge exists before jellyfin-web
+    /// loads its plugins (both are deferred and run in page order). Falls back to before &lt;/head&gt; or &lt;/body&gt;.
+    /// Pure, for tests.
+    /// </summary>
+    public static string Inject(string html, string version)
+    {
+        if (html.Contains("Audiobooks/Client/audiobooks.js", StringComparison.Ordinal))
+        {
+            return html;
+        }
+
+        // Relative to /web/ so it works with any BaseUrl and behind any reverse proxy path.
+        var tags = $"<link rel=\"stylesheet\" href=\"../Audiobooks/Client/audiobooks.css?v={version}\">"
+            + $"<script defer src=\"../Audiobooks/Client/audiobooks.js?v={version}\"></script>";
+        var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+        var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
+        var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
+        if (idx < 0)
+        {
+            idx = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return idx < 0 ? html + tags : html.Insert(idx, tags);
+    }
+
+    /// <summary>
+    /// Adds the bridge to config.json's plugin list. Leaves anything it can't parse as it is. Pure, for tests.
+    /// </summary>
+    public static string InjectConfig(string json)
+    {
+        try
+        {
+            if (JsonNode.Parse(json) is not JsonObject root)
+            {
+                return json;
+            }
+
+            if (root["plugins"] is not JsonArray plugins)
+            {
+                return json; // jellyfin-web falls back to its built-in list, which this can't extend
+            }
+
+            if (plugins.Any(p => p is JsonValue v && v.TryGetValue<string>(out var s) && s == BridgePluginName))
+            {
+                return json;
+            }
+
+            plugins.Add(BridgePluginName);
+            return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch (JsonException)
+        {
+            return json;
+        }
+    }
+
+    private static Target TargetOf(HttpRequest request)
+    {
+        if (!HttpMethods.IsGet(request.Method))
+        {
+            return Target.None;
+        }
+
+        var path = (request.PathBase + request.Path).Value ?? string.Empty;
+        if (path.EndsWith("/web/", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/web/index.html", StringComparison.OrdinalIgnoreCase))
+        {
+            return Target.Index;
+        }
+
+        return path.EndsWith("/web/config.json", StringComparison.OrdinalIgnoreCase) ? Target.Config : Target.None;
+    }
+
+    private async Task InjectAsync(HttpContext context, Func<Task> next)
+    {
+        var target = Plugin.Config.InjectWebClient ? TargetOf(context.Request) : Target.None;
+        if (target == Target.None)
+        {
+            await next().ConfigureAwait(false);
+            return;
+        }
+
+        // We need the plain, full body to edit it.
+        context.Request.Headers.Remove("Accept-Encoding");
+        context.Request.Headers.Remove("If-None-Match");
+        context.Request.Headers.Remove("If-Modified-Since");
+
+        var original = context.Response.Body;
+        var buffer = new MemoryStream();
+        await using (buffer.ConfigureAwait(false))
+        {
+            context.Response.Body = buffer;
+            try
+            {
+                // Errors of the rest of the pipeline are its own: they pass through untouched (a 500 stays a 500).
+                await next().ConfigureAwait(false);
+            }
+            finally
+            {
+                context.Response.Body = original;
+            }
+
+            byte[]? edited = null;
+            try
+            {
+                var contentType = context.Response.ContentType ?? string.Empty;
+                if (context.Response.StatusCode == StatusCodes.Status200OK
+                    && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase))
+                {
+                    var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+                    var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+                    edited = Encoding.UTF8.GetBytes(target == Target.Index ? Inject(text, version) : InjectConfig(text));
+                }
+            }
+            catch (Exception ex)
+            {
+                // Only our own edit failed: the page goes out as Jellyfin made it.
+                _logger.LogError(ex, "DogEar: failed to add the web player to {Path}", context.Request.Path);
+                edited = null;
+            }
+
+            if (edited is null)
+            {
+                buffer.Position = 0;
+                await buffer.CopyToAsync(original, context.RequestAborted).ConfigureAwait(false);
+                return;
+            }
+
+            context.Response.Headers.Remove("ETag");
+            context.Response.Headers.Remove("Last-Modified");
+            context.Response.ContentLength = edited.Length;
+            await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
+        }
+    }
+}
