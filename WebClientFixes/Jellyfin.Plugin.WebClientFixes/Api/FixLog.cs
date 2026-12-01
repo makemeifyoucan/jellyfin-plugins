@@ -25,7 +25,8 @@ public sealed class FixLog
         ["nowplaying-stop"] = "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup",
         ["wake-audio"] = "woke a suspended audio output",
         ["native-subtitles"] = "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)",
-        ["pause-key"] = "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)"
+        ["pause-key"] = "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)",
+        ["bitrate-cap"] = "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)"
     };
 
     private readonly ConcurrentDictionary<string, Entry> _entries = new();

@@ -20,6 +20,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the remote's Pause key, which LG webOS TVs send without a key code jellyfin-web 12 knows, is passed on as Pause (jellyfin-web #8484).</summary>
     public bool FixPauseKey { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Auto quality away from home gets the cap jellyfin-web means, not one 8 times too low (Android; jellyfin-web #8554).</summary>
+    public bool FixBitrateCap { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).
@@ -53,6 +56,11 @@ public class PluginConfiguration : BasePluginConfiguration
         if (FixPauseKey)
         {
             list.Add("pause-key");
+        }
+
+        if (FixBitrateCap)
+        {
+            list.Add("bitrate-cap");
         }
 
         return list;
