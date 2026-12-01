@@ -92,5 +92,27 @@ public sealed class FixLog
     private sealed record Entry(int Count, DateTime LastUtc, string? Device, string? Client, string? Detail);
 }
 
-/// <summary>One fix on the settings page.</summary>
-public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? LastUtc, string? LastDevice, string? LastClient, string? LastDetail);
+/// <summary>One fix on the settings page: when it last stepped in, and where retirement has it.</summary>
+public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? LastUtc, string? LastDevice, string? LastClient, string? LastDetail)
+{
+    /// <summary>Gets the retirement mode: Active, Checking, Watching or Retired.</summary>
+    public string Mode { get; init; } = "Active";
+
+    public DateTime? Since { get; init; }
+
+    /// <summary>Gets when the current check or watch ends at the latest.</summary>
+    public DateTime? Until { get; init; }
+
+    /// <summary>Gets the clean passes counted in the current check.</summary>
+    public int Clean { get; init; }
+
+    public int CleanDays { get; init; }
+
+    public string? Reason { get; init; }
+
+    /// <summary>Gets the Jellyfin version the server runs.</summary>
+    public string? JellyfinVersion { get; init; }
+
+    /// <summary>Gets a value indicating whether automatic retirement is on.</summary>
+    public bool AutoRetire { get; init; }
+}

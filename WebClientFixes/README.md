@@ -2,8 +2,8 @@
 
 Works around bugs in Jellyfin's web client (jellyfin-web) until Jellyfin fixes them. The official Android app runs the
 same web client, so the fixes apply there too. They cover all media, music, video and audiobooks, whether or not the
-DogEar plugin is installed. Each fix has its own switch. The settings page shows when each last stepped in, so a
-fix can be switched off once Jellyfin ships its own.
+DogEar plugin is installed. Each fix has its own switch. After each Jellyfin upgrade the plugin checks whether
+Jellyfin still needs each fix, and turns off the ones it no longer needs (see [After a Jellyfin upgrade](#after-a-jellyfin-upgrade)).
 
 ## Install
 
@@ -14,7 +14,7 @@ fix can be switched off once Jellyfin ships its own.
    are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
-3. Dashboard › Web Client Fixes shows the switches and *Last stepped in*. The server log gets a line such as
+3. Dashboard › Web Client Fixes shows the switches and each fix's *Status*. The server log gets a line such as
    `Web Client Fixes cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900) on Pixel 8 (Jellyfin Android)`,
    at most once every 10 minutes per device and fix.
 
@@ -28,15 +28,56 @@ fix can be switched off once Jellyfin ships its own.
 | `native-subtitles` | Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles vanish once the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves | Subtitle styling "Auto" (the default) uses Jellyfin's own subtitle element for Firefox, Safari and others, but leaves Chromium on the browser's text track renderer, whose subtitles vanish there. Reported as [jellyfin-web #6728](https://github.com/jellyfin/jellyfin-web/issues/6728) and [#8621](https://github.com/jellyfin/jellyfin-web/issues/8621) (also #5665, #8622) | While a video plays, "Auto" means Jellyfin's subtitle element on desktop Chromium too. "Native" or "Custom" chosen in Settings › Subtitles is left alone, and no setting is changed |
 
 Other plugins can use `window.__webClientFixes`: `wakeAudio(reason)` and `contextStates()`. DogEar calls
-`wakeAudio` before it starts a book. The object also holds `applied` (counts) and `log` (the last 50 times a fix
-stepped in), handy for checking a device in its developer tools.
+`wakeAudio` before it starts a book. The object also holds `modes` (each fix's mode on this page), `applied` (counts),
+`log` (the last 50 times a fix stepped in) and `checks` (the last 50 check results sent), handy for checking a device in
+its developer tools.
+
+## After a Jellyfin upgrade
+
+Fixes are workarounds, and each should go once Jellyfin fixes its bug. The plugin finds out by itself. When the server
+starts on a newer Jellyfin version than last time, each fix that is switched on goes through these steps:
+
+| Mode | The fix | What devices do | Ends |
+|---|---|---|---|
+| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days** with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **30 days** without enough clean passes: back *on*, checks end |
+| **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
+| **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
+
+Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most.
+Changes reach a device at its next page load, like a change of switches.
+
+What counts, for each fix:
+
+- `stale-player`: a video started in the Android app while audio played. Six seconds later the audio player having let
+  go is a clean pass; still current with nothing loaded is the bug (and it is cleared, as the fix always does).
+- `nowplaying-stop`: playback stopping with nothing next while Now Playing is open in the phone layout. Every listener
+  getting through is a clean pass; one failing is the bug. Watching, Jellyfin's own event dispatch runs untouched.
+- `wake-audio`: media starting while the audio output sleeps. While checking or watching, Jellyfin gets 1.5 s to wake it
+  by itself: awake by then is a clean pass (counted on Android only, where the bug is), still asleep is the bug, and it
+  is woken. While checking, a wake another plugin asks for (DogEar's) is done at once, and that play isn't counted.
+- `native-subtitles`: clean passes don't apply. Instead, once a page, one video reads subtitle styling as Jellyfin's own
+  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track means
+  the fix is still needed: it stays on, and is back from the next subtitle track on (that one video shows subtitles
+  the browser's way). Jellyfin's own subtitle element means Jellyfin fixed it: the fix is retired at once. It looks
+  only outside fullscreen, and three times a page at most.
+
+Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in
+`Retirement/FixRetirement.cs`): on that Jellyfin or later the fix is retired at start-up without checks.
+
+*Turn off fixes Jellyfin no longer needs* on the settings page switches all of this off: every fix then simply follows
+its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device ids only as short
+hashes), and every change of mode is a line in the server log, such as
+`Web Client Fixes: Stuck now-playing bar (phones) is now Active: Jellyfin 12.5.0 still needs it (on Test Phone: Cannot read properties of undefined (reading 'Type')): stays on until the next upgrade`.
 
 ## How it works
 
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
-jellyfin-web's own scripts: `../WebClientFixes/fixes.js?v=<version>&f=<fixes switched on>`. Nothing on disk changes, so
-it survives Jellyfin updates. With every fix off, nothing is added. Each device reports a fix stepping in to
-`POST /WebClientFixes/Applied`; the device and app names come from its sign-in.
+jellyfin-web's own scripts: `../WebClientFixes/fixes.js?v=<version>&f=<fixes on>&c=<being checked>&w=<being watched>`
+(`c=` and `w=` only when there are any). Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
+retired, nothing is added. Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, and what a check saw
+to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the device and app
+names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on with
+`POST /WebClientFixes/Restore?fix=<id>` (admins only).
 
 ## Adding a fix for a new Jellyfin bug
 
@@ -47,22 +88,29 @@ it survives Jellyfin updates. With every fix off, nothing is added. Each device 
    - a short id such as `queue-shuffle`
    - code that runs only when `on['<id>']` is set
    - a call to `applied('<id>', detail)` each time it steps in
+   - checks for after an upgrade: `evidence('<id>', 'clean', detail)` when the situation behind the bug came up and
+     Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
+     `evidence('<id>', 'bug', detail)` when it happened; in watch mode (`watching('<id>')`) let Jellyfin's own code run,
+     and on the bug call `comeBack('<id>')` before repairing
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug
    - never patch jellyfin-web's files themselves
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`, added to `EnabledFixes()`
    - `FixLog.Fixes`: the id with the wording for the server log
+   - `FixCatalog.All` in `Retirement/FixRetirement.cs`: the id, its name, and how it is checked (`Evidence`)
    - `configPage.html`: a checkbox with a description, and the name in `names`
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
-     there, and does nothing when switched off
+     there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
+     and watching (`w=`) leaves Jellyfin's code alone until the bug shows
    - in `tests/Tests/Program.cs`, the new id in the config and log checks
 5. **Bump the version** in the csproj and `build.yaml`, with a changelog line. Then run `./build.sh` at the repository
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
    then lists the new version for release (top README, "Releasing").
-6. **Retire a fix** once Jellyfin's fix has shipped and *Last stepped in* stays empty: remove its section and switch,
-   and say so in the changelog.
+6. **When Jellyfin's fix ships**, set the fix's `FixedIn` to that Jellyfin version in `FixCatalog.All`, so servers
+   on it retire the fix without checks. Once no supported Jellyfin needs it, remove its section and switch, and say so
+   in the changelog.
 
 ## Build and test
 

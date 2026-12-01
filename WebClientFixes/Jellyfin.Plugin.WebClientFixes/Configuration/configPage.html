@@ -13,8 +13,8 @@
                     <h2 class="sectionTitle">Web Client Fixes</h2>
                 </div>
                 <p>Works around bugs in Jellyfin's web client, which the Android app also runs, until Jellyfin fixes them. The fixes
-                    apply to all media: music, video and audiobooks. When Jellyfin ships its own fix, switch that one off here. If
-                    it never steps in again after a Jellyfin update (see <i>Last stepped in</i>), it is no longer needed.</p>
+                    apply to all media: music, video and audiobooks. After each Jellyfin upgrade the plugin checks whether
+                    Jellyfin still needs each fix, and turns off the ones it no longer needs (see <i>Status</i> below).</p>
 
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label><input is="emby-checkbox" type="checkbox" id="FixStalePlayer"><span>No audio or video on Android after a video interrupted audio</span></label>
@@ -46,6 +46,18 @@
                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/6728" target="_blank" rel="noopener">jellyfin-web #6728</a>,
                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8621" target="_blank" rel="noopener">#8621</a>.</div>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">After each Jellyfin upgrade, devices report when the situation behind a
+                        fix's bug comes up and whether Jellyfin handled it by itself. The fix stays on meanwhile. Handled 5 times on
+                        2 different days, with no sign of the bug, and the fix is turned off while devices keep watching for the bug.
+                        If it shows up, the fix is back on at once. After a month without it, the fix is retired. Checks stop after 30
+                        days either way, and start again only with the next upgrade. The subtitle fix is checked by playing one video
+                        with Jellyfin's own Auto choice, the first with subtitles in a Chromium browser after the upgrade: that video
+                        shows subtitles the browser's way, and from the next subtitle track on the fix is back, unless Jellyfin now
+                        picks its own subtitle element by itself. Plugin updates also retire fixes for bugs a Jellyfin release is known
+                        to fix. Switched off here, every fix simply follows its switch.</div>
+                </div>
                 <div class="fieldDescription">Changes apply to the next page load on each device: reload the browser tab, or close the Android app
                     from the recent apps screen and open it again. With every fix off, nothing is added to the page.</div>
                 <div style="margin-top:1em;">
@@ -54,11 +66,12 @@
             </form>
 
             <div class="flex align-items-center" style="margin-top:2em;gap:.5em;">
-                <h3 style="margin:0;flex-grow:1;">Last stepped in</h3>
+                <h3 style="margin:0;flex-grow:1;">Status</h3>
                 <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
             </div>
             <div id="wcfStatus" style="overflow-x:auto;margin-top:1em;"></div>
-            <div class="fieldDescription">Since the server last started. The server log also gets one line per device and fix, at most every 10 minutes.</div>
+            <div class="fieldDescription"><i>Stepped in</i> counts since the server last started. The server log also gets one line per device
+                and fix, at most every 10 minutes, and a line each time a fix is checked, turned off or turned back on.</div>
         </div>
     </div>
 
@@ -66,22 +79,52 @@
         (function () {
             var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
             var page = document.querySelector('#WebClientFixesPage');
-            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)' };
+            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)' };
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
+            function day(t) { return t ? new Date(t).toLocaleDateString() : ''; }
+
+            function state(f) {
+                if (!f.Enabled) {
+                    return 'Off';
+                }
+                switch (f.Mode) {
+                    case 'Checking': return 'On, checking until ' + esc(day(f.Until)) + '<br><small>Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days</small>';
+                    case 'Watching': return 'Off, watching for the bug until ' + esc(day(f.Until));
+                    case 'Retired': return 'Retired';
+                    default: return 'On';
+                }
+            }
+
             function loadStatus() {
                 return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) {
-                    q('wcfStatus').innerHTML = '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
-                        '<th style="padding:.35em .6em;">Fix</th><th style="padding:.35em .6em;">On</th><th style="padding:.35em .6em;">Times</th><th style="padding:.35em .6em;">Last</th><th style="padding:.35em .6em;">Device</th><th style="padding:.35em .6em;">Detail</th></tr></thead><tbody>' +
+                    var cell = '<td style="padding:.35em .6em;vertical-align:top;">';
+                    var version = list && list[0] && list[0].JellyfinVersion;
+                    q('wcfStatus').innerHTML = (version ? '<p style="margin-top:0;">Jellyfin ' + esc(version) + '</p>' : '') +
+                        '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
+                        '<th style="padding:.35em .6em;">Fix</th><th style="padding:.35em .6em;">State</th><th style="padding:.35em .6em;">Stepped in</th><th style="padding:.35em .6em;">Last</th><th style="padding:.35em .6em;">Device</th><th style="padding:.35em .6em;">Detail</th></tr></thead><tbody>' +
                         (list || []).map(function (f) {
-                            return '<tr><td style="padding:.35em .6em;">' + esc(names[f.Id] || f.Id) + '</td><td style="padding:.35em .6em;">' + (f.Enabled ? 'yes' : 'no') + '</td><td style="padding:.35em .6em;">' + f.Count + '</td>' +
-                                '<td style="padding:.35em .6em;">' + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'not since the server started') + '</td>' +
-                                '<td style="padding:.35em .6em;">' + esc(f.LastDevice || '') + (f.LastClient ? '<br><small>' + esc(f.LastClient) + '</small>' : '') + '</td>' +
-                                '<td style="padding:.35em .6em;"><small>' + esc(f.LastDetail || '') + '</small></td></tr>';
+                            var back = f.Enabled && (f.Mode === 'Watching' || f.Mode === 'Retired')
+                                ? '<br><button is="emby-button" type="button" class="raised wcfRestore" data-fix="' + esc(f.Id) + '" style="margin:.4em 0 0;"><span>Turn back on</span></button>' : '';
+                            return '<tr>' + cell + esc(names[f.Id] || f.Id) + '</td>' +
+                                cell + state(f) + (f.Reason && f.Enabled ? '<br><small>' + esc(f.Reason) + '</small>' : '') + back + '</td>' +
+                                cell + f.Count + '</td>' +
+                                cell + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'not since the server started') + '</td>' +
+                                cell + esc(f.LastDevice || '') + (f.LastClient ? '<br><small>' + esc(f.LastClient) + '</small>' : '') + '</td>' +
+                                cell + '<small>' + esc(f.LastDetail || '') + '</small></td></tr>';
                         }).join('') + '</tbody></table>';
                 });
             }
+
+            q('wcfStatus').addEventListener('click', function (e) {
+                var btn = e.target.closest('.wcfRestore');
+                if (!btn) {
+                    return;
+                }
+                btn.disabled = true;
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
+            });
 
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
@@ -91,6 +134,7 @@
                     q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
                     q('WakeAudio').checked = c.WakeAudio !== false;
                     q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
+                    q('AutoRetire').checked = c.AutoRetire !== false;
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
             });
@@ -103,6 +147,7 @@
                     c.FixNowPlayingStop = q('FixNowPlayingStop').checked;
                     c.WakeAudio = q('WakeAudio').checked;
                     c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
+                    c.AutoRetire = q('AutoRetire').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);

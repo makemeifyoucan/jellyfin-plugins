@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -12,7 +13,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 
 /// <summary>
 /// While any fix is switched on, adds the fixes script to jellyfin-web's index.html as it is served (nothing on disk
-/// changes, and the Android app, which loads the same page, gets it too). All off: index.html passes through untouched.
+/// changes, and the Android app, which loads the same page, gets it too). All off or retired: index.html passes through
+/// untouched.
 /// </summary>
 public sealed class FixesInjectionStartupFilter : IStartupFilter
 {
@@ -34,11 +36,15 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         };
     }
 
+    /// <summary>Puts the script in the page with every fix given as one to repair.</summary>
+    public static string Inject(string html, string version, IEnumerable<string> fixes) => Inject(html, version, ScriptModes.AllFix(fixes));
+
     /// <summary>
     /// Puts the script first among the page's scripts in &lt;head&gt;: deferred scripts run in page order, so its hooks
-    /// are in place before jellyfin-web starts. The switched-on fixes ride in the URL. Pure, for tests.
+    /// are in place before jellyfin-web starts. The fixes ride in the URL: f= to repair, c= to repair while checking
+    /// whether Jellyfin still needs them, w= to watch for their bugs with the fix off. Pure, for tests.
     /// </summary>
-    public static string Inject(string html, string version, IEnumerable<string> fixes)
+    public static string Inject(string html, string version, ScriptModes modes)
     {
         if (html.Contains(ScriptPath, StringComparison.Ordinal))
         {
@@ -46,7 +52,10 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&f={string.Join(',', fixes)}\"></script>";
+        var query = $"v={version}&f={string.Join(',', modes.Fix)}"
+            + (modes.Check.Count > 0 ? $"&c={string.Join(',', modes.Check)}" : string.Empty)
+            + (modes.Watch.Count > 0 ? $"&w={string.Join(',', modes.Watch)}" : string.Empty);
+        var tag = $"<script defer src=\"../{ScriptPath}?{query}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
@@ -70,9 +79,17 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         return path.EndsWith("/web/", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/web/index.html", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>What the script runs now: as retirement has it, or every fix switched on before retirement exists.</summary>
+    public static ScriptModes CurrentModes()
+    {
+        var config = Plugin.Config;
+        return FixRetirement.Current?.Modes(config) ?? ScriptModes.AllFix(config.EnabledFixes());
+    }
+
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        if (Plugin.Config.EnabledFixes().Count == 0 || !IsIndex(context.Request))
+        var modes = IsIndex(context.Request) ? CurrentModes() : null;
+        if (modes is null || !modes.Any)
         {
             await next().ConfigureAwait(false);
             return;
@@ -106,7 +123,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
                     var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
-                    edited = Encoding.UTF8.GetBytes(Inject(text, version, Plugin.Config.EnabledFixes()));
+                    edited = Encoding.UTF8.GetBytes(Inject(text, version, modes));
                 }
             }
             catch (Exception ex)

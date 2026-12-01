@@ -10,7 +10,8 @@ namespace Jellyfin.Plugin.WebClientFixes;
 
 /// <summary>
 /// Web Client Fixes: works around bugs in Jellyfin's web client (jellyfin-web, which the Android app also runs) until
-/// Jellyfin fixes them. Each fix has its own switch, so it can be turned off once Jellyfin's own fix ships.
+/// Jellyfin fixes them. Each fix has its own switch, and after each Jellyfin upgrade the fixes Jellyfin no longer needs
+/// turn themselves off (Retirement/FixRetirement.cs).
 /// </summary>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {

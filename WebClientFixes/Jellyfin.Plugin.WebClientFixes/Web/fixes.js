@@ -4,9 +4,16 @@
  * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles). The script runs before jellyfin-web, so its hooks are
  * in place first.
  *
+ * After a Jellyfin upgrade the server checks whether Jellyfin still needs each fix:
+ *   f=  repair, as always;
+ *   c=  repair, and report to the server when the situation behind the bug came up and Jellyfin handled it by itself
+ *       ("clean"), or when the bug happened ("bug");
+ *   w=  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
+ *       back on, on this device at once and on the server for every device.
+ *
  * When a fix steps in it says so in the console and, at most once a minute per fix, in the server log.
- * window.__webClientFixes = { version, fixes, applied, log, wakeAudio(reason), contextStates() } for other plugins
- * (DogEar uses wakeAudio) and for checking on a device.
+ * window.__webClientFixes = { version, fixes, modes, applied, log, checks, wakeAudio(reason), contextStates() } for
+ * other plugins (DogEar uses wakeAudio) and for checking on a device.
  */
 (function () {
     'use strict';
@@ -20,16 +27,42 @@
         var m = new RegExp('[?&]' + name + '=([^&]*)').exec(src);
         return m ? decodeURIComponent(m[1]) : '';
     };
-    var on = {};
-    param('f').split(',').forEach(function (f) {
-        if (f) {
-            on[f] = true;
-        }
+    var on = {}, mode = {};
+    [['f', 'fix'], ['c', 'check'], ['w', 'watch']].forEach(function (p) {
+        param(p[0]).split(',').forEach(function (f) {
+            if (f && !mode[f]) {
+                mode[f] = p[1];
+                on[f] = true;
+            }
+        });
     });
-    var W = window.__webClientFixes = { version: param('v') || null, fixes: on, applied: {}, log: [] };
+    var W = window.__webClientFixes = { version: param('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [] };
+
+    // Repairs: switched on, or being checked. Watching: off, looking out for the bug.
+    function repairing(fix) {
+        return mode[fix] === 'fix' || mode[fix] === 'check';
+    }
+
+    function checking(fix) {
+        return mode[fix] === 'check';
+    }
+
+    function watching(fix) {
+        return mode[fix] === 'watch';
+    }
+
+    function say(text) {
+        try {
+            console.info('[Web Client Fixes] ' + text);
+        } catch (e) { /* no console */ }
+    }
+
+    function message(e) {
+        return String((e && e.message) || e).slice(0, 120);
+    }
 
     // ------------------------------------------------------------------ telling the server
-    var lastReport = {};
+    var lastReport = {}, lastEvidence = {};
 
     function applied(fix, detail) {
         W.applied[fix] = (W.applied[fix] || 0) + 1;
@@ -37,27 +70,52 @@
         if (W.log.length > 50) {
             W.log.shift();
         }
-        try {
-            console.info('[Web Client Fixes] ' + fix + (detail ? ': ' + detail : ''));
-        } catch (e) { /* no console */ }
+        say(fix + (detail ? ': ' + detail : ''));
         var now = Date.now();
         if (lastReport[fix] && now - lastReport[fix] < 60000) {
             return;
         }
         lastReport[fix] = now;
-        report(fix, detail, 0);
+        post('WebClientFixes/Applied', { Fix: fix, Detail: detail || null }, 0);
     }
 
-    function report(fix, detail, attempt) {
+    // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most every 10 minutes) or "bug",
+    // "native", "jellyfin-own" (once a page). Nothing is sent for fixes that are simply on.
+    function evidence(fix, result, detail) {
+        if (!checking(fix) && !(watching(fix) && result !== 'clean')) {
+            return;
+        }
+        var key = fix + '|' + result, now = Date.now();
+        if (lastEvidence[key] && (result !== 'clean' || now - lastEvidence[key] < 600000)) {
+            return;
+        }
+        lastEvidence[key] = now;
+        W.checks.push({ at: new Date(now).toISOString(), fix: fix, result: result, detail: detail || '' });
+        if (W.checks.length > 50) {
+            W.checks.shift();
+        }
+        say('check ' + fix + ': ' + result + (detail ? ' (' + detail + ')' : ''));
+        post('WebClientFixes/Checked', { Fix: fix, Result: result, Detail: detail || null }, 0);
+    }
+
+    // Watching, the bug showed up: the fix is back on here from now on (the server switches it on for every device).
+    function comeBack(fix) {
+        if (watching(fix)) {
+            mode[fix] = 'fix';
+            say(fix + ': the bug is back, so the fix is on again');
+        }
+    }
+
+    function post(path, body, attempt) {
         var c = window.ApiClient;
         if (!c || typeof c.ajax !== 'function' || !c.accessToken || !c.accessToken()) {
             if (attempt < 30) {
-                setTimeout(function () { report(fix, detail, attempt + 1); }, 2000);
+                setTimeout(function () { post(path, body, attempt + 1); }, 2000);
             }
             return;
         }
         try {
-            var p = c.ajax({ type: 'POST', url: c.getUrl('WebClientFixes/Applied'), data: JSON.stringify({ Fix: fix, Detail: detail || null }), contentType: 'application/json' });
+            var p = c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' });
             if (p && p.catch) {
                 p.catch(function () { /* the fix worked either way */ });
             }
@@ -72,7 +130,10 @@
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
     // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
     // that leftover; it is cleared before every play, and after 3 s of idling.
-    var hookedPm = null, staleSince = 0;
+    // Checking: a video started while audio played is the situation behind the bug. Six seconds on, the audio player
+    // having let go (it isn't current any more) is a clean pass; still current with nothing loaded is the bug. Watching
+    // (off): only that leftover is cleared, once seen, which is all this fix ever does; it just gets reported as well.
+    var hookedPm = null, staleSince = 0, staleRepairs = 0, staleCheck = null, stopsHeard = null;
 
     function isStale(pm) {
         try {
@@ -88,9 +149,57 @@
             return false;
         }
         var cur = pm._currentPlayer;
+        var what = why + ' (' + (cur.name || cur.id || 'player') + ')';
+        evidence('stale-player', 'bug', what);
+        comeBack('stale-player');
         pm._currentPlayer = null;
-        applied('stale-player', why + ' (' + (cur.name || cur.id || 'player') + ')');
+        staleRepairs++;
+        applied('stale-player', what);
         return true;
+    }
+
+    function audioPlaying(pm) {
+        try {
+            var cur = pm._currentPlayer, item = cur && cur.isLocalPlayer && pm.currentItem(cur);
+            return item && item.MediaType === 'Audio' ? cur : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function noteInterruption(pm, options) {
+        var player = audioPlaying(pm);
+        if (!player) {
+            return;
+        }
+        var first = options && options.items && options.items[0];
+        staleCheck = { pm: pm, player: player, at: Date.now(), repairs: staleRepairs, video: !!(first && first.MediaType === 'Video') };
+        var ev = window.Events;
+        if (stopsHeard !== pm && ev && typeof ev.on === 'function') {
+            stopsHeard = pm;
+            // Played by id, the item isn't at hand: playbackManager's stop event says what plays next.
+            ev.on(pm, 'playbackstop', function (e, info) {
+                if (staleCheck && info && info.player === staleCheck.player && info.nextMediaType === 'Video') {
+                    staleCheck.video = true;
+                }
+            });
+        }
+    }
+
+    function checkStaleOutcome() {
+        var c = staleCheck;
+        if (!c || Date.now() - c.at < 6000) {
+            return;
+        }
+        staleCheck = null;
+        if (staleRepairs !== c.repairs) {
+            return; // the leftover was seen (and reported)
+        }
+        if (c.pm._currentPlayer === c.player && isStale(c.pm)) {
+            repair(c.pm, 'after a video');
+        } else if (c.video && c.pm._currentPlayer !== c.player) {
+            evidence('stale-player', 'clean', 'the audio player let go when a video started');
+        }
     }
 
     // The Android app hands out jellyfin-web's playbackManager as NavigationHelper.playbackManager. Browsers don't,
@@ -100,7 +209,10 @@
         if (pm && pm !== hookedPm && typeof pm.play === 'function') {
             hookedPm = pm;
             var play = pm.play;
-            pm.play = function () {
+            pm.play = function (options) {
+                if (checking('stale-player')) {
+                    noteInterruption(pm, options);
+                }
                 repair(pm, 'before play');
                 return play.apply(this, arguments);
             };
@@ -120,6 +232,7 @@
 
     function checkStalePlayer() {
         var pm = hookPlaybackManager();
+        checkStaleOutcome();
         if (!pm || mediaLoaded() || !isStale(pm)) {
             staleSince = 0;
             return;
@@ -141,6 +254,17 @@
     // the old item with a play button that does nothing. Now Playing's back step after that line is skipped too.
     // Here, listeners of that one event run each on their own; when one failed and none asked to go back, the back
     // step Now Playing meant to take is taken. Every other event goes to Jellyfin's own trigger unchanged.
+    // Checking: a player's stop with nothing next while Now Playing is open in the phone layout is the situation behind
+    // the bug; every listener getting through it is a clean pass. Watching (off): Jellyfin's own trigger runs the event
+    // as it is, and a listener failing is reported (and the error goes on as before).
+    function mobileLayout() {
+        return document.documentElement.classList.contains('layout-mobile');
+    }
+
+    function nowPlayingOpen() {
+        return /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
+    }
+
     function guardStopEvents() {
         var ev = window.Events;
         if (!ev || typeof ev.trigger !== 'function') {
@@ -154,6 +278,19 @@
             var list = type === 'playbackstop' && obj && obj._callbacks && obj._callbacks[type];
             if (!Array.isArray(list)) {
                 return original.apply(this, arguments);
+            }
+            var state = (args && args[0]) || {};
+            // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
+            // NowPlayingItem.Type, in the phone layout.
+            var situation = !state.player && !state.NextMediaType && list.length > 0 && mobileLayout() && nowPlayingOpen();
+            if (watching('nowplaying-stop')) {
+                try {
+                    return original.apply(this, arguments);
+                } catch (e) {
+                    evidence('nowplaying-stop', 'bug', message(e));
+                    comeBack('nowplaying-stop');
+                    throw e;
+                }
             }
             var eventArgs = [{ type: type }].concat(args || []);
             var router = window.Emby && window.Emby.Page;
@@ -182,14 +319,16 @@
                 }
             }
             if (failed) {
-                var state = (args && args[0]) || {};
-                var leave = !askedBack && !state.NextMediaType && back && /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
-                applied('nowplaying-stop', String((failed && failed.message) || failed).slice(0, 120) + (leave ? '; closed Now Playing' : ''));
+                var leave = !askedBack && !state.NextMediaType && back && nowPlayingOpen();
+                evidence('nowplaying-stop', 'bug', message(failed));
+                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
                 if (leave) {
                     try {
                         back.call(router);
                     } catch (e) { /* stay */ }
                 }
+            } else if (situation) {
+                evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
         };
         guarded.__wcfGuarded = true;
@@ -204,7 +343,13 @@
     // jellyfin-web creates once and never resumes. Android suspends it when something else takes the audio (the app's
     // own video player, a call, another app); from then on audio loads but stays silent and frozen. Contexts that
     // route a media element are woken whenever media plays, and on the next tap if Android insists on one.
-    var contexts = [], waitingForTap = false, lastWake = 0;
+    // Checking and watching: media starting while a context sleeps gets 1.5 s for Jellyfin (or the browser) to wake it.
+    // Awake by then is a clean pass (counted on Android only, where the bug is); still asleep is the bug, and it's woken.
+    var contexts = [], waitingForTap = false, lastWake = 0, wakes = 0, considering = null;
+
+    function asleep(ctx) {
+        return ctx.state !== 'running' && ctx.state !== 'closed';
+    }
 
     function hookAudioContext() {
         [window.AudioContext, window.webkitAudioContext].forEach(function (AC) {
@@ -234,15 +379,15 @@
     }
 
     function wake(reason) {
-        if (!on['wake-audio']) {
+        if (!repairing('wake-audio')) {
             return false;
         }
-        var asleep = false;
+        var any = false;
         contexts.forEach(function (ctx) {
-            if (ctx.state === 'running' || ctx.state === 'closed' || !ctx.resume) {
+            if (!asleep(ctx) || !ctx.resume) {
                 return;
             }
-            asleep = true;
+            any = true;
             var was = ctx.state, p;
             try {
                 p = ctx.resume();
@@ -259,7 +404,41 @@
                 waitForTap();
             });
         });
-        return asleep;
+        if (any) {
+            wakes++;
+        }
+        return any;
+    }
+
+    function considerWake(reason) {
+        if (considering || !contexts.some(asleep)) {
+            return;
+        }
+        var c = considering = { reason: reason, wakes: wakes };
+        setTimeout(function () {
+            considering = null;
+            if (!mediaPlaying()) {
+                return; // paused or stopped meanwhile: nothing to tell
+            }
+            if (!contexts.some(asleep)) {
+                if (c.wakes === wakes && /Android/i.test(navigator.userAgent || '')) {
+                    evidence('wake-audio', 'clean', 'the audio output woke by itself (' + reason + ')');
+                }
+                return;
+            }
+            evidence('wake-audio', 'bug', 'the audio output was still ' + W.contextStates() + ' 1.5 s after ' + reason);
+            comeBack('wake-audio');
+            wake(reason);
+        }, 1500);
+    }
+
+    // Media starts or comes back: woken at once when on; given its chance first while checking or watching.
+    function mediaWakes(reason) {
+        if (mode['wake-audio'] === 'fix') {
+            wake(reason);
+        } else {
+            considerWake(reason);
+        }
     }
 
     function waitForTap() {
@@ -279,9 +458,9 @@
 
     function keepAwake() {
         var now = Date.now();
-        if (now - lastWake > 3000 && mediaPlaying() && contexts.some(function (c) { return c.state !== 'running' && c.state !== 'closed'; })) {
+        if (now - lastWake > 3000 && mediaPlaying() && contexts.some(asleep)) {
             lastWake = now;
-            wake('playing');
+            mediaWakes('playing');
         }
     }
 
@@ -305,8 +484,12 @@
     // userSettings.getSubtitleAppearanceSettings merges what it reads into a shared defaults object, so a "Custom" read
     // during playback would stick for the rest of the page and show on the subtitle settings page. Outside the player a
     // missing styling therefore reads as an explicit "Auto", which is what missing means.
+    // Checking: once a page, the styling reads as Jellyfin's own "Auto" for one video, to see what Jellyfin picks by
+    // itself: the browser's text track ("native": the fix is still needed, and it's back from the next subtitle track
+    // on) or its own subtitle element ("jellyfin-own": Jellyfin fixed it, and the fix stands down). Only outside
+    // fullscreen, and three tries a page at most.
     var SUBTITLE_KEY = 'localplayersubtitleappearance3';
-    var subtitleSwitchVideo = null;
+    var subtitleSwitchVideo = null, probe = null, probes = 0, probed = false;
 
     function desktopChromium() {
         var ua = navigator.userAgent || '';
@@ -339,12 +522,69 @@
             return value; // Native or Custom chosen
         }
         var video = desktopChromium() && document.querySelector('.videoPlayerContainer video');
+        if (video && checking('native-subtitles') && probing(video)) {
+            settings.subtitleStyling = 'Auto';
+            return JSON.stringify(settings);
+        }
+        if (!repairing('native-subtitles')) {
+            return value; // Jellyfin picks its own subtitle element by itself
+        }
         settings.subtitleStyling = video ? 'Custom' : 'Auto';
         if (video && video !== subtitleSwitchVideo) {
             subtitleSwitchVideo = video;
             applied('native-subtitles', 'subtitle styling Auto: Jellyfin\'s subtitle element (' + browserName() + ')');
         }
         return JSON.stringify(settings);
+    }
+
+    function manualTracksShowing(video) {
+        var shown = [], tracks = video.textTracks || [];
+        for (var i = 0; i < tracks.length; i++) {
+            if (String(tracks[i].label || '').indexOf('manualTrack') >= 0 && tracks[i].mode === 'showing') {
+                shown.push(tracks[i]);
+            }
+        }
+        return shown;
+    }
+
+    // Whether this video is the one Jellyfin's own choice is being seen on (starting that if none was yet).
+    function probing(video) {
+        if (probe) {
+            return probe.video === video;
+        }
+        if (probed || probes >= 3 || document.fullscreenElement || document.webkitFullscreenElement) {
+            return false;
+        }
+        probes++;
+        var p = probe = { video: video, inner: document.querySelector('.videoSubtitlesInner'), shown: manualTracksShowing(video), tries: 0 };
+        p.timer = setInterval(function () {
+            var inner = document.querySelector('.videoSubtitlesInner');
+            if (inner && inner !== p.inner) {
+                endProbe(p, 'jellyfin-own');
+            } else if (manualTracksShowing(video).some(function (t) { return p.shown.indexOf(t) < 0; })) {
+                endProbe(p, 'native');
+            } else if (++p.tries >= 40 || !video.isConnected) {
+                endProbe(p, null); // no subtitles in 10 s, or the video closed: next video, or next subtitle track
+            }
+        }, 250);
+        return true;
+    }
+
+    function endProbe(p, result) {
+        clearInterval(p.timer);
+        if (probe === p) {
+            probe = null;
+        }
+        if (!result) {
+            return;
+        }
+        probed = true;
+        if (result === 'native') {
+            evidence('native-subtitles', 'native', 'subtitle styling Auto: the browser\'s text track (' + browserName() + ')');
+        } else {
+            evidence('native-subtitles', 'jellyfin-own', 'subtitle styling Auto: Jellyfin\'s subtitle element (' + browserName() + ')');
+            mode['native-subtitles'] = 'off';
+        }
     }
 
     function hookSubtitleStyling() {
@@ -367,16 +607,16 @@
     }
 
     // ------------------------------------------------------------------ start
-    if (on['native-subtitles']) {
+    if (repairing('native-subtitles')) {
         hookSubtitleStyling(); // before jellyfin-web reads its settings
     }
     if (on['wake-audio']) {
         hookAudioContext(); // before jellyfin-web creates its context
         // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
-        document.addEventListener('play', function () { wake('play'); }, true);
+        document.addEventListener('play', function () { mediaWakes('play'); }, true);
         document.addEventListener('visibilitychange', function () {
             if (!document.hidden && mediaPlaying()) {
-                wake('back in front');
+                mediaWakes('back in front');
             }
         });
     }

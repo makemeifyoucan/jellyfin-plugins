@@ -50,7 +50,8 @@ async function setup(fixes, opts = {}) {
     if (opts.before) { opts.before(w); }
     // The injected tag, as the plugin writes it (outside-only: not run by jsdom; the code is evaluated below).
     const tag = w.document.createElement('script');
-    tag.setAttribute('src', '../WebClientFixes/fixes.js?v=1.0.0.0&f=' + fixes.join(','));
+    // fixes: the ids to repair (f=), or the query after the version, as in 'f=&c=stale-player&w=wake-audio'
+    tag.setAttribute('src', '../WebClientFixes/fixes.js?v=1.0.0.0&' + (typeof fixes === 'string' ? fixes : 'f=' + fixes.join(',')));
     w.document.head.appendChild(tag);
     w.eval(SCRIPT);
     return { w, doc: w.document, posts };
@@ -382,6 +383,254 @@ function buggyPm() {
         const s = await subsSetup(UA.chrome, ['wake-audio']);
         s.openPlayer();
         check('subs switched off: localStorage untouched', !s.w.Storage.prototype.getItem.__wcfSubtitles && s.read() === null);
+        s.w.close();
+    }
+
+    // ================================================================ 0.10: checking (c=) and watching (w=) after an upgrade
+    const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
+    {
+        const { w } = await setup('f=wake-audio&c=stale-player,native-subtitles&w=nowplaying-stop');
+        const W = w.__webClientFixes;
+        check('modes: read from the URL', W.modes['wake-audio'] === 'fix' && W.modes['stale-player'] === 'check' && W.modes['native-subtitles'] === 'check' && W.modes['nowplaying-stop'] === 'watch');
+        check('modes: all of them hooked', W.fixes['wake-audio'] && W.fixes['stale-player'] && W.fixes['nowplaying-stop'] && W.fixes['native-subtitles']);
+        w.close();
+    }
+
+    // stale-player: a playbackManager where a video takes over from audio, buggy (#8900) or fixed
+    const videoPm = fixed => {
+        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
+        return {
+            audioPlayer, plays: [], item: { Id: 'song', MediaType: 'Audio' },
+            _currentPlayer: audioPlayer,
+            currentItem(p) { return p === audioPlayer ? this.item : null; },
+            play(o) {
+                this.plays.push(o);
+                const next = (o.items && o.items[0]) || { Id: o.ids[0], MediaType: o.kind };
+                if (next.MediaType !== 'Video') { this._currentPlayer = audioPlayer; this.item = next; return Promise.resolve(); }
+                if (fixed) {
+                    // the audio player stops normally and lets go; playbackManager says what plays next
+                    this._currentPlayer = null;
+                    this.item = null;
+                    if (this.events) { this.events.trigger(this, 'playbackstop', [{ player: audioPlayer, state: {}, nextItem: next, nextMediaType: 'Video' }]); }
+                } else {
+                    this.item = null; // stopped with its "stopped" event unbound: still current, nothing loaded
+                }
+                return Promise.resolve();
+            }
+        };
+    };
+    const staleRun = async (query, fixed, playArgs, opts = {}) => {
+        const pm = videoPm(fixed);
+        const events = jellyfinEvents();
+        pm.events = opts.noStopEvent ? null : events;
+        const env = await setup(query, { before: win => { win.NavigationHelper = { playbackManager: pm }; win.Events = events; } });
+        await wait(300);
+        pm.play(playArgs);
+        await wait(opts.waitMs || 6700);
+        return Object.assign(env, { pm });
+    };
+    {
+        const runs = await Promise.all([
+            staleRun('f=&c=stale-player', true, { items: [{ Id: 'film', MediaType: 'Video' }] }),
+            staleRun('f=&c=stale-player', true, { ids: ['film'], kind: 'Video' }),
+            staleRun('f=&c=stale-player', true, { ids: ['film'], kind: 'Video' }, { noStopEvent: true }),
+            staleRun('f=&c=stale-player', true, { items: [{ Id: 'song2', MediaType: 'Audio' }] }),
+            staleRun('f=&c=stale-player', false, { items: [{ Id: 'film', MediaType: 'Video' }] }),
+            staleRun('f=&w=stale-player', false, { items: [{ Id: 'film', MediaType: 'Video' }] }),
+            staleRun('f=&w=stale-player', true, { items: [{ Id: 'film', MediaType: 'Video' }] }),
+            staleRun('f=stale-player', true, { items: [{ Id: 'film', MediaType: 'Video' }] })
+        ]);
+        const [byItem, byId, byIdNoEvent, audioToAudio, buggy, watchBuggy, watchFixed, plain] = runs;
+        check('stale check: a video took over and the audio player let go: clean', checks(byItem.posts).join() === 'stale-player:clean' && /let go/.test(byItem.posts.find(p => p.body.Result).body.Detail), checks(byItem.posts).join());
+        check('stale check: played by id, playbackManager\'s stop event tells it was a video: clean', checks(byId.posts).join() === 'stale-player:clean', checks(byId.posts).join());
+        check('stale check: played by id with nothing saying it was a video: nothing told', checks(byIdNoEvent.posts).length === 0);
+        check('stale check: audio after audio isn\'t the situation: nothing told', checks(audioToAudio.posts).length === 0);
+        check('stale check: the leftover (#8900): repaired, and told as the bug', checks(buggy.posts).join() === 'stale-player:bug' && buggy.pm._currentPlayer === null && buggy.w.__webClientFixes.applied['stale-player'] === 1, checks(buggy.posts).join());
+        check('stale watch: the leftover: told, repaired, and the fix is on again here', checks(watchBuggy.posts).join() === 'stale-player:bug' && watchBuggy.pm._currentPlayer === null && watchBuggy.w.__webClientFixes.modes['stale-player'] === 'fix');
+        check('stale watch: Jellyfin handling it tells nothing (clean passes are only for checks)', checks(watchFixed.posts).length === 0 && watchFixed.posts.length === 0);
+        check('stale on: no checks told', checks(plain.posts).length === 0);
+        runs.forEach(r => r.w.close());
+    }
+
+    // nowplaying-stop
+    const npRun = async (query, opts = {}) => {
+        const events = jellyfinEvents();
+        let backs = 0;
+        const env = await setup(query, { hash: opts.hash || '#/queue', before: win => { win.Events = events; win.Emby = { Page: { back() { backs++; return Promise.resolve(); } } }; } });
+        if (opts.layout !== 'desktop') { env.doc.documentElement.classList.add('layout-mobile'); }
+        await wait(300);
+        return Object.assign(env, { events, backs: () => backs });
+    };
+    const nowPlaying = (events, player, failing) => {
+        events.on(player, 'playbackstop', () => {});
+        events.on(player, 'playbackstop', (e, state) => { if (!state.NextMediaType) { if (failing) { const item = undefined; return item.Type; } } });
+    };
+    {
+        const s = await npRun('f=&c=nowplaying-stop');
+        const player = {};
+        nowPlaying(s.events, player, false);
+        s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]);
+        await wait(30);
+        check('stop check: Now Playing got through a stop with nothing next: clean', checks(s.posts).join() === 'nowplaying-stop:clean' && s.backs() === 0, checks(s.posts).join());
+        s.events.trigger({ player }, 'playbackstop', [{ player, state: {} }]);
+        s.w.close();
+    }
+    {
+        const s = await npRun('f=&c=nowplaying-stop');
+        const player = {};
+        nowPlaying(s.events, player, true);
+        let threw = false;
+        try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = true; }
+        await wait(30);
+        check('stop check: the failing listener: contained, Now Playing closed, told as the bug', !threw && s.backs() === 1 && checks(s.posts).join() === 'nowplaying-stop:bug' && s.w.__webClientFixes.applied['nowplaying-stop'] === 1, checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const runs = await Promise.all([npRun('f=&c=nowplaying-stop', { layout: 'desktop' }), npRun('f=&c=nowplaying-stop', { hash: '#/home' }), npRun('f=&c=nowplaying-stop')]);
+        const player = {};
+        nowPlaying(runs[0].events, player, false);
+        runs[0].events.trigger(player, 'playbackstop', [{}]);
+        nowPlaying(runs[1].events, player, false);
+        runs[1].events.trigger(player, 'playbackstop', [{}]);
+        const pm = {};
+        runs[2].events.on(pm, 'playbackstop', () => {});
+        runs[2].events.trigger(pm, 'playbackstop', [{ player, state: {}, nextMediaType: null }]);
+        nowPlaying(runs[2].events, player, false);
+        runs[2].events.trigger(player, 'playbackstop', [{ NextMediaType: 'Audio' }]);
+        await wait(30);
+        check('stop check: not the situation (computer layout, Now Playing closed, playbackManager\'s own event, a next item): nothing told', runs.every(r => checks(r.posts).length === 0), runs.map(r => checks(r.posts).join()).join(' / '));
+        runs.forEach(r => r.w.close());
+    }
+    {
+        const s = await npRun('f=&w=nowplaying-stop');
+        const player = {}, ran = [];
+        nowPlaying(s.events, player, true);
+        s.events.on(player, 'playbackstop', () => ran.push('after'));
+        let threw = false;
+        try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = true; }
+        await wait(30);
+        check('stop watch: Jellyfin\'s own trigger runs as it is (the error goes on), told as the bug', threw && ran.length === 0 && s.backs() === 0 && checks(s.posts).join() === 'nowplaying-stop:bug', checks(s.posts).join());
+        let threwAgain = false;
+        try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threwAgain = true; }
+        check('stop watch: from then on the fix is on here', !threwAgain && ran.length === 1 && s.backs() === 1 && s.w.__webClientFixes.modes['nowplaying-stop'] === 'fix');
+        s.w.close();
+    }
+    {
+        const s = await npRun('f=&w=nowplaying-stop');
+        const player = {};
+        nowPlaying(s.events, player, false);
+        s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]);
+        await wait(30);
+        check('stop watch: a clean stop tells nothing', s.posts.length === 0);
+        s.w.close();
+    }
+
+    // wake-audio: Jellyfin (or the browser) waking the context by itself, or not
+    const wakeRun = async (query, opts = {}) => {
+        const env = await setup(query, { before: win => { Object.defineProperty(win.navigator, 'userAgent', { get: () => opts.ua || UA.webview, configurable: true }); } });
+        const a = addMedia(env.w, 'audio');
+        const ctx = new env.w.AudioContext();
+        ctx.createMediaElementSource(a);
+        ctx.state = 'suspended';
+        if (opts.selfWake) { setTimeout(() => { ctx.state = 'running'; }, opts.selfWake); }
+        a.dispatchEvent(new env.w.Event('play'));
+        await wait(100);
+        const early = ctx.resumes;
+        if (opts.during) { opts.during(env.w); }
+        await wait(1700);
+        return Object.assign(env, { ctx, early });
+    };
+    {
+        const runs = await Promise.all([
+            wakeRun('f=&c=wake-audio', { selfWake: 500 }),
+            wakeRun('f=&c=wake-audio', { selfWake: 500, ua: UA.chrome }),
+            wakeRun('f=&c=wake-audio'),
+            wakeRun('f=&w=wake-audio'),
+            wakeRun('f=&c=wake-audio', { selfWake: 800, during: w => w.__webClientFixes.wakeAudio('another plugin') }),
+            wakeRun('f=&w=wake-audio', { selfWake: 500 })
+        ]);
+        const [selfAndroid, selfDesktop, asleep, watchAsleep, askedMeanwhile, watchSelf] = runs;
+        check('wake check: not woken at once: Jellyfin gets its chance', selfAndroid.early === 0 && asleep.early === 0 && watchAsleep.early === 0);
+        check('wake check: woke by itself on Android: clean', checks(selfAndroid.posts).join() === 'wake-audio:clean' && selfAndroid.ctx.resumes === 0, checks(selfAndroid.posts).join());
+        check('wake check: woke by itself on a computer: nothing told (the bug is Android\'s)', checks(selfDesktop.posts).length === 0);
+        check('wake check: still asleep 1.5 s on: woken, and told as the bug', asleep.ctx.state === 'running' && asleep.ctx.resumes === 1 && checks(asleep.posts).join() === 'wake-audio:bug' && /still suspended 1.5 s after play/.test(asleep.posts.find(p => p.body.Result).body.Detail), checks(asleep.posts).join());
+        check('wake watch: still asleep: told, woken, and the fix is on again here', watchAsleep.ctx.state === 'running' && checks(watchAsleep.posts).join() === 'wake-audio:bug' && watchAsleep.w.__webClientFixes.modes['wake-audio'] === 'fix');
+        check('wake check: another plugin waking it meanwhile: nothing told', checks(askedMeanwhile.posts).length === 0 && askedMeanwhile.ctx.resumes === 1);
+        check('wake watch: off, so other plugins can\'t wake it; woke by itself: nothing told', watchSelf.w.__webClientFixes.wakeAudio('x') === false && watchSelf.posts.length === 0);
+        runs.forEach(r => r.w.close());
+    }
+
+    // native-subtitles: seeing once what Jellyfin's own "Auto" picks
+    const tracksOf = v => { const list = []; Object.defineProperty(v, 'textTracks', { value: list, configurable: true }); return list; };
+    {
+        const s = await subsSetup(UA.chrome, 'f=&c=native-subtitles');
+        s.w.localStorage.setItem(KEY, JSON.stringify({ subtitleStyling: 'Auto', textSize: 'larger' }));
+        check('subs check: outside the player: Auto', s.styling() === 'Auto');
+        const player = s.openPlayer();
+        const tracks = tracksOf(player.querySelector('video'));
+        check('subs check: the first video reads Jellyfin\'s own Auto', s.styling() === 'Auto' && s.styling() === 'Auto' && !s.w.__webClientFixes.applied['native-subtitles']);
+        tracks.push({ label: 'manualTrack', mode: 'showing' }); // jellyfin-web's native path
+        await wait(400);
+        check('subs check: the browser\'s text track: told "native"', checks(s.posts).join() === 'native-subtitles:native' && /\(Chrome 157\)/.test(s.posts.find(p => p.body.Result).body.Detail), checks(s.posts).join());
+        check('subs check: then the fix is back: Custom', s.styling() === 'Custom' && s.w.__webClientFixes.applied['native-subtitles'] === 1);
+        player.remove();
+        s.openPlayer();
+        check('subs check: no second look this page', s.styling() === 'Custom' && checks(s.posts).length === 1);
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.chrome, 'f=&c=native-subtitles');
+        const player = s.openPlayer();
+        tracksOf(player.querySelector('video'));
+        check('subs check: nothing stored: Auto for the look', s.styling() === 'Auto');
+        const box = s.doc.createElement('div');
+        box.className = 'videoSubtitles';
+        box.innerHTML = '<div class="videoSubtitlesInner"></div>';
+        player.appendChild(box); // jellyfin-web's own subtitle element
+        await wait(400);
+        check('subs check: Jellyfin\'s own element: told "jellyfin-own", and the fix stands down', checks(s.posts).join() === 'native-subtitles:jellyfin-own' && s.w.__webClientFixes.modes['native-subtitles'] === 'off', checks(s.posts).join());
+        check('subs check: ...reads as stored from then on', s.read() === null);
+        s.w.close();
+    }
+    {
+        // A subtitle element left from before the look isn't Jellyfin choosing it.
+        const s = await subsSetup(UA.chrome, 'f=&c=native-subtitles');
+        const old = s.doc.createElement('div');
+        old.className = 'videoSubtitles';
+        old.innerHTML = '<div class="videoSubtitlesInner"></div>';
+        s.doc.body.appendChild(old);
+        const player = s.openPlayer();
+        const tracks = tracksOf(player.querySelector('video'));
+        s.read();
+        await wait(400);
+        tracks.push({ label: 'manualTrack', mode: 'showing' });
+        await wait(400);
+        check('subs check: an element already there doesn\'t count; the browser\'s track then does', checks(s.posts).join() === 'native-subtitles:native', checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.chrome, 'f=&c=native-subtitles');
+        for (let i = 0; i < 3; i++) {
+            const player = s.openPlayer();
+            s.read();
+            player.remove(); // closed before any subtitles: nothing seen
+            await wait(400);
+        }
+        s.openPlayer();
+        check('subs check: three looks a page at most, then the fix', s.styling() === 'Custom' && checks(s.posts).length === 0);
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.chrome, 'f=&c=native-subtitles');
+        Object.defineProperty(s.doc, 'fullscreenElement', { get: () => s.doc.body, configurable: true });
+        s.openPlayer();
+        check('subs check: no look in fullscreen (the bug shows there): the fix', s.styling() === 'Custom');
+        s.w.close();
+    }
+    {
+        const s = await subsSetup(UA.firefox, 'f=&c=native-subtitles');
+        s.openPlayer();
+        check('subs check: not Chromium: nothing looked at or changed', s.styling() === 'Auto' && checks(s.posts).length === 0);
         s.w.close();
     }
 

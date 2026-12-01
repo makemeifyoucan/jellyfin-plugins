@@ -5,6 +5,8 @@ using System.Security.Claims;
 using System.Text;
 using Jellyfin.Plugin.WebClientFixes;
 using Jellyfin.Plugin.WebClientFixes.Api;
+using Jellyfin.Plugin.WebClientFixes.Configuration;
+using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -37,6 +39,9 @@ var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", new[] { "stal
 Check("inject: tag with version and fixes", injected.Contains("<script defer src=\"../WebClientFixes/fixes.js?v=1.0.0.0&f=stale-player,wake-audio\"></script>", StringComparison.Ordinal), injected);
 Check("inject: ahead of jellyfin-web", injected.IndexOf("fixes.js", StringComparison.Ordinal) < injected.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
 Check("inject: once", FixesInjectionStartupFilter.Inject(injected, "1.0.0.0", new[] { "x" }) == injected);
+var withModes = FixesInjectionStartupFilter.Inject(Page, "0.10.0.0", new ScriptModes(new[] { "wake-audio" }, new[] { "stale-player", "native-subtitles" }, new[] { "nowplaying-stop" }));
+Check("0.10: modes in the URL: f= repair, c= check, w= watch", withModes.Contains("fixes.js?v=0.10.0.0&f=wake-audio&c=stale-player,native-subtitles&w=nowplaying-stop\"", StringComparison.Ordinal), withModes);
+Check("0.10: nothing checked or watched: the URL is as before", FixesInjectionStartupFilter.Inject(Page, "1", ScriptModes.AllFix(new[] { "wake-audio" })).Contains("fixes.js?v=1&f=wake-audio\"", StringComparison.Ordinal));
 
 // ---------------- FixLog
 var logger = new ListLogger();
@@ -60,12 +65,179 @@ log.Record("wake-audio", "phone\nINFO forged", "app", "line one\r\nline two", t0
 var cleaned = log.Status().Single(s => s.Id == "wake-audio");
 Check("1.0.1: device text can't start new log lines", cleaned.LastDetail == "line one  line two" && cleaned.LastDevice == "phone INFO forged" && logger.Lines.All(l => !l.Contains('\n')), cleaned.LastDetail);
 
+// ---------------- Retirement (0.10): checks after a Jellyfin upgrade, with a clock of its own
+var dir = Directory.CreateTempSubdirectory().FullName;
+var file = Path.Combine(dir, "WebClientFixes", "retirement.json");
+var now = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+var rlog = new ListLogger();
+FixRetirement R(IReadOnlyList<FixInfo>? catalog = null) => new(file, rlog, () => now, catalog);
+FixState S(FixRetirement x, string id) => x.Snapshot()[id];
+string Modes(FixRetirement x, PluginConfiguration c)
+{
+    var m = x.Modes(c);
+    return $"f={string.Join(',', m.Fix)} c={string.Join(',', m.Check)} w={string.Join(',', m.Watch)}";
+}
+
+const string All4 = "stale-player,nowplaying-stop,wake-audio,native-subtitles";
+var conf = new PluginConfiguration();
+var r = R();
+r.OnStartup(new Version(12, 4, 0, 0), conf);
+Check("retire: first run only notes the version", r.Snapshot().Values.All(s => s.Mode == FixMode.Active) && r.JellyfinVersion == "12.4.0" && File.Exists(file));
+Check("retire: every fix repairs", Modes(r, conf) == $"f={All4} c= w=", Modes(r, conf));
+now = now.AddHours(5);
+r = R();
+r.OnStartup(new Version(12, 4, 0), conf);
+Check("retire: a restart on the same version changes nothing", r.Snapshot().Values.All(s => s.Mode == FixMode.Active));
+
+conf.WakeAudio = false;
+r.SwitchesChanged(conf);
+now = now.AddDays(1);
+r = R();
+r.OnStartup(new Version(12, 5, 0), conf);
+var sp = S(r, "stale-player");
+Check("retire: an upgrade checks every fix switched on", sp.Mode == FixMode.Checking && S(r, "native-subtitles").Mode == FixMode.Checking && sp.Until == now + FixRetirement.CheckFor && sp.Reason!.Contains("from 12.4.0 to 12.5.0", StringComparison.Ordinal), sp.Reason);
+Check("retire: a fix switched off isn't checked", S(r, "wake-audio").Mode == FixMode.Active);
+Check("retire: checked fixes ride in c= (still repairing), the one off in none", Modes(r, conf) == "f= c=stale-player,nowplaying-stop,native-subtitles w=", Modes(r, conf));
+Check("retire: logged", rlog.Lines.Any(l => l.Contains("No audio after a video (Android) is now Checking", StringComparison.Ordinal)), string.Join(" | ", rlog.Lines));
+
+Check("retire: unknown fix or result refused", !r.Record("made-up", "clean", "d1", "Test Phone", null) && !r.Record("stale-player", "fine", "d1", "Test Phone", null));
+r.Record("stale-player", "clean", "d1", "Test Phone", null);
+r.Record("stale-player", "clean", "d1", "Test Phone", null);
+Check("retire: one device counts once an hour", S(r, "stale-player").Clean == 1);
+now = now.AddHours(2);
+r.Record("stale-player", "clean", "d1", "Test Phone", null);
+r.Record("stale-player", "clean", "d2", "Test Tablet", null);
+r.Record("stale-player", "clean", "d3", "Test Tablet 2", null);
+r.Record("stale-player", "clean", "d4", "Test Tablet 3", null);
+Check("retire: five clean passes on one day aren't enough", S(r, "stale-player").Mode == FixMode.Checking && S(r, "stale-player").Clean == 5 && S(r, "stale-player").CleanDays.Count == 1);
+Check("retire: device ids aren't kept", !File.ReadAllText(file).Contains("\"d1\"", StringComparison.Ordinal));
+now = now.AddDays(1);
+r.Record("stale-player", "clean", "d1", "Test Phone", null);
+sp = S(r, "stale-player");
+Check("retire: ...on a second day: off, and watched", sp.Mode == FixMode.Watching && sp.Until == now + FixRetirement.WatchFor && sp.FixedOn == "12.5.0" && sp.Reason!.Contains("6 times on 2 days", StringComparison.Ordinal), sp.Reason);
+Check("retire: watched fixes ride in w=", Modes(r, conf) == "f= c=nowplaying-stop,native-subtitles w=stale-player", Modes(r, conf));
+r.Record("native-subtitles", "clean", "d1", "Test Phone", null);
+Check("retire: subtitles aren't retired by clean passes", S(r, "native-subtitles").Mode == FixMode.Checking && S(r, "native-subtitles").Clean == 0);
+r.Record("nowplaying-stop", "bug", "d1", "Test Phone", "Cannot read properties of undefined (reading 'Type')");
+var np = S(r, "nowplaying-stop");
+Check("retire: the bug while checking: on until the next upgrade", np.Mode == FixMode.Active && np.Until is null && np.Reason!.Contains("12.5.0 still needs it (on Test Phone: Cannot read", StringComparison.Ordinal), np.Reason);
+r.Record("nowplaying-stop", "clean", "d2", "Test Tablet", null);
+Check("retire: no checks once it's on again", S(r, "nowplaying-stop").Mode == FixMode.Active && S(r, "nowplaying-stop").Clean == 0);
+r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)");
+Check("retire: Jellyfin's own subtitle element: retired at once", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.5.0");
+Check("retire: retired fixes aren't in the script at all", Modes(r, conf) == "f=nowplaying-stop c= w=stale-player", Modes(r, conf));
+
+var again = R();
+Check("retire: state kept across restarts", S(again, "stale-player").Mode == FixMode.Watching && S(again, "native-subtitles").Mode == FixMode.Retired);
+again.Record("stale-player", "bug", "d1", "Test Phone", "before play (Html Audio Player)");
+Check("retire: the bug while watching: back on", S(again, "stale-player").Mode == FixMode.Active && S(again, "stale-player").Reason!.Contains("came back", StringComparison.Ordinal) && S(again, "stale-player").FixedOn is null);
+
+// A check that runs out, a watch that runs out
+now = now.AddDays(10);
+r = R();
+r.OnStartup(new Version(12, 6, 0), conf);
+Check("retire: next upgrade checks again", S(r, "stale-player").Mode == FixMode.Checking && S(r, "nowplaying-stop").Mode == FixMode.Checking && S(r, "native-subtitles").Mode == FixMode.Retired);
+r.Record("stale-player", "clean", "d1", "Test Phone", null);
+now = now.AddDays(29);
+r.Expire();
+Check("retire: checks still on before 30 days", S(r, "stale-player").Mode == FixMode.Checking);
+now = now.AddDays(1).AddMinutes(1);
+r.Expire();
+sp = S(r, "stale-player");
+Check("retire: checks end after 30 days without enough evidence (fix stays on)", sp.Mode == FixMode.Active && sp.Reason!.Contains("not enough evidence", StringComparison.Ordinal) && sp.Reason.Contains("1 of 5 clean passes, on 1 of 2 days", StringComparison.Ordinal), sp.Reason);
+Check("retire: ...for every fix being checked", S(r, "nowplaying-stop").Mode == FixMode.Active);
+
+conf.WakeAudio = true;
+r.SwitchesChanged(conf);
+now = now.AddDays(1);
+r = R();
+r.OnStartup(new Version(12, 7, 0), conf);
+foreach (var day in new[] { 0, 1 })
+{
+    for (var i = 0; i < 3; i++)
+    {
+        r.Record("wake-audio", "clean", "dev" + i, "Test Phone", null);
+    }
+
+    now = now.AddDays(1);
+}
+
+Check("retire: wake-audio watched", S(r, "wake-audio").Mode == FixMode.Watching);
+now = now.AddDays(10);
+r = R();
+r.OnStartup(new Version(12, 8, 0), conf);
+Check("retire: an upgrade while watching watches again, from then on", S(r, "wake-audio").Mode == FixMode.Watching && S(r, "wake-audio").Until == now + FixRetirement.WatchFor && S(r, "wake-audio").FixedOn == "12.7.0");
+now = now.AddDays(30).AddMinutes(1);
+r.Expire();
+Check("retire: a watch without the bug for 30 days retires the fix", S(r, "wake-audio").Mode == FixMode.Retired && S(r, "wake-audio").Reason!.Contains("since Jellyfin 12.7.0 handled it", StringComparison.Ordinal), S(r, "wake-audio").Reason);
+
+// Downgrades
+r = R();
+r.OnStartup(new Version(12, 7, 1), conf);
+Check("retire: a downgrade still at or past the version that handled it keeps it retired", S(r, "wake-audio").Mode == FixMode.Retired && S(r, "native-subtitles").Mode == FixMode.Retired);
+r = R();
+r.OnStartup(new Version(12, 6, 0), conf);
+Check("retire: below it: back on", S(r, "wake-audio").Mode == FixMode.Active && S(r, "native-subtitles").Mode == FixMode.Retired);
+r = R();
+r.OnStartup(new Version(12, 4, 0), conf);
+Check("retire: below the version Jellyfin's subtitle element showed up on: back on", S(r, "native-subtitles").Mode == FixMode.Active && S(r, "native-subtitles").Reason!.Contains("went back to 12.4.0", StringComparison.Ordinal), S(r, "native-subtitles").Reason);
+Check("retire: a downgrade starts no checks", r.Snapshot().Values.All(s => s.Mode != FixMode.Checking));
+
+// The admin
+now = now.AddDays(1);
+r = R();
+r.OnStartup(new Version(12, 9, 0), conf);
+r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+r.Record("nowplaying-stop", "native", "d1", "Test Phone", null);
+Check("retire: 'native' counts as the bug", S(r, "nowplaying-stop").Mode == FixMode.Active);
+Check("retire: Restore turns a retired fix back on", r.Restore("native-subtitles") && S(r, "native-subtitles").Mode == FixMode.Active && S(r, "native-subtitles").Reason == "turned back on by an admin" && !r.Restore("made-up"));
+r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+Check("retire: ...and isn't checked again until the next upgrade", S(r, "native-subtitles").Mode == FixMode.Active);
+r = R();
+r.OnStartup(new Version(12, 9, 1), conf);
+r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+conf.FixNativeSubtitles = false;
+r.SwitchesChanged(conf);
+Check("retire: switching a retired fix off keeps it retired", S(r, "native-subtitles").Mode == FixMode.Retired);
+conf.FixNativeSubtitles = true;
+r.SwitchesChanged(conf);
+Check("retire: switching it on again brings it back", S(r, "native-subtitles").Mode == FixMode.Active && S(r, "native-subtitles").Reason == "switched on by an admin");
+r = R();
+r.OnStartup(new Version(12, 10, 0), conf);
+conf.AutoRetire = false;
+Check("retire: retirement off: every fix as its switch says", Modes(r, conf) == $"f={All4} c= w=", Modes(r, conf));
+r.SwitchesChanged(conf);
+Check("retire: ...and checks dropped", r.Snapshot().Values.All(s => s.Mode == FixMode.Active) && S(r, "stale-player").Reason == "automatic retirement was switched off");
+now = now.AddDays(1);
+r = R();
+r.OnStartup(new Version(12, 11, 0), conf);
+Check("retire: no checks after an upgrade while it's off", r.Snapshot().Values.All(s => s.Mode == FixMode.Active));
+conf.AutoRetire = true;
+r.SwitchesChanged(conf);
+
+// A fix the plugin knows Jellyfin fixed
+var known = FixCatalog.All.Select(f => f.Id == "nowplaying-stop" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
+r = R(known);
+r.OnStartup(new Version(12, 11, 2), conf);
+Check("retire: listed as fixed in a later Jellyfin: not retired", S(r, "nowplaying-stop").Mode == FixMode.Checking);
+r = R(known);
+r.OnStartup(new Version(12, 12, 0), conf);
+Check("retire: on the Jellyfin that fixed it: retired, no checks", S(r, "nowplaying-stop").Mode == FixMode.Retired && S(r, "nowplaying-stop").FixedOn == "12.12.0" && S(r, "stale-player").Mode == FixMode.Checking, S(r, "nowplaying-stop").Reason);
+
+File.WriteAllText(file, "{ not json");
+var warnLog = new ListLogger();
+var unreadable = new FixRetirement(file, warnLog, () => now);
+Check("retire: an unreadable file: every fix as its switch says, and a warning", unreadable.Snapshot().Values.All(s => s.Mode == FixMode.Active) && warnLog.Lines.Any(l => l.Contains("could not read", StringComparison.Ordinal)));
+
 // ---------------- Controller
+var apiRetirement = new FixRetirement(Path.Combine(dir, "api", "retirement.json"), NullLogger.Instance, () => now);
+apiRetirement.OnStartup(new Version(12, 4, 0), conf);
+apiRetirement.OnStartup(new Version(12, 5, 0), conf);
 FixesController Controller(FixLog l)
 {
     var ctx = new DefaultHttpContext();
-    ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "listener"), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
-    return new FixesController(l) { ControllerContext = new ControllerContext { HttpContext = ctx } };
+    ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "listener"), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-DeviceId", "test-device-id"), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
+    return new FixesController(l, apiRetirement) { ControllerContext = new ControllerContext { HttpContext = ctx } };
 }
 
 var log2 = new FixLog(NullLogger<FixLog>.Instance);
@@ -74,6 +246,14 @@ var s2 = log2.Status().Single(s => s.Id == "nowplaying-stop");
 Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s2.LastClient == "Jellyfin Android" && s2.Count == 1);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
 Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 4);
+Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
+Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
+Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
+Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
+var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
+var spStatus = status.Single(x => x.Id == "stale-player");
+Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
+Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
 var script = sc.GetScript() as FileStreamResult;
@@ -131,10 +311,20 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var off = await Get("/jf/web/");
     Check("live: all fixes off -> script not added", off.Resp.StatusCode == HttpStatusCode.OK && !off.Body.Contains("WebClientFixes", StringComparison.Ordinal));
     cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = true;
+    var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
+    liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains("&f=stale-player,nowplaying-stop,wake-audio,native-subtitles", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right", Encoding.UTF8.GetByteCount(on.Body) == (on.Resp.Content.Headers.ContentLength ?? -1));
+    liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
+    liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
+    var checking = await Get("/jf/web/");
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains("&f=&c=stale-player,nowplaying-stop,wake-audio\"", StringComparison.Ordinal), checking.Body);
+    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = false;
+    var allRetired = await Get("/jf/web/");
+    Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
+    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = true;
     var broken = await Get("/broken/web/index.html");
     Check("live: an error further down the pipeline passes through (500, not an empty 200)", broken.Resp.StatusCode == HttpStatusCode.InternalServerError, broken.Resp.StatusCode.ToString());
 #if WITH_DOGEAR
@@ -150,7 +340,7 @@ await app.StopAsync();
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
-sealed class ListLogger : ILogger<FixLog>
+sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>
 {
     public List<string> Lines { get; } = new();
 
