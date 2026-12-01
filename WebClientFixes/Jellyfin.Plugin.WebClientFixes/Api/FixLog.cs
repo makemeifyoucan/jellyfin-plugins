@@ -15,6 +15,9 @@ public sealed class FixLog
 {
     public static readonly TimeSpan LogEvery = TimeSpan.FromMinutes(10);
 
+    /// <summary>The most one report counts for: a device reports a fix at most once a minute, with its count since.</summary>
+    public const int MaxCount = 1000;
+
     /// <summary>The fixes a device may report, with what the log calls them.</summary>
     public static readonly IReadOnlyDictionary<string, string> Fixes = new Dictionary<string, string>
     {
@@ -34,8 +37,8 @@ public sealed class FixLog
         _logger = logger;
     }
 
-    /// <summary>Records one report. Returns false for an unknown fix id.</summary>
-    public bool Record(string fix, string? device, string? client, string? detail, DateTime? now = null)
+    /// <summary>Records one report: <paramref name="count"/> times the fix stepped in since the device's last report. Returns false for an unknown fix id.</summary>
+    public bool Record(string fix, string? device, string? client, string? detail, DateTime? now = null, int count = 1)
     {
         if (!Fixes.TryGetValue(fix, out var what))
         {
@@ -43,14 +46,15 @@ public sealed class FixLog
         }
 
         var at = now ?? DateTime.UtcNow;
+        count = Math.Clamp(count, 1, MaxCount); // scripts from before 0.11 send none: once
         // All three come from the device (its sign-in names the device and app): one log line each, nothing forged.
         detail = Clean(detail, 200);
         device = Clean(device, 100);
         client = Clean(client, 100);
         _entries.AddOrUpdate(
             fix,
-            _ => new Entry(1, at, device, client, detail),
-            (_, e) => new Entry(e.Count + 1, at, device, client, detail));
+            _ => new Entry(count, at, device, client, detail),
+            (_, e) => new Entry(e.Count + count, at, device, client, detail));
         var key = fix + "|" + device;
         var last = _logged.GetValueOrDefault(key);
         if (at - last >= LogEvery)
@@ -108,6 +112,9 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
     public int Clean { get; init; }
 
     public int CleanDays { get; init; }
+
+    /// <summary>Gets the devices the clean passes of the current check came from.</summary>
+    public int CleanDevices { get; init; }
 
     public string? Reason { get; init; }
 

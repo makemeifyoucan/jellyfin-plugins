@@ -145,6 +145,9 @@ public sealed class FixRetirement
 {
     public const int CleanNeeded = 5;
     public const int DaysNeeded = 2;
+
+    /// <summary>Clean passes must come from this many devices: one device alone can't retire a fix for everyone.</summary>
+    public const int DevicesNeeded = 2;
     public const string AutoRetireSwitch = "auto-retire";
     public static readonly TimeSpan CheckFor = TimeSpan.FromDays(30);
     public static readonly TimeSpan WatchFor = TimeSpan.FromDays(30);
@@ -450,15 +453,17 @@ public sealed class FixRetirement
             s.CleanDays.Add(day);
         }
 
-        if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded)
+        // The devices of this check: LastCleanByDevice starts empty with each check.
+        var devices = s.LastCleanByDevice.Count;
+        if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded && devices >= DevicesNeeded)
         {
             s.FixedOn = version;
             var until = now + WatchFor;
-            SetMode(info, s, FixMode.Watching, now, until, $"Jellyfin {version} handled it by itself {s.Clean} times on {s.CleanDays.Count} days: off, and devices watch for the bug until {until:yyyy-MM-dd}");
+            SetMode(info, s, FixMode.Watching, now, until, $"Jellyfin {version} handled it by itself {s.Clean} times on {s.CleanDays.Count} days, on {devices} devices: off, and devices watch for the bug until {until:yyyy-MM-dd}");
         }
         else
         {
-            _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days)", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded);
+            _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days, on {Devices} of {DevicesNeeded} devices)", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded, devices, DevicesNeeded);
         }
 
         return true;
@@ -528,7 +533,7 @@ public sealed class FixRetirement
             {
                 var what = info.Checks == FixCatalog.Probe
                     ? "no device played a video with subtitles in a Chromium browser"
-                    : $"{s.Clean} of {CleanNeeded} clean passes, on {s.CleanDays.Count} of {DaysNeeded} days";
+                    : $"{s.Clean} of {CleanNeeded} clean passes, on {s.CleanDays.Count} of {DaysNeeded} days, on {s.LastCleanByDevice.Count} of {DevicesNeeded} devices";
                 SetMode(info, s, FixMode.Active, now, null, $"not enough evidence on Jellyfin {version} in {CheckFor.TotalDays:0} days ({what}): stays on, checks ended until the next upgrade");
                 changed = true;
             }

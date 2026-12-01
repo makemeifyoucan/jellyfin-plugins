@@ -48,7 +48,7 @@ public sealed class FixesController : ControllerBase
         }
 
         // Device and app from the session's sign-in, not from the report.
-        var ok = _log.Record(report.Fix, User.FindFirst(Claims.Device)?.Value, User.FindFirst(Claims.Client)?.Value, report.Detail);
+        var ok = _log.Record(report.Fix, User.FindFirst(Claims.Device)?.Value, User.FindFirst(Claims.Client)?.Value, report.Detail, null, report.Count ?? 1);
         return ok ? NoContent() : BadRequest();
     }
 
@@ -95,6 +95,7 @@ public sealed class FixesController : ControllerBase
                 Until = s.Until,
                 Clean = s.Clean,
                 CleanDays = s.CleanDays.Count,
+                CleanDevices = s.LastCleanByDevice.Count,
                 Reason = s.Reason,
                 Checks = FixCatalog.Find(f.Id)?.Checks,
                 JellyfinVersion = version,
@@ -116,7 +117,11 @@ public sealed class AppliedReport
 {
     public string Fix { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the latest detail.</summary>
     public string? Detail { get; set; }
+
+    /// <summary>Gets or sets how many times the fix stepped in since the device's last report (0.11; none means once).</summary>
+    public int? Count { get; set; }
 }
 
 public sealed class CheckedReport

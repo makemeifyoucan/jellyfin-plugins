@@ -634,6 +634,79 @@ function buggyPm() {
         s.w.close();
     }
 
+    // ================================================================ reports carry a count (0.11)
+    {
+        // A clock of our own, and the minute-long report timers held so the test can run them.
+        const pm = buggyPm();
+        const held = [];
+        let offset = 0;
+        const { w, posts } = await setup(['stale-player'], {
+            before: win => {
+                win.NavigationHelper = { playbackManager: pm };
+                const later = win.setTimeout.bind(win);
+                win.setTimeout = (fn, ms) => (ms > 30000 ? held.push({ fn, ms }) : later(fn, ms)); // held: an id > 0, as browsers give
+                const clock = win.Date.now.bind(win.Date);
+                win.Date.now = () => clock() + offset;
+            }
+        });
+        await wait(300);
+        for (let i = 0; i < 3; i++) {
+            pm._loaded = false; // the leftover again
+            pm.play({ ids: ['x' + i] });
+        }
+        await wait(50);
+        check('count: the first step is reported at once, as 1', posts.length === 1 && posts[0].body.Count === 1, JSON.stringify(posts.map(p => p.body)));
+        check('count: the next steps that minute wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
+        offset = 61000;
+        held[0].fn();
+        await wait(50);
+        check('count: ...which carries both, with the latest detail', posts.length === 2 && posts[1].body.Count === 2 && /before play/.test(posts[1].body.Detail) && w.__webClientFixes.applied['stale-player'] === 3, JSON.stringify(posts.map(p => p.body)));
+        check('count: nothing left to report: no further timer', held.length === 1);
+        w.close();
+    }
+
+    // ================================================================ the timer runs only while a fix needs it (0.11)
+    const timers = () => {
+        const t = { started: 0, stopped: 0 };
+        t.before = win => {
+            const si = win.setInterval.bind(win), ci = win.clearInterval.bind(win);
+            win.setInterval = (fn, ms) => { t.started++; return si(fn, ms); };
+            win.clearInterval = id => { t.stopped++; return ci(id); };
+        };
+        return t;
+    };
+    {
+        const t = timers();
+        const { w } = await setup(['native-subtitles', 'pause-key'], { before: t.before });
+        await wait(300);
+        check('timer: only the subtitle and Pause fixes (hooks and events): no timer at all', t.started === 0);
+        w.close();
+    }
+    {
+        const t = timers();
+        const { w } = await setup(['nowplaying-stop'], { before: win => { t.before(win); win.Events = jellyfinEvents(); } });
+        await wait(300);
+        check('timer: Events there at once: guarded, and the timer stopped', w.Events.trigger.__wcfGuarded && t.started === 1 && t.stopped === 1, JSON.stringify(t));
+        w.close();
+    }
+    {
+        const t = timers();
+        const { w } = await setup(['nowplaying-stop'], { before: t.before });
+        await wait(300);
+        check('timer: waiting for jellyfin-web\'s Events: still running', t.started === 1 && t.stopped === 0, JSON.stringify(t));
+        w.Events = jellyfinEvents();
+        await wait(300);
+        check('timer: ...then guarded, and stopped', w.Events.trigger.__wcfGuarded && t.stopped === 1, JSON.stringify(t));
+        w.close();
+    }
+    {
+        const t = timers();
+        const { w } = await setup(['nowplaying-stop', 'wake-audio'], { before: win => { t.before(win); win.Events = jellyfinEvents(); } });
+        await wait(300);
+        check('timer: wake-audio keeps it running after the guard is in', w.Events.trigger.__wcfGuarded && t.started === 1 && t.stopped === 0, JSON.stringify(t));
+        w.close();
+    }
+
     // ================================================================ pause-key (#8484)
     // jellyfin-web's key handler (keyboardNavigation.js): on window, bubbling, added after this script; names a key
     // by keyCode first, then code; acts on Pause and marks it handled. 12.x lost 19: 'Pause' from its table.

@@ -40,11 +40,13 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 
 | Mode | The fix | What devices do | Ends |
 |---|---|---|---|
-| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days** with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **30 days** without enough clean passes: back *on*, checks end |
+| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **30 days** without enough clean passes: back *on*, checks end |
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
-Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most.
+Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most,
+and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
+ends after 30 days and the fix stays on.
 Changes reach a device at its next page load, like a change of switches.
 
 What counts, for each fix:
@@ -77,7 +79,8 @@ hashes), and every change of mode is a line in the server log, such as
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
 jellyfin-web's own scripts: `../WebClientFixes/fixes.js?v=<version>&f=<fixes on>&c=<being checked>&w=<being watched>`
 (`c=` and `w=` only when there are any). Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
-retired, nothing is added. Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, and what a check saw
+retired, nothing is added. Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
+times it stepped in since its last report (so *Stepped in* counts every time), and what a check saw
 to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the device and app
 names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on with
 `POST /WebClientFixes/Restore?fix=<id>` (admins only).
