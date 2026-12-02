@@ -65,6 +65,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.14.0.0",
+        "changelog": "two new fixes for the Android app. After watching with the app's own video player (the default), the home screen's Continue Watching and Next Up now update when you're back (jellyfin-android #822): the app's player never tells the page a video ended, so the fix does. With Jellyfin's web player in the app, the app no longer stays fullscreen and locked sideways after a video ends or after you cast it to another device (jellyfin-android #1133, #1850). Stepped in on the settings page now keeps its counts across restarts, and shows them for the Jellyfin version running as well as in all, so a fix still stepping in after an upgrade is one the new Jellyfin still needs.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.14.0.0/webclientfixes_0.14.0.0.zip",
+        "checksum": "a9323785a0a24e68ca9fc84a79c5df56",
+        "timestamp": "2026-12-02T04:59:25Z"
+      },
+      {
         "version": "0.13.0.0",
         "changelog": "two new fixes. A subtitle offset typed beyond 30 seconds is no longer cut back to 30 when you press Enter (jellyfin-web #3783): the value you typed is kept and the slider stretches to it, in every browser and app that uses Jellyfin's web player. The dashboard no longer fails with \"Unexpected Application Error! r.map is not a function\" (jellyfin-web #8190): when the list of plugin pages comes back as something other than a list (an empty answer, or a web page from a reverse proxy that serves /web/ itself) it reads as an empty list, and a stored copy that keeps the dashboard broken is cleared; that fix isn't checked after upgrades, since checking would mean letting the dashboard crash. The fixes no longer run a timer every second: each one now acts on the event it waits for.",
         "targetAbi": "12.0.0.0",
