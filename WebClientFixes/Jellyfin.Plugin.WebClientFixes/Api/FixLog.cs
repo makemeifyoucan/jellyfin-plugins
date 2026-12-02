@@ -37,6 +37,7 @@ public sealed class FixLog : IDisposable
     private readonly Func<string?> _version;
     private readonly AppliedData _data;
     private DateTime _lastSave = DateTime.MinValue;
+    private DateTime _lastRecord = DateTime.MinValue;
     private bool _dirty;
     private Timer? _saveTimer;
 
@@ -180,6 +181,7 @@ public sealed class FixLog : IDisposable
     private void SaveSoonLocked(DateTime at)
     {
         _dirty = true;
+        _lastRecord = at;
         if (_path is null)
         {
             return;
@@ -189,7 +191,6 @@ public sealed class FixLog : IDisposable
         if (wait <= TimeSpan.Zero)
         {
             SaveLocked();
-            _lastSave = at;
         }
         else if (_saveTimer is null)
         {
@@ -197,9 +198,11 @@ public sealed class FixLog : IDisposable
         }
     }
 
+    // Counts the minute from the last report the write includes, so a timed write isn't followed by another at once.
     private void SaveLocked()
     {
         _dirty = false;
+        _lastSave = _lastRecord;
         _saveTimer?.Dispose();
         _saveTimer = null;
         if (_path is null)

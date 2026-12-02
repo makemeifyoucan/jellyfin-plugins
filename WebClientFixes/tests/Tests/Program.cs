@@ -112,6 +112,15 @@ Check("0.14 counts: ...stepping in on the new version counts there from 1", w3.C
 c2.Dispose();
 Check("0.14 counts: shutdown writes what's unsaved", Counts().Status().Single(x => x.Id == "wake-audio").Count == 6);
 Check("0.14 counts: untouched fixes show nothing", Counts().Status().Single(x => x.Id == "pause-key") is { Count: 0, VersionCount: 0, LastUtc: null });
+// After a timed write (here Flush, as the timer would), the minute counts from the last report it included.
+var cadenceFile = Path.Combine(countsDir, "cadence", "applied.json");
+var c4 = new FixLog(NullLogger<FixLog>.Instance, cadenceFile, () => running);
+c4.Record("pause-key", "tv", null, null, t0);
+c4.Record("pause-key", "tv", null, null, t0.AddSeconds(50));
+c4.Flush();
+c4.Record("pause-key", "tv", null, null, t0.AddSeconds(70));
+Check("0.14 counts: a report 20 s after the last written one waits (no second write at once after a timed one)", File.ReadAllText(cadenceFile).Contains("\"Count\": 2", StringComparison.Ordinal), File.ReadAllText(cadenceFile));
+c4.Dispose();
 File.WriteAllText(countsFile, "{ not json");
 var countsWarn = new ListLogger();
 var c3 = new FixLog(countsWarn, countsFile, () => running);

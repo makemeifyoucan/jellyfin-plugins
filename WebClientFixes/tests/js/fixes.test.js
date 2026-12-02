@@ -1365,6 +1365,71 @@ function buggyPm() {
         s.w.close();
     }
 
+    // ================================================================ bug hunt (0.14)
+    {
+        // stale-player: in the app the leftover forms only after playbackManager's asynchronous bitrate detection, often
+        // more than half a second after play(); playbackManager then announces the audio player's stop (nextMediaType
+        // Video). The idle clean-up must still happen.
+        const audioPlayer = { name: 'Html Audio Player', isLocalPlayer: true };
+        const events = jellyfinEvents();
+        const pm = {
+            _currentPlayer: audioPlayer, loaded: true, plays: 0,
+            currentItem(p) { return p === audioPlayer && this.loaded ? { Id: 'song', MediaType: 'Audio' } : null; },
+            play() {
+                this.plays++;
+                setTimeout(() => { // onPlaybackChanging, after detectBitrate: the audio player stopped, still current
+                    this.loaded = false;
+                    events.trigger(this, 'playbackstop', [{ player: audioPlayer, state: {}, nextItem: { Id: 'film' }, nextMediaType: 'Video' }]);
+                }, 1200);
+                return Promise.resolve();
+            }
+        };
+        const { w } = await setup(['stale-player'], { before: win => { win.Events = events; win.NavigationHelper = { playbackManager: pm }; } });
+        await wait(50);
+        pm.play({ ids: ['film'] });
+        await wait(5200);
+        check('bug hunt: stale-player clears a leftover that forms more than half a second after play()', pm._currentPlayer === null && /idle/.test((w.__webClientFixes.log[0] || {}).detail || ''), JSON.stringify(w.__webClientFixes.log));
+        w.close();
+    }
+    {
+        // nowplaying-stop: when a listener of playbackManager's own stop event fails with something next (its stop
+        // info says nextMediaType), Now Playing must not be closed.
+        const events = jellyfinEvents();
+        let backs = 0;
+        const { w } = await setup(['nowplaying-stop'], {
+            hash: '#/queue',
+            before: win => {
+                win.Events = events;
+                win.Emby = { Page: { back() { backs++; } } };
+                win.document.documentElement.classList.add('layout-mobile');
+            }
+        });
+        const pm = {};
+        w.Events.on(pm, 'playbackstop', () => { throw new Error('a listener failed'); });
+        w.Events.trigger(pm, 'playbackstop', [{ player: {}, state: {}, nextItem: { Id: 'song2' }, nextMediaType: 'Audio' }]);
+        check('bug hunt: nowplaying-stop stays on Now Playing when something plays next (stop info nextMediaType)', backs === 0);
+        w.close();
+    }
+    {
+        // app-fullscreen: fullscreen asked for again within the second (another video opening) isn't Jellyfin giving it
+        // back: no clean pass.
+        const calls = [];
+        const s = await setup('f=&c=app-fullscreen', {
+            hash: '#/video',
+            before: win => {
+                win.Events = jellyfinEvents();
+                win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+            }
+        });
+        s.w.NativeShell.enableFullscreen();
+        s.w.location.hash = '#/details?id=1';
+        await wait(300);
+        s.w.NativeShell.enableFullscreen(); // another video's page asks again (on the new route)
+        await wait(1000);
+        check('bug hunt: app-fullscreen asked again within the second: no clean pass told', !checks(s.posts).includes('app-fullscreen:clean'), checks(s.posts).join());
+        s.w.close();
+    }
+
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

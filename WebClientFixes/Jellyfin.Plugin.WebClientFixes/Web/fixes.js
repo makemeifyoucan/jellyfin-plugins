@@ -234,8 +234,8 @@
     // player, which never becomes current). The next play throws in onPlaybackChanging
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
     // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
-    // that leftover; it is cleared before every play, and when it has sat idle 3 s, looked at after each play and when
-    // the app comes back to the front (from its own video player, say): no timer runs in between.
+    // that leftover; it is cleared before every play, and once it has sat idle 3 s, looked at when playbackManager
+    // announces a stop (the leftover forms right then) and when the app comes back to the front: no timer runs between.
     // Checking: a video started while audio played is the situation behind the bug. Six seconds on, the audio player
     // having let go (it isn't current any more) is a clean pass; still current with nothing loaded is the bug. Watching
     // (off): only that leftover is cleared, once seen, which is all this fix ever does; it just gets reported as well.
@@ -321,9 +321,15 @@
                     noteInterruption(pm, options);
                 }
                 repair(pm, 'before play');
-                lookForLeftover(); // a video taking over leaves it behind within moments
                 return play.apply(this, arguments);
             };
+            // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after
+            // its asynchronous bitrate detection), and it announces that stop: look then.
+            whenSet('Events', function (ev) {
+                if (typeof ev.on === 'function') {
+                    ev.on(pm, 'playbackstop', lookForLeftover);
+                }
+            });
             lookForLeftover(); // one already there
         }
         return hookedPm;
@@ -437,7 +443,8 @@
                 }
             }
             if (failed) {
-                var leave = !askedBack && !state.NextMediaType && back && nowPlayingOpen();
+                var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
+                var leave = !askedBack && !next && back && nowPlayingOpen();
                 evidence('nowplaying-stop', 'bug', message(failed));
                 applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
                 if (leave) {
@@ -1243,9 +1250,12 @@
         }
         asked.checking = true;
         setTimeout(function () {
-            if (appFullscreen !== asked) {
+            if (appFullscreen === null) {
                 evidence('app-fullscreen', 'clean', 'Jellyfin left fullscreen by itself (' + why + ')');
                 return;
+            }
+            if (appFullscreen !== asked) {
+                return; // asked for again meanwhile (another video's page): that says nothing either way
             }
             evidence('app-fullscreen', 'bug', 'the app stayed fullscreen after ' + why);
             comeBack('app-fullscreen');
