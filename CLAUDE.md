@@ -4,6 +4,20 @@ Several Claude conversations work on this repository, often at the same time (on
 them land work on `main` through pull requests. Read `README.md` first; this file adds what a Claude session has to do
 differently.
 
+## The cloud environment
+
+Start conversations for this repository in the **jellyfin-plugins** cloud environment (chosen when the conversation
+starts). Its setup script installs the .NET 10 SDK and the repository's npm packages, and puts shallow copies of
+`jellyfin-web` and `jellyfin-android` in `../jellyfin/`, for checking a bug against Jellyfin's code. Its network allows
+GitHub, `repo.jellyfin.org` and four of Jellyfin's download mirrors (New York, San Francisco, Toronto), so
+`tools/live-server.sh` can run a real Jellyfin. If a Jellyfin download fails on a mirror that isn't allowed, the script
+retries; adding `*.mirror.jellyfin.org` in the environment's settings ends that for good. A conversation in the Default
+environment lacks these: say so to the user rather than working around it.
+
+Before a release that changes a settings page or a device script, run the plugins in a real Jellyfin
+(`./tools/live-server.sh`, then `node tools/live-pages.js <dir>`; README *Checking the plugins in a real Jellyfin*), and
+say in the pull request what was checked live and what still needs a device.
+
 ## Releasing a plugin version: the usual process
 
 Follow the steps in `README.md` under *Releasing*, every time and in that order. The GitHub release is created before
