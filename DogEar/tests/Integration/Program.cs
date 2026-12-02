@@ -277,6 +277,7 @@ Check("progress stores key", store.AllPositions().Any(p => p.Item == ch[1].Id &&
 var cur = index.GetBook(mist.Id)!;
 svc.SetPosition(cur, user, TimeSpan.FromMinutes(25).Ticks);                // file 2 @ 15 min, file 1 finished
 store.AddBookmark(user.Id, cur.Id, 2, TimeSpan.FromMinutes(4).Ticks, "Vin meets Kelsier", cur.Keys[2]);
+store.SaveSettings(user.Id, cur.Id, 1.75, 1.75, true, cur.KeyAt(0));
 await svc.EditAsync(cur, new EditRequest { Title = "The Final Empire", Author = "Brandon Sanderson", Series = "Mistborn", SeriesIndex = 1, Overview = "Edited description.", Narrators = new[] { "Michael Kramer" }, Genres = new[] { "Fantasy" } }, default);
 await svc.SaveCoverAsync(cur, new MemoryStream(new byte[] { 1, 2, 3 }), "image/png", default);
 var oldIds = cur.Files.Select(f => f.Id).ToList();
@@ -298,6 +299,7 @@ Check("rename: progress follows", rp.FileIndex == 1 && rp.PositionTicks == TimeS
 Check("rename: old ids cleaned", oldIds.All(id => store.Get(user.Id, id) is null));
 var bms = store.GetBookmarks(user.Id, renamed.Id);
 Check("rename: bookmarks follow", bms.Count >= 1 && bms.Any(b => b.Note == "Vin meets Kelsier" && b.FileIndex == 2) && store.GetBookmarks(user.Id, oldBookId).Count == 0);
+Check("rename: speed and voice boost follow", svc.ToDetail(renamed, user).Settings is { Speed: 1.75, Boost: true, DefaultSpeed: 1.75 });
 Check("rename: edits re-applied", newFolder.Overview == "Edited description." && newFolder.LockedFields.Contains(MetadataField.Overview));
 Check("rename: override follows path", overrides.Get(NewDir)?.Overview == "Edited description." && overrides.Get(mistFolder.Path) is null);
 Check("rename: cover re-applied", savedImages.Count(x => x.Contains("Stream")) >= 2 && File.Exists(overrides.Get(NewDir)?.CoverFile ?? ""), string.Join(",", savedImages));
@@ -688,6 +690,7 @@ var combBook = new Book { Key = bookDir, Id = combRep.Id, LibraryId = libId, Rep
 store.Set(user.Id, combItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 var bookPosBefore = svc.GetResume(combBook, user).BookPositionTicks;
 store.AddBookmark(user.Id, combBook.Id, 2, TimeSpan.FromSeconds(1).Ticks, "near the end");
+store.SaveSettings(user.Id, combBook.Id, 1.3, null, true, null);
 var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : Common(m, a));
 var reported = new List<string>();
 var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { reported.Add((string)a![0]!); } return Common(m, a); });
@@ -713,6 +716,7 @@ var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Repr
 Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] { newBook }) == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0);
 Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
 var movedBm = store.GetBookmarks(user.Id, newItem.Id);
+Check("combine: speed and voice boost moved", svc.ToDetail(newBook, user).Settings is { Speed: 1.3, Boost: true } && store.GetSettings(user.Id, combBook.Id).Book.Speed is null);
 Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
 Check("combine: delete originals", combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
@@ -839,6 +843,33 @@ await Task.Delay(20);
 Raise("PlaybackProgress", Prog(againFiles[0], 4));
 Check("first listen: going back leaves later parts finished", store.Get(user.Id, againFiles[1].Id)!.F && store.Get(user.Id, againFiles[2].Id)!.P == TimeSpan.FromMinutes(10).Ticks);
 
+// ---------- Play from beginning: the place is cleared once the book really starts, not when asked
+var placeBefore = svc.GetResume(relisten, user).BookPositionTicks;
+void Started(BaseItem file)
+{
+    svc.RecordIntent(user.Id, svc.BuildPlan(relisten, user, null, null, true)); // the plugin's own play: no auto-resume
+    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = file, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+}
+
+svc.NoteStartOver(relisten, user, true); // asked, but the device can't be reached
+Check("start over: nothing cleared until the book plays", placeBefore > 0 && svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
+svc.NoteStartOver(relisten, user, false); // Resume instead
+Started(againFiles[0]);
+await Task.Delay(100);
+Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
+svc.NoteStartOver(relisten, user, true);
+Started(againFiles[0]);
+await Task.Delay(100);
+Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
+Raise("PlaybackStopped", Stop(againFiles[0], 7));
+BookService.StartOverLifetime = TimeSpan.FromMilliseconds(50);
+svc.NoteStartOver(relisten, user, true);
+await Task.Delay(100);
+Started(againFiles[0]);
+await Task.Delay(100);
+Check("start over: lapses when the book doesn't start in time", svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
+BookService.StartOverLifetime = TimeSpan.FromMinutes(2);
+
 // ---------- data files: an unreadable one is kept aside, not overwritten by the next save
 var brokenPath = Path.Combine(tmp, "Audiobooks", "broken-test.json");
 File.WriteAllText(brokenPath, "{ not json");
@@ -875,6 +906,19 @@ Check("recently added: the audiobook library excluded for the user, their own ex
 await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
 Check("uninstall: the plugin's exclusion removed, the user's own kept",
     !userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedFromLatestByPlugin.Length == 0 && configSaves == 2);
+
+// ---------- speed and voice boost: kept per user and book, the default from the last speed picked
+var setBook = index.FindByAnyId(hp[2].Id)!;
+var fresh0 = svc.ToDetail(setBook, user).Settings;
+store.SaveSettings(user.Id, setBook.Id, 1.25, 1.25, null, setBook.KeyAt(0));
+store.SaveSettings(user.Id, setBook.Id, null, null, true, null);
+var other = new User("other", "Default", "Default");
+Check("settings: none at first, then speed and boost kept together", fresh0 is { Speed: null, Boost: null } && svc.ToDetail(setBook, user).Settings is { Speed: 1.25, Boost: true, DefaultSpeed: 1.25 });
+Check("settings: the default speed goes to books without their own", svc.ToDetail(index.FindByAnyId(hp[1].Id)!, user).Settings is { Speed: null, DefaultSpeed: 1.25 });
+Check("settings: per user", store.GetSettings(other.Id, setBook.Id) is ({ Speed: null }, null));
+store.Flush();
+var storeAgain = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
+Check("settings: saved with progress", storeAgain.GetSettings(user.Id, setBook.Id) is ({ Speed: 1.25, Boost: true }, 1.25));
 
 // ---------- bookmarks: capped per user and book
 var capBook = Guid.NewGuid();
@@ -922,6 +966,23 @@ Check("0.5: Audiobooks' settings carried over, its file kept", dogEarPlugin.Conf
 File.WriteAllText(oldSettings, "<?xml version=\"1.0\"?><PluginConfiguration><SkipBackSeconds>5</SkipBackSeconds></PluginConfiguration>");
 var dogEarAgain = new Jellyfin.Plugin.DogEar.Plugin(renamePaths, xmlFiles);
 Check("0.5: once DogEar has its own settings, Audiobooks' file is left alone", dogEarAgain.Configuration.SkipBackSeconds == 17);
+
+// ---------- a user created after start-up gets the Recently Added exclusion without a restart (with the plugin's own settings)
+var newcomer = new User("newcomer", "Default", "Default");
+var newcomerConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var newcomerUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { newcomer },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = newcomerConfig },
+    "UpdateConfigurationAsync" => Record(() => newcomerConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+NewUserConsumer.Delay = TimeSpan.FromMilliseconds(50);
+var welcome = new NewUserConsumer(new LibraryIntegration(newcomerUsers, index, NullLogger<LibraryIntegration>.Instance), NullLogger<NewUserConsumer>.Instance);
+await welcome.OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(newcomer));
+Check("new user: nothing changed while Jellyfin is still creating them", newcomerConfig.LatestItemsExcludes.Length == 0);
+await Task.Delay(400);
+Check("new user: then the audiobook library is kept out of their Recently Added", newcomerConfig.LatestItemsExcludes.Contains(libId), string.Join(",", newcomerConfig.LatestItemsExcludes));
 
 // Libraries list fetchers by name: "Audiobooks" becomes "DogEar" in place, the rest untouched.
 LibraryOptions WithFetchers(params string[] names) => new() { TypeOptions = new[] { new TypeOptions { Type = "AudioBook", MetadataFetchers = names, MetadataFetcherOrder = names, ImageFetchers = names, ImageFetcherOrder = names } } };

@@ -115,6 +115,8 @@ public sealed partial class M4bCombiner
             }));
         }
 
+        _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
+
         if (_overrides.Get(book.Key) is { } o)
         {
             try

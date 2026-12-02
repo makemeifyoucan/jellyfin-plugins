@@ -259,6 +259,30 @@ public sealed class BooksController : AudiobooksControllerBase
         return NoContent();
     }
 
+    /// <summary>Saves the user's speed or voice boost for a book (and their default speed), for every device.</summary>
+    [HttpPost("Books/{id}/Settings")]
+    public ActionResult SaveSettings([FromRoute] Guid id, [FromBody] BookSettingsRequest request)
+    {
+        var (user, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        static bool Bad(double? speed) => speed is { } s && (double.IsNaN(s) || s < MinSpeed || s > MaxSpeed);
+        if (Bad(request.Speed) || Bad(request.DefaultSpeed))
+        {
+            return BadRequest($"Speed must be between {MinSpeed} and {MaxSpeed}.");
+        }
+
+        Books.Store.SaveSettings(user!.Id, book!.Id, request.Speed, request.DefaultSpeed, request.Boost, book.KeyAt(0));
+        return NoContent();
+    }
+
+    // Browsers play from about 0.25x to 4x (Chrome's limits are wider, Firefox's similar); the player offers 0.75x to 3x.
+    private const double MinSpeed = 0.25;
+    private const double MaxSpeed = 4;
+
     [HttpPost("Books/{id}/Bookmarks")]
     public ActionResult<BookmarkDto> AddBookmark([FromRoute] Guid id, [FromBody] BookmarkRequest request)
     {

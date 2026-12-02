@@ -422,7 +422,8 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await wait(200);
         check('speed applied', a.playbackRate === 1.5);
         check('menu closed', !doc.querySelector('.abp-menu'));
-        check('speed remembered', w.localStorage.getItem('abp.speed.book1') === '1.5');
+        const speedSaved = calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Settings').pop();
+        check('speed remembered on the server, for every device, and as the default', !!speedSaved && speedSaved.body.Speed === 1.5 && speedSaved.body.DefaultSpeed === 1.5 && w.localStorage.getItem('abp.speed.book1') === null, JSON.stringify(speedSaved && speedSaved.body));
         await wait(1100);
         check('remaining scaled by speed', player.querySelector('.abp-book-left').textContent.includes('at 1.5×'), player.querySelector('.abp-book-left').textContent);
 
@@ -930,7 +931,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
 
     // ---------------- voice boost slots into Jellyfin's Web Audio graph
     {
-        const { w, doc } = await setup('#/home', { __audio: true, __cfg: CFG16 });
+        const { w, doc, calls } = await setup('#/home', { __audio: true, __cfg: CFG16 });
         const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1300);
         // what Jellyfin's player does for audio normalization
@@ -946,9 +947,10 @@ function addAudio(w, itemId, seconds, opts = {}) {
         btn.click();
         const input = src.out[0];
         check('boost on: compressor in the chain', input.out[0].kind === 'compressor' && input.out[0].out[0].kind === 'gain' && btn.classList.contains('abp-active'));
-        check('boost remembered per book', w.localStorage.getItem('abp.boost.book1') === '1');
+        const boostSaves = () => calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Settings').map(c => c.body.Boost);
+        check('boost remembered per book, on the server', boostSaves().join() === 'true' && w.localStorage.getItem('abp.boost.book1') === null, boostSaves().join());
         btn.click();
-        check('boost off: straight through', input.out[0].kind === 'gain' && input.out[0].out[0] === jfGain && w.localStorage.getItem('abp.boost.book1') === null);
+        check('boost off: straight through, remembered', input.out[0].kind === 'gain' && input.out[0].out[0] === jfGain && boostSaves().join() === 'true,false');
         check('no extra context of ours when Jellyfin has one', w.__contexts === 1);
         w.close();
     }
@@ -1380,6 +1382,42 @@ function addAudio(w, itemId, seconds, opts = {}) {
         down = false;
         await wait(7000);
         check('the server answers again: the book is picked up while it plays', bar.title === 'Open the audiobook player', bar.title);
+        w.close();
+    }
+
+    // ---------------- speed and voice boost come from the server, the same on every device
+    const withSettings = settings => ({ 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: settings }) });
+    const settingsPosts = calls => calls.filter(c => c.type === 'POST' && /\/Settings$/.test(c.path)).map(c => JSON.stringify(c.body));
+    {
+        // set on another device: this one (nothing stored locally) plays the book at that speed
+        const { w, calls } = await setup('#/home', withSettings({ Speed: 1.75, DefaultSpeed: 1.5 }));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        check('settings: the book\'s speed from the server', a.playbackRate === 1.75 && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
+        w.close();
+    }
+    {
+        const { w, calls } = await setup('#/home', withSettings({ DefaultSpeed: 1.2 }));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        check('settings: a book without its own plays at the default speed', a.playbackRate === 1.2 && !settingsPosts(calls).length, String(a.playbackRate));
+        w.close();
+    }
+    {
+        // saved on this device before the server kept them: used, and handed to the server once
+        const { w, calls } = await setup('#/home', Object.assign(withSettings({}), { __audio: true, __cfg: CFG16, __storage: { 'abp.speed.book1': '1.25', 'abp.boost.book1': '1' } }));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        const posts = settingsPosts(calls);
+        check('settings: this device\'s old speed and boost carried to the server', a.playbackRate === 1.25 && posts.includes('{"Speed":1.25}') && posts.includes('{"Boost":true}'), a.playbackRate + ' ' + posts);
+        w.close();
+    }
+    {
+        // the server's own wins over what this device remembered
+        const { w, calls } = await setup('#/home', Object.assign(withSettings({ Speed: 2, Boost: false }), { __storage: { 'abp.speed.book1': '1.25', 'abp.boost.book1': '1' } }));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        check('settings: the server\'s values win over this device\'s old ones', a.playbackRate === 2 && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
         w.close();
     }
 

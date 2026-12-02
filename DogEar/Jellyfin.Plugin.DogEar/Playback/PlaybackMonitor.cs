@@ -121,6 +121,18 @@ public sealed class PlaybackMonitor : IHostedService
             return;
         }
 
+        var book = _books.Index.FindByAnyId(item.Id);
+        if (book is null)
+        {
+            return;
+        }
+
+        // A "Play from beginning" waiting for the book to really start: now its listeners' place is cleared.
+        foreach (var u in e.Users)
+        {
+            _books.StartedPlaying(book, u);
+        }
+
         var user = e.Users[0];
         var config = Plugin.Config;
         if (!config.AutoResumeSingleFile && !config.AutoResumeMultiFile)
@@ -136,12 +148,6 @@ public sealed class PlaybackMonitor : IHostedService
         if ((e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks)
         {
             return; // the client already resumed (e.g. native Resume button)
-        }
-
-        var book = _books.Index.FindByAnyId(item.Id);
-        if (book is null)
-        {
-            return;
         }
 
         var startedIndex = book.IndexOf(item.Id);

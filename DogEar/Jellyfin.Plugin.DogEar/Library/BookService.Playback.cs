@@ -181,6 +181,41 @@ public sealed partial class BookService
         return false;
     }
 
+    // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
+    // a device that can't be reached, or a start that fails, leaves their place as it was.
+    private readonly ConcurrentDictionary<(Guid User, Guid Book), DateTime> _startOvers = new();
+
+    /// <summary>Gets or sets how long a "Play from beginning" waits for the book to start before it lapses.</summary>
+    public static TimeSpan StartOverLifetime { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Notes a play request for the book: a "Play from beginning" waits for playback to start (see
+    /// <see cref="StartedPlaying"/>); any other play of the book (Resume, a chapter) drops one still waiting.
+    /// </summary>
+    public void NoteStartOver(Book book, User user, bool startOver)
+    {
+        if (startOver)
+        {
+            _startOvers[(user.Id, book.Id)] = DateTime.UtcNow;
+        }
+        else
+        {
+            _startOvers.TryRemove((user.Id, book.Id), out _);
+        }
+    }
+
+    /// <summary>A file of the book started playing for the user: carries out their "Play from beginning", if one waits.</summary>
+    public bool StartedPlaying(Book book, User user)
+    {
+        if (!_startOvers.TryRemove((user.Id, book.Id), out var asked) || DateTime.UtcNow - asked > StartOverLifetime)
+        {
+            return false;
+        }
+
+        ResetProgress(book, user);
+        return true;
+    }
+
     /// <summary>
     /// Called before a position (short of the end) is recorded in a file that wasn't in progress. If the book is
     /// finished, this is a new listen, and the files after this one were finished on the last listen, not this one: they
