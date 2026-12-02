@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.WebClientFixes.Configuration;
@@ -41,60 +42,6 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AutoRetire { get; set; } = true;
 
-    /// <summary>The ids of the fixes switched on, as the device script reads them.</summary>
-    public IReadOnlyList<string> EnabledFixes()
-    {
-        var list = new List<string>();
-        if (FixStalePlayer)
-        {
-            list.Add("stale-player");
-        }
-
-        if (FixNowPlayingStop)
-        {
-            list.Add("nowplaying-stop");
-        }
-
-        if (WakeAudio)
-        {
-            list.Add("wake-audio");
-        }
-
-        if (FixNativeSubtitles)
-        {
-            list.Add("native-subtitles");
-        }
-
-        if (FixPauseKey)
-        {
-            list.Add("pause-key");
-        }
-
-        if (FixBitrateCap)
-        {
-            list.Add("bitrate-cap");
-        }
-
-        if (FixSubtitleOffset)
-        {
-            list.Add("subtitle-offset");
-        }
-
-        if (FixDashboardPages)
-        {
-            list.Add("dashboard-pages");
-        }
-
-        if (FixHomeRefresh)
-        {
-            list.Add("home-refresh");
-        }
-
-        if (FixAppFullscreen)
-        {
-            list.Add("app-fullscreen");
-        }
-
-        return list;
-    }
+    /// <summary>The ids of the fixes switched on, in catalogue order, as the device script reads them.</summary>
+    public IReadOnlyList<string> EnabledFixes() => FixCatalog.All.Where(f => f.IsOn(this)).Select(f => f.Id).ToList();
 }

@@ -30,21 +30,6 @@ public sealed class FixLog : IDisposable
     /// <summary>The most one report counts for: a device reports a fix at most once a minute, with its count since.</summary>
     public const int MaxCount = 1000;
 
-    /// <summary>The fixes a device may report, with what the log calls them.</summary>
-    public static readonly IReadOnlyDictionary<string, string> Fixes = new Dictionary<string, string>
-    {
-        ["stale-player"] = "cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900)",
-        ["nowplaying-stop"] = "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup",
-        ["wake-audio"] = "woke a suspended audio output",
-        ["native-subtitles"] = "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)",
-        ["pause-key"] = "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)",
-        ["bitrate-cap"] = "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)",
-        ["subtitle-offset"] = "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)",
-        ["dashboard-pages"] = "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)",
-        ["home-refresh"] = "announced the end of a video in the Android app's player, so the home screen refreshes (jellyfin-android #822)",
-        ["app-fullscreen"] = "took the Android app out of fullscreen and landscape after a video ended or moved to another device (jellyfin-android #1133)"
-    };
-
     private readonly object _lock = new();
     private readonly ConcurrentDictionary<string, DateTime> _logged = new();
     private readonly ILogger _logger;
@@ -79,10 +64,13 @@ public sealed class FixLog : IDisposable
     /// <summary>Records one report: <paramref name="count"/> times the fix stepped in since the device's last report. Returns false for an unknown fix id.</summary>
     public bool Record(string fix, string? device, string? client, string? detail, DateTime? now = null, int count = 1)
     {
-        if (!Fixes.TryGetValue(fix, out var what))
+        var info = FixCatalog.Find(fix);
+        if (info is null)
         {
             return false;
         }
+
+        var what = info.Logged;
 
         var at = now ?? DateTime.UtcNow;
         count = Math.Clamp(count, 1, MaxCount); // scripts from before 0.11 send none: once
@@ -133,12 +121,14 @@ public sealed class FixLog : IDisposable
         var version = _version();
         lock (_lock)
         {
-            return Fixes.Keys.Select(id =>
+            return FixCatalog.All.Select(f =>
             {
-                _data.Fixes.TryGetValue(id, out var e);
+                _data.Fixes.TryGetValue(f.Id, out var e);
                 var onThisVersion = e is not null && e.Version == version;
-                return new FixStatus(id, on.Contains(id), e?.Count ?? 0, e?.LastUtc, e?.Device, e?.Client, e?.Detail)
+                return new FixStatus(f.Id, on.Contains(f.Id), e?.Count ?? 0, e?.LastUtc, e?.Device, e?.Client, e?.Detail)
                 {
+                    Name = f.Name,
+                    Checks = f.Checks,
                     CountSince = _data.Since,
                     CountVersion = version,
                     VersionCount = onThisVersion ? e!.VersionCount : 0,
@@ -246,80 +236,4 @@ public sealed class FixLog : IDisposable
 
         return new AppliedData();
     }
-}
-
-/// <summary>applied.json: the counts, kept across restarts.</summary>
-public sealed class AppliedData
-{
-    /// <summary>Gets or sets when the counts began (the first report).</summary>
-    public DateTime? Since { get; set; }
-
-    public Dictionary<string, AppliedEntry> Fixes { get; set; } = new();
-}
-
-/// <summary>One fix in applied.json.</summary>
-public sealed class AppliedEntry
-{
-    /// <summary>Gets or sets the times it stepped in, in all.</summary>
-    public int Count { get; set; }
-
-    /// <summary>Gets or sets the Jellyfin version <see cref="VersionCount"/> counts on.</summary>
-    public string? Version { get; set; }
-
-    /// <summary>Gets or sets the times it stepped in on <see cref="Version"/>.</summary>
-    public int VersionCount { get; set; }
-
-    /// <summary>Gets or sets the first report on <see cref="Version"/>.</summary>
-    public DateTime? VersionSince { get; set; }
-
-    public DateTime? LastUtc { get; set; }
-
-    public string? Device { get; set; }
-
-    public string? Client { get; set; }
-
-    public string? Detail { get; set; }
-}
-
-/// <summary>One fix on the settings page: when it last stepped in, and where retirement has it.</summary>
-public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? LastUtc, string? LastDevice, string? LastClient, string? LastDetail)
-{
-    /// <summary>Gets the retirement mode: Active, Checking, Watching or Retired.</summary>
-    public string Mode { get; init; } = "Active";
-
-    public DateTime? Since { get; init; }
-
-    /// <summary>Gets when the current check or watch ends at the latest.</summary>
-    public DateTime? Until { get; init; }
-
-    /// <summary>Gets the clean passes counted in the current check.</summary>
-    public int Clean { get; init; }
-
-    public int CleanDays { get; init; }
-
-    /// <summary>Gets the devices the clean passes of the current check came from.</summary>
-    public int CleanDevices { get; init; }
-
-    /// <summary>Gets when <see cref="FixStatus.Count"/> began counting.</summary>
-    public DateTime? CountSince { get; init; }
-
-    /// <summary>Gets the Jellyfin version <see cref="VersionCount"/> counts on: the one running.</summary>
-    public string? CountVersion { get; init; }
-
-    /// <summary>Gets the times it stepped in on the Jellyfin version running.</summary>
-    public int VersionCount { get; init; }
-
-    /// <summary>Gets the first time it stepped in on the Jellyfin version running.</summary>
-    public DateTime? VersionSince { get; init; }
-
-    public string? Reason { get; init; }
-
-    /// <summary>Gets how devices check the fix after an upgrade: "evidence" (clean passes and bugs) or "probe".</summary>
-    public string? Checks { get; init; }
-
-    /// <summary>Gets the Jellyfin version the server runs.</summary>
-    public string? JellyfinVersion { get; init; }
-
-    /// <summary>Gets a value indicating whether automatic retirement is on.</summary>
-    public bool AutoRetire { get; init; }
 }

@@ -98,41 +98,54 @@ hashes), and every change of mode is a line in the server log, such as
 ## How it works
 
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
-jellyfin-web's own scripts: `../WebClientFixes/fixes.js?v=<version>&f=<fixes on>&c=<being checked>&w=<being watched>`
-(`c=` and `w=` only when there are any). Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
-retired, nothing is added. Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
+jellyfin-web's own scripts:
+`<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>" data-c="<being checked>" data-w="<being watched>">`
+(`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
+cached copy of the script per version, whatever the switches; the server reads it once and sends it gzipped (about 16 KB)
+to devices that accept that. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or retired,
+nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can happen
+(the subtitle fix's on desktop Chromium, the home screen fix's touch listener while a video is out in the app's player);
+nothing in it runs on a timer.
+
+Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
 times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
-`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and what a check saw
-to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the device and app
-names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on with
-`POST /WebClientFixes/Restore?fix=<id>` (admins only).
+`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and
+what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the
+device and app names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on
+with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
+
+The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, the Jellyfin release that
+fixed it); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
+helpers, then one section per fix ending with `FIXES['<id>']`, the function that installs its hooks. `Retirement/` holds
+the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
 
 ## Adding a fix for a new Jellyfin bug
 
 1. **Confirm it in Jellyfin's source.** Check the release being built against (`release-12.z` today) and `master`,
    and note the file, function and line. Search jellyfin-web's issues for an existing report.
-2. **Write the fix in `Web/fixes.js`** as its own section:
+2. **Write the fix in `Web/fixes.js`** as its own section, before the start:
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
-   - a short id such as `queue-shuffle`
-   - code that runs only when `on['<id>']` is set
+   - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
+     installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install
+     only what the fix needs, only where its bug can happen, and nothing on a timer
    - a call to `applied('<id>', detail)` each time it steps in
    - checks for after an upgrade: `evidence('<id>', 'clean', detail)` when the situation behind the bug came up and
      Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
      `evidence('<id>', 'bug', detail)` when it happened; in watch mode (`watching('<id>')`) let Jellyfin's own code run,
-     and on the bug call `comeBack('<id>')` before repairing
+     and on the bug call `comeBack('<id>')` before repairing; a fix that can't be checked without letting the bug
+     happen isn't checked (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
-     acting, so the fix does nothing once Jellyfin has fixed the bug
+     acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
 3. **Add a switch:**
-   - `PluginConfiguration`: a `bool` property, default `true`, added to `EnabledFixes()`
-   - `FixLog.Fixes`: the id with the wording for the server log
-   - `FixCatalog.All` in `Retirement/FixRetirement.cs`: the id, its name, and how it is checked (`Evidence`)
-   - `configPage.html`: a checkbox with a description, and the name in `names`
+   - `PluginConfiguration`: a `bool` property, default `true`
+   - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
+   - `configPage.html`: a checkbox with a description, loaded and saved with the others
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
      and watching (`w=`) leaves Jellyfin's code alone until the bug shows
-   - in `tests/Tests/Program.cs`, the new id in the config and log checks
+   - in `tests/Tests/Program.cs`, the new id in the lists of fixes (the config, the live page and the status count)
 5. **Bump the version** in the csproj and `build.yaml`, with a changelog line. Then run `./build.sh` at the repository
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
    then lists the new version for release (top README, "Releasing").

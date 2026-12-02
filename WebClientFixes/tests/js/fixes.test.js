@@ -53,8 +53,14 @@ async function setup(fixes, opts = {}) {
     if (opts.before) { opts.before(w); }
     // The injected tag, as the plugin writes it (outside-only: not run by jsdom; the code is evaluated below).
     const tag = w.document.createElement('script');
-    // fixes: the ids to repair (f=), or the query after the version, as in 'f=&c=stale-player&w=wake-audio'
-    tag.setAttribute('src', '../WebClientFixes/fixes.js?v=1.0.0.0&' + (typeof fixes === 'string' ? fixes : 'f=' + fixes.join(',')));
+    // fixes: the ids to repair (f=), or the query after the version, as in 'f=&c=stale-player&w=wake-audio' (the URL
+    // form pages before 0.14 used); opts.data: data attributes as the plugin writes them now, e.g. { f: 'wake-audio' }
+    if (opts.data) {
+        tag.setAttribute('src', '../WebClientFixes/fixes.js?v=0.14.0.0');
+        Object.keys(opts.data).forEach(k => tag.setAttribute('data-' + k, opts.data[k]));
+    } else {
+        tag.setAttribute('src', '../WebClientFixes/fixes.js?v=1.0.0.0&' + (typeof fixes === 'string' ? fixes : 'f=' + fixes.join(',')));
+    }
     w.document.head.appendChild(tag);
     w.eval(SCRIPT);
     return { w, doc: w.document, posts };
@@ -385,7 +391,8 @@ function buggyPm() {
     for (const name of ['firefox', 'safari', 'android', 'webview', 'webos']) {
         const s = await subsSetup(UA[name]);
         s.openPlayer();
-        check('subs: ' + name + ' not switched (Jellyfin picks there already, or not affected)', s.styling() === 'Auto' && !s.w.__webClientFixes.applied['native-subtitles']);
+        check('subs: ' + name + ' not switched (Jellyfin picks there already, or not affected)', s.read() === null && !s.w.__webClientFixes.applied['native-subtitles']);
+        check('0.14 subs: ' + name + ': storage not even wrapped (the bug is desktop Chromium\'s)', !s.w.Storage.prototype.getItem.__wcfSubtitles);
         s.w.close();
     }
     {
@@ -639,7 +646,7 @@ function buggyPm() {
     {
         const s = await subsSetup(UA.firefox, 'f=&c=native-subtitles');
         s.openPlayer();
-        check('subs check: not Chromium: nothing looked at or changed', s.styling() === 'Auto' && checks(s.posts).length === 0);
+        check('subs check: not Chromium: nothing looked at or changed', s.read() === null && checks(s.posts).length === 0 && !s.w.Storage.prototype.getItem.__wcfSubtitles);
         s.w.close();
     }
 
@@ -1291,6 +1298,70 @@ function buggyPm() {
         await s.go('#/home');
         await wait(1100);
         check('fullscreen watch: still fullscreen: told, the fix is on again, and given back', checks(s.posts).join() === 'app-fullscreen:bug' && s.w.__webClientFixes.modes['app-fullscreen'] === 'fix' && s.calls.join() === 'on,off', checks(s.posts).join());
+        s.w.close();
+    }
+
+    // ================================================================ 0.14 review: set-up, start, efficiency
+    {
+        const { w } = await setup([], { data: { f: 'wake-audio,pause-key', c: 'stale-player', w: 'nowplaying-stop' } });
+        const m = w.__webClientFixes.modes;
+        check('0.14 set-up: modes from the tag\'s data attributes (data-f, data-c, data-w)', m['wake-audio'] === 'fix' && m['pause-key'] === 'fix' && m['stale-player'] === 'check' && m['nowplaying-stop'] === 'watch' && w.__webClientFixes.version === '0.14.0.0', JSON.stringify(m));
+        w.close();
+    }
+    {
+        const { w } = await setup([], { data: { f: '' } });
+        check('0.14 set-up: an empty data-f means no fixes (not the URL\'s)', Object.keys(w.__webClientFixes.modes).length === 0);
+        w.close();
+    }
+    {
+        // A fix that fails as it starts (here: the app's shell throws when read) doesn't stop the others.
+        const { w } = await setup(['app-fullscreen', 'wake-audio'], {
+            before: win => { Object.defineProperty(win, 'NativeShell', { get() { throw new Error('broken shell'); }, configurable: true }); }
+        });
+        check('0.14 start: one fix failing to start leaves the others running', w.AudioContext.prototype.__wcfHooked === true);
+        w.close();
+    }
+    {
+        // home-refresh listens for touches and keys only while a video is out in the app's player.
+        const listening = new Set();
+        let offset = 0;
+        const s = await setup(['home-refresh'], {
+            before: win => {
+                win.Events = jellyfinEvents();
+                const add = win.document.addEventListener.bind(win.document), remove = win.document.removeEventListener.bind(win.document);
+                win.document.addEventListener = (type, fn, o) => { if (type === 'pointerdown') { listening.add(fn); } return add(type, fn, o); };
+                win.document.removeEventListener = (type, fn, o) => { if (type === 'pointerdown') { listening.delete(fn); } return remove(type, fn, o); };
+                const clock = win.Date.now.bind(win.Date);
+                win.Date.now = () => clock() + offset;
+            }
+        });
+        check('0.14 home: no touch listener until a video goes to the app\'s player', listening.size === 0);
+        const pm = {};
+        const exo = new (class { constructor() { s.w.ExoPlayer = this; this.playbackManager = pm; } play() { return Promise.resolve(); } })();
+        exo.play({ items: [{ Id: 'ep1', MediaType: 'Video' }] });
+        check('0.14 home: ...one while it is there', listening.size === 1);
+        offset = 60000;
+        s.doc.dispatchEvent(new s.w.Event('pointerdown', { bubbles: true }));
+        check('0.14 home: ...and none again once back', listening.size === 0 && s.w.__webClientFixes.applied['home-refresh'] === 1);
+        s.w.close();
+    }
+    {
+        // Two signs within a second (the page left while playback moves to a cast): one check, no false clean pass.
+        const calls = [];
+        const pm = {};
+        const s = await setup('f=&c=app-fullscreen', {
+            hash: '#/video',
+            before: win => {
+                win.Events = jellyfinEvents();
+                win.NavigationHelper = { playbackManager: pm };
+                win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+            }
+        });
+        s.w.NativeShell.enableFullscreen();
+        s.w.Events.trigger(pm, 'playerchange', [{ name: 'Chromecast', isLocalPlayer: false }]);
+        s.w.location.hash = '#/home';
+        await wait(1200);
+        check('0.14 fullscreen check: two signs, one check: "bug" only, given back once', checks(s.posts).join() === 'app-fullscreen:bug' && calls.join() === 'on,off', checks(s.posts).join() + ' ' + calls.join());
         s.w.close();
     }
 

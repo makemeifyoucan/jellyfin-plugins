@@ -41,8 +41,9 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
 
     /// <summary>
     /// Puts the script first among the page's scripts in &lt;head&gt;: deferred scripts run in page order, so its hooks
-    /// are in place before jellyfin-web starts. The fixes ride in the URL: f= to repair, c= to repair while checking
-    /// whether Jellyfin still needs them, w= to watch for their bugs with the fix off. Pure, for tests.
+    /// are in place before jellyfin-web starts. The fixes ride in data attributes: data-f to repair, data-c to repair
+    /// while checking whether Jellyfin still needs them, data-w to watch for their bugs with the fix off. The URL carries
+    /// only the version, so devices keep one cached copy per plugin version whatever the switches. Pure, for tests.
     /// </summary>
     public static string Inject(string html, string version, ScriptModes modes)
     {
@@ -51,11 +52,11 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
             return html;
         }
 
-        // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var query = $"v={version}&f={string.Join(',', modes.Fix)}"
-            + (modes.Check.Count > 0 ? $"&c={string.Join(',', modes.Check)}" : string.Empty)
-            + (modes.Watch.Count > 0 ? $"&w={string.Join(',', modes.Watch)}" : string.Empty);
-        var tag = $"<script defer src=\"../{ScriptPath}?{query}\"></script>";
+        // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path. Fix ids are [a-z-] only.
+        var tag = $"<script defer src=\"../{ScriptPath}?v={version}\" data-f=\"{string.Join(',', modes.Fix)}\""
+            + (modes.Check.Count > 0 ? $" data-c=\"{string.Join(',', modes.Check)}\"" : string.Empty)
+            + (modes.Watch.Count > 0 ? $" data-w=\"{string.Join(',', modes.Watch)}\"" : string.Empty)
+            + "></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;

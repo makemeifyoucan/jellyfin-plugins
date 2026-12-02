@@ -52,12 +52,12 @@ cfg.FixAppFullscreen = true;
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
 var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", new[] { "stale-player", "wake-audio" });
-Check("inject: tag with version and fixes", injected.Contains("<script defer src=\"../WebClientFixes/fixes.js?v=1.0.0.0&f=stale-player,wake-audio\"></script>", StringComparison.Ordinal), injected);
+Check("inject: tag with version and fixes", injected.Contains("<script defer src=\"../WebClientFixes/fixes.js?v=1.0.0.0\" data-f=\"stale-player,wake-audio\"></script>", StringComparison.Ordinal), injected);
 Check("inject: ahead of jellyfin-web", injected.IndexOf("fixes.js", StringComparison.Ordinal) < injected.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
 Check("inject: once", FixesInjectionStartupFilter.Inject(injected, "1.0.0.0", new[] { "x" }) == injected);
 var withModes = FixesInjectionStartupFilter.Inject(Page, "0.10.0.0", new ScriptModes(new[] { "wake-audio" }, new[] { "stale-player", "native-subtitles" }, new[] { "nowplaying-stop" }));
-Check("0.10: modes in the URL: f= repair, c= check, w= watch", withModes.Contains("fixes.js?v=0.10.0.0&f=wake-audio&c=stale-player,native-subtitles&w=nowplaying-stop\"", StringComparison.Ordinal), withModes);
-Check("0.10: nothing checked or watched: the URL is as before", FixesInjectionStartupFilter.Inject(Page, "1", ScriptModes.AllFix(new[] { "wake-audio" })).Contains("fixes.js?v=1&f=wake-audio\"", StringComparison.Ordinal));
+Check("0.14: modes in data attributes: data-f repair, data-c check, data-w watch; the URL only the version", withModes.Contains("fixes.js?v=0.10.0.0\" data-f=\"wake-audio\" data-c=\"stale-player,native-subtitles\" data-w=\"nowplaying-stop\"></script>", StringComparison.Ordinal), withModes);
+Check("0.14: nothing checked or watched: no data-c or data-w", FixesInjectionStartupFilter.Inject(Page, "1", ScriptModes.AllFix(new[] { "wake-audio" })).Contains("fixes.js?v=1\" data-f=\"wake-audio\"></script>", StringComparison.Ordinal));
 
 // ---------------- FixLog
 var logger = new ListLogger();
@@ -377,9 +377,25 @@ Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id =
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
-var script = sc.GetScript() as FileStreamResult;
-var text = script is null ? string.Empty : new StreamReader(script.FileStream).ReadToEnd();
-Check("api: fixes.js served, immutable when versioned", script is not null && text.Contains("__webClientFixes", StringComparison.Ordinal) && sc.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
+var script = sc.GetScript() as FileContentResult;
+var text = script is null ? string.Empty : Encoding.UTF8.GetString(script.FileContents);
+Check("api: fixes.js served, immutable when versioned", script is not null && text.Contains("__webClientFixes", StringComparison.Ordinal) && sc.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal) && string.IsNullOrEmpty(sc.Response.Headers.ContentEncoding));
+var gz = Controller(log2);
+gz.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
+gz.HttpContext.Request.Headers.AcceptEncoding = "br, gzip;q=0.8";
+var gzScript = gz.GetScript() as FileContentResult;
+string Gunzip(byte[] b)
+{
+    using var input = new MemoryStream(b);
+    using var unzip = new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress);
+    using var reader = new StreamReader(unzip);
+    return reader.ReadToEnd();
+}
+
+Check("0.14 api: gzipped when the device takes gzip, and the same script inside", gzScript is not null && gz.Response.Headers.ContentEncoding == "gzip" && gz.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Gunzip(gzScript.FileContents) == text && gzScript.FileContents.Length * 2 < script!.FileContents.Length, $"{gzScript?.FileContents.Length} vs {script?.FileContents.Length}");
+Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
+Check("0.14 api: status names each fix from the catalogue", status.Single(x => x.Id == "bitrate-cap").Name == "Auto quality capped far too low (Android, away from home)" && status.All(x => !string.IsNullOrEmpty(x.Name)));
+Check("0.14: the catalogue, the switches and the log list the same fixes", FixCatalog.All.Count == new PluginConfiguration().EnabledFixes().Count && FixCatalog.All.All(f => new FixLog(NullLogger<FixLog>.Instance).Record(f.Id, "d", "c", null, t0)) && FixCatalog.All.Select(f => f.Id).Distinct().Count() == FixCatalog.All.Count);
 
 // ---------------- The DLL
 using (var pe = new PEReader(File.OpenRead(typeof(Plugin).Assembly.Location)))
@@ -435,13 +451,13 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains("&f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen\"", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right", Encoding.UTF8.GetByteCount(on.Body) == (on.Resp.Content.Headers.ContentLength ?? -1));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains("&f=dashboard-pages&c=stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap,subtitle-offset,home-refresh,app-fullscreen\"", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"dashboard-pages\" data-c=\"stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap,subtitle-offset,home-refresh,app-fullscreen\"></script>", StringComparison.Ordinal), checking.Body);
     cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = false;
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
