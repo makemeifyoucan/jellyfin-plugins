@@ -58,6 +58,15 @@ async function open(samples, opts = {}) {
         check('reports: DogEar requests listed, its own files left out', /Home 0\.10–0\.30/.test(doc.querySelector('#hlpRecent').textContent) && !/audiobooks\.js/.test(doc.querySelector('#hlpRecent').textContent));
         check('reports: settings loaded, spinner gone', doc.querySelector('#Enabled').checked && doc.querySelector('#MaxSamples').value === '500' && shown.loading === 0, shown.loading);
         check('reports: no errors', errors.length === 0, errors.join(' | '));
+        // 1.0.4: on phones each row becomes a block, the column names beside the values.
+        const rows = [...doc.querySelectorAll('#hlpSummary tbody tr')];
+        const withRow = rows.find(r => r.cells[1].querySelector('b')), without = rows.find(r => !r.cells[1].querySelector('b'));
+        check('1.0.4 page: each value cell names its column (shown on phones)', withRow && [...withRow.querySelectorAll('.hlpLabel')].map(l => l.textContent).join() ===
+            'DogEar,Cache,Loads,First paint,First row,Home complete,Largest paint,DogEar rows,Busy,Requests', rows.map(r => r.innerHTML.slice(0, 200)).join(' / '));
+        check('1.0.4 page: an empty cell is marked, so phones hide it (DogEar rows, without DogEar)', without && withRow &&
+            [...without.querySelectorAll('.hlpEmpty .hlpLabel')].map(l => l.textContent).join() === 'DogEar rows' && !withRow.querySelector('.hlpEmpty'));
+        check('1.0.4 page: colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(html) &&
+            (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
     }
     {
         // kept from before 1.0.1: no timings, the wrong types, junk entries

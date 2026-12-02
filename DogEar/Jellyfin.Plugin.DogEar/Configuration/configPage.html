@@ -6,127 +6,223 @@
 </head>
 <body>
 <div id="AudiobooksConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #AudiobooksConfigPage .abIntro { margin: 0 0 1.5em; }
+        #AudiobooksConfigPage .abNotice { margin: 0 0 2em; }
+        #AudiobooksConfigPage .abNotice > p { margin: .4em 0 0; }
+        #AudiobooksConfigPage .abGroup > .sectionTitle { margin: 0 0 1em; font-weight: 700; }
+        #AudiobooksConfigPage .abGroup > .fieldDescription { margin-bottom: 1.8em; }
+        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
+        #AudiobooksConfigPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #AudiobooksConfigPage .abLibraries { padding: .5em 1em; margin-bottom: 1em; }
+        #AudiobooksConfigPage .abLibraries .checkboxContainer { margin: .3em 0; }
+        #AudiobooksConfigPage .abLibState { margin-left: .5em; }
+        #AudiobooksConfigPage .abDot { display: inline-block; width: .55em; height: .55em; margin-right: .4em; border-radius: 50%; background: var(--jf-palette-warning-main, #f2b01e); }
+        #AudiobooksConfigPage .abPair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.5em; }
+        #AudiobooksConfigPage .abSave { margin-top: 1em; }
+        #AudiobooksConfigPage .abHealth { margin-top: 2em; }
+        #AudiobooksConfigPage .abHealthHead { gap: .5em; margin: 0 0 1em; }
+        #AudiobooksConfigPage .abHealthHead > .sectionTitle { flex-grow: 1; font-weight: 700; }
+        #AudiobooksConfigPage #abHealth { margin-top: 1em; }
+        #AudiobooksConfigPage .abKind { margin: 1.4em 0 .4em; }
+        #AudiobooksConfigPage .abIssue { padding: .5em 0; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #AudiobooksConfigPage .abIssue > .fieldDescription { margin: .15em 0 0; }
+        #AudiobooksConfigPage .abError { color: var(--jf-palette-error-light, #f44336); }
+        @media all and (max-width: 40em) {
+            #AudiobooksConfigPage .abPair { grid-template-columns: 1fr; }
+        }
+    </style>
     <div data-role="content">
         <div class="content-primary">
             <form id="AudiobooksConfigForm">
                 <div class="sectionTitleContainer flex align-items-center">
                     <h2 class="sectionTitle">DogEar</h2>
                 </div>
-                <p>Put books in a library with content type <b>Books</b>, laid out as
+                <p class="abIntro">Put books in a library with content type <b>Books</b>, laid out as
                     <code>Author/Series/Book/files</code> or <code>Author/Book/files</code>.
                     Single-file books (m4b/mp3) and folders of chapter files are both supported.</p>
-                <div id="abpFixesNotice" class="hide" style="padding:.8em 1em;margin:1em 0;border-radius:.3em;background:rgba(255,170,0,.12);border-left:4px solid #ffaa00;">
-                    <b>Recommended: install the Web Client Fixes plugin.</b> It works around bugs in Jellyfin's web client and Android
-                    app that affect audiobooks and other media. Without it, books, music and video can stop playing on Android after a
-                    video interrupted audio, until the app restarts. Stopping from Now Playing on a phone also leaves the now-playing
-                    bar stuck. Earlier versions of this plugin had these fixes built in.
+                <div id="abpFixesNotice" class="infoBanner abNotice hide">
+                    <b>Recommended: install the Web Client Fixes plugin.</b>
+                    <p>It works around bugs in Jellyfin's web client and Android app that affect audiobooks and other media. Without
+                        it, books, music and video can stop playing on Android after a video interrupted audio, until the app restarts.
+                        Stopping from Now Playing on a phone also leaves the now-playing bar stuck. Earlier versions of this plugin had
+                        these fixes built in.</p>
                 </div>
 
-                <h3>Libraries</h3>
-                <div class="checkboxList paperList" id="abLibraries" style="padding:.5em 1em;"></div>
-                <div class="fieldDescription">Leave all unticked to use every Books library. Jellyfin's library content types are fixed by the server and
-                    plugins can't add an "Audiobooks" type, so the libraries chosen here get the audiobook behaviour below instead.</div>
-
-                <div class="fieldDescription"><b>File changes:</b> turn on <i>Real-time monitoring</i> in each audiobook library's settings
-                    (Dashboard › Libraries › ⋮ › Manage library). Jellyfin then notices added, removed and renamed files on its own, about a
-                    minute after the last change. The plugin then fetches metadata and chapters for new books, and carries progress,
-                    bookmarks, edits and covers over when a book's folder or files are renamed or moved.</div>
-
-                <h3>Audiobook libraries</h3>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="HideNativeContinueListening"><span>Hide Jellyfin's own "Continue Listening" row (it lists chapter files; the plugin's shelf replaces it)</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="HideNativeRecentlyAdded"><span>Keep audiobook libraries out of Jellyfin's "Recently Added" rows for every user</span></label>
-                <div class="fieldDescription">Uses each user's Settings › Home › "Exclude from latest" list. Turning this off removes only the entries the plugin added.</div>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="OpenLibrariesInBrowser"><span>Open audiobook libraries, author and series folders and book pages in the plugin instead of Jellyfin's own views</span></label>
-
-                <h3>Player</h3>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="SkipBackSeconds" min="5" max="300" label="Skip back (seconds)">
-                </div>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="SkipForwardSeconds" min="5" max="300" label="Skip forward (seconds)">
-                </div>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="ResumeRewindSeconds" min="0" max="120" label="Rewind on resume (seconds)">
-                    <div class="fieldDescription">Used when smart rewind is off: steps back this much when you resume a book or unpause after more than 5 minutes.</div>
-                </div>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SmartRewind"><span>Smart rewind: step back more the longer you were away (2 s after a short pause, up to 30 s after a day)</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SkipCredits"><span>Skip opening and end credits chapters (they still play if you pick them)</span></label>
-                <div class="inputContainer">
-                    <input is="emby-input" type="text" id="CreditsPattern" label="Credits chapter names (regular expression, case-insensitive)" placeholder="built-in">
-                    <div class="fieldDescription">Only chapters at the very start or end of a book are checked. Leave empty for the default, which matches "Credits", "Opening Credits", "End Credits" and similar.</div>
-                </div>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="AutoPlayNextInSeries"><span>When a book's last chapter ends, start the next book of the series (before any end credits)</span></label>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="AutoPlayCountdownSeconds" min="0" max="60" label="Countdown before the next book (seconds)">
-                </div>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="EnableVoiceBoost"><span>Offer Voice boost in the player (evens out quiet narration; not on iPhone or iPad)</span></label>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="PreviousChapterThresholdSeconds" min="0" max="60" label="Previous chapter restarts the current one if more than this many seconds in">
+                <div class="verticalSection verticalSection-extrabottompadding abGroup">
+                    <h3 class="sectionTitle">Libraries</h3>
+                    <div class="checkboxList paperList abLibraries" id="abLibraries"></div>
+                    <div class="fieldDescription">Leave all unticked to use every Books library. Jellyfin's library content types are fixed by
+                        the server and plugins can't add an "Audiobooks" type, so the libraries chosen here get the audiobook behaviour
+                        below instead.</div>
+                    <div class="fieldDescription"><b>File changes:</b> turn on <i>Real-time monitoring</i> in each audiobook library's settings
+                        (Dashboard › Libraries › ⋮ › Manage library). Jellyfin then notices added, removed and renamed files on its own,
+                        about a minute after the last change. The plugin then fetches metadata and chapters for new books, and carries
+                        progress, bookmarks, edits and covers over when a book's folder or files are renamed or moved.</div>
                 </div>
 
-                <h3>Continue listening</h3>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="AutoResumeSingleFile"><span>Auto-resume single-file books started from the beginning by any app or playlist</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="AutoResumeMultiFile"><span>Auto-resume multi-file books when they are started from the first file</span></label>
-                <div class="fieldDescription">Works with any client that accepts remote control (web, Android app, most others). Tip: lower
-                    <i>Dashboard › Playback › Resume › Minimum audiobook resume</i> so Jellyfin's own resume also keeps short listens. This plugin tracks exact positions regardless.</div>
-
-                <h3>Web and Android app</h3>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="InjectWebClient"><span>Add the audiobook player to the web client</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowHomeShelf"><span>Show "Continue Listening" on the home screen, where Jellyfin's own Continue Listening is set in Settings › Home</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowRecentlyAddedShelf"><span>Show "Recently Added in Audiobooks" on the home screen (books you haven't started), above Jellyfin's own "Recently Added" rows (their place in Settings › Home)</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowNextInSeries"><span>Continue Listening also shows the next book of series you're part-way through</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowDetailButtons"><span>Add Listen / Chapters buttons to audiobook pages</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="AlwaysShowNativeStopButton"><span>Always show a Stop button in Jellyfin's now-playing bar</span></label>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="HomeShelfLimit" min="1" max="50" label="Books on the home shelf">
-                </div>
-                <div class="selectContainer">
-                    <select is="emby-select" id="CardSize" label="Card size">
-                        <option value="jellyfin">Same as Jellyfin</option>
-                        <option value="medium">Medium</option>
-                        <option value="large">Large</option>
-                        <option value="xlarge">Extra large</option>
-                    </select>
-                    <div class="fieldDescription">The audiobook cards on the home screen and in the plugin's pages.</div>
-                </div>
-                <div class="selectContainer">
-                    <select is="emby-select" id="TextSize" label="Text size (cards, chapter lists and player)">
-                        <option value="jellyfin">Same as Jellyfin</option>
-                        <option value="large">Large</option>
-                        <option value="xlarge">Extra large</option>
-                    </select>
+                <div class="verticalSection verticalSection-extrabottompadding abGroup">
+                    <h3 class="sectionTitle">Audiobook libraries</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="HideNativeContinueListening"><span>Hide Jellyfin's own "Continue Listening" row</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">It lists chapter files; the plugin's shelf replaces it.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="HideNativeRecentlyAdded"><span>Keep audiobook libraries out of Jellyfin's "Recently Added" rows</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">For every user, through each user's Settings › Home › "Exclude from latest" list. Turning this off removes only the entries the plugin added.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="OpenLibrariesInBrowser"><span>Open audiobooks in the plugin's own pages</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Audiobook libraries, author and series folders and book pages open in the plugin instead of Jellyfin's own views.</div>
+                    </div>
                 </div>
 
-                <h3>Metadata (no accounts or API keys)</h3>
-                <div class="inputContainer">
-                    <input is="emby-input" type="text" id="MetadataSources" label="Sources, in priority order">
-                    <div class="fieldDescription">Comma separated. Available: Audible, iTunes, OpenLibrary, GoogleBooks.</div>
+                <div class="verticalSection verticalSection-extrabottompadding abGroup">
+                    <h3 class="sectionTitle">Player</h3>
+                    <div class="abPair">
+                        <div class="inputContainer">
+                            <input is="emby-input" type="number" id="SkipBackSeconds" min="5" max="300" label="Skip back (seconds)">
+                        </div>
+                        <div class="inputContainer">
+                            <input is="emby-input" type="number" id="SkipForwardSeconds" min="5" max="300" label="Skip forward (seconds)">
+                        </div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="PreviousChapterThresholdSeconds" min="0" max="60" label="Previous chapter restarts the current one if more than this many seconds in">
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="SmartRewind"><span>Smart rewind</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Steps back more the longer you were away: 2 s after a short pause, up to 30 s after a day.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="ResumeRewindSeconds" min="0" max="120" label="Rewind on resume (seconds)">
+                        <div class="fieldDescription">Used when smart rewind is off: steps back this much when you resume a book or unpause after more than 5 minutes.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="SkipCredits"><span>Skip opening and end credits chapters</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">They still play if you pick them.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="CreditsPattern" label="Credits chapter names (regular expression, case-insensitive)" placeholder="built-in">
+                        <div class="fieldDescription">Only chapters at the very start or end of a book are checked. Leave empty for the default, which matches "Credits", "Opening Credits", "End Credits" and similar.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="AutoPlayNextInSeries"><span>Play the next book of the series</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">When a book's last chapter ends, before any end credits.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="AutoPlayCountdownSeconds" min="0" max="60" label="Countdown before the next book (seconds)">
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="EnableVoiceBoost"><span>Offer Voice boost in the player</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Evens out quiet narration. Not on iPhone or iPad.</div>
+                    </div>
                 </div>
-                <div class="selectContainer">
-                    <select is="emby-select" id="AudibleRegion" label="Audible / iTunes region">
-                        <option value="us">United States</option><option value="uk">United Kingdom</option><option value="ca">Canada</option>
-                        <option value="au">Australia</option><option value="de">Germany</option><option value="fr">France</option>
-                        <option value="it">Italy</option><option value="es">Spain</option><option value="in">India</option><option value="jp">Japan</option>
-                    </select>
-                </div>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="MatchThreshold" min="0.3" max="1" step="0.01" label="Automatic match threshold (0.3 - 1.0)">
-                </div>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="FetchMetadataAfterScan"><span>Fetch metadata for multi-file books after each library scan</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="OverwriteExistingMetadata"><span>Overwrite existing descriptions and covers when the scheduled task runs</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="UseOnlineTitles"><span>Use online titles instead of folder names</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ReadSidecarChapters"><span>Read chapters from .cue and chapters.txt files when a file has none embedded</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="UseAudibleChapters"><span>Use Audible chapter times for matched single-file books without chapters (only if the length fits)</span></label>
-                <div class="fieldDescription">Single-file books use Jellyfin's normal metadata pipeline: in the library's settings, enable <b>DogEar</b> under the AudioBook metadata and image fetchers.</div>
 
-                <br>
-                <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                <div class="verticalSection verticalSection-extrabottompadding abGroup">
+                    <h3 class="sectionTitle">Continue listening</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="AutoResumeSingleFile"><span>Auto-resume single-file books</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">When any app or playlist starts one from the beginning.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="AutoResumeMultiFile"><span>Auto-resume multi-file books</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">When they are started from the first file.</div>
+                    </div>
+                    <div class="fieldDescription">Works with any client that accepts remote control (web, Android app, most others). Tip: lower
+                        <i>Dashboard › Playback › Resume › Minimum audiobook resume</i> so Jellyfin's own resume also keeps short listens. This
+                        plugin tracks exact positions regardless.</div>
+                </div>
+
+                <div class="verticalSection verticalSection-extrabottompadding abGroup">
+                    <h3 class="sectionTitle">Web and Android app</h3>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="InjectWebClient"><span>Add the audiobook player to the web client</span></label>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowHomeShelf"><span>Show "Continue Listening" on the home screen</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Where Jellyfin's own Continue Listening is set in Settings › Home.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowRecentlyAddedShelf"><span>Show "Recently Added in Audiobooks" on the home screen</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Books you haven't started, above Jellyfin's own "Recently Added" rows (their place in Settings › Home).</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowNextInSeries"><span>Show the next book of a series in Continue Listening</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">For series you're part-way through.</div>
+                    </div>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowDetailButtons"><span>Add Listen and Chapters buttons to audiobook pages</span></label>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="AlwaysShowNativeStopButton"><span>Always show a Stop button in Jellyfin's now-playing bar</span></label>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="HomeShelfLimit" min="1" max="50" label="Books on the home shelf">
+                    </div>
+                    <div class="abPair">
+                        <div class="selectContainer">
+                            <select is="emby-select" id="CardSize" label="Card size">
+                                <option value="jellyfin">Same as Jellyfin</option>
+                                <option value="medium">Medium</option>
+                                <option value="large">Large</option>
+                                <option value="xlarge">Extra large</option>
+                            </select>
+                            <div class="fieldDescription">The audiobook cards on the home screen and in the plugin's pages.</div>
+                        </div>
+                        <div class="selectContainer">
+                            <select is="emby-select" id="TextSize" label="Text size">
+                                <option value="jellyfin">Same as Jellyfin</option>
+                                <option value="large">Large</option>
+                                <option value="xlarge">Extra large</option>
+                            </select>
+                            <div class="fieldDescription">Cards, chapter lists and the player.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="verticalSection abGroup">
+                    <h3 class="sectionTitle">Metadata (no accounts or API keys)</h3>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="MetadataSources" label="Sources, in priority order">
+                        <div class="fieldDescription">Comma separated. Available: Audible, iTunes, OpenLibrary, GoogleBooks.</div>
+                    </div>
+                    <div class="abPair">
+                        <div class="selectContainer">
+                            <select is="emby-select" id="AudibleRegion" label="Audible / iTunes region">
+                                <option value="us">United States</option><option value="uk">United Kingdom</option><option value="ca">Canada</option>
+                                <option value="au">Australia</option><option value="de">Germany</option><option value="fr">France</option>
+                                <option value="it">Italy</option><option value="es">Spain</option><option value="in">India</option><option value="jp">Japan</option>
+                            </select>
+                        </div>
+                        <div class="inputContainer">
+                            <input is="emby-input" type="number" id="MatchThreshold" min="0.3" max="1" step="0.01" label="Automatic match threshold (0.3 - 1.0)">
+                        </div>
+                    </div>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="FetchMetadataAfterScan"><span>Fetch metadata for multi-file books after each library scan</span></label>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="OverwriteExistingMetadata"><span>Overwrite existing descriptions and covers when the scheduled task runs</span></label>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="UseOnlineTitles"><span>Use online titles instead of folder names</span></label>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ReadSidecarChapters"><span>Read chapters from .cue and chapters.txt files</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">When a file has none embedded.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="UseAudibleChapters"><span>Use Audible chapter times</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">For matched single-file books without chapters, only if the length fits.</div>
+                    </div>
+                    <div class="fieldDescription">Single-file books use Jellyfin's normal metadata pipeline: in the library's settings, enable
+                        <b>DogEar</b> under the AudioBook metadata and image fetchers.</div>
+                </div>
+
+                <div class="abSave">
+                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                </div>
             </form>
 
-            <h3>Library health</h3>
-            <div class="fieldDescription">Finds books that need attention: folders that don't follow the layout, duplicates, missing part numbers, files Jellyfin hasn't measured, no metadata match or cover, and long single files without chapters.</div>
-            <button is="emby-button" type="button" id="abHealthRun" class="raised"><span>Check library</span></button>
-            <div id="abHealth" style="margin-top:1em"></div>
+            <div class="readOnlyContent abHealth">
+                <div class="sectionTitleContainer flex align-items-center abHealthHead">
+                    <h3 class="sectionTitle">Library health</h3>
+                    <button is="emby-button" type="button" id="abHealthRun" class="raised"><span>Check library</span></button>
+                </div>
+                <div class="fieldDescription">Finds books that need attention: folders that don't follow the layout, duplicates, missing part
+                    numbers, files Jellyfin hasn't measured, no metadata match or cover, and long single files without chapters.</div>
+                <div id="abHealth"></div>
+            </div>
         </div>
     </div>
 
@@ -175,10 +271,11 @@
                     var html = folders.filter(function (f) { return f.CollectionType === 'books'; }).map(function (f) {
                         var id = String(f.ItemId).replace(/-/g, '').toLowerCase();
                         var rt = f.LibraryOptions && f.LibraryOptions.EnableRealtimeMonitor;
-                        return '<label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" class="abLib" data-id="' + f.ItemId + '"' +
+                        // Off needs attention: a dot beside the words.
+                        return '<label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" class="abLib" data-id="' + esc(f.ItemId) + '"' +
                             (selected.indexOf(id) >= 0 ? ' checked' : '') + '><span>' + esc(f.Name) +
-                            ' <span class="fieldDescription" style="display:inline;margin-left:.5em;color:' + (rt ? '#81c784' : '#ffb74d') + '">' +
-                            (rt ? 'real-time monitoring on' : 'real-time monitoring off') + '</span></span></label>';
+                            ' <span class="secondaryText abLibState">' + (rt ? 'real-time monitoring on' : '<span class="abDot" aria-hidden="true"></span>real-time monitoring off') +
+                            '</span></span></label>';
                     }).join('');
                     q('abLibraries').innerHTML = html || '<div class="fieldDescription">No Books libraries yet. Create one in Dashboard › Libraries with content type "Books".</div>';
                     Dashboard.hideLoadingMsg();
@@ -217,7 +314,7 @@
                 box.innerHTML = '<div class="fieldDescription">Checking…</div>';
                 ApiClient.getJSON(ApiClient.getUrl('Audiobooks/Health')).then(function (issues) {
                     if (!issues.length) {
-                        box.innerHTML = '<div class="fieldDescription" style="color:#81c784">Everything looks fine.</div>';
+                        box.innerHTML = '<p>Everything looks fine.</p>';
                         return;
                     }
                     var html = '', last = null, counts = {};
@@ -225,15 +322,15 @@
                     issues.forEach(function (i) {
                         if (i.Kind !== last) {
                             last = i.Kind;
-                            html += '<h4 style="margin:1em 0 .3em">' + esc(kinds[i.Kind] || i.Kind) + ' (' + counts[i.Kind] + ')</h4>';
+                            html += '<h4 class="abKind">' + esc(kinds[i.Kind] || i.Kind) + ' (' + counts[i.Kind] + ')</h4>';
                         }
-                        html += '<div style="margin:.25em 0"><a is="emby-linkbutton" class="button-link" href="#/home?abpBook=' + esc(i.BookId) + '">' + esc(i.Title) + '</a>' +
-                            (i.Author ? ' <span class="fieldDescription" style="display:inline">· ' + esc(i.Author) + '</span>' : '') +
-                            '<div class="fieldDescription" style="margin:0">' + esc(i.Detail) + (i.Path ? ' · <code>' + esc(i.Path) + '</code>' : '') + '</div></div>';
+                        html += '<div class="abIssue"><a is="emby-linkbutton" class="button-link" href="#/home?abpBook=' + esc(i.BookId) + '">' + esc(i.Title) + '</a>' +
+                            (i.Author ? ' <span class="secondaryText">· ' + esc(i.Author) + '</span>' : '') +
+                            '<div class="fieldDescription">' + esc(i.Detail) + (i.Path ? ' · <code>' + esc(i.Path) + '</code>' : '') + '</div></div>';
                     });
                     box.innerHTML = '<div class="fieldDescription">' + issues.length + ' item' + (issues.length === 1 ? '' : 's') + '. Open a book to edit it or fix its match.</div>' + html;
                 }, function () {
-                    box.innerHTML = '<div class="fieldDescription" style="color:#e57373">Could not check the library.</div>';
+                    box.innerHTML = '<p class="abError">Could not check the library.</p>';
                 });
             });
         })();
