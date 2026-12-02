@@ -140,7 +140,10 @@ the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page 
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
-   - `configPage.html`: a checkbox with a description, loaded and saved with the others
+   - `configPage.html`: a checkbox under its device's heading, loaded and saved with the others. The label is the
+     symptom, then the scope in parentheses; below it one or two sentences on what the user sees, and under
+     *Details* the cause, what the fix does, who it affects and the Jellyfin issue. Colours come only from Jellyfin's
+     classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
