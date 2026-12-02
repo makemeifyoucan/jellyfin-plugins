@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.5.2.0",
+        "changelog": "listening to a finished book again works. In books made of several files, the book turned finished again at the end of each file of the new listen: it dropped off Continue Listening, and when playback stopped there (as the sleep timer's \"End of chapter\" does in books of one file per chapter), the next Play started the book over. 0.5.1.0 made this more likely. Speed and voice boost are now the same on every device: they are kept with your progress, per book, and a book you haven't set plays at the last speed you picked; what a browser remembered before is carried over the first time it plays that book. Play from beginning clears your place only once the book really starts on your device, so a device that can't be reached no longer loses it. A user added after the server started gets the audiobook libraries kept out of Jellyfin's Recently Added rows straight away, instead of after the next restart.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.5.2.0/dogear_0.5.2.0.zip",
+        "checksum": "8a87ba7383c5cebbcf1fd1bad8300100",
+        "timestamp": "2026-12-02T04:18:23Z"
+      },
+      {
         "version": "0.5.1.0",
         "changelog": "fixes from a code review. Your place in a book is no longer lost when an app plays a book folder from its first file: a progress report from that file's first seconds marked the finished first file unlistened and made it the place to resume. Edits show at once: reopening Edit metadata within a few seconds of saving showed the old values, and saving that form again undid the edit; the same few seconds could leave the books a library scan had just added out of the metadata pass after it. When reading the book list fails (the database busy, say), it is tried again a few seconds later instead of on every request. The sleep timer no longer pauses the next play when it ran out while you had paused, and its fade-out no longer leaves the volume turned down (Jellyfin keeps it) when you stop, change or switch off the timer in its last seconds. A book started while the server couldn't be reached is recognised once the server answers, instead of never getting the player for the rest of the session. Uploaded covers go straight to disk instead of being held in memory first, and neither a failed upload nor a later Identify leaves a copy of a cover behind. A bookmark that can't be deleted says so.",
         "targetAbi": "12.0.0.0",
