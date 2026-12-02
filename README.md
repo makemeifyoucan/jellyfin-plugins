@@ -47,14 +47,26 @@ checksum.
 ## Releasing
 
 Each plugin version is its own GitHub release, tagged `<plugin>-<version>` (for example `dogear-0.5.0.0`), with the
-plugin's zip as its asset. After bumping a plugin's version (in its `build.yaml`, with a changelog line, and its
-csproj):
+plugin's zip as its asset. A release goes through a pull request, and the GitHub release is created **before** the pull
+request is merged, so `main`'s `manifest.json` never lists a version Jellyfin can't download yet:
 
-1. `./build.sh --manifest` adds the new version to `manifest.json` and prints the release to create, as a `gh release
-   create` command with the notes it wrote next to the zip. Versions already listed are left alone; if a listed
-   version's build has changed, it stops and asks for a new version number.
-2. Commit and push `manifest.json` with the code, then create the printed releases straight away: until they exist,
-   Jellyfin finds the new version but can't download it.
+1. On a branch, bump the version: `build.yaml` (with a changelog line) and the csproj.
+2. `./build.sh --manifest` builds, runs every test, adds the new version to `manifest.json`, and writes the zip and its
+   release notes to `artifacts/`. Versions already listed are left alone; if a listed version's build has changed, it
+   stops and asks for a new version number. Run it once per version (packaging a new version stamps the time, so a
+   second run gives a new checksum), and commit `manifest.json` on the branch.
+3. If `main` has moved, merge it into the branch and run `./build.sh` again: the new version must report `unchanged`,
+   the same zip `manifest.json` lists.
+4. Open a pull request.
+5. Create the GitHub release at the pull request's head commit, not `main`, with exactly that zip (its MD5 is in
+   `manifest.json`) and the notes, as a pre-release:
+   `gh release create <tag> artifacts/<zip> --target <head commit> --title "<Name> <version>" --notes-file
+   artifacts/<tag>.notes.md --prerelease`. On the website: *Target*, the *Branches* tab, the pull request's branch.
+6. Check the release: its tag points at the head commit, and its zip's MD5 matches `manifest.json`.
+7. Merge the pull request with a merge commit (not squash or rebase, which would leave the tagged commit outside
+   `main`'s history). Only now does Jellyfin see the new version.
+8. Check `main`: the tagged commit is in its history, its `manifest.json` lists the version, and the zip downloaded
+   through that entry's `sourceUrl` has the listed MD5.
 
 ## Adding a plugin
 
