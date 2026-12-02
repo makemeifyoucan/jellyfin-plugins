@@ -27,3 +27,12 @@ the pull request is merged. In a Claude session:
 - **After merging**, verify README step 8, then fast-forward the working branch to `main`.
 - In pull request text, put jellyfin issue references in code spans (`` `jellyfin-web #1234` ``), so GitHub doesn't add
   mention notes to jellyfin's public issues.
+
+## Settings pages and other UI: the design system
+
+Every plugin's settings page, new plugins' included, follows the design in `README.md` under *Settings pages*. The
+fuller record is the user's design system in Claude, https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE (Artifact tool,
+`read` its `project/README.md`; it also covers the plugin images in `tools/plugin-images.html`). Read both before you
+build or change a page, start a new plugin's page from that pattern, and give it a jsdom test in `tests/js/page.test.js`.
+When a page needs something the design doesn't cover yet, say so to the user and add it to both, so the next
+conversation finds it.

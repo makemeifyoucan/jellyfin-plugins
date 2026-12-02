@@ -75,7 +75,34 @@ the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a
 `tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`,
 and tests in `tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
-add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above.
+add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
+with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
+
+## Settings pages
+
+Every plugin's settings page (`Configuration/configPage.html`) follows one design, so the plugins look like each other
+and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Load Probe's follow it.
+
+- **Jellyfin's classes first.** The title in `sectionTitleContainer` with `h2.sectionTitle`. Each section a
+  `verticalSection verticalSection-extrabottompadding` with an `h3.sectionTitle`. Switches in `checkboxContainer`, with
+  `checkboxContainer-withDescription` and a `fieldDescription checkboxFieldDescription` when they need a sentence.
+  Fields in `inputContainer` and `selectContainer`. Save is `raised button-submit block`; other buttons are `raised`.
+  Tables are `detailTable` with `detailTableHeaderCell` and `detailTableBodyCell`. A notice is an `infoBanner`, quiet
+  text `secondaryText`, a link `button-link`.
+- **Colours only from Jellyfin.** Use those classes and Jellyfin's theme variables, each with a fallback:
+  `var(--jf-palette-warning-main, #f2b01e)`, `var(--jf-palette-error-light, #f44336)` and
+  `var(--jf-palette-divider, rgba(255, 255, 255, .12))`. Never hand-pick a colour, so every Jellyfin theme applies.
+  Layout goes in one `<style>` at the top of the page, scoped under the page's id (`#MyPluginPage .myGap { … }`), not
+  in `style=""` attributes.
+- **Settings at the top, results below.** Read-only parts (status, library health, measurements) come after Save, each
+  with its action button beside its heading.
+- **Words first.** A switch's label says what the user gets or sees, in a few words; detail goes in its description;
+  a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
+  with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
+  beside the words for something in progress or needing attention, and a failure is error-light text.
+- **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
+  padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
+  column names beside the values (Home Load Probe's `table()` helper).
 
 ## Licence
 
