@@ -181,6 +181,35 @@ public sealed partial class BookService
         return false;
     }
 
+    /// <summary>
+    /// Called before a position (short of the end) is recorded in a file that wasn't in progress. If the book is
+    /// finished, this is a new listen, and the files after this one were finished on the last listen, not this one: they
+    /// stop counting as finished, keeping when they were heard. Otherwise, at the end of each file of the new listen,
+    /// that file and every file after it would be finished, so the book would read as finished: off Continue Listening,
+    /// and the next Play would start it over. A book not finished (going back to an earlier part) is left as it is.
+    /// </summary>
+    public void ListeningAgain(Book? book, User user, Guid fileId)
+    {
+        var at = book?.IndexOf(fileId) ?? -1;
+        if (book is null || at < 0 || at == book.Files.Count - 1 || !GetResume(book, user).IsFinished)
+        {
+            return;
+        }
+
+        for (var i = at + 1; i < book.Files.Count; i++)
+        {
+            var f = book.Files[i];
+            var tracked = _store.Get(user.Id, f.Id);
+            var jellyfin = _watch.Get(user, f);
+            if (tracked is { F: true } || (tracked is null && jellyfin.Played))
+            {
+                // Not before Jellyfin's own date, so its "played" from that listen doesn't read as a newer "mark played".
+                var heard = tracked?.T ?? DateTime.MinValue.AddDays(1);
+                _store.Reopen(user.Id, f.Id, jellyfin.LastPlayedUtc > heard ? jellyfin.LastPlayedUtc.Value : heard, book.KeyAt(i));
+            }
+        }
+    }
+
     public void MarkFinished(Book book, User user)
     {
         foreach (var f in book.Files)

@@ -787,6 +787,58 @@ failItemList = false;
 index.Invalidate();
 Check("index: asked again, it rebuilds", index.GetBooks().Count == kept.Count && audioItemLists == listsBefore + 2, $"{audioItemLists - listsBefore} attempts");
 
+// ---------- listening to a finished multi-file book again
+var againFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Ann Leckie/Ancillary Justice", Name = "Ancillary Justice" };
+var againFiles = Enumerable.Range(1, 3).Select(n => { var x = Ab($"{Root}/Ann Leckie/Ancillary Justice/0{n} Part {n}.mp3", 30, name: "Part " + n); x.Size = 33_000_000 + n; return x; }).ToList();
+folders.Add(againFolder);
+allItems.AddRange(againFiles);
+index.Invalidate();
+var relisten = index.FindByAnyId(againFiles[0].Id)!;
+svc.MarkFinished(relisten, user);
+await Task.Delay(20);
+PlaybackStopEventArgs Stop(BaseItem item, double minutes, bool completed = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, PlayedToCompletion = completed, Session = session };
+Raise("PlaybackProgress", Prog(againFiles[0], 12)); // part 1 again, past its first seconds
+rp = svc.GetResume(relisten, user);
+Check("listening again: in progress in part 1", rp.IsStarted && !rp.IsFinished && rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[0], 30, completed: true)); // to its end: part 2 is next, finished on the first listen
+rp = svc.GetResume(relisten, user);
+Check("listening again: a part's end is not the book's end", !rp.IsFinished && rp.FileIndex == 1 && rp.PositionTicks == 0, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
+Check("listening again: still on Continue Listening", svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == relisten.Id));
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(againFiles[1], 0.05)); // stopped in part 2's first seconds (or paused at the end of part 1)
+Raise("PlaybackStopped", Stop(againFiles[1], 0.05));
+var againPlan = svc.BuildPlan(relisten, user, null, null, false);
+Check("listening again: Play goes on from part 2, not the beginning", !svc.GetResume(relisten, user).IsFinished && againPlan.StartIndex == 1, $"{againPlan.StartIndex} {againPlan.StartPositionTicks}");
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[1], 30, completed: true));
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(againFiles[2], 5));
+Check("listening again: on to part 3", svc.GetResume(relisten, user) is { IsFinished: false, FileIndex: 2 });
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[2], 30, completed: true));
+Check("listening again: the last part's end finishes the book again", svc.GetResume(relisten, user).IsFinished);
+
+// a book finished on one listen and picked up again in the middle (a chapter of part 2): from there on
+svc.MarkFinished(relisten, user);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(againFiles[1], 3));
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[1], 30, completed: true));
+rp = svc.GetResume(relisten, user);
+Check("listening again from the middle: goes on to part 3", !rp.IsFinished && rp.FileIndex == 2, $"{rp.IsFinished} {rp.FileIndex}");
+
+// a first listen is unchanged: going back to hear part 1 again doesn't touch the parts after it
+svc.ResetProgress(relisten, user);
+Raise("PlaybackStopped", Stop(againFiles[0], 30, completed: true));
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[1], 30, completed: true));
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(againFiles[2], 10));
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(againFiles[0], 4));
+Check("first listen: going back leaves later parts finished", store.Get(user.Id, againFiles[1].Id)!.F && store.Get(user.Id, againFiles[2].Id)!.P == TimeSpan.FromMinutes(10).Ticks);
+
 // ---------- data files: an unreadable one is kept aside, not overwritten by the next save
 var brokenPath = Path.Combine(tmp, "Audiobooks", "broken-test.json");
 File.WriteAllText(brokenPath, "{ not json");

@@ -121,6 +121,21 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Takes the finished mark (and position) off a file but keeps when it was heard, so it doesn't become the latest
+    /// activity: a file finished on an earlier listen of a book that is being listened to again.
+    /// </summary>
+    public void Reopen(Guid userId, Guid itemId, DateTime heardUtc, Library.FileKey? key = null)
+    {
+        lock (_lock)
+        {
+            var u = GetOrCreate(userId);
+            u.Items.TryGetValue(itemId, out var old);
+            u.Items[itemId] = new TrackedPosition { P = 0, F = false, T = heardUtc, S = key?.Size ?? old?.S, N = key?.Name ?? old?.N };
+            MarkDirty();
+        }
+    }
+
     // ------------------------------------------------------------------ rename / move support
 
     /// <summary>Snapshot of every tracked position (for re-keying after renames).</summary>
