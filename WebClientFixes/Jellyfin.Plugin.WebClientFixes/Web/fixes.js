@@ -1,17 +1,19 @@
 /*
- * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin
- * fixes them. The plugin's settings switch each fix on or off; the ones switched on ride in this script's URL
- * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages). The script runs before jellyfin-web, so its hooks are
- * in place first.
+ * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app and the LG TV app also run,
+ * until Jellyfin fixes them. The server adds this script to jellyfin-web's index.html, ahead of jellyfin-web's own
+ * scripts, so its hooks are in place first. Its URL changes only with the plugin version (one cached copy per device);
+ * which fixes run, and how, comes in the script tag's data attributes:
+ *   data-f  repair, as always;
+ *   data-c  repair, and report to the server when the situation behind the bug came up and Jellyfin handled it by itself
+ *           ("clean"), or when the bug happened ("bug"): checking whether Jellyfin still needs the fix, after an upgrade;
+ *   data-w  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
+ *           back on, on this device at once and on the server for every device.
  *
- * After a Jellyfin upgrade the server checks whether Jellyfin still needs each fix:
- *   f=  repair, as always;
- *   c=  repair, and report to the server when the situation behind the bug came up and Jellyfin handled it by itself
- *       ("clean"), or when the bug happened ("bug");
- *   w=  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
- *       back on, on this device at once and on the server for every device.
+ * Layout: set-up; shared helpers (modes, telling the server, waiting for globals, the page); then one section per fix,
+ * each ending with FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes
+ * that are on, each on its own so one failing can't stop the others.
  *
- * When a fix steps in it says so in the console and, at most once a minute per fix, in the server log.
+ * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, wakeAudio(reason), contextStates() } for
  * other plugins (DogEar uses wakeAudio) and for checking on a device.
  */
@@ -21,22 +23,31 @@
         return;
     }
 
+    // ================================================================== set-up
     var tag = document.currentScript || document.querySelector('script[src*="WebClientFixes/fixes.js"]');
     var src = (tag && tag.src) || '';
-    var param = function (name) {
+    // data-f/-c/-w on the tag; a page from before 0.14 put them in the URL (?f=&c=&w=).
+    var setting = function (name) {
+        var data = tag && tag.getAttribute && tag.getAttribute('data-' + name);
+        if (data !== null && data !== undefined) {
+            return data;
+        }
         var m = new RegExp('[?&]' + name + '=([^&]*)').exec(src);
         return m ? decodeURIComponent(m[1]) : '';
     };
     var on = {}, mode = {};
     [['f', 'fix'], ['c', 'check'], ['w', 'watch']].forEach(function (p) {
-        param(p[0]).split(',').forEach(function (f) {
+        setting(p[0]).split(',').forEach(function (f) {
             if (f && !mode[f]) {
                 mode[f] = p[1];
                 on[f] = true;
             }
         });
     });
-    var W = window.__webClientFixes = { version: param('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [] };
+    var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [] };
+    var FIXES = {}; // id -> the function that installs the fix's hooks (each fix's section ends by setting it)
+
+    // ================================================================== shared: modes and the console
 
     // Repairs: switched on, or being checked. Watching: off, looking out for the bug.
     function repairing(fix) {
@@ -61,7 +72,7 @@
         return String((e && e.message) || e).slice(0, 120);
     }
 
-    // ------------------------------------------------------------------ telling the server
+    // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
     var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {};
 
@@ -141,37 +152,90 @@
         } catch (e) { /* the fix worked either way */ }
     }
 
+    // ================================================================== shared: globals and the page
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
     // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
+    var waiting = {}; // name -> callbacks waiting for it (several fixes may wait for the same global)
+
     function whenSet(name, fn) {
         if (window[name]) {
             fn(window[name]);
+            return;
+        }
+        if (waiting[name]) {
+            waiting[name].push(fn);
             return;
         }
         var desc = Object.getOwnPropertyDescriptor(window, name);
         if (desc && !desc.configurable) {
             return;
         }
+        waiting[name] = [fn];
         Object.defineProperty(window, name, {
             configurable: true,
             enumerable: true,
             get: function () { return undefined; },
             set: function (value) {
                 Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
-                fn(value);
+                var fns = waiting[name];
+                delete waiting[name];
+                fns.forEach(function (f) {
+                    try {
+                        f(value);
+                    } catch (e) { /* one fix failing doesn't stop the others, or the page */ }
+                });
             }
         });
     }
 
-    // ------------------------------------------------------------------ stale-player: jellyfin-web #8900
+    // Whether an audio or video element on the page has media loaded (playing: and is playing).
+    function mediaElement(playing) {
+        var els = document.querySelectorAll('audio, video');
+        for (var i = 0; i < els.length; i++) {
+            var el = els[i];
+            if ((el.currentSrc || el.getAttribute('src')) && (!playing || (!el.paused && !el.ended))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function mediaLoaded() {
+        return mediaElement(false);
+    }
+
+    function mediaPlaying() {
+        return mediaElement(true);
+    }
+
+    // One listener for the page coming back to the front (from another app, the app's own player, the lock screen).
+    var visibleFns = null;
+
+    function onVisible(fn) {
+        if (!visibleFns) {
+            visibleFns = [];
+            document.addEventListener('visibilitychange', function () {
+                if (!document.hidden) {
+                    visibleFns.forEach(function (f) {
+                        try {
+                            f();
+                        } catch (e) { /* the others still run */ }
+                    });
+                }
+            });
+        }
+        visibleFns.push(fn);
+    }
+
+    // ================================================================== fix: stale-player: jellyfin-web #8900
     //
     // Android app: starting a video while audio plays makes playbackManager stop the audio player with its "stopped"
     // event unbound, so the audio player stays _currentPlayer with nothing loaded (the video runs in the app's own
     // player, which never becomes current). The next play throws in onPlaybackChanging
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
     // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
-    // that leftover; it is cleared before every play, and when it has sat idle 3 s, looked at after each play and when
-    // the app comes back to the front (from its own video player, say): no timer runs in between.
+    // that leftover; it is cleared before every play, and once it has sat idle 3 s, looked at when playbackManager
+    // announces a stop (the leftover forms right then) and when the app comes back to the front: no timer runs between.
     // Checking: a video started while audio played is the situation behind the bug. Six seconds on, the audio player
     // having let go (it isn't current any more) is a clean pass; still current with nothing loaded is the bug. Watching
     // (off): only that leftover is cleared, once seen, which is all this fix ever does; it just gets reported as well.
@@ -257,22 +321,18 @@
                     noteInterruption(pm, options);
                 }
                 repair(pm, 'before play');
-                lookForLeftover(); // a video taking over leaves it behind within moments
                 return play.apply(this, arguments);
             };
+            // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after
+            // its asynchronous bitrate detection), and it announces that stop: look then.
+            whenSet('Events', function (ev) {
+                if (typeof ev.on === 'function') {
+                    ev.on(pm, 'playbackstop', lookForLeftover);
+                }
+            });
             lookForLeftover(); // one already there
         }
         return hookedPm;
-    }
-
-    function mediaLoaded() {
-        var els = document.querySelectorAll('audio, video');
-        for (var i = 0; i < els.length; i++) {
-            if (els[i].currentSrc || els[i].getAttribute('src')) {
-                return true;
-            }
-        }
-        return false;
     }
 
     // A leftover is cleared once it has sat 3 s with no media loaded: seen now, then looked at again 3 s on (a few
@@ -303,7 +363,13 @@
         }
     }
 
-    // ------------------------------------------------------------------ nowplaying-stop
+    FIXES['stale-player'] = function () {
+        // The app's NavigationPlugin sets window.NavigationHelper, then its playbackManager: looked at right after.
+        whenSet('NavigationHelper', function () { setTimeout(hookPlaybackManager, 0); });
+        onVisible(lookForLeftover); // back from the app's own video player
+    };
+
+    // ================================================================== fix: nowplaying-stop
     //
     // Phone layout: when playback stops while Now Playing is open, its "playbackstop" listener throws
     // (remotecontrol.js updatePlayerState tests `item !== null`, which is true for undefined, then reads item.Type).
@@ -377,7 +443,8 @@
                 }
             }
             if (failed) {
-                var leave = !askedBack && !state.NextMediaType && back && nowPlayingOpen();
+                var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
+                var leave = !askedBack && !next && back && nowPlayingOpen();
                 evidence('nowplaying-stop', 'bug', message(failed));
                 applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
                 if (leave) {
@@ -395,7 +462,11 @@
         return true;
     }
 
-    // ------------------------------------------------------------------ wake-audio
+    FIXES['nowplaying-stop'] = function () {
+        whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
+    };
+
+    // ================================================================== fix: wake-audio
     //
     // With audio normalization on (Jellyfin's default) the audio element plays through a Web Audio context that
     // jellyfin-web creates once and never resumes. Android suspends it when something else takes the audio (the app's
@@ -429,16 +500,6 @@
                 return source;
             };
         });
-    }
-
-    function mediaPlaying() {
-        var els = document.querySelectorAll('audio, video');
-        for (var i = 0; i < els.length; i++) {
-            if (!els[i].paused && !els[i].ended && (els[i].currentSrc || els[i].getAttribute('src'))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     function wake(reason) {
@@ -548,7 +609,18 @@
         return contexts.map(function (c) { return c.state; }).join(',') || 'none';
     };
 
-    // ------------------------------------------------------------------ native-subtitles: jellyfin-web #6728, #8621
+    FIXES['wake-audio'] = function () {
+        hookAudioContext(); // before jellyfin-web creates its context
+        // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
+        document.addEventListener('play', function () { mediaWakes('play'); }, true);
+        onVisible(function () {
+            if (mediaPlaying()) {
+                mediaWakes('back in front');
+            }
+        });
+    };
+
+    // ================================================================== fix: native-subtitles: jellyfin-web #6728, #8621
     //
     // Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles drawn by the browser's own
     // text track renderer vanish once the player's controls fade out, mostly on 1440p and 4K screens, and come back
@@ -683,7 +755,15 @@
         proto.getItem = wrapped;
     }
 
-    // ------------------------------------------------------------------ pause-key: jellyfin-web #8484
+    FIXES['native-subtitles'] = function () {
+        // Only where the bug is (desktop Chromium), and only while repairing or checking: elsewhere storage reads go
+        // straight to the browser.
+        if (repairing('native-subtitles') && desktopChromium()) {
+            hookSubtitleStyling(); // before jellyfin-web reads its settings
+        }
+    };
+
+    // ================================================================== fix: pause-key: jellyfin-web #8484
     //
     // LG webOS TVs (webOS 6 at least): the remote's Pause key arrives as keyCode 19 with an empty `code`. jellyfin-web
     // names a key by its keyCode first, then by its code (keyboardNavigation.js getKeyName), and 12.0 dropped
@@ -736,7 +816,11 @@
         }, 0);
     }
 
-    // ------------------------------------------------------------------ bitrate-cap: jellyfin-web #8554
+    FIXES['pause-key'] = function () {
+        window.addEventListener('keydown', onPauseKey, true);
+    };
+
+    // ================================================================== fix: bitrate-cap: jellyfin-web #8554
     //
     // Android (Chrome, and the app, which runs the same web client): with quality on Auto away from home, playback is
     // capped far too low. jellyfin-web caps the measured bitrate by the connection's downlinkMax, which browsers give in
@@ -835,7 +919,12 @@
         proto.setItem = wrapped;
     }
 
-    // ------------------------------------------------------------------ subtitle-offset: jellyfin-web #3783
+    FIXES['bitrate-cap'] = function () {
+        hookDownlinkMax(); // before jellyfin-web's first bitrate detection
+        hookBitrateSaves();
+    };
+
+    // ================================================================== fix: subtitle-offset: jellyfin-web #3783
     //
     // The subtitle offset box in the player takes any number, but Enter hands it to the slider beside it
     // (subtitlesync.js), a range input limited to -30..+30 s, which clamps it: 45 becomes 30, and the box then shows 30s.
@@ -890,7 +979,11 @@
         }, 0);
     }
 
-    // ------------------------------------------------------------------ dashboard-pages: jellyfin-web #8190
+    FIXES['subtitle-offset'] = function () {
+        document.addEventListener('keydown', onOffsetKey, true);
+    };
+
+    // ================================================================== fix: dashboard-pages: jellyfin-web #8190
     //
     // Dashboard: "Unexpected Application Error! r.map is not a function". The dashboard's menu lists plugin pages from
     // GET /web/ConfigurationPages (PluginDrawerSection.tsx: pagesInfo?.map). When that answer isn't JSON (an empty body,
@@ -989,44 +1082,202 @@
         };
     }
 
-    // ------------------------------------------------------------------ start
-    if (on['subtitle-offset']) {
-        document.addEventListener('keydown', onOffsetKey, true);
+    FIXES['dashboard-pages'] = function () {
+        if (repairing('dashboard-pages')) {
+            hookPagesRequests();
+            dropSavedBadPages(); // before jellyfin-web restores its cache
+        }
+    };
+
+    // ================================================================== fix: home-refresh: jellyfin-android #822
+    //
+    // Android app, with its own video player (the default "integrated" ExoPlayer): after watching, the home screen's
+    // Continue Watching and Next Up still show what they showed before, until you change page and come back. Those rows
+    // reload when playbackManager announces "playbackstop" for a video (emby-itemscontainer, data-monitor
+    // "videoplayback"), but the app's player manages its own playlist and would only produce that by sending
+    // "itemstopped", which it never does: it reports to the server, not the page. Here, once you're back from the
+    // app's player (the first touch or key press on the page, or the page getting focus back: none of those reach the
+    // page while the player covers it), playbackManager's "playbackstop" for that video is sent as Jellyfin would
+    // have sent it, so the rows (and the Movies and TV pages) refresh as they do after the web player.
+    // Checking: Jellyfin announcing the stop by itself before you're back is a clean pass; not announcing it is the bug
+    // (and it is announced, as the fix always does). Watching (off): no announcement is reported, and the fix is back on.
+    var nativePlay = null;
+
+    function hookAppPlayer(player) {
+        if (!player || player.__wcfHome || typeof player.play !== 'function') {
+            return;
+        }
+        player.__wcfHome = true;
+        var play = player.play;
+        player.play = function (options) {
+            var items = options && options.items, item = items && items[(options.startIndex || 0)] || (items && items[0]);
+            if (item && item.MediaType === 'Video') {
+                startNativeWatch(player, item);
+            }
+            return play.apply(this, arguments);
+        };
     }
-    if (repairing('dashboard-pages')) {
-        hookPagesRequests();
-        dropSavedBadPages(); // before jellyfin-web restores its cache
+
+    function startNativeWatch(player, item) {
+        var pm = player.playbackManager, ev = window.Events;
+        var watch = nativePlay = { player: player, item: item, at: Date.now(), heard: false };
+        awaitReturn(true);
+        if (pm && ev && typeof ev.on === 'function' && !pm.__wcfHomeHeard) {
+            pm.__wcfHomeHeard = true;
+            ev.on(pm, 'playbackstop', function (e, info) {
+                var w = nativePlay;
+                if (w && !w.sent && info && info.state && info.state.NowPlayingItem && info.state.NowPlayingItem.Id === w.item.Id) {
+                    w.heard = true; // Jellyfin announced it (or this fix did)
+                }
+            });
+        }
+        return watch;
     }
-    if (on['bitrate-cap']) {
-        hookDownlinkMax(); // before jellyfin-web's first bitrate detection
-        hookBitrateSaves();
+
+    // The signs of being back on the page are listened for only while a video is out in the app's player.
+    var returnListening = false;
+
+    function awaitReturn(listen) {
+        if (listen === returnListening) {
+            return;
+        }
+        returnListening = listen;
+        var how = listen ? 'addEventListener' : 'removeEventListener';
+        document[how]('pointerdown', backFromAppPlayer, true);
+        document[how]('keydown', backFromAppPlayer, true);
+        document[how]('visibilitychange', backFromAppPlayer);
+        window[how]('focus', backFromAppPlayer);
     }
-    if (on['pause-key']) {
-        window.addEventListener('keydown', onPauseKey, true);
+
+    function backFromAppPlayer() {
+        var w = nativePlay;
+        if (!w || Date.now() - w.at < 3000 || document.hidden) {
+            return; // still starting (the app's player takes over the screen in this time)
+        }
+        nativePlay = null;
+        awaitReturn(false);
+        if (w.heard) {
+            evidence('home-refresh', 'clean', 'Jellyfin announced the end of a video in the app\'s player by itself');
+            return;
+        }
+        evidence('home-refresh', 'bug', 'the end of a video in the app\'s player went unannounced');
+        comeBack('home-refresh');
+        var pm = w.player.playbackManager, ev = window.Events;
+        if (!repairing('home-refresh') || !pm || !ev || typeof ev.trigger !== 'function') {
+            return;
+        }
+        w.sent = true;
+        // What playbackManager sends when a player that manages its own playlist stops (onPlaybackStoppedFromSelfManagingPlayer).
+        var state = { NowPlayingItem: w.item, PlayState: {}, NextMediaType: null };
+        try {
+            ev.trigger(pm, 'playbackstop', [{ player: w.player, state: state, nextItem: null, nextMediaType: null }]);
+        } catch (e) { /* a listener failed: as with Jellyfin's own announcement */ }
+        applied('home-refresh', 'announced the end of "' + String(w.item.Name || w.item.Id || 'a video').slice(0, 60) + '" after the app\'s player, so the home screen refreshes');
     }
-    if (repairing('native-subtitles')) {
-        hookSubtitleStyling(); // before jellyfin-web reads its settings
+
+    FIXES['home-refresh'] = function () {
+        whenSet('ExoPlayer', hookAppPlayer); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+    };
+
+    // ================================================================== fix: app-fullscreen: jellyfin-android #1133, #1850
+    //
+    // Android app, with Jellyfin's web player: after a video ends, or after it moves to a Chromecast or another device
+    // (Play To), the app stays fullscreen and locked in landscape, sometimes on a black video screen with the controls
+    // over it. The video page asks the app for fullscreen (and landscape) as it opens, but asks it back only when you
+    // leave the page while a video still plays here (video/index.js onViewHideStopPlayback): its stop handler drops that
+    // step before leaving, and a cast keeps the page open with nothing playing here. Here, once the page that asked has
+    // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
+    // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
+    // stops the cast, as Jellyfin does.
+    // Checking: Jellyfin giving it back by itself is a clean pass; not doing so is the bug (and it's given back, as the
+    // fix always does). Watching (off): staying fullscreen is reported, and the fix is back on.
+    var appFullscreen = null; // { route }: the page that asked, while the app is fullscreen
+
+    function routeOf(hash) {
+        return String(hash || '').replace(/^#!?/, '').split('?')[0];
     }
-    if (on['wake-audio']) {
-        hookAudioContext(); // before jellyfin-web creates its context
-        // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
-        document.addEventListener('play', function () { mediaWakes('play'); }, true);
-        document.addEventListener('visibilitychange', function () {
-            if (!document.hidden && mediaPlaying()) {
-                mediaWakes('back in front');
+
+    function hookAppShell(shell) {
+        if (!shell || shell.__wcfFullscreen || typeof shell.enableFullscreen !== 'function' || typeof shell.disableFullscreen !== 'function') {
+            return;
+        }
+        shell.__wcfFullscreen = true;
+        var enable = shell.enableFullscreen, disable = shell.disableFullscreen;
+        shell.enableFullscreen = function () {
+            appFullscreen = { route: routeOf(location.hash) };
+            return enable.apply(this, arguments);
+        };
+        shell.disableFullscreen = function () {
+            appFullscreen = null;
+            return disable.apply(this, arguments);
+        };
+        window.addEventListener('hashchange', function () {
+            if (appFullscreen && routeOf(location.hash) !== appFullscreen.route) {
+                stillFullscreen('the video page was left');
+            }
+        });
+        var pm = window.NavigationHelper && window.NavigationHelper.playbackManager, ev = window.Events;
+        if (pm && ev && typeof ev.on === 'function') {
+            heardPlayerChanges(pm, ev);
+        } else {
+            whenSet('NavigationHelper', function () {
+                setTimeout(function () {
+                    var p = window.NavigationHelper && window.NavigationHelper.playbackManager;
+                    if (p && window.Events) {
+                        heardPlayerChanges(p, window.Events);
+                    }
+                }, 0);
+            });
+        }
+    }
+
+    function heardPlayerChanges(pm, ev) {
+        if (pm.__wcfFullscreenHeard) {
+            return;
+        }
+        pm.__wcfFullscreenHeard = true;
+        ev.on(pm, 'playerchange', function (e, player) {
+            if (appFullscreen && player && !player.isLocalPlayer) {
+                stillFullscreen('playback moved to ' + String(player.name || 'another device').slice(0, 40));
             }
         });
     }
-    if (on['nowplaying-stop']) {
-        whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
-    }
-    if (on['stale-player']) {
-        // The app's NavigationPlugin sets window.NavigationHelper, then its playbackManager: looked at right after.
-        whenSet('NavigationHelper', function () { setTimeout(hookPlaybackManager, 0); });
-        document.addEventListener('visibilitychange', function () {
-            if (!document.hidden) {
-                lookForLeftover(); // back from the app's own video player
+
+    function stillFullscreen(why) {
+        var asked = appFullscreen;
+        if (asked.checking) {
+            return; // a check is already on its way (two signs within a second): one is enough
+        }
+        asked.checking = true;
+        setTimeout(function () {
+            if (appFullscreen === null) {
+                evidence('app-fullscreen', 'clean', 'Jellyfin left fullscreen by itself (' + why + ')');
+                return;
             }
-        });
+            if (appFullscreen !== asked) {
+                return; // asked for again meanwhile (another video's page): that says nothing either way
+            }
+            evidence('app-fullscreen', 'bug', 'the app stayed fullscreen after ' + why);
+            comeBack('app-fullscreen');
+            if (repairing('app-fullscreen') && window.NativeShell) {
+                window.NativeShell.disableFullscreen();
+                applied('app-fullscreen', 'left fullscreen (and the landscape lock): ' + why);
+            }
+        }, 1000);
     }
+
+    FIXES['app-fullscreen'] = function () {
+        whenSet('NativeShell', hookAppShell); // the apps' native shell (Android: nativeshell.js)
+    };
+
+    // ================================================================== start
+    Object.keys(FIXES).forEach(function (id) {
+        if (on[id]) {
+            try {
+                FIXES[id]();
+            } catch (e) {
+                say(id + ' could not start: ' + message(e));
+            }
+        }
+    });
 })();

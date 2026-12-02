@@ -1,0 +1,49 @@
+using System;
+
+namespace Jellyfin.Plugin.WebClientFixes.Api;
+
+/// <summary>One fix on the settings page: when it last stepped in, and where retirement has it.</summary>
+public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? LastUtc, string? LastDevice, string? LastClient, string? LastDetail)
+{
+    /// <summary>Gets the retirement mode: Active, Checking, Watching or Retired.</summary>
+    public string Mode { get; init; } = "Active";
+
+    public DateTime? Since { get; init; }
+
+    /// <summary>Gets when the current check or watch ends at the latest.</summary>
+    public DateTime? Until { get; init; }
+
+    /// <summary>Gets the clean passes counted in the current check.</summary>
+    public int Clean { get; init; }
+
+    public int CleanDays { get; init; }
+
+    /// <summary>Gets the devices the clean passes of the current check came from.</summary>
+    public int CleanDevices { get; init; }
+
+    /// <summary>Gets when <see cref="FixStatus.Count"/> began counting.</summary>
+    public DateTime? CountSince { get; init; }
+
+    /// <summary>Gets the Jellyfin version <see cref="VersionCount"/> counts on: the one running.</summary>
+    public string? CountVersion { get; init; }
+
+    /// <summary>Gets the times it stepped in on the Jellyfin version running.</summary>
+    public int VersionCount { get; init; }
+
+    /// <summary>Gets the first time it stepped in on the Jellyfin version running.</summary>
+    public DateTime? VersionSince { get; init; }
+
+    public string? Reason { get; init; }
+
+    /// <summary>Gets what the settings page calls the fix.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>Gets how devices check the fix after an upgrade: "evidence" (clean passes and bugs) or "probe".</summary>
+    public string? Checks { get; init; }
+
+    /// <summary>Gets the Jellyfin version the server runs.</summary>
+    public string? JellyfinVersion { get; init; }
+
+    /// <summary>Gets a value indicating whether automatic retirement is on.</summary>
+    public bool AutoRetire { get; init; }
+}

@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
@@ -22,20 +25,70 @@ public sealed class FixesController : ControllerBase
         _retirement = retirement;
     }
 
-    /// <summary>The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes.</summary>
+    /// <summary>
+    /// The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes (the fixes it runs come in the
+    /// script tag's data attributes, not the URL). Read and gzipped once; sent gzipped where the device accepts it.
+    /// </summary>
     [HttpGet("fixes.js")]
     [AllowAnonymous]
     public ActionResult GetScript()
     {
-        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(typeof(Plugin).Namespace + ".Web.fixes.js");
-        if (stream is null)
+        var script = Script.Value;
+        if (script is null)
         {
             return NotFound();
         }
 
         Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        return File(stream, "application/javascript; charset=utf-8");
+        Response.Headers.Vary = "Accept-Encoding";
+        if (AcceptsGzip(Request.Headers.AcceptEncoding.ToString()))
+        {
+            Response.Headers.ContentEncoding = "gzip";
+            return File(script.Gzipped, "application/javascript; charset=utf-8");
+        }
+
+        return File(script.Plain, "application/javascript; charset=utf-8");
     }
+
+    /// <summary>Whether an Accept-Encoding header takes gzip (and doesn't refuse it with q=0). Pure, for tests.</summary>
+    public static bool AcceptsGzip(string acceptEncoding)
+    {
+        foreach (var part in acceptEncoding.Split(','))
+        {
+            var bits = part.Split(';');
+            var name = bits[0].Trim();
+            if (!name.Equals("gzip", StringComparison.OrdinalIgnoreCase) && name != "*")
+            {
+                continue;
+            }
+
+            var refused = bits.Skip(1).Any(b => b.Replace(" ", string.Empty, StringComparison.Ordinal) is "q=0" or "q=0.0" or "q=0.00" or "q=0.000");
+            return !refused;
+        }
+
+        return false;
+    }
+
+    private static readonly Lazy<ScriptBytes?> Script = new(() =>
+    {
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(typeof(Plugin).Namespace + ".Web.fixes.js");
+        if (stream is null)
+        {
+            return null;
+        }
+
+        using var plain = new MemoryStream();
+        stream.CopyTo(plain);
+        using var gzipped = new MemoryStream();
+        using (var gzip = new GZipStream(gzipped, CompressionLevel.SmallestSize, true))
+        {
+            gzip.Write(plain.GetBuffer(), 0, (int)plain.Length);
+        }
+
+        return new ScriptBytes(plain.ToArray(), gzipped.ToArray());
+    });
+
+    private sealed record ScriptBytes(byte[] Plain, byte[] Gzipped);
 
     /// <summary>A device reports that a fix stepped in.</summary>
     [HttpPost("Applied")]
@@ -97,7 +150,6 @@ public sealed class FixesController : ControllerBase
                 CleanDays = s.CleanDays.Count,
                 CleanDevices = s.LastCleanByDevice.Count,
                 Reason = s.Reason,
-                Checks = FixCatalog.Find(f.Id)?.Checks,
                 JellyfinVersion = version,
                 AutoRetire = auto
             }

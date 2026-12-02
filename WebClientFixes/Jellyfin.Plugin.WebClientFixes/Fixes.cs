@@ -1,0 +1,51 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Jellyfin.Plugin.WebClientFixes.Configuration;
+
+namespace Jellyfin.Plugin.WebClientFixes;
+
+/// <summary>
+/// A fix, everywhere the server needs it: its id (as the device script and its settings know it), what the settings page
+/// and the server log call it, its switch, how devices check it after a Jellyfin upgrade, and the Jellyfin release known
+/// to fix its bug.
+/// </summary>
+/// <param name="Id">The fix id.</param>
+/// <param name="Name">What the settings page and the retirement log call it.</param>
+/// <param name="Logged">What the server log says it did when a device reports it stepped in.</param>
+/// <param name="IsOn">Its switch in the settings.</param>
+/// <param name="Checks">How devices check it: <see cref="FixCatalog.Evidence"/>, <see cref="FixCatalog.Probe"/> or <see cref="FixCatalog.None"/>.</param>
+/// <param name="FixedIn">The Jellyfin release that fixed the bug, filled in by a plugin update once known; null while unknown.</param>
+public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null);
+
+/// <summary>
+/// Every fix, in the order the device script and the settings page list them. Adding one: a switch in
+/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js and a checkbox in configPage.html.
+/// </summary>
+public static class FixCatalog
+{
+    /// <summary>Devices report clean passes (Jellyfin handled the situation by itself) and the bug.</summary>
+    public const string Evidence = "evidence";
+
+    /// <summary>Devices look once at what Jellyfin picks by itself.</summary>
+    public const string Probe = "probe";
+
+    /// <summary>Devices can't tell whether Jellyfin still needs it without letting the bug happen: never checked after an upgrade.</summary>
+    public const string None = "none";
+
+    public static readonly IReadOnlyList<FixInfo> All = new[]
+    {
+        new FixInfo("stale-player", "No audio after a video (Android)", "cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900)", c => c.FixStalePlayer, Evidence),
+        new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
+        new FixInfo("wake-audio", "Sleeping audio output (Android)", "woke a suspended audio output", c => c.WakeAudio, Evidence),
+        new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
+        new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
+        new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)", c => c.FixBitrateCap, Evidence),
+        new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
+        new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
+        new FixInfo("home-refresh", "Home screen not updated after watching (Android app)", "announced the end of a video in the Android app's player, so the home screen refreshes (jellyfin-android #822)", c => c.FixHomeRefresh, Evidence),
+        new FixInfo("app-fullscreen", "Stuck fullscreen and landscape after a video or casting (Android app)", "took the Android app out of fullscreen and landscape after a video ended or moved to another device (jellyfin-android #1133)", c => c.FixAppFullscreen, Evidence)
+    };
+
+    public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
+}

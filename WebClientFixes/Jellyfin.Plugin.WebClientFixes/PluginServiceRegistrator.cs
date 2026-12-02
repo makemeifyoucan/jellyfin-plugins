@@ -14,7 +14,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        serviceCollection.AddSingleton<FixLog>();
+        serviceCollection.AddSingleton(sp => new FixLog(sp.GetRequiredService<IApplicationPaths>(), sp.GetRequiredService<IServerApplicationHost>(), sp.GetRequiredService<ILogger<FixLog>>()));
         serviceCollection.AddSingleton(sp => new FixRetirement(sp.GetRequiredService<IApplicationPaths>(), sp.GetRequiredService<ILogger<FixRetirement>>()));
         serviceCollection.AddHostedService<RetirementService>();
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();

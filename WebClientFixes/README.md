@@ -30,6 +30,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 | `bitrate-cap` | Android phones and tablets, in Chrome and in the Android app (its own video player too): with quality on Auto away from home, playback is capped far too low (about 9 Mbps on 5G, sometimes under 1 Mbps), so videos look poor or are transcoded down needlessly | `getMaxBandwidth` (`bitrateTest.ts`, also `ServerConnections.js`) caps the measured bitrate by `navigator.connection.downlinkMax`, which is in megabits per second, but divides it by 8 first: a byte rate used as a bit rate, so the cap is 8 times too low (`downlinkMax` 100 gives 8.75 Mbps, 2 gives 0.175). Only Android Chrome and WebView report `downlinkMax`, and on the home network Jellyfin lifts the result to at least 140 Mbps. Reported as [jellyfin-web #8554](https://github.com/jellyfin/jellyfin-web/issues/8554), confirmed by a maintainer | `downlinkMax` reads 8 times larger on the page (Jellyfin reads it nowhere else), so the cap comes out as Jellyfin means it: 70% of the link's top speed |
 | `subtitle-offset` | Every web player (browsers, the Android app, TVs): a subtitle offset typed into the box beyond 30 s either way is cut back to 30 when you press Enter | `subtitlesync.js` hands the typed number to the slider beside the box (`subtitleSyncSlider.updateOffset`), a range input limited to `min="-30" max="30"`, which clamps it; the offset applied and the box then show 30. Reported as [jellyfin-web #3783](https://github.com/jellyfin/jellyfin-web/issues/3783) (confirmed) | After Jellyfin has handled Enter, a typed value outside the slider's range that came back clamped is set again through the slider's own `updateOffset`, with the slider's range widened to hold it |
 | `dashboard-pages` | Dashboard: "Unexpected Application Error! r.map is not a function", often behind a reverse proxy, and it stays broken until the browser's stored data is cleared | The dashboard menu lists plugin pages from `GET /web/ConfigurationPages` (`PluginDrawerSection.tsx`: `pagesInfo?.map`). An answer that isn't JSON (an empty body, or `index.html` from a proxy serving `/web/` itself) comes back from axios as text (`silentJSONParsing`), and `.map` on text throws. react-query keeps it in IndexedDB (`jellyfin-query-cache`, up to a day) and the dashboard crashes on it before fetching again. Reported as [jellyfin-web #8190](https://github.com/jellyfin/jellyfin-web/issues/8190) | Such an answer reads as an empty list (`XMLHttpRequest` `responseText` for that request only), and at start-up a saved non-list for `ConfigurationPages` is dropped from idb-keyval's store before jellyfin-web restores it |
+| `home-refresh` | Android app with its own video player (the default, ExoPlayer): after watching, Continue Watching and Next Up on the home screen don't change until you change page and come back | Those rows reload on playbackManager's `playbackstop` for a video (`emby-itemscontainer`, `data-monitor="videoplayback"`). The app's player manages its own playlist, so playbackManager would only send that on its `itemstopped`, which the app never sends: it reports to the server instead. Reported as [jellyfin-android #822](https://github.com/jellyfin/jellyfin-android/issues/822) (confirmed; a maintainer: "We probably need to explicitly refresh the screen after closing the player") | Notes the video the app's player was given (`window.ExoPlayer.play`), and once you're back on the page (the first touch or key press, or the page getting focus back; none reach it while the player covers it), sends playbackManager's `playbackstop` for it as Jellyfin would have |
+| `app-fullscreen` | Android app with Jellyfin's web player: after a video ends, or after casting it to a Chromecast or another device (Play To), the app stays fullscreen and locked in landscape, sometimes on a black video screen with the controls over it | The video page calls `shell.enableFullscreen()` as it opens, and `disableFullscreen()` only in `onViewHideStopPlayback`, when you leave while a video still plays here; its stop handler removes that step before going back, and a cast keeps the page open with nothing playing here. Reported as [jellyfin-android #1133](https://github.com/jellyfin/jellyfin-android/issues/1133) and [#1850](https://github.com/jellyfin/jellyfin-android/issues/1850) | Once the page that asked for fullscreen has been left, or playback has moved to a player that isn't local, and Jellyfin hasn't given fullscreen back within a second, calls `NativeShell.disableFullscreen()`. Back on that page still stops the cast, as Jellyfin does |
 
 Other plugins can use `window.__webClientFixes`: `wakeAudio(reason)` and `contextStates()`. DogEar calls
 `wakeAudio` before it starts a book. The object also holds `modes` (each fix's mode on this page), `applied` (counts),
@@ -78,6 +80,12 @@ What counts, for each fix:
 - `dashboard-pages`: not checked. A plugin page list that isn't a list shows only that the situation came up, not what
   Jellyfin would do with it, and finding out would mean letting the dashboard crash. It stays on through upgrades, and a
   plugin release that knows the Jellyfin version with the fix (`FixedIn`, below) retires it.
+- `home-refresh`: coming back from the app's player after a video. Jellyfin announcing the end by itself (playbackManager's
+  `playbackstop` for that video) before you're back is a clean pass; no announcement is the bug (and it is announced, as
+  the fix always does).
+- `app-fullscreen`: leaving the page that asked for fullscreen, or playback moving to another device, while the app is
+  fullscreen. Jellyfin giving fullscreen back within a second is a clean pass; staying fullscreen is the bug (and it's
+  given back, as the fix always does). A page that gives it back before it is left tells nothing either way.
 
 Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in
 `Retirement/FixRetirement.cs`): on that Jellyfin or later the fix is retired at start-up without checks.
@@ -90,40 +98,54 @@ hashes), and every change of mode is a line in the server log, such as
 ## How it works
 
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
-jellyfin-web's own scripts: `../WebClientFixes/fixes.js?v=<version>&f=<fixes on>&c=<being checked>&w=<being watched>`
-(`c=` and `w=` only when there are any). Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
-retired, nothing is added. Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
-times it stepped in since its last report (so *Stepped in* counts every time), and what a check saw
-to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the device and app
-names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on with
-`POST /WebClientFixes/Restore?fix=<id>` (admins only).
+jellyfin-web's own scripts:
+`<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>" data-c="<being checked>" data-w="<being watched>">`
+(`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
+cached copy of the script per version, whatever the switches; the server reads it once and sends it gzipped (about 16 KB)
+to devices that accept that. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or retired,
+nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can happen
+(the subtitle fix's on desktop Chromium, the home screen fix's touch listener while a video is out in the app's player);
+nothing in it runs on a timer.
+
+Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
+times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
+`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and
+what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the
+device and app names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on
+with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
+
+The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, the Jellyfin release that
+fixed it); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
+helpers, then one section per fix ending with `FIXES['<id>']`, the function that installs its hooks. `Retirement/` holds
+the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
 
 ## Adding a fix for a new Jellyfin bug
 
 1. **Confirm it in Jellyfin's source.** Check the release being built against (`release-12.z` today) and `master`,
    and note the file, function and line. Search jellyfin-web's issues for an existing report.
-2. **Write the fix in `Web/fixes.js`** as its own section:
+2. **Write the fix in `Web/fixes.js`** as its own section, before the start:
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
-   - a short id such as `queue-shuffle`
-   - code that runs only when `on['<id>']` is set
+   - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
+     installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install
+     only what the fix needs, only where its bug can happen, and nothing on a timer
    - a call to `applied('<id>', detail)` each time it steps in
    - checks for after an upgrade: `evidence('<id>', 'clean', detail)` when the situation behind the bug came up and
      Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
      `evidence('<id>', 'bug', detail)` when it happened; in watch mode (`watching('<id>')`) let Jellyfin's own code run,
-     and on the bug call `comeBack('<id>')` before repairing
+     and on the bug call `comeBack('<id>')` before repairing; a fix that can't be checked without letting the bug
+     happen isn't checked (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
-     acting, so the fix does nothing once Jellyfin has fixed the bug
+     acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
 3. **Add a switch:**
-   - `PluginConfiguration`: a `bool` property, default `true`, added to `EnabledFixes()`
-   - `FixLog.Fixes`: the id with the wording for the server log
-   - `FixCatalog.All` in `Retirement/FixRetirement.cs`: the id, its name, and how it is checked (`Evidence`)
-   - `configPage.html`: a checkbox with a description, and the name in `names`
+   - `PluginConfiguration`: a `bool` property, default `true`
+   - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
+   - `configPage.html`: a checkbox with a description, loaded and saved with the others
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
      and watching (`w=`) leaves Jellyfin's code alone until the bug shows
-   - in `tests/Tests/Program.cs`, the new id in the config and log checks
+   - in `tests/Tests/Program.cs`, the new id in the lists of fixes (the config, the live page and the status count)
 5. **Bump the version** in the csproj and `build.yaml`, with a changelog line. Then run `./build.sh` at the repository
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
    then lists the new version for release (top README, "Releasing").

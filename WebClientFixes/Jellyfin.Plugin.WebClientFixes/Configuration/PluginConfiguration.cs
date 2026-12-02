@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.WebClientFixes.Configuration;
@@ -29,56 +30,18 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a plugin page list that isn't a list reads as an empty one, and a saved one is dropped, so the dashboard doesn't crash with "r.map is not a function" (jellyfin-web #8190).</summary>
     public bool FixDashboardPages { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the end of a video in the Android app's own player is announced to the page, so the home screen refreshes (jellyfin-android #822).</summary>
+    public bool FixHomeRefresh { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the Android app leaves fullscreen and landscape after a web-player video ends or moves to another device (jellyfin-android #1133, #1850).</summary>
+    public bool FixAppFullscreen { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).
     /// </summary>
     public bool AutoRetire { get; set; } = true;
 
-    /// <summary>The ids of the fixes switched on, as the device script reads them.</summary>
-    public IReadOnlyList<string> EnabledFixes()
-    {
-        var list = new List<string>();
-        if (FixStalePlayer)
-        {
-            list.Add("stale-player");
-        }
-
-        if (FixNowPlayingStop)
-        {
-            list.Add("nowplaying-stop");
-        }
-
-        if (WakeAudio)
-        {
-            list.Add("wake-audio");
-        }
-
-        if (FixNativeSubtitles)
-        {
-            list.Add("native-subtitles");
-        }
-
-        if (FixPauseKey)
-        {
-            list.Add("pause-key");
-        }
-
-        if (FixBitrateCap)
-        {
-            list.Add("bitrate-cap");
-        }
-
-        if (FixSubtitleOffset)
-        {
-            list.Add("subtitle-offset");
-        }
-
-        if (FixDashboardPages)
-        {
-            list.Add("dashboard-pages");
-        }
-
-        return list;
-    }
+    /// <summary>The ids of the fixes switched on, in catalogue order, as the device script reads them.</summary>
+    public IReadOnlyList<string> EnabledFixes() => FixCatalog.All.Where(f => f.IsOn(this)).Select(f => f.Id).ToList();
 }

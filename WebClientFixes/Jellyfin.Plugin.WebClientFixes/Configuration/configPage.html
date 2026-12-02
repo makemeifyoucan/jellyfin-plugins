@@ -84,6 +84,24 @@
                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixHomeRefresh"><span>Home screen not updated after watching (Android app)</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">With the Android app's own video player (the default), Continue Watching
+                        and Next Up on the home screen still show what they showed before you watched, until you change page and
+                        come back. The app's player never tells the page that the video ended. The fix tells it once you're back,
+                        so the home screen refreshes as it does after Jellyfin's web player. Android app only. Jellyfin issue:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/822" target="_blank" rel="noopener">jellyfin-android #822</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixAppFullscreen"><span>Stuck in fullscreen and landscape after a video or casting (Android app)</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">With Jellyfin's web player in the Android app, the app can stay fullscreen and
+                        locked sideways after a video ends, or after you cast it to a Chromecast or another device, sometimes on a
+                        black screen with the controls over it. The video page asks the app for fullscreen but doesn't always give it
+                        back. The fix gives it back once that page is left or the video plays elsewhere. Pressing Back on that page
+                        still stops the cast, as Jellyfin does. Jellyfin issues:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1133" target="_blank" rel="noopener">jellyfin-android #1133</a>,
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1850" target="_blank" rel="noopener">#1850</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
                     <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
                     <div class="fieldDescription checkboxFieldDescription">After each Jellyfin upgrade, devices report when the situation behind a
                         fix's bug comes up and whether Jellyfin handled it by itself. The fix stays on meanwhile. Handled 5 times on
@@ -107,8 +125,10 @@
                 <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
             </div>
             <div id="wcfStatus" style="overflow-x:auto;margin-top:1em;"></div>
-            <div class="fieldDescription"><i>Stepped in</i> counts since the server last started. The server log also gets one line per device
-                and fix, at most every 10 minutes, and a line each time a fix is checked, turned off or turned back on.</div>
+            <div class="fieldDescription"><i>Stepped in</i> counts the times each fix stepped in on the Jellyfin version running now (it starts
+                again after an upgrade, so a fix still stepping in then is one Jellyfin still needs), and below it, in all since counting
+                began. Restarts keep the counts. The server log also gets one line per device and fix, at most every 10 minutes, and a
+                line each time a fix is checked, turned off or turned back on.</div>
         </div>
     </div>
 
@@ -116,7 +136,6 @@
         (function () {
             var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
             var page = document.querySelector('#WebClientFixesPage');
-            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)', 'pause-key': 'Remote\'s Pause key ignored (LG TVs)', 'bitrate-cap': 'Auto quality capped far too low (Android, away from home)', 'subtitle-offset': 'Subtitle offset stuck at 30 s', 'dashboard-pages': 'Dashboard crash: r.map is not a function' };
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
@@ -136,6 +155,14 @@
                 }
             }
 
+            // On the Jellyfin version running (starts again after an upgrade), then in all since counting began.
+            function stepped(f) {
+                var onThis = f.CountVersion ? f.VersionCount + ' on ' + esc(f.CountVersion) : String(f.VersionCount || 0);
+                return f.Count > (f.VersionCount || 0) && f.CountSince
+                    ? onThis + '<br><small>' + f.Count + ' since ' + esc(day(f.CountSince)) + '</small>'
+                    : onThis;
+            }
+
             function loadStatus() {
                 return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) {
                     var cell = '<td style="padding:.35em .6em;vertical-align:top;">';
@@ -146,10 +173,10 @@
                         (list || []).map(function (f) {
                             var back = f.Enabled && (f.Mode === 'Watching' || f.Mode === 'Retired')
                                 ? '<br><button is="emby-button" type="button" class="raised wcfRestore" data-fix="' + esc(f.Id) + '" style="margin:.4em 0 0;"><span>Turn back on</span></button>' : '';
-                            return '<tr>' + cell + esc(names[f.Id] || f.Id) + '</td>' +
+                            return '<tr>' + cell + esc(f.Name || f.Id) + '</td>' +
                                 cell + state(f) + (f.Reason && f.Enabled ? '<br><small>' + esc(f.Reason) + '</small>' : '') + back + '</td>' +
-                                cell + f.Count + '</td>' +
-                                cell + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'not since the server started') + '</td>' +
+                                cell + stepped(f) + '</td>' +
+                                cell + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'never') + '</td>' +
                                 cell + esc(f.LastDevice || '') + (f.LastClient ? '<br><small>' + esc(f.LastClient) + '</small>' : '') + '</td>' +
                                 cell + '<small>' + esc(f.LastDetail || '') + '</small></td></tr>';
                         }).join('') + '</tbody></table>';
@@ -182,6 +209,8 @@
                     q('FixBitrateCap').checked = c.FixBitrateCap !== false;
                     q('FixSubtitleOffset').checked = c.FixSubtitleOffset !== false;
                     q('FixDashboardPages').checked = c.FixDashboardPages !== false;
+                    q('FixHomeRefresh').checked = c.FixHomeRefresh !== false;
+                    q('FixAppFullscreen').checked = c.FixAppFullscreen !== false;
                     q('AutoRetire').checked = c.AutoRetire !== false;
                     loaded = true;
                     Dashboard.hideLoadingMsg();
@@ -204,6 +233,8 @@
                     c.FixBitrateCap = q('FixBitrateCap').checked;
                     c.FixSubtitleOffset = q('FixSubtitleOffset').checked;
                     c.FixDashboardPages = q('FixDashboardPages').checked;
+                    c.FixHomeRefresh = q('FixHomeRefresh').checked;
+                    c.FixAppFullscreen = q('FixAppFullscreen').checked;
                     c.AutoRetire = q('AutoRetire').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {
