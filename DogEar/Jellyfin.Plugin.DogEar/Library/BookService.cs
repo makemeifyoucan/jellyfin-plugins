@@ -321,6 +321,8 @@ public sealed partial class BookService
                 CreatedUtc = b.CreatedUtc
             })
             .ToList();
+        var (settings, defaultSpeed) = _store.GetSettings(user.Id, book.Id);
+        detail.Settings = new BookSettingsDto { Speed = settings.Speed, DefaultSpeed = defaultSpeed, Boost = settings.Boost };
         return detail;
     }
 

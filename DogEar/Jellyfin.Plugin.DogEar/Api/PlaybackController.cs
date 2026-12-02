@@ -53,11 +53,8 @@ public sealed class PlaybackController : AudiobooksControllerBase
             return error;
         }
 
-        if (fromStart)
-        {
-            Books.ResetProgress(book!, user!);
-        }
-
+        // From the beginning: the listener's place is cleared once the book really starts playing, not now.
+        Books.NoteStartOver(book!, user!, fromStart);
         var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
         if (!deliver)
         {

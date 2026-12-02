@@ -9,6 +9,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
@@ -60,6 +61,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var runtime = e.Item.RunTimeTicks ?? 0;
+        Book? book = null; // looked up only when a file starts being listened to
         foreach (var user in e.Users)
         {
             // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
@@ -71,7 +73,13 @@ public sealed class PlaybackMonitor : IHostedService
                 continue;
             }
 
-            _store.Set(user.Id, e.Item.Id, pos, runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks, _books.Index.KeyOf(e.Item.Id));
+            var finished = runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks;
+            if (!finished && existing is not { F: false })
+            {
+                _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
+            }
+
+            _store.Set(user.Id, e.Item.Id, pos, finished, _books.Index.KeyOf(e.Item.Id));
         }
     }
 
@@ -83,6 +91,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var runtime = e.Item.RunTimeTicks ?? 0;
+        Book? book = null;
         foreach (var user in e.Users)
         {
             var prior = _store.Get(user.Id, e.Item.Id);
@@ -92,6 +101,11 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 // Stopped almost immediately after a resume: keep the earlier position.
                 continue;
+            }
+
+            if (!finished && prior is not { F: false })
+            {
+                _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
             }
 
             _store.Set(user.Id, e.Item.Id, finished ? runtime : pos, finished, _books.Index.KeyOf(e.Item.Id));
@@ -105,6 +119,18 @@ public sealed class PlaybackMonitor : IHostedService
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
         {
             return;
+        }
+
+        var book = _books.Index.FindByAnyId(item.Id);
+        if (book is null)
+        {
+            return;
+        }
+
+        // A "Play from beginning" waiting for the book to really start: now its listeners' place is cleared.
+        foreach (var u in e.Users)
+        {
+            _books.StartedPlaying(book, u);
         }
 
         var user = e.Users[0];
@@ -122,12 +148,6 @@ public sealed class PlaybackMonitor : IHostedService
         if ((e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks)
         {
             return; // the client already resumed (e.g. native Resume button)
-        }
-
-        var book = _books.Index.FindByAnyId(item.Id);
-        if (book is null)
-        {
-            return;
         }
 
         var startedIndex = book.IndexOf(item.Id);

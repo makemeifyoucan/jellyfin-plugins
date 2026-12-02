@@ -12,10 +12,10 @@ Turns a Jellyfin **Books** library into a proper audiobook player:
   - previous/next chapter
   - skip back/forward (30 s by default)
   - chapter scrubber, plus book progress and time left (adjusted for speed)
-  - speed 0.75×–3×, remembered per book
+  - speed 0.75×–3×, remembered per book and the same on every device (a book without its own plays at the last speed you picked)
   - sleep timer (minutes or end of chapter, with a fade-out)
   - bookmarks with notes
-  - **Voice boost**, per book: evens out quiet or uneven narration (not on iPhone or iPad, where it would break speed control)
+  - **Voice boost**, per book and on every device: evens out quiet or uneven narration (not on iPhone or iPad, where it would break speed control)
   - **Stop**
 - **Credits are skipped.** Opening and end credits chapters are found by name and skipped, unless you pick one from the chapter list. Only chapters at the very start or end of a book count, and the name pattern can be changed in the settings.
 - **Next book in the series plays automatically.** In the last seconds of a book's last chapter, an "Up next" banner counts down (10 s by default), with **Play now** and **Cancel**. The next book then starts before any end credits. If you cancel, playback stops at the end credits and the book is marked finished.
@@ -35,10 +35,10 @@ Turns a Jellyfin **Books** library into a proper audiobook player:
 - **Favourites:** books you mark favourite get an **Audiobooks** row on Jellyfin's Favorites tab, right after its Books row (Jellyfin's tab has no row for audiobooks). The row's title opens the library page filtered to favourites.
 - **Series pages** list the books you don't have yet, with "coming" for unreleased ones. This uses Audible's catalog and needs one book of the series matched to Audible. Each series listing is kept for 12 hours, so opening a series again doesn't ask Audible again.
 - **Library health check (admins):** a button on the settings page lists folders that don't follow the layout, duplicates, missing part numbers, files Jellyfin hasn't measured yet, books with no metadata match or cover, and long single files without chapters. Each entry opens the book.
-- **Combine chapter files into one m4b (admins):** from a multi-file book's ⋮ menu, using the ffmpeg that comes with Jellyfin. You get one m4b with chapters, tags and cover; AAC files are joined without re-encoding, MP3s are converted to AAC. The originals are kept in a hidden folder until you delete them from the same screen, and everyone's progress and bookmarks move to the new file.
+- **Combine chapter files into one m4b (admins):** from a multi-file book's ⋮ menu, using the ffmpeg that comes with Jellyfin. You get one m4b with chapters, tags and cover; AAC files are joined without re-encoding, MP3s are converted to AAC. The originals are kept in a hidden folder until you delete them from the same screen, and everyone's progress, bookmarks, speed and voice boost move to the new file.
 - **Edit everything (admins):** title, author, series and book number, year, narrators, genres, publisher, ASIN, description and cover (upload or URL). Title, author and series override the folder names. Edited fields are locked so metadata refreshes keep them.
 - **Watch state:** mark finished or unplayed, start over, and **listened up to here** on any chapter, without playing anything.
-- **File changes:** with Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, edits and uploaded cover. (Jellyfin itself treats a rename as a new item and forgets all of that.)
+- **File changes:** with Jellyfin's *Real-time monitoring* on, new books get metadata and chapters about 90 s after Jellyfin adds them. Renaming or moving a book's folder or files keeps everyone's progress, finished state, bookmarks, speed and voice boost, edits and uploaded cover. (Jellyfin itself treats a rename as a new item and forgets all of that.)
 - **Audiobook libraries:** Jellyfin's library content types are fixed by the server, so plugins can't add an "Audiobooks" type. Instead, the Books libraries you pick get audiobook behaviour:
   - Jellyfin's own Continue Listening row is hidden.
   - The libraries are kept out of Jellyfin's Recently Added rows.
@@ -162,7 +162,8 @@ Installed from the repository, Jellyfin offers new versions in its catalog. Inst
 - `scan-state.json` in the same folder: books no source could match and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days, straight away if you change its title or author, or whenever you run the scheduled task with "overwrite" on. Entries for books and files that are no longer in the library are dropped after each run of the scheduled task. Delete the file to forget all of it.
 - `combine-pending.json` in the same folder: progress and bookmarks waiting to move to a newly combined m4b until Jellyfin adds it (usually a few seconds; entries expire after 30 days)
 - Original files of a combined book: `<book folder>/.audiobooks-originals/` (with an empty `.ignore` file so Jellyfin skips it)
-- Voice boost and speed per book, collapsed browser groups: the browser's local storage
+- Speed and voice boost per book, and each user's default speed: `progress.json` too, so every device plays a book the same way (values a browser kept before 0.5.2.0 are carried over the first time it plays that book)
+- Collapsed groups of the library page: the browser's local storage
 - Settings: `<config>/plugins/configurations/Jellyfin.Plugin.DogEar.xml`
 - Uninstall: delete the plugin folder and restart.
 
@@ -192,6 +193,6 @@ From the repository root, `./build.sh` builds and tests every plugin and writes 
 - `GET Books?libraryId&author&series&search&filter=inprogress|unplayed|finished|favorites&people=true` (people adds narrators), `GET Home?limit` (both shelves), `GET Books/{id}` (chapters carry `IsCredits`; `NextBook`), `GET Resolve/{anyItemId}`, `GET Locate/{anyItemId}`, `GET Series/Missing?series&author`
 - `POST Books/{id}/Play?chapterIndex|bookPositionTicks|fromStart&sessionId`: starts on the calling device, or on another of your sessions
 - `POST Control {Command: Seek|Stop|Pause|Unpause|PlayPause|NextTrack|PreviousTrack, PositionTicks}`, `GET NowPlaying`
-- `POST Books/{id}/Finished`, `DELETE Books/{id}/Progress`, `POST|DELETE Books/{id}/Bookmarks[/{bookmarkId}]` (at most 1,000 per book: 409 when full)
+- `POST Books/{id}/Finished`, `DELETE Books/{id}/Progress`, `POST|DELETE Books/{id}/Bookmarks[/{bookmarkId}]` (at most 1,000 per book: 409 when full), `POST Books/{id}/Settings {Speed, DefaultSpeed, Boost}` (each optional; speeds 0.25–4)
 - `POST Diagnostics {Reason, UserAgent, Events}`: a device's playback report for the server log, at most one a minute per device (429)
 - Admin: `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`, `GET Health`, `GET|POST Books/{id}/Combine`, `DELETE Books/{id}/Originals`

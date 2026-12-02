@@ -52,6 +52,25 @@ public sealed class Bookmark
 }
 
 /// <summary>
+/// How a user plays one book, the same on every device: its speed and voice boost.
+/// </summary>
+public sealed class BookSettings
+{
+    public double? Speed { get; set; }
+
+    public bool? Boost { get; set; }
+
+    /// <summary>Gets or sets the size of the book's first file (to follow renames, like bookmarks).</summary>
+    public long? S { get; set; }
+
+    public string? N { get; set; }
+
+    public Library.FileKey? Key => S is > 0 && N is not null ? new Library.FileKey(S.Value, N) : null;
+
+    public BookSettings Copy() => (BookSettings)MemberwiseClone();
+}
+
+/// <summary>
 /// Per-user state.
 /// </summary>
 public sealed class UserProgress
@@ -60,6 +79,12 @@ public sealed class UserProgress
 
     /// <summary>Gets or sets bookmarks keyed by book id.</summary>
     public Dictionary<Guid, List<Bookmark>> Bookmarks { get; set; } = new();
+
+    /// <summary>Gets or sets speed and voice boost, keyed by book id.</summary>
+    public Dictionary<Guid, BookSettings> Settings { get; set; } = new();
+
+    /// <summary>Gets or sets the speed of books the user hasn't set one for: the last speed they picked.</summary>
+    public double? DefaultSpeed { get; set; }
 }
 
 /// <summary>
@@ -118,6 +143,97 @@ public sealed class ProgressStore : IDisposable
                 N = key?.Name ?? old?.N
             };
             MarkDirty();
+        }
+    }
+
+    /// <summary>
+    /// Takes the finished mark (and position) off a file but keeps when it was heard, so it doesn't become the latest
+    /// activity: a file finished on an earlier listen of a book that is being listened to again.
+    /// </summary>
+    public void Reopen(Guid userId, Guid itemId, DateTime heardUtc, Library.FileKey? key = null)
+    {
+        lock (_lock)
+        {
+            var u = GetOrCreate(userId);
+            u.Items.TryGetValue(itemId, out var old);
+            u.Items[itemId] = new TrackedPosition { P = 0, F = false, T = heardUtc, S = key?.Size ?? old?.S, N = key?.Name ?? old?.N };
+            MarkDirty();
+        }
+    }
+
+    // ------------------------------------------------------------------ speed and voice boost
+
+    /// <summary>The user's settings for a book (a copy), and their default speed.</summary>
+    public (BookSettings Book, double? DefaultSpeed) GetSettings(Guid userId, Guid bookId)
+    {
+        lock (_lock)
+        {
+            return _users.TryGetValue(userId, out var u)
+                ? (u.Settings.TryGetValue(bookId, out var s) ? s.Copy() : new BookSettings(), u.DefaultSpeed)
+                : (new BookSettings(), null);
+        }
+    }
+
+    /// <summary>Saves what was given (null leaves a setting as it is).</summary>
+    public void SaveSettings(Guid userId, Guid bookId, double? speed, double? defaultSpeed, bool? boost, Library.FileKey? firstFile)
+    {
+        lock (_lock)
+        {
+            var u = GetOrCreate(userId);
+            if (speed is not null || boost is not null)
+            {
+                var s = u.Settings.TryGetValue(bookId, out var old) ? old : new BookSettings();
+                s.Speed = speed ?? s.Speed;
+                s.Boost = boost ?? s.Boost;
+                s.S = firstFile?.Size ?? s.S;
+                s.N = firstFile?.Name ?? s.N;
+                u.Settings[bookId] = s;
+            }
+
+            u.DefaultSpeed = defaultSpeed ?? u.DefaultSpeed;
+            MarkDirty();
+        }
+    }
+
+    /// <summary>Copies of everyone's book settings (for re-keying after renames).</summary>
+    public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings()
+    {
+        lock (_lock)
+        {
+            return _users.SelectMany(u => u.Value.Settings.Select(s => (u.Key, s.Key, s.Value.Copy()))).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Moves a book's settings to a new book id (renamed, or combined into one file), for one user or everyone; a book
+    /// that already has its own keeps them.
+    /// </summary>
+    public int MoveSettings(Guid? userId, Guid fromBook, Guid toBook, Library.FileKey? firstFile)
+    {
+        lock (_lock)
+        {
+            var moved = 0;
+            foreach (var (id, u) in _users)
+            {
+                if ((userId is not null && id != userId) || !u.Settings.Remove(fromBook, out var s))
+                {
+                    continue;
+                }
+
+                s.S = firstFile?.Size ?? s.S;
+                s.N = firstFile?.Name ?? s.N;
+                if (u.Settings.TryAdd(toBook, s))
+                {
+                    moved++;
+                }
+            }
+
+            if (moved > 0)
+            {
+                MarkDirty();
+            }
+
+            return moved;
         }
     }
 

@@ -122,6 +122,7 @@ public sealed class RenameTracker : IHostedService
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(books, files, keyed);
+            moved += MoveSettings(books, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files, ct).ConfigureAwait(false);
 
             if (moved > 0)
@@ -206,6 +207,25 @@ public sealed class RenameTracker : IHostedService
                 _store.MoveBookmarks(userId, bookId, targetBook.Id, remapped);
                 moved += remapped.Count;
             }
+        }
+
+        return moved;
+    }
+
+    // A book's speed and voice boost follow its first file, like its bookmarks.
+    private int MoveSettings(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    {
+        var bookIds = books.Select(b => b.Id).ToHashSet();
+        var moved = 0;
+        foreach (var (userId, bookId, settings) in _store.AllSettings())
+        {
+            if (bookIds.Contains(bookId) || settings.Key is not { } key || Find(keyed, key) is not Guid fileId || !Gone(bookId))
+            {
+                continue;
+            }
+
+            var target = files[fileId].Book;
+            moved += _store.MoveSettings(userId, bookId, target.Id, target.KeyAt(0));
         }
 
         return moved;

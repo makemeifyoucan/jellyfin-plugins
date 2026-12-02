@@ -852,7 +852,8 @@
             if (pm) {
                 startLocally(pm, plan);
             }
-            delete q.fromStart; // a retry resumes where the first attempt put the book
+            // A retry (the first attempt never started) asks again with the same options, "from the beginning" too:
+            // the server clears the place only once the book really starts.
             watchStart(plan, {
                 tried: false,
                 run: function () {
@@ -1088,17 +1089,30 @@
         return !!(g && g.on);
     }
 
-    // Per book, like speed. Never creates a context on its own (see above).
+    // Per book, like speed, and the same on every device (see saveSettings). Never creates a context on its own (see
+    // above).
     function applySavedBoost() {
         if (state.detail && boostSupported()) {
-            setBoost(store('boost.' + state.detail.Book.Id) === '1', false);
+            setBoost(savedBoost(state.detail), false);
         }
+    }
+
+    function savedBoost(d) {
+        var s = d.Settings || {};
+        if (s.Boost != null) {
+            return s.Boost;
+        }
+        if (store('boost.' + d.Book.Id) === '1') {
+            saveSettings(d, { Boost: true }); // set on this device before settings were kept on the server
+            return true;
+        }
+        return false;
     }
 
     function toggleBoost() {
         var on = !boostOn();
         if (setBoost(on, true)) {
-            store('boost.' + state.detail.Book.Id, on ? '1' : null);
+            saveSettings(state.detail, { Boost: on });
             toast(on ? 'Voice boost on' : 'Voice boost off');
         } else {
             toast('Voice boost isn\'t available in this browser');
@@ -1110,12 +1124,39 @@
 
     var SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3];
 
+    // Speed and voice boost are kept per user on the server (with the book's detail), so a book plays the same on every
+    // device. What this device remembered from before is used where the server has nothing yet, and handed to it.
+    function saveSettings(d, changes) {
+        d.Settings = Object.assign({}, d.Settings, changes);
+        api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
+    }
+
+    function savedSpeed(d) {
+        var s = d.Settings || {};
+        if (s.Speed > 0) {
+            return s.Speed;
+        }
+        var local = parseFloat(store('speed.' + d.Book.Id) || '');
+        if (local > 0) {
+            saveSettings(d, { Speed: local });
+            return local;
+        }
+        if (s.DefaultSpeed > 0) {
+            return s.DefaultSpeed;
+        }
+        var localDefault = parseFloat(store('speed.default') || '');
+        if (localDefault > 0) {
+            saveSettings(d, { DefaultSpeed: localDefault });
+        }
+        return localDefault;
+    }
+
     function applySavedRate() {
         var a = audioEl();
         if (!a || !state.detail) {
             return;
         }
-        var saved = parseFloat(store('speed.' + state.detail.Book.Id) || store('speed.default') || '');
+        var saved = savedSpeed(state.detail);
         if (saved > 0 && Math.abs(a.playbackRate - saved) > 0.001) {
             setRate(saved, true);
         }
@@ -1134,8 +1175,7 @@
         } catch (e) { /* older engines */ }
         settingRate = false;
         if (state.detail && !silent) {
-            store('speed.' + state.detail.Book.Id, r);
-            store('speed.default', r);
+            saveSettings(state.detail, { Speed: r, DefaultSpeed: r }); // the last speed picked is the default for new books
         }
         render();
     }
@@ -1148,8 +1188,9 @@
     }, true);
     document.addEventListener('ratechange', function (e) {
         var a = e.target;
-        if (!settingRate && a && a.classList && a.classList.contains('mediaPlayerAudio') && state.detail && a.playbackRate > 0 && a.readyState > 0) {
-            store('speed.' + state.detail.Book.Id, a.playbackRate);
+        if (!settingRate && a && a.classList && a.classList.contains('mediaPlayerAudio') && state.detail && a.playbackRate > 0 && a.readyState > 0
+            && Math.abs(((state.detail.Settings || {}).Speed || 0) - a.playbackRate) > 0.001) {
+            saveSettings(state.detail, { Speed: a.playbackRate });
         }
     }, true);
 

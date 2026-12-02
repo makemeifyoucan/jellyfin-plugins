@@ -161,6 +161,23 @@ public sealed class BookDetailDto
 
     /// <summary>Gets or sets the next book of the series not yet finished, if any.</summary>
     public NextBookDto? NextBook { get; set; }
+
+    /// <summary>Gets or sets how the user plays this book, on every device.</summary>
+    public BookSettingsDto Settings { get; set; } = new();
+}
+
+/// <summary>
+/// A user's speed and voice boost for a book, kept on the server so every device plays it the same way. Null: not set
+/// (the player then uses <see cref="DefaultSpeed"/>, or anything this device saved before they were kept here).
+/// </summary>
+public sealed class BookSettingsDto
+{
+    public double? Speed { get; set; }
+
+    /// <summary>Gets or sets the user's speed for books without their own.</summary>
+    public double? DefaultSpeed { get; set; }
+
+    public bool? Boost { get; set; }
 }
 
 public sealed class NextBookDto
@@ -321,6 +338,16 @@ public sealed class ControlRequest
     public string Command { get; set; } = string.Empty;
 
     public long? PositionTicks { get; set; }
+}
+
+/// <summary>Changes to a book's settings; what is left out (null) stays as it is.</summary>
+public sealed class BookSettingsRequest
+{
+    public double? Speed { get; set; }
+
+    public double? DefaultSpeed { get; set; }
+
+    public bool? Boost { get; set; }
 }
 
 public sealed class BookmarkRequest
