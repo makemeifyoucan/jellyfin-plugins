@@ -65,6 +65,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.14.1.0",
+        "changelog": "a tidier settings page. The switches are grouped by device (Android, phones, TVs, computers, every device), and each fix says in a sentence or two what you'd see, with the cause, what the fix does, who it affects and the Jellyfin issue under Details. Status opens with a summary (how many fixes are on, being checked, watched, retired or off), marks a fix being checked or watched with a dot, shows when, where and what a fix last did in one column, and on phones lists each fix as a block instead of a table that scrolls sideways. Long switch labels no longer run into their description on phones. The page follows every Jellyfin theme. The fixes themselves are unchanged.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.14.1.0/webclientfixes_0.14.1.0.zip",
+        "checksum": "4e8a791908abe07e151ec650ef4e753c",
+        "timestamp": "2026-12-02T07:06:46Z"
+      },
+      {
         "version": "0.14.0.0",
         "changelog": "two new fixes for the Android app. After watching with the app's own video player (the default), the home screen's Continue Watching and Next Up now update when you're back (jellyfin-android #822): the app's player never tells the page a video ended, so the fix does. With Jellyfin's web player in the app, the app no longer stays fullscreen and locked sideways after a video ends or after you cast it to another device (jellyfin-android #1133, #1850). Stepped in on the settings page now keeps its counts across restarts, and shows them for the Jellyfin version running as well as in all, so a fix still stepping in after an upgrade is one the new Jellyfin still needs. Lighter on devices: the script's address now changes only with the plugin version, so devices keep it cached when switches change or checks start, and it is sent compressed (about 16 KB instead of 56); fixes install their hooks only where their bug can happen (the subtitle fix only in desktop Chrome, Edge and other Chromium browsers).",
         "targetAbi": "12.0.0.0",

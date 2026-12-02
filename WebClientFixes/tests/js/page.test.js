@@ -14,7 +14,7 @@ function check(name, ok, detail) {
 
 const STATUS = [
     { Id: 'native-subtitles', Name: 'Subtitles vanishing in fullscreen (Chromium)', Enabled: true, Mode: 'Checking', Checks: 'probe', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, Count: 0, JellyfinVersion: '12.5.0' },
-    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z' },
+    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
     { Id: 'stale-player', Enabled: true, Mode: 'Retired', Checks: 'evidence', Count: 0, Reason: '<b>not markup</b>' }
 ];
 
@@ -51,8 +51,15 @@ async function open(status, config) {
         check('0.11 page: the subtitle fix (checked by one look) says what it waits for, not a count', /Waiting for a video with subtitles/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
         check('0.14 page: each fix named by the server (no list of names of its own)', s.status().includes("Remote's Pause key ignored (LG TVs)") && s.status().includes('>stale-player<'), s.status());
-        check('0.14 page: Stepped in on the version running, and in all since counting began', /3 on 12\.5\.0<br><small>40 since /.test(s.status()), s.status());
+        check('0.14 page: Stepped in on the version running, and in all since counting began', /3 on 12\.5\.0<br><small[^>]*>40 since /.test(s.status()), s.status());
         check('0.14 page: a fix never stepped in: "never", not "since the server started"', /never/.test(s.status()) && !/since the server started/.test(s.status()));
+        // 0.15: the State column at a glance, a dot beside Checking and Watching, labels for the phone layout.
+        check('0.15 page: a summary counts the fixes by state, after the Jellyfin version', /Jellyfin 12\.5\.0 · 0 on, 2 checking, 1 retired<\/p>/.test(s.status()), s.status());
+        const rows = s.q('wcfStatus').querySelectorAll('tbody tr');
+        check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows.length === 3 && rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
+        check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
+        check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
+        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
         s.q('FixPauseKey').checked = false;
         await s.save();
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept');
