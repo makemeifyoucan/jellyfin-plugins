@@ -1094,6 +1094,206 @@ function buggyPm() {
         s.w.close();
     }
 
+    // ================================================================ home-refresh (jellyfin-android #822)
+    // The Android app's ExoPlayerPlugin (assets/native/ExoPlayerPlugin.js): sets window.ExoPlayer as it is made, keeps
+    // playbackManager, and never sends "itemstopped". A home row (emby-itemscontainer, data-monitor "videoplayback")
+    // reloads on playbackManager's "playbackstop" for a video. fixed: an app that announces the stop itself.
+    const homeSetup = async (query, opts = {}) => {
+        let offset = 0;
+        const s = await setup(query, {
+            before: win => {
+                win.Events = jellyfinEvents();
+                const clock = win.Date.now.bind(win.Date);
+                win.Date.now = () => clock() + offset;
+            }
+        });
+        s.later = ms => { offset += ms; };
+        s.pm = {};
+        s.reloads = [];
+        s.w.Events.on(s.pm, 'playbackstop', (e, info) => {
+            if (info.state.NowPlayingItem && info.state.NowPlayingItem.MediaType === 'Video') { s.reloads.push(info.state.NowPlayingItem.Id); }
+        });
+        const w = s.w, pm = s.pm;
+        class ExoPlayerPlugin {
+            constructor() { w.ExoPlayer = this; this.playbackManager = pm; this.isLocalPlayer = true; }
+            play(options) {
+                this.played = options.items.map(i => i.Id);
+                if (opts.fixed) { this.stopLater = options.items[0]; }
+                return Promise.resolve();
+            }
+        }
+        s.exo = new ExoPlayerPlugin();
+        s.watch = item => s.exo.play({ items: [item], startIndex: 0 });
+        s.close = () => { if (opts.fixed && s.exo.stopLater) { w.Events.trigger(pm, 'playbackstop', [{ player: s.exo, state: { NowPlayingItem: s.exo.stopLater } }]); } };
+        s.touch = () => s.doc.dispatchEvent(new w.Event('pointerdown', { bubbles: true }));
+        return s;
+    };
+    const EP = { Id: 'ep1', Name: 'Episode 1', MediaType: 'Video', Type: 'Episode' };
+    {
+        const s = await homeSetup(['home-refresh']);
+        s.watch(EP);
+        check('home: the app\'s player still gets the video', s.exo.played.join() === 'ep1');
+        s.touch();
+        check('home: a touch while the player is starting isn\'t "back"', s.reloads.length === 0);
+        s.later(60000);
+        s.touch();
+        check('home: back from the app\'s player: the end is announced, and the rows reload', s.reloads.join() === 'ep1' && s.w.__webClientFixes.applied['home-refresh'] === 1 && /Episode 1/.test(s.w.__webClientFixes.log[0].detail));
+        s.touch();
+        check('home: once per video', s.reloads.length === 1);
+        s.watch({ Id: 'song', MediaType: 'Audio' });
+        s.later(60000);
+        s.touch();
+        check('home: audio isn\'t watched (it plays in Jellyfin\'s own player)', s.reloads.length === 1);
+        s.w.close();
+    }
+    {
+        const s = await homeSetup([]);
+        s.watch(EP);
+        s.later(60000);
+        s.touch();
+        check('home: switched off: nothing announced', s.reloads.length === 0 && s.exo.played.join() === 'ep1');
+        s.w.close();
+    }
+    {
+        const s = await homeSetup('f=&c=home-refresh');
+        s.watch(EP);
+        s.later(60000);
+        s.touch();
+        await wait(30);
+        check('home check: not announced by Jellyfin: "bug", and announced', checks(s.posts).join() === 'home-refresh:bug' && s.reloads.join() === 'ep1', checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await homeSetup('f=&c=home-refresh', { fixed: true });
+        s.watch(EP);
+        s.later(60000);
+        s.close();
+        s.touch();
+        await wait(30);
+        check('home check: announced by Jellyfin: clean, not announced twice', checks(s.posts).join() === 'home-refresh:clean' && s.reloads.join() === 'ep1' && !s.w.__webClientFixes.applied['home-refresh'], checks(s.posts).join() + ' ' + s.reloads.join());
+        s.w.close();
+    }
+    {
+        const s = await homeSetup('f=&w=home-refresh');
+        s.watch(EP);
+        s.later(60000);
+        s.touch();
+        await wait(30);
+        check('home watch: not announced: told, the fix is on again, and announced', checks(s.posts).join() === 'home-refresh:bug' && s.w.__webClientFixes.modes['home-refresh'] === 'fix' && s.reloads.join() === 'ep1', checks(s.posts).join());
+        s.w.close();
+    }
+
+    // ================================================================ app-fullscreen (jellyfin-android #1133, #1850)
+    // The Android app's NativeShell (nativeshell.js): enableFullscreen / disableFullscreen, which make the app
+    // fullscreen and landscape, and back. jellyfin-web's video page calls enableFullscreen as it opens.
+    const shellSetup = async (query, opts = {}) => {
+        const calls = [];
+        const pm = {};
+        const s = await setup(query, {
+            hash: opts.hash || '#/details?id=1',
+            before: win => {
+                win.Events = jellyfinEvents();
+                win.NavigationHelper = { playbackManager: pm };
+                if (!opts.shellLater) {
+                    win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+                }
+            }
+        });
+        if (opts.shellLater) {
+            s.w.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+        }
+        s.calls = calls;
+        s.pm = pm;
+        s.go = async hash => { s.w.location.hash = hash; await wait(30); };
+        s.openVideo = async () => { await s.go('#/video'); s.w.NativeShell.enableFullscreen(); };
+        return s;
+    };
+    {
+        const s = await shellSetup(['app-fullscreen']);
+        await s.openVideo();
+        await s.go('#/details?id=1'); // the video ended: the page goes back without giving fullscreen back
+        await wait(1100);
+        check('fullscreen: the video page left still fullscreen: the app is taken out of it', s.calls.join() === 'on,off' && s.w.__webClientFixes.applied['app-fullscreen'] === 1 && /video page was left/.test(s.w.__webClientFixes.log[0].detail), s.calls.join());
+        await s.openVideo();
+        s.w.Events.trigger(s.pm, 'playerchange', [{ name: 'Living Room TV', isLocalPlayer: false }]);
+        await wait(1100);
+        check('fullscreen: playback moved to a Chromecast: out of fullscreen, still on the page', s.calls.join() === 'on,off,on,off' && /moved to Living Room TV/.test(s.w.__webClientFixes.log[1].detail) && s.w.location.hash === '#/video', s.calls.join());
+        await s.openVideo();
+        s.w.Events.trigger(s.pm, 'playerchange', [{ name: 'Html Video Player', isLocalPlayer: true }]);
+        await wait(1100);
+        check('fullscreen: another local player: left alone', s.calls.join() === 'on,off,on,off,on');
+        s.w.NativeShell.disableFullscreen(); // Jellyfin's own step (Back while a video plays)
+        await s.go('#/home');
+        await wait(1100);
+        check('fullscreen: given back by Jellyfin: nothing more done', s.calls.join() === 'on,off,on,off,on,off' && s.w.__webClientFixes.applied['app-fullscreen'] === 2);
+        s.w.close();
+    }
+    {
+        const s = await shellSetup(['app-fullscreen'], { shellLater: true, hash: '#/bookreader?id=2' });
+        s.w.NativeShell.enableFullscreen(); // the book reader's own fullscreen
+        await wait(1100);
+        check('fullscreen: the app\'s shell set after this script is hooked; fullscreen on its own page left alone', s.calls.join() === 'on');
+        await s.go('#/details?id=2');
+        await wait(1100);
+        check('fullscreen: ...and given back once that page is left', s.calls.join() === 'on,off');
+        s.w.close();
+    }
+    {
+        // Two fixes waiting for the same global (window.NavigationHelper, set by the app after this script): both get it.
+        const calls = [];
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player', 'app-fullscreen'], {
+            hash: '#/video',
+            before: win => {
+                win.Events = jellyfinEvents();
+                win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+            }
+        });
+        const helper = {};
+        w.NavigationHelper = helper;
+        helper.playbackManager = pm;
+        await wait(20);
+        pm.play({ ids: ['a'] });
+        w.NativeShell.enableFullscreen();
+        w.Events.trigger(pm, 'playerchange', [{ name: 'Chromecast', isLocalPlayer: false }]);
+        await wait(1100);
+        check('0.14 shared global: stale-player and app-fullscreen both hooked to the app\'s NavigationHelper', pm.plays.length === 1 && pm.swallowed === 0 && calls.join() === 'on,off', calls.join() + ' ' + pm.plays.length);
+        w.close();
+    }
+    {
+        const s = await shellSetup([]);
+        await s.openVideo();
+        await s.go('#/details?id=1');
+        await wait(1100);
+        check('fullscreen: switched off: the app stays fullscreen', s.calls.join() === 'on');
+        s.w.close();
+    }
+    {
+        const s = await shellSetup('f=&c=app-fullscreen');
+        await s.openVideo();
+        await s.go('#/home');
+        await wait(1100);
+        check('fullscreen check: still fullscreen: "bug", and given back', checks(s.posts).join() === 'app-fullscreen:bug' && s.calls.join() === 'on,off', checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await shellSetup('f=&c=app-fullscreen');
+        await s.openVideo();
+        s.w.NativeShell.disableFullscreen();
+        await s.go('#/home');
+        await wait(1100);
+        check('fullscreen check: Jellyfin gave it back: nothing to tell (it was never left fullscreen)', checks(s.posts).length === 0 && s.calls.join() === 'on,off');
+        s.w.close();
+    }
+    {
+        const s = await shellSetup('f=&w=app-fullscreen');
+        await s.openVideo();
+        await s.go('#/home');
+        await wait(1100);
+        check('fullscreen watch: still fullscreen: told, the fix is on again, and given back', checks(s.posts).join() === 'app-fullscreen:bug' && s.w.__webClientFixes.modes['app-fullscreen'] === 'fix' && s.calls.join() === 'on,off', checks(s.posts).join());
+        s.w.close();
+    }
+
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

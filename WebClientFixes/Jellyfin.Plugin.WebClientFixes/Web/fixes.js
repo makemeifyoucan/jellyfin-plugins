@@ -1,7 +1,8 @@
 /*
  * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin
  * fixes them. The plugin's settings switch each fix on or off; the ones switched on ride in this script's URL
- * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages). The script runs before jellyfin-web, so its hooks are
+ * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,
+ * home-refresh,app-fullscreen). The script runs before jellyfin-web, so its hooks are
  * in place first.
  *
  * After a Jellyfin upgrade the server checks whether Jellyfin still needs each fix:
@@ -143,22 +144,35 @@
 
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
     // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
+    var waiting = {}; // name -> callbacks waiting for it (several fixes may wait for the same global)
+
     function whenSet(name, fn) {
         if (window[name]) {
             fn(window[name]);
+            return;
+        }
+        if (waiting[name]) {
+            waiting[name].push(fn);
             return;
         }
         var desc = Object.getOwnPropertyDescriptor(window, name);
         if (desc && !desc.configurable) {
             return;
         }
+        waiting[name] = [fn];
         Object.defineProperty(window, name, {
             configurable: true,
             enumerable: true,
             get: function () { return undefined; },
             set: function (value) {
                 Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
-                fn(value);
+                var fns = waiting[name];
+                delete waiting[name];
+                fns.forEach(function (f) {
+                    try {
+                        f(value);
+                    } catch (e) { /* one fix failing doesn't stop the others, or the page */ }
+                });
             }
         });
     }
@@ -989,7 +1003,170 @@
         };
     }
 
+    // ------------------------------------------------------------------ home-refresh: jellyfin-android #822
+    //
+    // Android app, with its own video player (the default "integrated" ExoPlayer): after watching, the home screen's
+    // Continue Watching and Next Up still show what they showed before, until you change page and come back. Those rows
+    // reload when playbackManager announces "playbackstop" for a video (emby-itemscontainer, data-monitor
+    // "videoplayback"), but the app's player manages its own playlist and would only produce that by sending
+    // "itemstopped", which it never does: it reports to the server, not the page. Here, once you're back from the
+    // app's player (the first touch or key press on the page, or the page getting focus back: none of those reach the
+    // page while the player covers it), playbackManager's "playbackstop" for that video is sent as Jellyfin would
+    // have sent it, so the rows (and the Movies and TV pages) refresh as they do after the web player.
+    // Checking: Jellyfin announcing the stop by itself before you're back is a clean pass; not announcing it is the bug
+    // (and it is announced, as the fix always does). Watching (off): no announcement is reported, and the fix is back on.
+    var nativePlay = null;
+
+    function hookAppPlayer(player) {
+        if (!player || player.__wcfHome || typeof player.play !== 'function') {
+            return;
+        }
+        player.__wcfHome = true;
+        var play = player.play;
+        player.play = function (options) {
+            var items = options && options.items, item = items && items[(options.startIndex || 0)] || (items && items[0]);
+            if (item && item.MediaType === 'Video') {
+                startNativeWatch(player, item);
+            }
+            return play.apply(this, arguments);
+        };
+    }
+
+    function startNativeWatch(player, item) {
+        var pm = player.playbackManager, ev = window.Events;
+        var watch = nativePlay = { player: player, item: item, at: Date.now(), heard: false };
+        if (pm && ev && typeof ev.on === 'function' && !pm.__wcfHomeHeard) {
+            pm.__wcfHomeHeard = true;
+            ev.on(pm, 'playbackstop', function (e, info) {
+                var w = nativePlay;
+                if (w && !w.sent && info && info.state && info.state.NowPlayingItem && info.state.NowPlayingItem.Id === w.item.Id) {
+                    w.heard = true; // Jellyfin announced it (or this fix did)
+                }
+            });
+        }
+        return watch;
+    }
+
+    function backFromAppPlayer() {
+        var w = nativePlay;
+        if (!w || Date.now() - w.at < 3000) {
+            return; // still starting (the app's player takes over the screen in this time)
+        }
+        nativePlay = null;
+        if (w.heard) {
+            evidence('home-refresh', 'clean', 'Jellyfin announced the end of a video in the app\'s player by itself');
+            return;
+        }
+        evidence('home-refresh', 'bug', 'the end of a video in the app\'s player went unannounced');
+        comeBack('home-refresh');
+        var pm = w.player.playbackManager, ev = window.Events;
+        if (!repairing('home-refresh') || !pm || !ev || typeof ev.trigger !== 'function') {
+            return;
+        }
+        w.sent = true;
+        // What playbackManager sends when a player that manages its own playlist stops (onPlaybackStoppedFromSelfManagingPlayer).
+        var state = { NowPlayingItem: w.item, PlayState: {}, NextMediaType: null };
+        try {
+            ev.trigger(pm, 'playbackstop', [{ player: w.player, state: state, nextItem: null, nextMediaType: null }]);
+        } catch (e) { /* a listener failed: as with Jellyfin's own announcement */ }
+        applied('home-refresh', 'announced the end of "' + String(w.item.Name || w.item.Id || 'a video').slice(0, 60) + '" after the app\'s player, so the home screen refreshes');
+    }
+
+    // ------------------------------------------------------------------ app-fullscreen: jellyfin-android #1133, #1850
+    //
+    // Android app, with Jellyfin's web player: after a video ends, or after it moves to a Chromecast or another device
+    // (Play To), the app stays fullscreen and locked in landscape, sometimes on a black video screen with the controls
+    // over it. The video page asks the app for fullscreen (and landscape) as it opens, but asks it back only when you
+    // leave the page while a video still plays here (video/index.js onViewHideStopPlayback): its stop handler drops that
+    // step before leaving, and a cast keeps the page open with nothing playing here. Here, once the page that asked has
+    // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
+    // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
+    // stops the cast, as Jellyfin does.
+    // Checking: Jellyfin giving it back by itself is a clean pass; not doing so is the bug (and it's given back, as the
+    // fix always does). Watching (off): staying fullscreen is reported, and the fix is back on.
+    var appFullscreen = null; // { route }: the page that asked, while the app is fullscreen
+
+    function routeOf(hash) {
+        return String(hash || '').replace(/^#!?/, '').split('?')[0];
+    }
+
+    function hookAppShell(shell) {
+        if (!shell || shell.__wcfFullscreen || typeof shell.enableFullscreen !== 'function' || typeof shell.disableFullscreen !== 'function') {
+            return;
+        }
+        shell.__wcfFullscreen = true;
+        var enable = shell.enableFullscreen, disable = shell.disableFullscreen;
+        shell.enableFullscreen = function () {
+            appFullscreen = { route: routeOf(location.hash) };
+            return enable.apply(this, arguments);
+        };
+        shell.disableFullscreen = function () {
+            appFullscreen = null;
+            return disable.apply(this, arguments);
+        };
+        window.addEventListener('hashchange', function () {
+            if (appFullscreen && routeOf(location.hash) !== appFullscreen.route) {
+                stillFullscreen('the video page was left');
+            }
+        });
+        var pm = window.NavigationHelper && window.NavigationHelper.playbackManager, ev = window.Events;
+        if (pm && ev && typeof ev.on === 'function') {
+            heardPlayerChanges(pm, ev);
+        } else {
+            whenSet('NavigationHelper', function () {
+                setTimeout(function () {
+                    var p = window.NavigationHelper && window.NavigationHelper.playbackManager;
+                    if (p && window.Events) {
+                        heardPlayerChanges(p, window.Events);
+                    }
+                }, 0);
+            });
+        }
+    }
+
+    function heardPlayerChanges(pm, ev) {
+        if (pm.__wcfFullscreenHeard) {
+            return;
+        }
+        pm.__wcfFullscreenHeard = true;
+        ev.on(pm, 'playerchange', function (e, player) {
+            if (appFullscreen && player && !player.isLocalPlayer) {
+                stillFullscreen('playback moved to ' + String(player.name || 'another device').slice(0, 40));
+            }
+        });
+    }
+
+    function stillFullscreen(why) {
+        var asked = appFullscreen;
+        setTimeout(function () {
+            if (appFullscreen !== asked) {
+                evidence('app-fullscreen', 'clean', 'Jellyfin left fullscreen by itself (' + why + ')');
+                return;
+            }
+            evidence('app-fullscreen', 'bug', 'the app stayed fullscreen after ' + why);
+            comeBack('app-fullscreen');
+            if (repairing('app-fullscreen') && window.NativeShell) {
+                window.NativeShell.disableFullscreen();
+                applied('app-fullscreen', 'left fullscreen (and the landscape lock): ' + why);
+            }
+        }, 1000);
+    }
+
     // ------------------------------------------------------------------ start
+    if (on['home-refresh']) {
+        whenSet('ExoPlayer', hookAppPlayer); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+        document.addEventListener('pointerdown', backFromAppPlayer, true);
+        document.addEventListener('keydown', backFromAppPlayer, true);
+        window.addEventListener('focus', backFromAppPlayer);
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) {
+                backFromAppPlayer();
+            }
+        });
+    }
+    if (on['app-fullscreen']) {
+        whenSet('NativeShell', hookAppShell); // the apps' native shell (Android: nativeshell.js)
+    }
     if (on['subtitle-offset']) {
         document.addEventListener('keydown', onOffsetKey, true);
     }

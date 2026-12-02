@@ -55,7 +55,9 @@ public static class FixCatalog
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", Evidence, null),
         new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", Evidence, null),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", Evidence, null),
-        new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", None, null)
+        new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", None, null),
+        new FixInfo("home-refresh", "Home screen not updated after watching (Android app)", Evidence, null),
+        new FixInfo("app-fullscreen", "Stuck fullscreen and landscape after a video or casting (Android app)", Evidence, null)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
