@@ -57,6 +57,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.13.0.0",
+        "changelog": "two new fixes. A subtitle offset typed beyond 30 seconds is no longer cut back to 30 when you press Enter (jellyfin-web #3783): the value you typed is kept and the slider stretches to it, in every browser and app that uses Jellyfin's web player. The dashboard no longer fails with \"Unexpected Application Error! r.map is not a function\" (jellyfin-web #8190): when the list of plugin pages comes back as something other than a list (an empty answer, or a web page from a reverse proxy that serves /web/ itself) it reads as an empty list, and a stored copy that keeps the dashboard broken is cleared; that fix isn't checked after upgrades, since checking would mean letting the dashboard crash. The fixes no longer run a timer every second: each one now acts on the event it waits for.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.13.0.0/webclientfixes_0.13.0.0.zip",
+        "checksum": "1a15acb42d6aa83acff73797283f6861",
+        "timestamp": "2026-12-02T01:02:00Z"
+      },
+      {
         "version": "0.12.0.0",
         "changelog": "new fix for Auto quality on Android phones and tablets away from home (jellyfin-web #8554): Jellyfin works out the limit for the connection 8 times too low there, about 9 Mbps on 5G and sometimes under 1 Mbps, in Chrome and in the Android app, whose own video player uses the same limit. The fix gives Jellyfin the limit it means. Like the other fixes it has its own switch, is on by default, and is checked after each Jellyfin upgrade. The Pause key fix for LG TVs now also steps in when a remote sends the key with another name than the one it had before, as long as Jellyfin ignored the press.",
         "targetAbi": "12.0.0.0",
