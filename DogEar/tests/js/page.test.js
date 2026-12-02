@@ -1,0 +1,150 @@
+'use strict';
+// DogEar: settings page tests in jsdom (Configuration/configPage.html with Jellyfin's ApiClient and Dashboard stubbed).
+// npm ci (once, at the repository root), then: node tests/js/page.test.js
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Configuration/configPage.html'), 'utf8');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
+}
+
+const BOOLS = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
+    'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons', 'AlwaysShowNativeStopButton',
+    'FetchMetadataAfterScan', 'OverwriteExistingMetadata', 'UseOnlineTitles', 'ReadSidecarChapters', 'UseAudibleChapters', 'SmartRewind',
+    'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost'];
+const CONFIG = {
+    AutoResumeSingleFile: true, AutoResumeMultiFile: false, InjectWebClient: true, ShowHomeShelf: true, ShowRecentlyAddedShelf: false,
+    ShowNextInSeries: true, HideNativeContinueListening: true, HideNativeRecentlyAdded: false, OpenLibrariesInBrowser: true,
+    ShowDetailButtons: true, AlwaysShowNativeStopButton: false, FetchMetadataAfterScan: true, OverwriteExistingMetadata: false,
+    UseOnlineTitles: false, ReadSidecarChapters: true, UseAudibleChapters: false, SmartRewind: true, SkipCredits: false,
+    AutoPlayNextInSeries: true, EnableVoiceBoost: true,
+    SkipBackSeconds: 15, SkipForwardSeconds: 45, ResumeRewindSeconds: 5, PreviousChapterThresholdSeconds: 3, HomeShelfLimit: 8, AutoPlayCountdownSeconds: 10,
+    MatchThreshold: 0.8, MetadataSources: ['Audible', 'iTunes'], AudibleRegion: 'uk', CardSize: 'large', TextSize: 'jellyfin', CreditsPattern: '',
+    LibraryIds: ['AAAA-1111'], Other: 'kept'
+};
+const FOLDERS = [
+    { Name: 'Audiobooks', CollectionType: 'books', ItemId: 'aaaa1111', LibraryOptions: { EnableRealtimeMonitor: true } },
+    { Name: 'Kids <books>', CollectionType: 'books', ItemId: 'bbbb2222', LibraryOptions: { EnableRealtimeMonitor: false } },
+    { Name: 'Movies', CollectionType: 'movies', ItemId: 'cccc3333' }
+];
+const FIXES_ID = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
+
+// opts: plugins (installed list), load ('ok'|'fail'), save ('ok'|'fail'), health (array or 'fail')
+async function open(opts = {}) {
+    const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
+    const w = dom.window;
+    const s = { w, alerts: [], saved: [], loading: 0 };
+    w.Dashboard = {
+        showLoadingMsg() { s.loading++; }, hideLoadingMsg() { s.loading--; }, alert(m) { s.alerts.push(m); },
+        processPluginConfigurationUpdateResult() { s.loading--; }
+    };
+    w.ApiClient = {
+        getUrl: p => p,
+        getInstalledPlugins: () => Promise.resolve(opts.plugins || []),
+        getJSON: url => {
+            if (/VirtualFolders/.test(url)) {
+                return opts.load === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(FOLDERS);
+            }
+            if (/Health/.test(url)) {
+                return opts.health === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(opts.health || []);
+            }
+            return Promise.reject(new Error('unexpected ' + url));
+        },
+        getPluginConfiguration: () => Promise.resolve(JSON.parse(JSON.stringify(CONFIG))),
+        updatePluginConfiguration: (id, c) => { s.saved.push(c); return opts.save === 'fail' ? Promise.reject(new Error('400')) : Promise.resolve({}); }
+    };
+    w.eval(w.document.querySelector('script').textContent);
+    s.q = id => w.document.getElementById(id);
+    s.save = async () => {
+        s.q('AudiobooksConfigForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(20);
+    };
+    s.health = async () => {
+        s.q('abHealthRun').click();
+        await wait(20);
+        return s.q('abHealth');
+    };
+    w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pageshow'));
+    await wait(20);
+    return s;
+}
+
+(async () => {
+    {
+        const s = await open();
+        check('page: every switch shows the stored setting', BOOLS.every(k => s.q(k).checked === CONFIG[k]), BOOLS.filter(k => s.q(k).checked !== CONFIG[k]).join());
+        check('page: numbers, lists and choices show the stored settings', s.q('SkipBackSeconds').value === '15' && s.q('HomeShelfLimit').value === '8' &&
+            s.q('MatchThreshold').value === '0.8' && s.q('MetadataSources').value === 'Audible, iTunes' && s.q('AudibleRegion').value === 'uk' &&
+            s.q('CardSize').value === 'large' && s.q('TextSize').value === 'jellyfin');
+        const libs = s.q('abLibraries');
+        check('page: only Books libraries are listed, the chosen one ticked', libs.querySelectorAll('.abLib').length === 2 &&
+            libs.querySelector('[data-id="aaaa1111"]').checked && !libs.querySelector('[data-id="bbbb2222"]').checked);
+        check('page: each library says whether real-time monitoring is on', /real-time monitoring on/.test(libs.textContent) && /real-time monitoring off/.test(libs.textContent));
+        check('page: library names are escaped', libs.innerHTML.includes('Kids &lt;books&gt;'));
+        check('0.5.3 page: monitoring off has the dot beside the words, on has none', libs.querySelector('[data-id="bbbb2222"]').closest('label').querySelector('.abDot') &&
+            !libs.querySelector('[data-id="aaaa1111"]').closest('label').querySelector('.abDot'));
+        check('0.5.3 page: every switch is on the page once, under a heading', BOOLS.every(k => { const g = s.q(k) && s.q(k).closest('.abGroup'); return s.w.document.querySelectorAll('#' + k).length === 1 && g && g.querySelector('h3'); }),
+            BOOLS.filter(k => !(s.q(k) && s.q(k).closest('.abGroup'))).join());
+        check('0.5.3 page: colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(HTML) &&
+            (HTML.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (HTML.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
+        check('page: Web Client Fixes not installed: the notice shows', !s.q('abpFixesNotice').classList.contains('hide'));
+        check('page: loaded, spinner gone', s.loading === 0, s.loading);
+        s.q('SkipCredits').checked = true;
+        s.q('SkipBackSeconds').value = '20';
+        s.q('MetadataSources').value = ' OpenLibrary , Audible ,';
+        libs.querySelector('[data-id="bbbb2222"]').checked = true;
+        await s.save();
+        const c = s.saved[0];
+        check('save: writes the page over the stored settings', s.saved.length === 1 && c.SkipCredits === true && c.SkipBackSeconds === 20 &&
+            c.MetadataSources.join() === 'OpenLibrary,Audible' && c.LibraryIds.join() === 'aaaa1111,bbbb2222' && c.Other === 'kept' && c.AudibleRegion === 'uk');
+        check('save: spinner gone', s.loading === 0, s.loading);
+        s.w.close();
+    }
+    {
+        const s = await open({ plugins: [{ Id: FIXES_ID, Status: 'Active' }] });
+        check('page: Web Client Fixes active: no notice', s.q('abpFixesNotice').classList.contains('hide'));
+        s.w.close();
+    }
+    {
+        const s = await open({ plugins: [{ Id: FIXES_ID.replace(/-/g, ''), Status: 'Disabled' }] });
+        check('page: Web Client Fixes disabled: the notice shows', !s.q('abpFixesNotice').classList.contains('hide'));
+        s.w.close();
+    }
+    {
+        const s = await open({ load: 'fail' });
+        check('page: settings that fail to load: says so, spinner gone', s.alerts.length === 1 && s.loading === 0, s.alerts.join());
+        s.w.close();
+    }
+    {
+        const s = await open({ save: 'fail' });
+        await s.save();
+        check('save fails: says so, spinner gone', s.alerts.length === 1 && s.loading === 0, s.alerts.join());
+        s.w.close();
+    }
+    {
+        let s = await open();
+        let box = await s.health();
+        check('health: nothing found says so', /Everything looks fine/.test(box.textContent), box.textContent);
+        s.w.close();
+        s = await open({ health: [
+            { Kind: 'layout', BookId: 'b1', Title: 'Loose <file>', Author: 'A. Writer', Detail: 'Not in a book folder', Path: '/books/loose.mp3' },
+            { Kind: 'layout', BookId: 'b2', Title: 'Another', Detail: 'Too deep' },
+            { Kind: 'nocover', BookId: 'b3', Title: 'Bare', Detail: 'No cover image' }
+        ] });
+        box = await s.health();
+        check('health: a count, then each kind with its number', /3 items/.test(box.textContent) && /Folder layout \(2\)/.test(box.textContent) && /No cover \(1\)/.test(box.textContent), box.textContent);
+        check('health: each book links to its page, names escaped', box.querySelector('a[href="#/home?abpBook=b1"]') && box.innerHTML.includes('Loose &lt;file&gt;') && /\/books\/loose\.mp3/.test(box.textContent));
+        s.w.close();
+        s = await open({ health: 'fail' });
+        box = await s.health();
+        check('health: a failed check says so', /Could not check the library/.test(box.textContent), box.textContent);
+        s.w.close();
+    }
+
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

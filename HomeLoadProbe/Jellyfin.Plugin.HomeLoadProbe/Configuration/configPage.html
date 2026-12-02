@@ -6,52 +6,105 @@
 </head>
 <body>
 <div id="HomeLoadProbePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #HomeLoadProbePage .hlpIntro { margin: 0 0 2em; }
+        #HomeLoadProbePage .hlpGroup > .sectionTitle,
+        #HomeLoadProbePage .hlpHead > .sectionTitle { font-weight: 700; }
+        #HomeLoadProbePage .hlpGroup > .sectionTitle { margin: 0 0 1em; }
+        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
+        #HomeLoadProbePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #HomeLoadProbePage .hlpSave { margin-top: 1em; }
+        #HomeLoadProbePage .hlpSteps { padding-left: 1.2em; margin: 0 0 1em; }
+        #HomeLoadProbePage .hlpSteps > li + li { margin-top: .4em; }
+        #HomeLoadProbePage .hlpResults { margin-top: 2em; }
+        #HomeLoadProbePage .hlpHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        #HomeLoadProbePage .hlpHead > .sectionTitle { flex-grow: 1; }
+        #HomeLoadProbePage .hlpBlock { margin-bottom: 2em; }
+        #HomeLoadProbePage .hlpBlock > h4 { margin: 0 0 .5em; }
+        #HomeLoadProbePage .hlpTable { overflow-x: auto; }
+        #HomeLoadProbePage .hlpTable table { font-variant-numeric: tabular-nums; }
+        #HomeLoadProbePage .hlpTable .detailTableHeaderCell,
+        #HomeLoadProbePage .hlpTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; }
+        #HomeLoadProbePage .hlpTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #HomeLoadProbePage .hlpLabel { display: none; }
+        #HomeLoadProbePage .hlpNote { margin-top: .5em; }
+        /* Phones: each row becomes a block, with the column names beside the values. */
+        @media all and (max-width: 40em) {
+            #HomeLoadProbePage .hlpTable thead { display: none; }
+            #HomeLoadProbePage .hlpTable table,
+            #HomeLoadProbePage .hlpTable tbody,
+            #HomeLoadProbePage .hlpTable tr { display: block; }
+            #HomeLoadProbePage .hlpTable tbody tr { padding: .6em 0; }
+            /* The name floats in the cell's left padding, so a long one wraps there instead of running into the value. */
+            #HomeLoadProbePage .hlpTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 9em; }
+            #HomeLoadProbePage .hlpTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
+            #HomeLoadProbePage .hlpTable .hlpEmpty { display: none; }
+            #HomeLoadProbePage .hlpLabel { display: block; float: left; width: 8.5em; margin-left: -9em; }
+        }
+    </style>
     <div data-role="content">
         <div class="content-primary">
             <form id="HomeLoadProbeForm">
                 <div class="sectionTitleContainer flex align-items-center">
                     <h2 class="sectionTitle">Home Load Probe</h2>
                 </div>
-                <p>While this is on, every device that opens Jellyfin's web client times how long its home screen takes to load and
-                    reports it here. That includes browsers and the Android app, which loads the same page. Each load is measured once
-                    the home screen has settled (nothing changed for 3 seconds). Loads that end anywhere else, sign-ins, and loads
+                <p class="hlpIntro">While this is on, every device that opens Jellyfin's web client times how long its home screen takes to
+                    load and reports it here. That includes browsers and the Android app, which loads the same page. Each load is measured
+                    once the home screen has settled (nothing changed for 3 seconds). Loads that end anywhere else, sign-ins, and loads
                     where the app or tab went to the background are skipped.</p>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="Enabled"><span>Measure home screen loading on every device</span></label>
-                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowResultOnDevice"><span>Show the result on the device for a few seconds after each measured load</span></label>
-                <div class="inputContainer">
-                    <input is="emby-input" type="number" id="MaxSamples" min="50" max="10000" label="Measurements to keep">
+
+                <div class="verticalSection hlpGroup">
+                    <h3 class="sectionTitle">Measuring</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="Enabled"><span>Measure home screen loading on every device</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Turned off, nothing is added to the page.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowResultOnDevice"><span>Show the result on the device</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">For a few seconds after each measured load.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="MaxSamples" min="50" max="10000" label="Measurements to keep">
+                    </div>
                 </div>
-                <div class="fieldDescription">Turned off, nothing is added to the page. Turning it on or off applies to the next page load on each device
-                    (reload the browser tab; in the Android app, close it from the recent apps screen and open it again).</div>
-                <div>
+                <div class="fieldDescription">Turning it on or off applies to the next page load on each device: reload the browser tab, or close
+                    the Android app from the recent apps screen and open it again.</div>
+                <div class="hlpSave">
                     <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
                 </div>
             </form>
 
-            <h3 style="margin-top:2em;">Comparing with and without a plugin</h3>
-            <ol class="fieldDescription" style="padding-left:1.2em;">
-                <li>Load the home screen 5–10 times on each device: reload the tab, or reopen the app.</li>
-                <li>Switch the other plugin's web part off. For DogEar: its settings › untick <i>Add the audiobook player to the web
-                    client</i> › Save. Or disable the plugin under Dashboard › Plugins and restart.</li>
-                <li>Load the home screen the same number of times again, then switch the plugin back on.</li>
-            </ol>
-            <div class="fieldDescription">Each measurement records whether DogEar was active, so the table below lists both side by side.
-                "Warm" loads had Jellyfin's files cached, as on most opens; "cold" loads downloaded them, as after a server update.</div>
-
-            <div class="flex align-items-center" style="margin-top:1.5em;gap:.5em;flex-wrap:wrap;">
-                <h3 style="margin:0;flex-grow:1;">Results</h3>
-                <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
-                <button is="emby-button" type="button" class="raised" id="hlpDownload"><span>Download</span></button>
-                <button is="emby-button" type="button" class="raised" id="hlpClear"><span>Clear</span></button>
+            <div class="readOnlyContent verticalSection hlpGroup hlpResults">
+                <h3 class="sectionTitle">Comparing with and without a plugin</h3>
+                <ol class="fieldDescription hlpSteps">
+                    <li>Load the home screen 5–10 times on each device: reload the tab, or reopen the app.</li>
+                    <li>Switch the other plugin's web part off. For DogEar: its settings › untick <i>Add the audiobook player to the web
+                        client</i> › Save. Or disable the plugin under Dashboard › Plugins and restart.</li>
+                    <li>Load the home screen the same number of times again, then switch the plugin back on.</li>
+                </ol>
+                <div class="fieldDescription">Each measurement records whether DogEar was active, so the results list both side by side.
+                    "Warm" loads had Jellyfin's files cached, as on most opens; "cold" loads downloaded them, as after a server update.</div>
             </div>
-            <div id="hlpDiff" style="overflow-x:auto;margin-top:1em;"></div>
-            <div id="hlpSummary" style="overflow-x:auto;margin-top:1em;"></div>
-            <h3 style="margin-top:2em;">Latest measurements</h3>
-            <div id="hlpRecent" style="overflow-x:auto;"></div>
-            <div class="fieldDescription" style="margin-top:1em;">Medians in seconds. <b>First row</b>: the first card of a Jellyfin home row on screen.
-                <b>Home complete</b>: the last change to the home rows (the screen stops changing). <b>Largest paint</b>: the largest image or text painted.
-                <b>DogEar rows</b>: that plugin's first card. <b>Busy</b>: total time the device was too busy to react (long tasks).
-                <b>Requests</b>: requests made until the screen settled, and their size.</div>
+
+            <div class="hlpResults">
+                <div class="sectionTitleContainer flex align-items-center hlpHead">
+                    <h3 class="sectionTitle">Results</h3>
+                    <button is="emby-button" type="button" class="raised" id="hlpRefresh"><span>Refresh</span></button>
+                    <button is="emby-button" type="button" class="raised" id="hlpDownload"><span>Download</span></button>
+                    <button is="emby-button" type="button" class="raised" id="hlpClear"><span>Clear</span></button>
+                </div>
+                <div id="hlpDiff" class="hlpBlock"></div>
+                <div id="hlpSummary" class="hlpBlock"></div>
+                <div class="hlpBlock">
+                    <h4>Latest measurements</h4>
+                    <div id="hlpRecent"></div>
+                </div>
+                <div class="fieldDescription">Medians in seconds. <b>First row</b>: the first card of a Jellyfin home row on screen.
+                    <b>Home complete</b>: the last change to the home rows (the screen stops changing). <b>Largest paint</b>: the largest image
+                    or text painted. <b>DogEar rows</b>: that plugin's first card. <b>Busy</b>: total time the device was too busy to react
+                    (long tasks). <b>Requests</b>: requests made until the screen settled, and their size.</div>
+            </div>
         </div>
     </div>
 
@@ -82,6 +135,17 @@
                 return { n: n, kb: kb };
             }
 
+            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            function table(heads, rows) {
+                return '<div class="hlpTable"><table class="detailTable"><thead><tr>' +
+                    heads.map(function (h) { return '<th class="detailTableHeaderCell">' + h + '</th>'; }).join('') + '</tr></thead><tbody>' +
+                    rows.map(function (cells) {
+                        return '<tr class="detailTableBodyRow">' + cells.map(function (c, i) {
+                            return '<td class="detailTableBodyCell' + (c === '' ? ' hlpEmpty' : '') + '">' + (i ? '<span class="hlpLabel secondaryText">' + heads[i] + '</span>' : '') + c + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
             function render() {
                 var groups = {}, order = [];
                 samples.forEach(function (s) {
@@ -107,42 +171,40 @@
                         if (x == null || y == null) { return '–'; }
                         return (x - y >= 0 ? '+' : '−') + Math.abs((x - y) / 1000).toFixed(2) + ' s';
                     };
-                    diffs.push('<tr><td>' + esc(parts[0]) + '</td><td>' + esc(parts[2]) + '</td><td>' + a.length + ' / ' + b.length + '</td>' +
-                        '<td>' + d(function (s) { return s.t.firstRow; }) + '</td><td><b>' + d(function (s) { return s.t.homeDone; }) + '</b></td>' +
-                        '<td>' + d(function (s) { return s.long.totalMs; }) + '</td>' +
-                        '<td>+' + Math.round(median(a.map(function (s) { return reqTotal(s).n; })) - median(b.map(function (s) { return reqTotal(s).n; }))) + '</td></tr>');
+                    diffs.push([esc(parts[0]), esc(parts[2]), a.length + ' / ' + b.length,
+                        d(function (s) { return s.t.firstRow; }), '<b>' + d(function (s) { return s.t.homeDone; }) + '</b>',
+                        d(function (s) { return s.long.totalMs; }),
+                        '+' + Math.round(median(a.map(function (s) { return reqTotal(s).n; })) - median(b.map(function (s) { return reqTotal(s).n; })))]);
                 });
-                q('hlpDiff').innerHTML = diffs.length ? '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
-                    '<th>DogEar adds, on</th><th>Cache</th><th>Loads with / without</th><th>First row</th><th>Home complete</th><th>Busy</th><th>Requests</th>' +
-                    '</tr></thead><tbody>' + diffs.join('') + '</tbody></table>' +
-                    '<div class="fieldDescription">Differences of medians; with only a few loads each, ±0.2 s is within normal variation.</div>' : '';
+                q('hlpDiff').innerHTML = diffs.length ? '<h4>What DogEar adds</h4>' +
+                    table(['On', 'Cache', 'Loads with / without', 'First row', 'Home complete', 'Busy', 'Requests'], diffs) +
+                    '<div class="fieldDescription hlpNote">Differences of medians; with only a few loads each, ±0.2 s is within normal variation.</div>' : '';
                 var rows = order.map(function (key) {
                     var g = groups[key], parts = key.split('|');
                     var med = function (f) { return median(g.map(f)); };
                     var withAb = parts[1] === 'with';
-                    return '<tr><td>' + esc(parts[0]) + '</td><td>' + (withAb ? '<b>with</b>' : 'without') + '</td><td>' + esc(parts[2]) + '</td><td>' + g.length + '</td>' +
-                        '<td>' + sec(med(function (s) { return s.t.fcp; })) + '</td>' +
-                        '<td>' + sec(med(function (s) { return s.t.firstRow; })) + '</td>' +
-                        '<td><b>' + sec(med(function (s) { return s.t.homeDone; })) + '</b></td>' +
-                        '<td>' + sec(med(function (s) { return s.t.lcp; })) + '</td>' +
-                        '<td>' + (withAb ? sec(med(function (s) { return s.t.audiobooksRows; })) : '') + '</td>' +
-                        '<td>' + sec(med(function (s) { return s.long.totalMs; })) + '</td>' +
-                        '<td>' + Math.round(med(function (s) { return reqTotal(s).n; })) + ' / ' + Math.round(med(function (s) { return reqTotal(s).kb; })) + ' KB</td></tr>';
+                    return [esc(parts[0]), withAb ? '<b>with</b>' : 'without', esc(parts[2]), String(g.length),
+                        sec(med(function (s) { return s.t.fcp; })),
+                        sec(med(function (s) { return s.t.firstRow; })),
+                        '<b>' + sec(med(function (s) { return s.t.homeDone; })) + '</b>',
+                        sec(med(function (s) { return s.t.lcp; })),
+                        withAb ? sec(med(function (s) { return s.t.audiobooksRows; })) : '',
+                        sec(med(function (s) { return s.long.totalMs; })),
+                        Math.round(med(function (s) { return reqTotal(s).n; })) + ' / ' + Math.round(med(function (s) { return reqTotal(s).kb; })) + ' KB'];
                 });
-                q('hlpSummary').innerHTML = '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
-                    '<th>Device</th><th>DogEar</th><th>Cache</th><th>Loads</th><th>First paint</th><th>First row</th><th>Home complete</th><th>Largest paint</th><th>DogEar rows</th><th>Busy</th><th>Requests</th>' +
-                    '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+                q('hlpSummary').innerHTML = '<h4>Per device</h4>' +
+                    table(['Device', 'DogEar', 'Cache', 'Loads', 'First paint', 'First row', 'Home complete', 'Largest paint', 'DogEar rows', 'Busy', 'Requests'], rows);
                 var recent = samples.slice(-25).reverse().map(function (s) {
                     var abReq = (s.audiobooks && s.audiobooks.requests || []).filter(function (r) { return !/\.(js|css)\b/.test(r.path); })
                         .map(function (r) { return esc(r.path.replace(/^\/Audiobooks\//, '').replace(/\?.*/, '')) + ' ' + sec(r.start) + '–' + sec(r.end); }).join(', ');
-                    return '<tr><td>' + esc(new Date(s.received).toLocaleString()) + '</td><td>' + esc(s.device || '') + '<br><small>' + esc(clientLabel(s)) + '</small></td>' +
-                        '<td>' + (s.audiobooks && s.audiobooks.active ? 'with' : 'without') + '</td><td>' + esc(s.cache || '') + '</td>' +
-                        '<td>' + sec(s.t.firstRow) + '</td><td><b>' + sec(s.t.homeDone) + '</b></td><td>' + (s.audiobooks && s.audiobooks.active ? sec(s.t.audiobooksRows) : '') + '</td>' +
-                        '<td><small>' + abReq + '</small></td></tr>';
+                    var active = s.audiobooks && s.audiobooks.active;
+                    return [esc(new Date(s.received).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })),
+                        esc(s.device || '') + '<br><small class="secondaryText">' + esc(clientLabel(s)) + '</small>',
+                        active ? 'with' : 'without', esc(s.cache || ''),
+                        sec(s.t.firstRow), '<b>' + sec(s.t.homeDone) + '</b>', active ? sec(s.t.audiobooksRows) : '',
+                        abReq ? '<small class="secondaryText">' + abReq + '</small>' : ''];
                 });
-                q('hlpRecent').innerHTML = '<table class="detailTable" style="border-collapse:collapse;width:100%;"><thead><tr style="text-align:left;">' +
-                    '<th>When</th><th>Device</th><th>DogEar</th><th>Cache</th><th>First row</th><th>Home complete</th><th>DogEar rows</th><th>DogEar requests</th>' +
-                    '</tr></thead><tbody>' + recent.join('') + '</tbody></table>';
+                q('hlpRecent').innerHTML = table(['When', 'Device', 'DogEar', 'Cache', 'First row', 'Home complete', 'DogEar rows', 'DogEar requests'], recent);
             }
 
             function load() {
