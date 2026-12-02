@@ -25,19 +25,24 @@ void Check(string name, bool ok, string? detail = null)
 
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
-Check("config: all on by default", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap");
+Check("config: all on by default", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages");
 cfg.FixNowPlayingStop = false;
-Check("config: one off", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,native-subtitles,pause-key,bitrate-cap");
+Check("config: one off", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages");
 cfg.FixNowPlayingStop = true;
 cfg.FixNativeSubtitles = false;
-Check("0.10: native-subtitles has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap");
+Check("0.10: native-subtitles has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap,subtitle-offset,dashboard-pages");
 cfg.FixNativeSubtitles = true;
 cfg.FixPauseKey = false;
-Check("0.11: pause-key has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,bitrate-cap");
+Check("0.11: pause-key has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,bitrate-cap,subtitle-offset,dashboard-pages");
 cfg.FixPauseKey = true;
 cfg.FixBitrateCap = false;
-Check("0.12: bitrate-cap has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key");
+Check("0.12: bitrate-cap has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,subtitle-offset,dashboard-pages");
 cfg.FixBitrateCap = true;
+cfg.FixSubtitleOffset = false;
+cfg.FixDashboardPages = false;
+Check("0.13: subtitle-offset and dashboard-pages have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap");
+cfg.FixSubtitleOffset = true;
+cfg.FixDashboardPages = true;
 
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -62,7 +67,7 @@ Check("log: one server log line per device and fix per 10 minutes", logger.Lines
 log.Record("stale-player", "tablet", "Jellyfin Android", null, t0.AddMinutes(3));
 log.Record("stale-player", "phone", "Jellyfin Android", null, t0.AddMinutes(11));
 Check("log: another device, or 10 minutes later, logs again", logger.Lines.Count == 3);
-Check("log: every fix listed, untouched ones with no time", log.Status().Count == 6 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
+Check("log: every fix listed, untouched ones with no time", log.Status().Count == 8 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
 var subsLogger = new ListLogger();
 Check("0.10: native-subtitles reports are kept and logged with its issue", new FixLog(subsLogger).Record("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", t0) && subsLogger.Lines.Count == 1 && subsLogger.Lines[0].Contains("#6728", StringComparison.Ordinal), string.Join(" | ", subsLogger.Lines));
 var countLog = new FixLog(NullLogger<FixLog>.Instance);
@@ -76,6 +81,9 @@ countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(4), int.MaxValue);
 Check("0.11 log: a count under 1 counts once, and one report counts 1000 at most", countLog.Status().Single(s => s.Id == "pause-key").Count == 5 + 1 + 1 + FixLog.MaxCount);
 var bitrateLogger = new ListLogger();
 Check("0.12: bitrate-cap reports are kept and logged with its issue", new FixLog(bitrateLogger).Record("bitrate-cap", "Pixel 10 Pro", "Jellyfin Android", "Auto video quality on a 100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8.75", t0) && bitrateLogger.Lines.Count == 1 && bitrateLogger.Lines[0].Contains("#8554", StringComparison.Ordinal), string.Join(" | ", bitrateLogger.Lines));
+var newLogger = new ListLogger();
+var newLog = new FixLog(newLogger);
+Check("0.13: subtitle-offset and dashboard-pages reports are kept and logged with their issues", newLog.Record("subtitle-offset", "desk", "Jellyfin Web", "subtitle offset 45 s kept", t0) && newLog.Record("dashboard-pages", "desk", "Jellyfin Web", "the plugin page list came back as an empty answer", t0) && newLogger.Lines.Count == 2 && newLogger.Lines[0].Contains("#3783", StringComparison.Ordinal) && newLogger.Lines[1].Contains("#8190", StringComparison.Ordinal), string.Join(" | ", newLogger.Lines));
 var pauseLogger = new ListLogger();
 Check("0.11: pause-key reports are kept and logged with its issue", new FixLog(pauseLogger).Record("pause-key", "Living Room TV", "Jellyfin for webOS", "the remote's Pause key (keyCode 19, no code) passed on as Pause", t0) && pauseLogger.Lines.Count == 1 && pauseLogger.Lines[0].Contains("#8484", StringComparison.Ordinal), string.Join(" | ", pauseLogger.Lines));
 log.Record("wake-audio", "phone", null, new string('x', 500), t0);
@@ -98,8 +106,8 @@ string Modes(FixRetirement x, PluginConfiguration c)
 }
 
 const string All4 = "stale-player,nowplaying-stop,wake-audio,native-subtitles";
-// The walkthrough below spells out the first four fixes' modes, so it runs with the 0.11 and 0.12 fixes switched off.
-var conf = new PluginConfiguration { FixPauseKey = false, FixBitrateCap = false };
+// The walkthrough below spells out the first four fixes' modes, so it runs with the later fixes switched off.
+var conf = new PluginConfiguration { FixPauseKey = false, FixBitrateCap = false, FixSubtitleOffset = false, FixDashboardPages = false };
 var r = R();
 r.OnStartup(new Version(12, 4, 0, 0), conf);
 Check("retire: first run only notes the version", r.Snapshot().Values.All(s => s.Mode == FixMode.Active) && r.JellyfinVersion == "12.4.0" && File.Exists(file));
@@ -271,6 +279,15 @@ Check("0.12 retire: an upgrade checks bitrate-cap", S(pr, "bitrate-cap").Mode ==
 pr.Record("bitrate-cap", "bug", "phone1", "Pixel 10 Pro", "Auto video quality on a 100 Mbps link: at the cap Jellyfin's division by 8 gives");
 Check("0.12 retire: at the divided cap: still needed, on until the next upgrade", S(pr, "bitrate-cap").Mode == FixMode.Active && S(pr, "bitrate-cap").Reason!.Contains("still needs it (on Pixel 10 Pro", StringComparison.Ordinal), S(pr, "bitrate-cap").Reason);
 
+// 0.13: dashboard-pages is never checked (checking would mean letting the dashboard crash); subtitle-offset is
+pr.OnStartup(new Version(12, 8, 0), pconf);
+Check("0.13 retire: an upgrade checks subtitle-offset", S(pr, "subtitle-offset").Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains("subtitle-offset"));
+Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
+var knownPages = FixCatalog.All.Select(f => f.Id == "dashboard-pages" ? f with { FixedIn = new Version(12, 9) } : f).ToList();
+var pagesRetire = new FixRetirement(Path.Combine(dir, "pages", "retirement.json"), rlog, () => now, knownPages);
+pagesRetire.OnStartup(new Version(12, 9, 0), pconf);
+Check("0.13 retire: a plugin update naming the Jellyfin that fixed it retires it", S(pagesRetire, "dashboard-pages").Mode == FixMode.Retired);
+
 // 0.11: one device alone can't retire a fix for everyone
 var soloFile = Path.Combine(dir, "solo", "retirement.json");
 var solo = new FixRetirement(soloFile, rlog, () => now);
@@ -312,7 +329,7 @@ Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s
 Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing", Count = 3 });
 Check("0.11 api: a report's count is added", log2.Status().Single(s => s.Id == "nowplaying-stop").Count == 4);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
-Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 6);
+Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 8);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
@@ -320,7 +337,7 @@ Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-aud
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
 Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
-Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "probe" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence" && status.Single(x => x.Id == "bitrate-cap").Checks == "evidence");
+Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "probe" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence" && status.Single(x => x.Id == "bitrate-cap").Checks == "evidence" && status.Single(x => x.Id == "dashboard-pages").Checks == "none");
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
@@ -375,24 +392,24 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         return (resp, await resp.Content.ReadAsStringAsync());
     }
 
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = false;
+    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = false;
     var off = await Get("/jf/web/");
     Check("live: all fixes off -> script not added", off.Resp.StatusCode == HttpStatusCode.OK && !off.Body.Contains("WebClientFixes", StringComparison.Ordinal));
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = true;
+    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = true;
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains("&f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains("&f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right", Encoding.UTF8.GetByteCount(on.Body) == (on.Resp.Content.Headers.ContentLength ?? -1));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains("&f=&c=stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap\"", StringComparison.Ordinal), checking.Body);
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = false;
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains("&f=dashboard-pages&c=stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap,subtitle-offset\"", StringComparison.Ordinal), checking.Body);
+    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = false;
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = true;
+    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = true;
     var broken = await Get("/broken/web/index.html");
     Check("live: an error further down the pipeline passes through (500, not an empty 200)", broken.Resp.StatusCode == HttpStatusCode.InternalServerError, broken.Resp.StatusCode.ToString());
 #if WITH_DOGEAR

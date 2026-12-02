@@ -26,7 +26,9 @@ public sealed class FixLog
         ["wake-audio"] = "woke a suspended audio output",
         ["native-subtitles"] = "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)",
         ["pause-key"] = "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)",
-        ["bitrate-cap"] = "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)"
+        ["bitrate-cap"] = "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)",
+        ["subtitle-offset"] = "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)",
+        ["dashboard-pages"] = "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)"
     };
 
     private readonly ConcurrentDictionary<string, Entry> _entries = new();

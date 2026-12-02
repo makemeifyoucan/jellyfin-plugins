@@ -23,6 +23,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Auto quality away from home gets the cap jellyfin-web means, not one 8 times too low (Android; jellyfin-web #8554).</summary>
     public bool FixBitrateCap { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a subtitle offset typed outside the slider's -30..+30 s is kept instead of clamped (jellyfin-web #3783).</summary>
+    public bool FixSubtitleOffset { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a plugin page list that isn't a list reads as an empty one, and a saved one is dropped, so the dashboard doesn't crash with "r.map is not a function" (jellyfin-web #8190).</summary>
+    public bool FixDashboardPages { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).
@@ -61,6 +67,16 @@ public class PluginConfiguration : BasePluginConfiguration
         if (FixBitrateCap)
         {
             list.Add("bitrate-cap");
+        }
+
+        if (FixSubtitleOffset)
+        {
+            list.Add("subtitle-offset");
+        }
+
+        if (FixDashboardPages)
+        {
+            list.Add("dashboard-pages");
         }
 
         return list;
