@@ -1,0 +1,61 @@
+'use strict';
+// Signs in to the server tools/live-server.sh started and screenshots every plugin's settings page in Jellyfin's real
+// dashboard, on a desktop and a phone, and reports script errors on the way.
+//   node tools/live-pages.js <out-dir>     (JELLYFIN_LIVE_PASSWORD as for live-server.sh)
+// Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright');
+
+const out = path.resolve(process.argv[2] || 'live-pages');
+const BASE = 'http://127.0.0.1:8096/web/';
+const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
+const ROOT = path.join(__dirname, '..');
+// Each plugin's page is named after the plugin: the name in its build.yaml.
+const PAGES = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')))
+    .map(d => fs.readFileSync(path.join(ROOT, d, 'build.yaml'), 'utf8').match(/^name: *"(.*)"/m)[1]);
+const DEVICES = [
+    ['desktop', { viewport: { width: 1440, height: 1000 } }],
+    ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
+];
+
+(async () => {
+    fs.mkdirSync(out, { recursive: true });
+    const browser = await chromium.launch();
+    let failed = 0;
+    for (const [device, options] of DEVICES) {
+        const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', e => errors.push(e.message));
+        await page.goto(BASE + '#/login', { waitUntil: 'networkidle' });
+        await page.waitForSelector('#txtManualName, .btnManual', { timeout: 30000 });
+        if (!(await page.isVisible('#txtManualName'))) {
+            await page.click('.btnManual');
+        }
+        await page.fill('#txtManualName', 'admin');
+        await page.fill('#txtManualPassword', PASSWORD);
+        await page.click('.manualLoginForm button[type=submit]');
+        await page.waitForURL(/#\/home/, { timeout: 30000 });
+        for (const name of PAGES) {
+            await page.goto(BASE + '#/configurationpage?name=' + encodeURIComponent(name), { waitUntil: 'networkidle' });
+            await page.waitForTimeout(2000);
+            const title = await page.evaluate(() => {
+                const h = [...document.querySelectorAll('h2.sectionTitle')].find(e => e.offsetParent);
+                return h ? h.textContent.trim() : null;
+            });
+            const file = path.join(out, `${device}-${name.replace(/\W+/g, '')}.png`);
+            await page.screenshot({ path: file, fullPage: true });
+            const ok = title === name;
+            failed += ok ? 0 : 1;
+            console.log(`${ok ? 'ok  ' : 'FAIL'} ${device} ${name}${ok ? '' : ` (page title: ${title})`} → ${path.relative(process.cwd(), file)}`);
+        }
+        if (errors.length) {
+            failed += errors.length;
+            console.log(`FAIL ${device}: script errors: ${errors.join(' | ')}`);
+        }
+        await context.close();
+    }
+    await browser.close();
+    process.exit(failed ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

@@ -1,0 +1,101 @@
+#!/bin/bash
+# A real Jellyfin server in this container, with this repository's plugins installed from artifacts/, for checking
+# settings pages, APIs and device scripts live instead of only in jsdom and stylesheet renders.
+#
+#   ./build.sh                    (the zips the server installs)
+#   ./tools/live-server.sh        start (or restart) it: http://127.0.0.1:8096, user "admin"
+#   node tools/live-pages.js out  screenshots of every plugin's settings page, desktop and phone
+#   ./tools/live-server.sh stop
+#
+# Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
+# JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
+# "live-test": a throwaway account on a server that only this container can reach).
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+VERSION=${JELLYFIN_VERSION:-12.4}
+DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}
+PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
+BASE=http://127.0.0.1:8096
+AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
+BIN="$DIR/server/jellyfin/jellyfin"
+
+stop() {
+    if pkill -f "$BIN" 2>/dev/null; then
+        for _ in $(seq 1 20); do pgrep -f "$BIN" >/dev/null || break; sleep 0.5; done
+        echo "Jellyfin stopped"
+    fi
+}
+
+if [ "${1:-start}" = stop ]; then
+    stop
+    exit 0
+fi
+
+# The server: Jellyfin's portable Linux build, with its web client. The download is redirected to a mirror near the
+# container; a mirror the network doesn't allow fails, and the next try usually lands on another.
+mkdir -p "$DIR"
+TAR="$DIR/jellyfin_$VERSION-amd64.tar.gz"
+if [ ! -s "$TAR" ]; then
+    URL="https://repo.jellyfin.org/files/server/linux/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz"
+    for try in 1 2 3 4 5; do
+        curl -fsSL --max-time 600 -o "$TAR.part" "$URL" && mv "$TAR.part" "$TAR" && break
+        echo "download failed (try $try), retrying"
+        sleep 3
+    done
+    [ -s "$TAR" ] || { echo "could not download Jellyfin $VERSION: is repo.jellyfin.org (and its mirrors) allowed?"; exit 1; }
+fi
+if [ ! -x "$BIN" ] || [ "$(cat "$DIR/server/.version" 2>/dev/null)" != "$VERSION" ]; then
+    rm -rf "$DIR/server"
+    mkdir -p "$DIR/server"
+    tar -xzf "$TAR" -C "$DIR/server"
+    echo "$VERSION" > "$DIR/server/.version"
+fi
+
+# The plugins: each plugin's zip for the version its build.yaml names, fresh on every start.
+stop
+mkdir -p "$DIR/data/plugins" "$DIR/cache" "$DIR/log"
+for yaml in "$ROOT"/*/build.yaml; do
+    folder=$(basename "$(dirname "$yaml")")
+    slug=$(echo "$folder" | tr '[:upper:]' '[:lower:]')
+    version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$yaml")
+    zip="$ROOT/artifacts/${slug}_$version.zip"
+    [ -f "$zip" ] || { echo "missing $zip: run ./build.sh first"; exit 1; }
+    find "$DIR/data/plugins" -maxdepth 1 -name "${slug}_*" -exec rm -rf {} +
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$DIR/data/plugins/${slug}_$version"
+    echo "installed $folder $version"
+done
+
+FFMPEG=$(command -v ffmpeg || true)
+nohup "$BIN" --datadir "$DIR/data" --cachedir "$DIR/cache" --logdir "$DIR/log" \
+    --webdir "$DIR/server/jellyfin/jellyfin-web" ${FFMPEG:+--ffmpeg "$FFMPEG"} > "$DIR/server.log" 2>&1 &
+
+# Jellyfin answers once early in its startup and then refuses for a moment: wait for its own "Startup complete".
+up() { grep -q "Startup complete" "$DIR/server.log" 2>/dev/null && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
+for _ in $(seq 1 90); do
+    up && break
+    sleep 2
+done
+up || { echo "Jellyfin didn't start; see $DIR/server.log"; exit 1; }
+
+# The first-run wizard, once per data folder.
+# (Jellyfin has answered with both "startupWizardCompleted" and "StartupWizardCompleted".)
+if curl -fs "$BASE/System/Info/Public" | grep -qi '"startupWizardCompleted":false'; then
+    json='Content-Type: application/json'
+    curl -fs -o /dev/null -X POST "$BASE/Startup/Configuration" -H "$json" -d '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}'
+    curl -fs -o /dev/null "$BASE/Startup/User"
+    curl -fs -o /dev/null -X POST "$BASE/Startup/User" -H "$json" -d "{\"Name\":\"admin\",\"Password\":\"$PASSWORD\"}"
+    curl -fs -o /dev/null -X POST "$BASE/Startup/RemoteAccess" -H "$json" -d '{"EnableRemoteAccess":true,"EnableAutomaticPortMapping":false}'
+    curl -fs -o /dev/null -X POST "$BASE/Startup/Complete"
+fi
+
+# Signing in works a few seconds after the server answers; then list what loaded.
+for _ in $(seq 1 30); do
+    token=$(curl -fs -X POST "$BASE/Users/AuthenticateByName" -H 'Content-Type: application/json' -H "Authorization: $AUTH" \
+        -d "{\"Username\":\"admin\",\"Pw\":\"$PASSWORD\"}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["AccessToken"])' 2>/dev/null) && break
+    sleep 2
+done
+[ -n "${token:-}" ] || { echo "couldn't sign in as admin; see $DIR/server.log"; exit 1; }
+curl -fs "$BASE/Plugins" -H "Authorization: $AUTH, Token=\"$token\"" |
+    python3 -c 'import json, sys; [print(" ", p["Name"], p["Version"], p["Status"]) for p in json.load(sys.stdin) if not p["Version"].startswith(sys.argv[1])]' "$VERSION"
+echo "Jellyfin $VERSION at $BASE/web/ (admin / $PASSWORD); log: $DIR/server.log"

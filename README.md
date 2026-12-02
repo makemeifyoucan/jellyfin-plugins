@@ -44,6 +44,19 @@ It builds every plugin (each top-level folder with a `build.yaml`), runs their t
 combine), and writes one release zip per plugin to `artifacts/`. Rebuilding an unchanged version gives the same zip and
 checksum.
 
+### Checking the plugins in a real Jellyfin
+
+```
+./tools/live-server.sh          # Jellyfin 12.4 at http://127.0.0.1:8096 with the zips from ./build.sh installed
+node tools/live-pages.js out    # every plugin's settings page in the real dashboard, desktop and phone
+./tools/live-server.sh stop
+```
+
+`live-server.sh` downloads Jellyfin's portable Linux build (from `repo.jellyfin.org` and its mirrors), runs the
+first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
+names; it lists the plugins that loaded. `live-pages.js` signs in, opens each settings page, saves screenshots and
+fails on a page that doesn't open or a script error. Device behaviour (the Android app, TVs) still needs real devices.
+
 ## Releasing
 
 Each plugin version is its own GitHub release, tagged `<plugin>-<version>` (for example `dogear-0.5.0.0`), with the
