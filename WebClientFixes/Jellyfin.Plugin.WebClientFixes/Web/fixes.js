@@ -1,7 +1,7 @@
 /*
  * Web Client Fixes (device side). Works around bugs in jellyfin-web, which the Android app also runs, until Jellyfin
  * fixes them. The plugin's settings switch each fix on or off; the ones switched on ride in this script's URL
- * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap). The script runs before jellyfin-web, so its hooks are
+ * (?f=stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages). The script runs before jellyfin-web, so its hooks are
  * in place first.
  *
  * After a Jellyfin upgrade the server checks whether Jellyfin still needs each fix:
@@ -141,6 +141,28 @@
         } catch (e) { /* the fix worked either way */ }
     }
 
+    // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
+    // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
+    function whenSet(name, fn) {
+        if (window[name]) {
+            fn(window[name]);
+            return;
+        }
+        var desc = Object.getOwnPropertyDescriptor(window, name);
+        if (desc && !desc.configurable) {
+            return;
+        }
+        Object.defineProperty(window, name, {
+            configurable: true,
+            enumerable: true,
+            get: function () { return undefined; },
+            set: function (value) {
+                Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
+                fn(value);
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ stale-player: jellyfin-web #8900
     //
     // Android app: starting a video while audio plays makes playbackManager stop the audio player with its "stopped"
@@ -148,7 +170,8 @@
     // player, which never becomes current). The next play throws in onPlaybackChanging
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
     // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
-    // that leftover; it is cleared before every play, and after 3 s of idling.
+    // that leftover; it is cleared before every play, and when it has sat idle 3 s, looked at after each play and when
+    // the app comes back to the front (from its own video player, say): no timer runs in between.
     // Checking: a video started while audio played is the situation behind the bug. Six seconds on, the audio player
     // having let go (it isn't current any more) is a clean pass; still current with nothing loaded is the bug. Watching
     // (off): only that leftover is cleared, once seen, which is all this fix ever does; it just gets reported as well.
@@ -193,6 +216,7 @@
         }
         var first = options && options.items && options.items[0];
         staleCheck = { pm: pm, player: player, at: Date.now(), repairs: staleRepairs, video: !!(first && first.MediaType === 'Video') };
+        setTimeout(checkStaleOutcome, 6100);
         var ev = window.Events;
         if (stopsHeard !== pm && ev && typeof ev.on === 'function') {
             stopsHeard = pm;
@@ -233,8 +257,10 @@
                     noteInterruption(pm, options);
                 }
                 repair(pm, 'before play');
+                lookForLeftover(); // a video taking over leaves it behind within moments
                 return play.apply(this, arguments);
             };
+            lookForLeftover(); // one already there
         }
         return hookedPm;
     }
@@ -249,18 +275,31 @@
         return false;
     }
 
-    function checkStalePlayer() {
-        var pm = hookPlaybackManager();
-        checkStaleOutcome();
+    // A leftover is cleared once it has sat 3 s with no media loaded: seen now, then looked at again 3 s on (a few
+    // timers per look, none in between).
+    var lookTimer = null;
+
+    function lookForLeftover() {
+        if (!lookTimer) {
+            lookTimer = setTimeout(idleLook, 500);
+        }
+    }
+
+    function idleLook() {
+        lookTimer = null;
+        var pm = hookedPm;
         if (!pm || mediaLoaded() || !isStale(pm)) {
             staleSince = 0;
             return;
         }
         if (!staleSince) {
             staleSince = Date.now();
-        } else if (Date.now() - staleSince > 3000) {
+            lookTimer = setTimeout(idleLook, 3000);
+        } else if (Date.now() - staleSince >= 3000) {
             staleSince = 0;
             repair(pm, 'idle');
+        } else {
+            lookTimer = setTimeout(idleLook, 3000 - (Date.now() - staleSince));
         }
     }
 
@@ -381,6 +420,11 @@
                 var source = orig.apply(this, arguments);
                 if (contexts.indexOf(this) < 0) {
                     contexts.push(this);
+                    var ctx = this;
+                    if (typeof ctx.addEventListener === 'function') {
+                        // Android suspending it says so: no need to look every second.
+                        ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
+                    }
                 }
                 return source;
             };
@@ -475,11 +519,25 @@
         document.addEventListener('keydown', once, true);
     }
 
-    function keepAwake() {
-        var now = Date.now();
-        if (now - lastWake > 3000 && contexts.some(asleep) && mediaPlaying()) { // the page is searched only with a context asleep
-            lastWake = now;
-            mediaWakes('playing');
+    // A context went to sleep while media plays: woken (or, checking, given its chance), at most every 3 s, so a
+    // context the system keeps taking can't make a loop of it; within those 3 s, once they're up.
+    var sleepTimer = null;
+
+    function fellAsleep(ctx) {
+        if (!asleep(ctx) || sleepTimer) {
+            return;
+        }
+        var wait = lastWake + 3000 - Date.now();
+        if (wait > 0) {
+            sleepTimer = setTimeout(function () {
+                sleepTimer = null;
+                fellAsleep(ctx);
+            }, wait);
+            return;
+        }
+        if (mediaPlaying()) {
+            lastWake = Date.now();
+            mediaWakes('asleep while playing');
         }
     }
 
@@ -777,7 +835,168 @@
         proto.setItem = wrapped;
     }
 
+    // ------------------------------------------------------------------ subtitle-offset: jellyfin-web #3783
+    //
+    // The subtitle offset box in the player takes any number, but Enter hands it to the slider beside it
+    // (subtitlesync.js), a range input limited to -30..+30 s, which clamps it: 45 becomes 30, and the box then shows 30s.
+    // After Jellyfin has handled Enter, a typed value outside the slider's range that came back clamped is set again
+    // through the slider's own updateOffset, with the slider's range widened to hold it.
+    // Checking: a typed value outside the slider's range is the situation; Jellyfin keeping it is a clean pass, clamping
+    // it is the bug (and it is set again, as the fix always does). Watching (off): a clamp is reported, and the fix is
+    // back on from the next value on.
+    function typedOffset(text) {
+        var m = /[-+]?\d+\.?\d*/.exec(text || ''); // as Jellyfin reads the box
+        return m ? parseFloat(m[0]) : NaN;
+    }
+
+    function setOffset(slider, value) {
+        if (typeof slider.updateOffset === 'function') {
+            slider.updateOffset(value); // Jellyfin's own: sets the slider, the player's offset and the box
+        } else {
+            slider.value = value;
+            slider.dispatchEvent(new Event('change'));
+        }
+    }
+
+    function onOffsetKey(e) {
+        var box = e.target;
+        if (e.key !== 'Enter' || !box || !box.classList || !box.classList.contains('subtitleSyncTextField')) {
+            return;
+        }
+        var typed = typedOffset(box.textContent);
+        var container = box.closest && box.closest('.subtitleSyncContainer');
+        var slider = container && container.querySelector('.subtitleSyncSlider');
+        var min = slider ? parseFloat(slider.min) : NaN, max = slider ? parseFloat(slider.max) : NaN;
+        if (isNaN(typed) || isNaN(min) || isNaN(max) || (typed >= min && typed <= max)) {
+            return; // within the slider's range: nothing to clamp
+        }
+        // After Jellyfin's own handler (on the box, after this capturing one).
+        setTimeout(function () {
+            // Jellyfin rewrites the box with the offset it applied (the slider's step is 0.1 s).
+            var kept = Math.abs(typedOffset(box.textContent) - typed) <= 0.051;
+            if (kept) {
+                evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + typed + ' s');
+                return;
+            }
+            evidence('subtitle-offset', 'bug', 'a subtitle offset of ' + typed + ' s came back as ' + typedOffset(box.textContent) + ' s');
+            comeBack('subtitle-offset');
+            if (!repairing('subtitle-offset')) {
+                return;
+            }
+            slider.min = String(Math.min(min, Math.floor(typed)));
+            slider.max = String(Math.max(max, Math.ceil(typed)));
+            setOffset(slider, typed);
+            applied('subtitle-offset', 'subtitle offset ' + typed + ' s kept (the slider stops at ' + min + '..' + max + ' s)');
+        }, 0);
+    }
+
+    // ------------------------------------------------------------------ dashboard-pages: jellyfin-web #8190
+    //
+    // Dashboard: "Unexpected Application Error! r.map is not a function". The dashboard's menu lists plugin pages from
+    // GET /web/ConfigurationPages (PluginDrawerSection.tsx: pagesInfo?.map). When that answer isn't JSON (an empty body,
+    // or index.html from a reverse proxy that serves /web/ itself), axios hands back the text as it is
+    // (silentJSONParsing), and .map on text throws. react-query keeps the text in its IndexedDB cache
+    // (jellyfin-query-cache, up to a day), and the dashboard crashes on it before fetching again: broken until the cache
+    // is cleared. Here such an answer reads as an empty list (no plugin pages in the menu instead of a crash), and at
+    // start-up a saved non-list for ConfigurationPages is dropped from the cache before jellyfin-web restores it.
+    // No checks: an answer like that shows only that the situation came up, not what Jellyfin would do with it, and
+    // finding out would mean letting the dashboard crash. A plugin update retires it once Jellyfin has fixed it.
+    var PAGES_URL = /\/web\/ConfigurationPages(\?|$)/i;
+
+    function jsonList(text) {
+        try {
+            return Array.isArray(JSON.parse(text));
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function whatCame(text) {
+        if (!text) {
+            return 'an empty answer';
+        }
+        return /^\s*</.test(text) ? 'a web page (a reverse proxy serving /web/ itself?)' : 'an answer that isn\'t JSON';
+    }
+
+    function hookPagesRequests() {
+        var X = window.XMLHttpRequest, proto = X && X.prototype;
+        var desc = proto && Object.getOwnPropertyDescriptor(proto, 'responseText');
+        if (!desc || typeof desc.get !== 'function' || desc.get.__wcfPages || typeof proto.open !== 'function') {
+            return;
+        }
+        var open = proto.open;
+        proto.open = function (method, url) {
+            this.__wcfPages = /^get$/i.test(method) && PAGES_URL.test(String(url));
+            return open.apply(this, arguments);
+        };
+        var get = desc.get;
+        var wrapped = function () {
+            var text = get.call(this);
+            if (this.__wcfPages && this.readyState === 4 && this.status >= 200 && this.status < 300 && !jsonList(text)) {
+                if (!this.__wcfPagesSeen) {
+                    this.__wcfPagesSeen = true;
+                    applied('dashboard-pages', 'the plugin page list came back as ' + whatCame(text) + ' (HTTP ' + this.status + '): read as an empty list');
+                }
+                return '[]';
+            }
+            return text;
+        };
+        wrapped.__wcfPages = true;
+        Object.defineProperty(proto, 'responseText', { get: wrapped, configurable: true, enumerable: desc.enumerable });
+    }
+
+    // idb-keyval's default store, as jellyfin-web's query persister uses it (utils/query/queryClient.ts).
+    function dropSavedBadPages() {
+        var idb, req;
+        try {
+            idb = window.indexedDB;
+            req = idb && idb.open('keyval-store');
+        } catch (e) {
+            return;
+        }
+        if (!req) {
+            return;
+        }
+        req.onupgradeneeded = function () {
+            req.result.createObjectStore('keyval'); // nothing saved yet: set up as idb-keyval itself would
+        };
+        req.onerror = function () { /* nothing to clean */ };
+        req.onsuccess = function () {
+            var db = req.result, tx;
+            try {
+                tx = db.transaction('keyval', 'readwrite'); // opened before jellyfin-web's: its read waits for this
+            } catch (e) {
+                db.close();
+                return;
+            }
+            tx.oncomplete = tx.onabort = tx.onerror = function () { db.close(); };
+            var store = tx.objectStore('keyval'), read = store.get('jellyfin-query-cache');
+            read.onsuccess = function () {
+                var saved = read.result, queries = saved && saved.clientState && saved.clientState.queries;
+                if (!Array.isArray(queries)) {
+                    return;
+                }
+                var keep = queries.filter(function (q) {
+                    var data = q && q.state && q.state.data;
+                    return !(q && q.queryKey && q.queryKey[0] === 'ConfigurationPages' && data != null && !Array.isArray(data));
+                });
+                if (keep.length < queries.length) {
+                    saved.clientState.queries = keep;
+                    store.put(saved, 'jellyfin-query-cache');
+                    applied('dashboard-pages', 'dropped a saved plugin page list that wasn\'t a list, so the dashboard fetches it afresh');
+                }
+            };
+        };
+    }
+
     // ------------------------------------------------------------------ start
+    if (on['subtitle-offset']) {
+        document.addEventListener('keydown', onOffsetKey, true);
+    }
+    if (repairing('dashboard-pages')) {
+        hookPagesRequests();
+        dropSavedBadPages(); // before jellyfin-web restores its cache
+    }
     if (on['bitrate-cap']) {
         hookDownlinkMax(); // before jellyfin-web's first bitrate detection
         hookBitrateSaves();
@@ -798,40 +1017,16 @@
             }
         });
     }
-
-    var stopGuarded = false, timer = null;
-
-    // What needs the timer: the Events guard until jellyfin-web has set window.Events, and stale-player and wake-audio
-    // for as long as the page is open. native-subtitles, pause-key and bitrate-cap work from hooks and events alone.
-    function polling() {
-        return !!((on['nowplaying-stop'] && !stopGuarded) || on['stale-player'] || on['wake-audio']);
+    if (on['nowplaying-stop']) {
+        whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
     }
-
-    function tick() {
-        if (on['nowplaying-stop'] && !stopGuarded) {
-            stopGuarded = guardStopEvents(); // jellyfin-web sets window.Events as it starts
-        }
-        if (on['stale-player']) {
-            checkStalePlayer();
-        }
-        if (on['wake-audio']) {
-            keepAwake();
-        }
-        if (timer && !polling()) {
-            clearInterval(timer);
-            timer = null;
-        }
-    }
-
-    // Often at first, so the hooks are in before anything plays; then once a second; not at all once nothing needs it.
-    if (polling()) {
-        timer = setInterval(tick, 200);
-        setTimeout(function () {
-            if (timer) {
-                clearInterval(timer);
-                timer = setInterval(tick, 1000);
+    if (on['stale-player']) {
+        // The app's NavigationPlugin sets window.NavigationHelper, then its playbackManager: looked at right after.
+        whenSet('NavigationHelper', function () { setTimeout(hookPlaybackManager, 0); });
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) {
+                lookForLeftover(); // back from the app's own video player
             }
-        }, 15000);
-        tick();
+        });
     }
 })();

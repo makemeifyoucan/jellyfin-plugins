@@ -33,7 +33,7 @@ public enum FixMode
 /// <summary>A fix as retirement sees it: how devices check it, and the Jellyfin version known to fix its bug.</summary>
 /// <param name="Id">The fix id.</param>
 /// <param name="Name">What the log and settings page call it.</param>
-/// <param name="Checks">How devices check it: "evidence" (clean passes and bugs) or "probe" (Jellyfin's own choice, once).</param>
+/// <param name="Checks">How devices check it: "evidence" (clean passes and bugs), "probe" (Jellyfin's own choice, once), or "none" (never checked: only <paramref name="FixedIn"/> retires it).</param>
 /// <param name="FixedIn">The Jellyfin release that fixed the bug, filled in by a plugin update once known; null while unknown.</param>
 public sealed record FixInfo(string Id, string Name, string Checks, Version? FixedIn);
 
@@ -43,6 +43,9 @@ public static class FixCatalog
     public const string Evidence = "evidence";
     public const string Probe = "probe";
 
+    /// <summary>Devices can't tell whether Jellyfin still needs it without letting the bug happen: never checked after an upgrade.</summary>
+    public const string None = "none";
+
     public static readonly IReadOnlyList<FixInfo> All = new[]
     {
         new FixInfo("stale-player", "No audio after a video (Android)", Evidence, null),
@@ -50,7 +53,9 @@ public static class FixCatalog
         new FixInfo("wake-audio", "Sleeping audio output (Android)", Evidence, null),
         new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", Probe, null),
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", Evidence, null),
-        new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", Evidence, null)
+        new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", Evidence, null),
+        new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", Evidence, null),
+        new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", None, null)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
@@ -222,7 +227,7 @@ public sealed class FixRetirement
                 foreach (var info in _catalog)
                 {
                     var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && SwitchOf(config, info.Id))
+                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && SwitchOf(config, info.Id) && info.Checks != FixCatalog.None)
                     {
                         SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix, until {(now + CheckFor):yyyy-MM-dd} at the latest");
                     }

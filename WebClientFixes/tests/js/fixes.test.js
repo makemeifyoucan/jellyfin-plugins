@@ -26,9 +26,12 @@ function jellyfinEvents() {
 // A minimal Web Audio context: the prototype method is what jellyfin-web (and DogEar's voice boost) call.
 function webAudio(w) {
     class Ctx {
-        constructor() { this.state = 'running'; this.resumes = 0; }
+        constructor() { this.state = 'running'; this.resumes = 0; this.listeners = []; }
         createMediaElementSource(el) { return { el, connect() {} }; }
         resume() { this.resumes++; this.state = 'running'; return Promise.resolve(); }
+        addEventListener(type, fn) { if (type === 'statechange') { this.listeners.push(fn); } }
+        // The system suspends it (Android, when something else takes the audio): a real context fires statechange.
+        sleep() { this.state = 'suspended'; this.listeners.forEach(fn => fn({ type: 'statechange' })); }
     }
     w.AudioContext = Ctx;
     return Ctx;
@@ -224,12 +227,18 @@ function buggyPm() {
         await wait(20);
         check('wake: woken when media plays', ctx.state === 'running' && ctx.resumes === 1);
         check('wake: counted and reported', w.__webClientFixes.applied['wake-audio'] === 1 && /play \(was suspended\)/.test(w.__webClientFixes.log[0].detail) && posts.some(p => p.body.Fix === 'wake-audio'));
-        ctx.state = 'suspended'; // Android takes it again while playing
-        await wait(3500);
-        check('wake: woken while playing (checked every second, at most every 3 s)', ctx.state === 'running' && ctx.resumes === 2);
+        ctx.sleep(); // Android takes it again while playing
+        await wait(20);
+        check('0.13 wake: put to sleep while playing: woken at once (its statechange, no polling)', ctx.state === 'running' && ctx.resumes === 2);
+        ctx.sleep();
+        await wait(20);
+        check('0.13 wake: again within 3 s: not at once, so a context the system keeps taking makes no loop', ctx.state === 'suspended' && ctx.resumes === 2);
+        await wait(3100);
+        check('0.13 wake: ...but once the 3 s are up', ctx.state === 'running' && ctx.resumes === 3);
         a.__paused = true;
-        ctx.state = 'suspended';
-        await wait(3500);
+        await wait(3100);
+        ctx.sleep();
+        await wait(20);
         check('wake: left asleep while nothing plays', ctx.state === 'suspended');
         check('wake: other plugins can ask (DogEar before starting a book)', w.__webClientFixes.wakeAudio('play pressed') === true && ctx.state === 'running');
         check('wake: context states for diagnostics', w.__webClientFixes.contextStates() === 'running');
@@ -665,45 +674,51 @@ function buggyPm() {
         w.close();
     }
 
-    // ================================================================ the timer runs only while a fix needs it (0.11)
+    // ================================================================ no polling timer at all (0.13)
     const timers = () => {
-        const t = { started: 0, stopped: 0 };
+        const t = { started: 0 };
         t.before = win => {
-            const si = win.setInterval.bind(win), ci = win.clearInterval.bind(win);
+            const si = win.setInterval.bind(win);
             win.setInterval = (fn, ms) => { t.started++; return si(fn, ms); };
-            win.clearInterval = id => { t.stopped++; return ci(id); };
         };
         return t;
     };
     {
         const t = timers();
-        const { w } = await setup(['native-subtitles', 'pause-key'], { before: t.before });
+        const { w } = await setup(['stale-player', 'nowplaying-stop', 'wake-audio', 'native-subtitles', 'pause-key', 'bitrate-cap'], { before: t.before });
         await wait(300);
-        check('timer: only the subtitle and Pause fixes (hooks and events): no timer at all', t.started === 0);
-        w.close();
-    }
-    {
-        const t = timers();
-        const { w } = await setup(['nowplaying-stop'], { before: win => { t.before(win); win.Events = jellyfinEvents(); } });
-        await wait(300);
-        check('timer: Events there at once: guarded, and the timer stopped', w.Events.trigger.__wcfGuarded && t.started === 1 && t.stopped === 1, JSON.stringify(t));
-        w.close();
-    }
-    {
-        const t = timers();
-        const { w } = await setup(['nowplaying-stop'], { before: t.before });
-        await wait(300);
-        check('timer: waiting for jellyfin-web\'s Events: still running', t.started === 1 && t.stopped === 0, JSON.stringify(t));
+        check('0.13 timer: every fix on: no polling timer', t.started === 0);
         w.Events = jellyfinEvents();
-        await wait(300);
-        check('timer: ...then guarded, and stopped', w.Events.trigger.__wcfGuarded && t.stopped === 1, JSON.stringify(t));
+        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__wcfGuarded === true);
         w.close();
     }
     {
-        const t = timers();
-        const { w } = await setup(['nowplaying-stop', 'wake-audio'], { before: win => { t.before(win); win.Events = jellyfinEvents(); } });
-        await wait(300);
-        check('timer: wake-audio keeps it running after the guard is in', w.Events.trigger.__wcfGuarded && t.started === 1 && t.stopped === 0, JSON.stringify(t));
+        const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = jellyfinEvents(); } });
+        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__wcfGuarded === true);
+        w.close();
+    }
+    {
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player']);
+        // Like the app's NavigationPlugin: window.NavigationHelper first, its playbackManager right after.
+        const helper = {};
+        w.NavigationHelper = helper;
+        helper.playbackManager = pm;
+        await wait(20);
+        pm.play({ ids: ['a'] });
+        check('0.13 stale: playbackManager set just after NavigationHelper is still hooked', pm.plays.length === 1 && pm.swallowed === 0);
+        w.close();
+    }
+    {
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        pm._loaded = true;
+        await wait(4000);
+        pm._loaded = false; // the app's video player took over: the leftover, while the page was hidden
+        Object.defineProperty(w.document, 'hidden', { value: false, configurable: true });
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+        await wait(3700);
+        check('0.13 stale: back in front: the leftover is cleared once idle 3 s', pm._currentPlayer === null && /idle/.test(w.__webClientFixes.log[0].detail));
         w.close();
     }
 
@@ -895,6 +910,187 @@ function buggyPm() {
         s.detect(40e6);
         await wait(30);
         check('bitrate watch: Jellyfin fixed: nothing told or done', s.posts.length === 0 && s.w.__webClientFixes.modes['bitrate-cap'] === 'watch');
+        s.w.close();
+    }
+
+    // ================================================================ subtitle-offset (#3783)
+    // jellyfin-web's subtitle offset (subtitlesync.js + template): a box, and a range slider of -30..+30 s whose
+    // updateOffset sets its value (the browser clamps it), the player's offset, and the box. Enter in the box hands the
+    // typed number to the slider. fixed: a Jellyfin that keeps the typed value.
+    const offsetSetup = async (query, opts = {}) => {
+        const s = await setup(query);
+        const doc = s.doc;
+        const wrap = doc.createElement('div');
+        wrap.innerHTML = '<div class="subtitleSync"><div class="subtitleSyncContainer">'
+            + '<div class="subtitleSyncTextField" contenteditable="true">0s</div>'
+            + '<div class="sliderContainer"><input type="range" step="0.1" min="-30" max="30" value="0" class="subtitleSyncSlider"></div>'
+            + '</div></div>';
+        doc.body.appendChild(wrap);
+        const box = wrap.querySelector('.subtitleSyncTextField'), slider = wrap.querySelector('.subtitleSyncSlider');
+        s.offsets = [];
+        slider.updateOffset = function (v) {
+            this.value = v === undefined ? 0 : v;
+            const value = opts.fixed ? v : parseFloat(this.value);
+            s.offsets.push(value); // playbackManager.setSubtitleOffset
+            box.textContent = value + 's';
+        };
+        box.addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+                const m = /[-+]?\d+\.?\d*/g.exec(box.textContent);
+                if (m) { slider.updateOffset(parseFloat(m[0])); }
+                e.preventDefault();
+            }
+            e.stopPropagation();
+        });
+        s.type = async text => {
+            box.textContent = text;
+            box.dispatchEvent(new s.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            await wait(20);
+        };
+        s.box = box;
+        s.slider = slider;
+        return s;
+    };
+    {
+        const s = await offsetSetup(['subtitle-offset']);
+        await s.type('45');
+        check('offset: 45 s typed: kept, not cut to 30', s.offsets[s.offsets.length - 1] === 45 && s.box.textContent === '45s' && s.slider.value === '45', JSON.stringify(s.offsets) + ' ' + s.box.textContent);
+        check('offset: ...the slider stretched to hold it, and counted', s.slider.max === '45' && s.slider.min === '-30' && s.w.__webClientFixes.applied['subtitle-offset'] === 1);
+        await s.type('-90.5');
+        check('offset: -90.5 s typed: kept, slider stretched the other way', s.offsets[s.offsets.length - 1] === -90.5 && s.slider.min === '-91');
+        const before = s.offsets.length;
+        await s.type('12.3');
+        check('offset: within the slider: left to Jellyfin alone', s.offsets.length === before + 1 && s.offsets[before] === 12.3 && s.w.__webClientFixes.applied['subtitle-offset'] === 2);
+        s.w.close();
+    }
+    {
+        const s = await offsetSetup([]);
+        await s.type('45');
+        check('offset: switched off: Jellyfin\'s 30 s stays', s.box.textContent === '30s' && s.offsets.join() === '30');
+        s.w.close();
+    }
+    {
+        const s = await offsetSetup('f=&c=subtitle-offset');
+        await s.type('45');
+        await wait(30);
+        check('offset check: cut to 30: "bug", and kept anyway', checks(s.posts).join() === 'subtitle-offset:bug' && s.box.textContent === '45s', checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await offsetSetup('f=&c=subtitle-offset', { fixed: true });
+        await s.type('45');
+        await wait(30);
+        check('offset check: Jellyfin keeping it: clean, nothing done', checks(s.posts).join() === 'subtitle-offset:clean' && !s.w.__webClientFixes.applied['subtitle-offset'] && s.offsets.join() === '45', checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        const s = await offsetSetup('f=&w=subtitle-offset');
+        await s.type('45');
+        await wait(30);
+        check('offset watch: cut to 30: told, the fix is on again, and this value kept', checks(s.posts).join() === 'subtitle-offset:bug' && s.w.__webClientFixes.modes['subtitle-offset'] === 'fix' && s.box.textContent === '45s', checks(s.posts).join());
+        s.w.close();
+    }
+
+    // ================================================================ dashboard-pages (#8190)
+    // A browser XMLHttpRequest (responseText a getter on the prototype), read the way axios reads it
+    // (silentJSONParsing: text that isn't JSON comes back as text), and the dashboard menu's pagesInfo?.map(...).
+    const fakeXhr = win => {
+        class XMLHttpRequest {
+            open(method, url) { this._method = method; this._url = url; this.readyState = 1; }
+            send() { this.readyState = 4; }
+            get responseText() { return this._text; }
+        }
+        win.XMLHttpRequest = XMLHttpRequest;
+    };
+    const request = (w, url, status, text) => {
+        const xhr = new w.XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr._text = text;
+        xhr.status = status;
+        xhr.send();
+        let data = xhr.responseText;
+        try { data = JSON.parse(data); } catch (e) { /* axios: silent, data stays text */ }
+        return data;
+    };
+    const drawer = data => { try { return { pages: data?.map(p => '/' + p.Name) }; } catch (e) { return { error: e.message }; } };
+    const PAGES = 'http://srv/jf/web/ConfigurationPages?enableInMainMenu=true';
+    {
+        const s = await setup(['dashboard-pages'], { before: fakeXhr });
+        check('dashboard: a proxy\'s web page for the plugin page list: an empty list, no crash', JSON.stringify(drawer(request(s.w, PAGES, 200, '<!DOCTYPE html><html>...</html>'))) === '{"pages":[]}');
+        check('dashboard: ...counted, saying what came', s.w.__webClientFixes.applied['dashboard-pages'] === 1 && /a web page \(a reverse proxy/.test(s.w.__webClientFixes.log[0].detail), JSON.stringify(s.w.__webClientFixes.log));
+        check('dashboard: an empty answer: an empty list too', JSON.stringify(drawer(request(s.w, PAGES, 200, ''))) === '{"pages":[]}' && /an empty answer/.test(s.w.__webClientFixes.log[1].detail));
+        check('dashboard: a real list passes untouched', JSON.stringify(drawer(request(s.w, PAGES, 200, '[{"Name":"DogEar"}]'))) === '{"pages":["/DogEar"]}' && s.w.__webClientFixes.applied['dashboard-pages'] === 2);
+        check('dashboard: other requests untouched', request(s.w, 'http://srv/jf/web/index.html', 200, '<html>') === '<html>');
+        check('dashboard: errors untouched (Jellyfin shows its own error)', request(s.w, PAGES, 500, 'oops') === 'oops');
+        s.w.close();
+    }
+    {
+        const s = await setup([], { before: fakeXhr });
+        check('dashboard: switched off: the crash Jellyfin has', /map is not a function/.test(drawer(request(s.w, PAGES, 200, '<!DOCTYPE html>')).error || ''));
+        s.w.close();
+    }
+    // A small IndexedDB (async, like the real one) holding idb-keyval's store, as jellyfin-web's query persister uses it.
+    const fakeIdb = (saved) => {
+        const dbs = {};
+        if (saved !== undefined) { dbs['keyval-store'] = { keyval: new Map([['jellyfin-query-cache', saved]]) }; }
+        const later = fn => setTimeout(fn, 0);
+        return {
+            dbs,
+            open(name) {
+                const req = {};
+                later(() => {
+                    const fresh = !dbs[name];
+                    if (fresh) { dbs[name] = {}; }
+                    const stores = dbs[name];
+                    req.result = {
+                        createObjectStore(n) { stores[n] = new Map(); },
+                        close() { req.closed = true; },
+                        transaction(n) {
+                            if (!stores[n]) { throw new Error('NotFoundError'); }
+                            const tx = { pending: 0 };
+                            const done = () => later(() => { if (!tx.pending && tx.oncomplete) { tx.oncomplete(); } });
+                            tx.objectStore = () => ({
+                                get(key) { const r = {}; tx.pending++; later(() => { r.result = stores[n].get(key); tx.pending--; if (r.onsuccess) { r.onsuccess(); } done(); }); return r; },
+                                put(value, key) { stores[n].set(key, JSON.parse(JSON.stringify(value))); }
+                            });
+                            done();
+                            return tx;
+                        }
+                    };
+                    if (fresh && req.onupgradeneeded) { req.onupgradeneeded(); }
+                    if (req.onsuccess) { req.onsuccess(); }
+                });
+                return req;
+            }
+        };
+    };
+    {
+        const saved = { timestamp: 1, buster: '12.4', clientState: { mutations: [], queries: [
+            { queryKey: ['ConfigurationPages', true], state: { data: '' } },
+            { queryKey: ['Plugins'], state: { data: [{ Name: 'DogEar' }] } },
+            { queryKey: ['ConfigurationPages', null], state: { data: [{ Name: 'DogEar' }] } }
+        ] } };
+        const idb = fakeIdb(saved);
+        const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; } });
+        await wait(50);
+        const kept = idb.dbs['keyval-store'].keyval.get('jellyfin-query-cache').clientState.queries;
+        check('dashboard: a saved plugin page list that isn\'t a list is dropped before jellyfin-web restores it', kept.length === 2 && !kept.some(q => q.state.data === ''), JSON.stringify(kept));
+        check('dashboard: ...the rest of the saved data kept, and counted', kept[0].queryKey[0] === 'Plugins' && Array.isArray(kept[1].state.data) && s.w.__webClientFixes.applied['dashboard-pages'] === 1);
+        s.w.close();
+    }
+    {
+        const idb = fakeIdb(undefined);
+        const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; } });
+        await wait(50);
+        check('dashboard: nothing saved yet: the store set up as idb-keyval would, nothing else', idb.dbs['keyval-store'] && idb.dbs['keyval-store'].keyval instanceof Map && idb.dbs['keyval-store'].keyval.size === 0 && !s.w.__webClientFixes.applied['dashboard-pages']);
+        s.w.close();
+    }
+    {
+        const saved = { clientState: { queries: [{ queryKey: ['ConfigurationPages', true], state: { data: '' } }] } };
+        const idb = fakeIdb(saved);
+        const s = await setup([], { before: win => { win.indexedDB = idb; } });
+        await wait(50);
+        check('dashboard: switched off: the saved data left alone', idb.dbs['keyval-store'].keyval.get('jellyfin-query-cache').clientState.queries.length === 1);
         s.w.close();
     }
 

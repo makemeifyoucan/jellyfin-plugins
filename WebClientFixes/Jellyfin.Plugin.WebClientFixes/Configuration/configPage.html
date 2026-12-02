@@ -65,6 +65,25 @@
                         <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8554" target="_blank" rel="noopener">jellyfin-web #8554</a>.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixSubtitleOffset"><span>Subtitle offset stuck at 30 seconds</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">In the player's subtitle offset, a value typed into the box beyond 30 seconds
+                        either way is cut back to 30 when you press Enter, because the slider beside it stops there. Subtitles
+                        that are a minute out can't be fixed. The fix keeps the value you typed, and stretches the slider to it.
+                        All browsers and apps that use Jellyfin's web player. Jellyfin issue:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/3783" target="_blank" rel="noopener">jellyfin-web #3783</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label><input is="emby-checkbox" type="checkbox" id="FixDashboardPages"><span>Dashboard crashes with "r.map is not a function"</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">The dashboard can fail with "Unexpected Application Error! r.map is not a
+                        function" when the list of plugin pages comes back as something other than a list (an empty answer, or a
+                        web page from a reverse proxy that serves /web/ itself). The browser keeps that answer for up to a day, so
+                        the dashboard stays broken until its stored data is cleared. The fix reads such an answer as an empty list
+                        and clears a stored one, so the dashboard opens (plugin pages may then be missing from its menu until the
+                        proxy answers properly). This fix isn't checked after upgrades, because checking would mean letting the
+                        dashboard crash; a plugin update turns it off once Jellyfin has fixed the bug. Jellyfin issue:
+                        <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
                     <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
                     <div class="fieldDescription checkboxFieldDescription">After each Jellyfin upgrade, devices report when the situation behind a
                         fix's bug comes up and whether Jellyfin handled it by itself. The fix stays on meanwhile. Handled 5 times on
@@ -97,7 +116,7 @@
         (function () {
             var pluginId = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
             var page = document.querySelector('#WebClientFixesPage');
-            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)', 'pause-key': 'Remote\'s Pause key ignored (LG TVs)', 'bitrate-cap': 'Auto quality capped far too low (Android, away from home)' };
+            var names = { 'stale-player': 'No audio after a video (Android)', 'nowplaying-stop': 'Stuck now-playing bar (phones)', 'wake-audio': 'Sleeping audio output (Android)', 'native-subtitles': 'Subtitles vanishing in fullscreen (Chromium)', 'pause-key': 'Remote\'s Pause key ignored (LG TVs)', 'bitrate-cap': 'Auto quality capped far too low (Android, away from home)', 'subtitle-offset': 'Subtitle offset stuck at 30 s', 'dashboard-pages': 'Dashboard crash: r.map is not a function' };
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
@@ -161,6 +180,8 @@
                     q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
                     q('FixPauseKey').checked = c.FixPauseKey !== false;
                     q('FixBitrateCap').checked = c.FixBitrateCap !== false;
+                    q('FixSubtitleOffset').checked = c.FixSubtitleOffset !== false;
+                    q('FixDashboardPages').checked = c.FixDashboardPages !== false;
                     q('AutoRetire').checked = c.AutoRetire !== false;
                     loaded = true;
                     Dashboard.hideLoadingMsg();
@@ -181,6 +202,8 @@
                     c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
                     c.FixPauseKey = q('FixPauseKey').checked;
                     c.FixBitrateCap = q('FixBitrateCap').checked;
+                    c.FixSubtitleOffset = q('FixSubtitleOffset').checked;
+                    c.FixDashboardPages = q('FixDashboardPages').checked;
                     c.AutoRetire = q('AutoRetire').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {
