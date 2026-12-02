@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Model.Plugins;
@@ -9,20 +10,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 
-/// <summary>Tells retirement the Jellyfin version at start-up and when the settings change, and ends checks on time.</summary>
+/// <summary>
+/// Tells retirement the Jellyfin version at start-up and when the settings change, and ends checks on time; on shutdown,
+/// writes the Stepped in counts that haven't been saved yet.
+/// </summary>
 public sealed class RetirementService : IHostedService, IDisposable
 {
     private static readonly TimeSpan Every = TimeSpan.FromHours(1);
 
     private readonly FixRetirement _retirement;
+    private readonly FixLog _log;
     private readonly IServerApplicationHost _host;
     private readonly ILogger<RetirementService> _logger;
     private Timer? _timer;
     private Plugin? _plugin;
 
-    public RetirementService(FixRetirement retirement, IServerApplicationHost host, ILogger<RetirementService> logger)
+    public RetirementService(FixRetirement retirement, FixLog log, IServerApplicationHost host, ILogger<RetirementService> logger)
     {
         _retirement = retirement;
+        _log = log;
         _host = host;
         _logger = logger;
     }
@@ -52,6 +58,14 @@ public sealed class RetirementService : IHostedService, IDisposable
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        try
+        {
+            _log.Flush();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not save the Stepped in counts");
+        }
         if (_plugin is not null)
         {
             _plugin.ConfigurationChanged -= OnConfigurationChanged;

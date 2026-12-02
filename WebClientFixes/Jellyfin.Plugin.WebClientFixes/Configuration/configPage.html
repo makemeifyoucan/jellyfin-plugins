@@ -107,8 +107,10 @@
                 <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
             </div>
             <div id="wcfStatus" style="overflow-x:auto;margin-top:1em;"></div>
-            <div class="fieldDescription"><i>Stepped in</i> counts since the server last started. The server log also gets one line per device
-                and fix, at most every 10 minutes, and a line each time a fix is checked, turned off or turned back on.</div>
+            <div class="fieldDescription"><i>Stepped in</i> counts the times each fix stepped in on the Jellyfin version running now (it starts
+                again after an upgrade, so a fix still stepping in then is one Jellyfin still needs), and below it, in all since counting
+                began. Restarts keep the counts. The server log also gets one line per device and fix, at most every 10 minutes, and a
+                line each time a fix is checked, turned off or turned back on.</div>
         </div>
     </div>
 
@@ -136,6 +138,14 @@
                 }
             }
 
+            // On the Jellyfin version running (starts again after an upgrade), then in all since counting began.
+            function stepped(f) {
+                var onThis = f.CountVersion ? f.VersionCount + ' on ' + esc(f.CountVersion) : String(f.VersionCount || 0);
+                return f.Count > (f.VersionCount || 0) && f.CountSince
+                    ? onThis + '<br><small>' + f.Count + ' since ' + esc(day(f.CountSince)) + '</small>'
+                    : onThis;
+            }
+
             function loadStatus() {
                 return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) {
                     var cell = '<td style="padding:.35em .6em;vertical-align:top;">';
@@ -148,8 +158,8 @@
                                 ? '<br><button is="emby-button" type="button" class="raised wcfRestore" data-fix="' + esc(f.Id) + '" style="margin:.4em 0 0;"><span>Turn back on</span></button>' : '';
                             return '<tr>' + cell + esc(names[f.Id] || f.Id) + '</td>' +
                                 cell + state(f) + (f.Reason && f.Enabled ? '<br><small>' + esc(f.Reason) + '</small>' : '') + back + '</td>' +
-                                cell + f.Count + '</td>' +
-                                cell + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'not since the server started') + '</td>' +
+                                cell + stepped(f) + '</td>' +
+                                cell + (f.LastUtc ? esc(new Date(f.LastUtc).toLocaleString()) : 'never') + '</td>' +
                                 cell + esc(f.LastDevice || '') + (f.LastClient ? '<br><small>' + esc(f.LastClient) + '</small>' : '') + '</td>' +
                                 cell + '<small>' + esc(f.LastDetail || '') + '</small></td></tr>';
                         }).join('') + '</tbody></table>';

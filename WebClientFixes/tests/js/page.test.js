@@ -14,7 +14,7 @@ function check(name, ok, detail) {
 
 const STATUS = [
     { Id: 'native-subtitles', Enabled: true, Mode: 'Checking', Checks: 'probe', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, Count: 0, JellyfinVersion: '12.5.0' },
-    { Id: 'pause-key', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, Count: 3 },
+    { Id: 'pause-key', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z' },
     { Id: 'stale-player', Enabled: true, Mode: 'Retired', Checks: 'evidence', Count: 0, Reason: '<b>not markup</b>' }
 ];
 
@@ -50,6 +50,8 @@ async function open(status, config) {
         check('page: a fix checked by clean passes shows its count, days and devices', /handled it 2 of 5 times, on 1 of 2 days, on 1 of 2 devices/.test(s.status()), s.status());
         check('0.11 page: the subtitle fix (checked by one look) says what it waits for, not a count', /Waiting for a video with subtitles/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
+        check('0.14 page: Stepped in on the version running, and in all since counting began', /3 on 12\.5\.0<br><small>40 since /.test(s.status()), s.status());
+        check('0.14 page: a fix never stepped in: "never", not "since the server started"', /never/.test(s.status()) && !/since the server started/.test(s.status()));
         s.q('FixPauseKey').checked = false;
         await s.save();
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept');

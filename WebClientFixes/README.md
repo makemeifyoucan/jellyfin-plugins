@@ -93,7 +93,8 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `../WebClientFixes/fixes.js?v=<version>&f=<fixes on>&c=<being checked>&w=<being watched>`
 (`c=` and `w=` only when there are any). Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
 retired, nothing is added. Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
-times it stepped in since its last report (so *Stepped in* counts every time), and what a check saw
+times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
+`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and what a check saw
 to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the device and app
 names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on with
 `POST /WebClientFixes/Restore?fix=<id>` (admins only).
