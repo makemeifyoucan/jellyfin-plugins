@@ -41,7 +41,8 @@ the pull request is merged. In a Claude session:
 - **Run `./build.sh --manifest` once per version.** After that, rebuild without `--manifest` and expect `unchanged`.
   A published version that reports `CHANGED` is refused by the packager: leave it, and never `--replace` a version
   that has been published.
-- **After merging**, verify README step 8, then fast-forward the working branch to `main`.
+- **After merging**, verify README step 8, close the items the release shipped in *Plugin TODOs* (below), then
+  fast-forward the working branch to `main`.
 - In pull request text, put jellyfin issue references in code spans (`` `jellyfin-web #1234` ``), so GitHub doesn't add
   mention notes to jellyfin's public issues.
 
@@ -53,3 +54,21 @@ fuller record is the user's design system in Claude, https://claude.ai/artifact/
 build or change a page, start a new plugin's page from that pattern, and give it a jsdom test in `tests/js/page.test.js`.
 When a page needs something the design doesn't cover yet, say so to the user and add it to both, so the next
 conversation finds it.
+
+## Open work: Plugin TODOs
+
+Every plugin's open work (fixes waiting for a release or a device, known limitations, ideas, upstream patches) lives in
+one shared list, the user's **Plugin TODOs** page in Claude: https://claude.ai/artifact/38w3XYHV8CPnkprdvhczN8. Read
+and write it with the ArtifactData tool (load it with ToolSearch): collection `todos`, one document per item. The page's
+*How the list is kept* names the fields. Don't commit TODO notes to the repository.
+
+- **At the start of a conversation**, read your plugin's open items: `query` with `where`
+  `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`.
+- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with your plugin's prefix
+  (`wcf-`, `dogear-`, `hlp-`, or `all-`). Give it `status` `open`, today's date as `added` and `updated`, and your
+  branch as `by`, and write `details` so another conversation can pick it up without this one. Batch several items
+  into one `batch` call (one approval for the user).
+- **Change or close an item** with `update`, passing the `version` you read as `if_version`. When a release ships an
+  item, after the merge set `status` to `done`, `closedIn` to the release tag, and `updated` to today. An item waiting
+  on a device closes once it has been checked on one.
+- **Leave other plugins' items alone** unless the user asks; if your work changes one, say so to the user.
