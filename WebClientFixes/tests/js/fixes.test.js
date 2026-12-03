@@ -1630,6 +1630,9 @@ function fakePm(extra = {}) {
         await h.statusChanged();
         await wait(20);
         check('0.15 home-rows check: a watch-status change that leaves the rows cached is the bug', checks(h.s.posts).includes('home-rows:bug'), checks(h.s.posts).join());
+        await h.statusChanged(); // another change before the home screen fetched the rows this fix marked stale
+        await wait(20);
+        check('0.15 home-rows check: rows this fix marked stale aren\'t taken for Jellyfin\'s doing (no clean pass)', !checks(h.s.posts).includes('home-rows:clean'), checks(h.s.posts).join());
         h.s.w.close();
     }
     {
@@ -1714,6 +1717,22 @@ function fakePm(extra = {}) {
         check('0.15 shuffle: off: the view order goes through (the bug the fix is for)', pm.plays[0].items === items && !pm.play.__wcfShuffle);
         w.close();
     }
+    {
+        // Play All in a filtered view the user sorted by Random (PlayAllButton.tsx): the same call with the view's
+        // SortOrder. It plays the (random) order shown: neither shuffled again nor taken for the bug (bug review).
+        const ev = jellyfinEvents();
+        const { w, posts } = await setup('f=&w=shuffle-order', { before: win => { win.Events = ev; } });
+        const pm = fakePm();
+        w.Events.on(pm, 'playbackstart', () => {});
+        const items = viewItems(10);
+        pm.play({ items, autoplay: true, queryOptions: { ParentId: 'lib', Filters: 'IsUnplayed', SortBy: ['Random'], SortOrder: ['Ascending'] } });
+        await wait(20);
+        check('0.15 shuffle: Play All in a Random-sorted view: the order shown, not reported as the bug', pm.plays[0].items === items && !checks(posts).length && w.__webClientFixes.modes['shuffle-order'] === 'watch', checks(posts).join());
+        pm.play(filteredShuffle(items));
+        await wait(20);
+        check('0.15 shuffle watch: ...while Shuffle\'s call still is (and the fix is back on)', checks(posts).join() === 'shuffle-order:bug' && w.__webClientFixes.modes['shuffle-order'] === 'fix', checks(posts).join());
+        w.close();
+    }
 
     // ================================================================ 0.15: app-links (#8394)
     // Android app: a Markdown link (plain <a href>) to another site; the app's NativeInterface bridge opens URLs in the
@@ -1758,25 +1777,27 @@ function fakePm(extra = {}) {
     }
 
     // ================================================================ 0.15: stream-position (#8725)
-    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset, and
-    // keeps the old stream's offset until the new stream starts, while the video element is already at 0 for it.
+    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
+    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS).
     async function streamChanges(fixes, startOffset = 0) {
+        let clock = 7000000;
         const player = { isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } };
         const pm = fakePm({
-            offset: startOffset, reads: [],
+            offset: startOffset, reads: [], item: 'film1',
             getCurrentPlayer: () => player,
-            getPlayerState(p) { return { PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + this.offset } }; },
+            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + this.offset } }; },
+            seek(ticks) { this.sought = ticks; },
             changeStream(p) { this.reads.push(this.getPlayerState(p).PlayState.PositionTicks); }, // changeStream(player, getCurrentTicks(player), ...)
             setMaxStreamingBitrate(o, p) { this.changeStream(p || player); },
             setAudioStreamIndex(i, p) { this.changeStream(p || player); },
             setSubtitleStreamIndex(i, p) { this.changeStream(p || player); }
         });
-        const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="htmlvideoplayer"></video>'; } });
+        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="htmlvideoplayer"></video>'; } });
         s.w.Events.on(pm, 'playerchange', () => {});
         const video = s.doc.querySelector('video');
         const media = type => video.dispatchEvent(new s.w.Event(type));
         const reload = () => { media('loadstart'); player.ms = 0; }; // the new stream loading: the element back at 0
-        return { s, pm, player, media, reload };
+        return { s, pm, player, media, reload, tick: ms => { clock += ms; } };
     }
     {
         const t = await streamChanges(['stream-position']);
@@ -1814,6 +1835,50 @@ function fakePm(extra = {}) {
         t.reload();
         t.pm.setAudioStreamIndex(2);
         check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.pm.reads[1] === 0, t.pm.reads.join());
+        t.s.w.close();
+    }
+    // A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
+    // reads what Jellyfin reads (0:00 here), as there is nothing right to keep.
+    {
+        // A change that reloads nothing (a text subtitle), then 20 s later a reload of the same video for another reason.
+        const t = await streamChanges(['stream-position']);
+        t.pm.setSubtitleStreamIndex(3);
+        t.tick(20000);
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', t.pm.reads[1] === 0 && !t.s.w.__webClientFixes.applied['stream-position'], t.pm.reads.join());
+        t.s.w.close();
+    }
+    {
+        // A change at 8:26 in one video, then the next video starting within seconds.
+        const t = await streamChanges(['stream-position']);
+        t.pm.setSubtitleStreamIndex(3);
+        t.tick(3000);
+        t.pm.item = 'film2';
+        t.reload();
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
+        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.reads[1] === 0 && !t.s.w.__webClientFixes.applied['stream-position'], t.pm.reads.join());
+        t.s.w.close();
+    }
+    {
+        // A change, then a seek elsewhere before it settles: the seek's position wins over the kept one.
+        const t = await streamChanges(['stream-position']);
+        t.pm.setSubtitleStreamIndex(3);
+        t.pm.seek(9000000000);
+        t.reload();
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
+        check('0.15 stream-position: a seek drops the kept position', t.pm.sought === 9000000000 && t.pm.reads[1] === 0 && !t.s.w.__webClientFixes.applied['stream-position'], t.pm.reads.join());
+        t.s.w.close();
+    }
+    {
+        // A slow server: the reload starts 10 s after the change, still the change's own.
+        const t = await streamChanges(['stream-position']);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.tick(10000);
+        t.reload();
+        t.tick(20000); // the new stream takes its time
+        t.pm.setAudioStreamIndex(2);
+        check('0.15 stream-position: a reload that starts 10 s after its change still keeps the position', t.pm.reads[1] === 5060000000, t.pm.reads.join());
         t.s.w.close();
     }
     {

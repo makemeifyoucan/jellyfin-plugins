@@ -123,7 +123,7 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts:
 `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>" data-c="<being checked>" data-w="<being watched>">`
 (`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
-cached copy of the script per version, whatever the switches; the server reads it once and sends it gzipped (about 16 KB)
+cached copy of the script per version, whatever the switches; the server reads it once and sends it gzipped (about 24 KB)
 to devices that accept that. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or retired,
 nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can happen
 (the subtitle fix's on desktop Chromium, the home screen fix's touch listener while a video is out in the app's player);

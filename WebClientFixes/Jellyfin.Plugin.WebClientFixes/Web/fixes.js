@@ -1522,7 +1522,8 @@
         }).join(',');
     }
 
-    // The user's home rows that have an answer cached, and of those the ones still valid; null when none is cached.
+    // The user's home rows that have an answer cached, and of those the ones Jellyfin left valid (still valid, or
+    // marked stale by this fix and not fetched since); null when none is cached.
     function validHomeRows(client, userId) {
         var rows;
         try {
@@ -1532,12 +1533,15 @@
         } catch (e) {
             return null;
         }
-        return rows.length ? rows.filter(function (q) { return !q.state.isInvalidated; }) : null;
+        return rows.length ? rows.filter(function (q) { return !q.state.isInvalidated || q.__wcfShowed !== undefined; }) : null;
     }
 
     // Marks rows stale (Jellyfin's own invalidateQueries), noting what each showed for the fetch that follows.
     function staleHomeRows(client, invalidate, rows) {
         rows.forEach(function (q) {
+            if (q.__wcfShowed !== undefined) {
+                return; // marked already, not fetched since
+            }
             q.__wcfShowed = rowSignature(q.state.data);
             try {
                 var p = invalidate.call(client, { queryKey: q.queryKey, exact: true });
@@ -1639,11 +1643,18 @@
     // playbackManager.play({ items: <the items shown, in view order>, queryOptions: { SortBy: ['Random'], ... } })
     // without shuffle: true. For movies, episodes and songs play() takes the items as they come (the random sort only
     // applies when a folder's contents are fetched), so Shuffle plays the view top to bottom. Such a queue is shuffled
-    // before it plays. Folders (series, albums) are left as they are. Checking: that call is the bug; a random-sorted
-    // play that also asks for shuffle is a clean pass. Watching (off): the call goes through as it is, and is reported.
+    // before it plays. Folders (series, albums) are left as they are. Play All in a view sorted by Random makes the same
+    // call with the view's sort order as well (SortOrder, which Shuffle doesn't send): it plays the order shown, and is
+    // left alone. Checking: Shuffle's call is the bug; a random-sorted play that also asks for shuffle is a clean pass.
+    // Watching (off): the call goes through as it is, and is reported.
     function randomSort(q) {
         var by = q && (q.SortBy || q.sortBy);
         return (Array.isArray(by) ? by : [by]).some(function (x) { return String(x).toLowerCase() === 'random'; });
+    }
+
+    // Play All's call: it sends the view's sort order with its sort (ShuffleButton.tsx sends a sort only).
+    function viewOrder(q) {
+        return q.SortOrder !== undefined || q.sortOrder !== undefined;
     }
 
     function hookShuffle(pm) {
@@ -1656,7 +1667,7 @@
             if (options && randomSort(options.queryOptions) && Array.isArray(items) && items.length > 1) {
                 if (options.shuffle) {
                     evidence('shuffle-order', 'clean', 'a random-sorted queue asked for shuffle');
-                } else if (items.every(function (i) { return i && !i.IsFolder; })) {
+                } else if (!viewOrder(options.queryOptions) && items.every(function (i) { return i && !i.IsFolder; })) {
                     var what = items.length + ' items';
                     evidence('shuffle-order', 'bug', what + ' to play in view order');
                     comeBack('shuffle-order');
@@ -1690,19 +1701,24 @@
     // ================================================================== fix: stream-position: jellyfin-web #8725
     //
     // Changing quality, audio or (burned-in) subtitles reloads a transcoded video at the position playbackManager
-    // reads as player.currentTime() plus the stream's transcoding offset. Until the new stream starts, playbackManager
-    // still holds the old stream's offset while the video element is already back at 0 for the new one, so a second
-    // change made while the screen is still black reads the position as the old offset (often 0) and the video starts
-    // over. The position before the first change is kept; while that reload runs (from the video element's loadstart to
-    // its playing), a further change finds the player's time answered from it, so playbackManager reloads at the kept
-    // position. Checking: a change during a reload where Jellyfin's own position is over 10 s off the kept one is the
-    // bug; one where it agrees is a clean pass. Watching (off): Jellyfin's position is used, and the bug reported.
+    // reads as player.currentTime() plus the stream's transcoding offset. Once the reload has set the new stream (its
+    // offset 0 for HLS), the video element is back at 0 until the new stream starts, so a second change made while the
+    // screen is still black reads the position as 0 (or another stream's offset) and the video starts over. The position
+    // before the first change is kept; while that change's reload runs (from the video element's loadstart, within 15 s
+    // of the change, to its playing), a further change finds the player's time answered from it, so playbackManager
+    // reloads at the kept position. A kept position belongs to its item and player, and a seek replaces it; a change
+    // that reloads nothing within 15 s lets it go, so no later, unrelated reload (another video's, a seek's) takes it.
+    // Checking: a change during a reload where Jellyfin's own position is over 10 s off the kept one is the bug; one
+    // where it agrees is a clean pass. Watching (off): Jellyfin's position is used, and the bug reported.
     var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'];
-    var reloadPending = null; // { player, ticks, reloading, since, answerMs }
+    var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
+    var reloadPending = null; // { player, item, ticks, reloading, since, answerMs }
 
-    function positionTicks(pm, player) {
+    // Where playbackManager reads the player to be, and in which item.
+    function readPosition(pm, player) {
         try {
-            return pm.getPlayerState(player).PlayState.PositionTicks || 0;
+            var st = pm.getPlayerState(player);
+            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null };
         } catch (e) {
             return null;
         }
@@ -1715,6 +1731,17 @@
             p.player.currentTime = p.player.__wcfCurrentTime;
             delete p.player.__wcfCurrentTime;
         }
+    }
+
+    // The kept position, if it still belongs to what plays: the same player and item, and its reload started in time
+    // (once started, for a minute at most).
+    function pendingFor(player, item) {
+        var p = reloadPending;
+        if (p && (p.player !== player || p.item !== item || Date.now() - p.since > (p.reloading ? 60000 : RELOAD_STARTS))) {
+            endReload();
+            return null;
+        }
+        return p;
     }
 
     function answerPosition(player, p, own) {
@@ -1742,32 +1769,29 @@
         if (!player || !player.isLocalPlayer) {
             return;
         }
-        var p = reloadPending;
-        if (p && (p.player !== player || Date.now() - p.since > 60000)) {
-            endReload();
-            p = null;
-        }
-        if (!p || !p.reloading) {
-            // The current stream still plays: Jellyfin's position is right. Kept for a change during the reload.
-            var t = positionTicks(pm, player);
-            if (t !== null) {
-                reloadPending = { player: player, ticks: t, reloading: false, since: Date.now() };
-            }
+        var now = readPosition(pm, player);
+        if (!now) {
             return;
         }
-        var own = positionTicks(pm, player);
-        if (own === null) {
+        var p = pendingFor(player, now.item);
+        if (!p || !p.reloading) {
+            // The current stream still plays: Jellyfin's position is right. Kept for a change during the reload.
+            endReload();
+            reloadPending = { player: player, item: now.item, ticks: now.ticks, reloading: false, since: Date.now() };
             return;
         }
         p.since = Date.now();
-        if (Math.abs(own - p.ticks) <= 10 * 10000000) {
+        if (p.answerMs !== undefined) {
+            return; // answered from the kept position already in this reload: Jellyfin reads that again
+        }
+        if (Math.abs(now.ticks - p.ticks) <= 10 * 10000000) {
             evidence('stream-position', 'clean', 'Jellyfin kept the position through a change during a reload');
             return;
         }
-        evidence('stream-position', 'bug', name + ' during a reload: Jellyfin read ' + clock(own) + ' instead of ' + clock(p.ticks));
+        evidence('stream-position', 'bug', name + ' during a reload: Jellyfin read ' + clock(now.ticks) + ' instead of ' + clock(p.ticks));
         comeBack('stream-position');
-        if (repairing('stream-position') && answerPosition(player, p, own)) {
-            applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(own) + ')');
+        if (repairing('stream-position') && answerPosition(player, p, now.ticks)) {
+            applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(now.ticks) + ')');
         }
     }
 
@@ -1778,8 +1802,13 @@
         pm.__wcfStreamPosition = true;
         // Media events don't bubble; on the document in the capture phase they are seen for every video element.
         document.addEventListener('loadstart', function (e) {
-            if (reloadPending && e.target && e.target.tagName === 'VIDEO') {
-                reloadPending.reloading = true;
+            var p = reloadPending;
+            if (p && !p.reloading && e.target && e.target.tagName === 'VIDEO') {
+                if (Date.now() - p.since <= RELOAD_STARTS) {
+                    p.reloading = true;
+                } else {
+                    endReload(); // not the change's reload: that change reloaded nothing
+                }
             }
         }, true);
         document.addEventListener('playing', function (e) {
@@ -1799,6 +1828,15 @@
                 return original.apply(this, arguments);
             };
         });
+        // Every seek (seekPercent, seekRelative, the OSD's slider) goes through seek: the position it goes to replaces
+        // the kept one.
+        var seek = pm.seek;
+        if (typeof seek === 'function') {
+            pm.seek = function () {
+                endReload();
+                return seek.apply(this, arguments);
+            };
+        }
     }
 
     FIXES['stream-position'] = function () {
