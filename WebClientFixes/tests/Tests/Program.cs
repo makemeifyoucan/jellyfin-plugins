@@ -40,7 +40,7 @@ Check("0.12: bitrate-cap has its own switch", string.Join(",", cfg.EnabledFixes(
 cfg.FixBitrateCap = true;
 cfg.FixSubtitleOffset = false;
 cfg.FixDashboardPages = false;
-Check("0.13: subtitle-offset and dashboard-pages have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,user-policy,kde-media-keys,home-rows,shuffle-order,stream-position,playing-favorite,server-name");
+Check("0.13: subtitle-offset and dashboard-pages have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name");
 cfg.FixSubtitleOffset = true;
 cfg.FixDashboardPages = true;
 cfg.FixHomeRefresh = false;
@@ -94,7 +94,7 @@ Check("log: one server log line per device and fix per 10 minutes", logger.Lines
 log.Record("stale-player", "tablet", "Jellyfin Android", null, t0.AddMinutes(3));
 log.Record("stale-player", "phone", "Jellyfin Android", null, t0.AddMinutes(11));
 Check("log: another device, or 10 minutes later, logs again", logger.Lines.Count == 3);
-Check("log: every fix listed, untouched ones with no time", log.Status().Count == 21 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
+Check("log: every fix listed, untouched ones with no time", log.Status().Count == 24 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
 var subsLogger = new ListLogger();
 Check("0.10: native-subtitles reports are kept and logged with its issue", new FixLog(subsLogger).Record("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", t0) && subsLogger.Lines.Count == 1 && subsLogger.Lines[0].Contains("#6728", StringComparison.Ordinal), string.Join(" | ", subsLogger.Lines));
 var countLog = new FixLog(NullLogger<FixLog>.Instance);
@@ -468,7 +468,7 @@ Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s
 Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing", Count = 3 });
 Check("0.11 api: a report's count is added", log2.Status().Single(s => s.Id == "nowplaying-stop").Count == 4);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
-Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 21);
+Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 24);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });

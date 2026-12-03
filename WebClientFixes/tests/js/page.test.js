@@ -68,8 +68,13 @@ async function open(status, config) {
             const row = s.q(id).closest('.checkboxContainer');
             return s.q(id).closest('.wcfGroup').querySelector('h3').textContent === heading && row.classList.contains('checkboxContainer-withDescription') &&
                 row.querySelector('.fieldDescription.checkboxFieldDescription') && row.querySelector('details.wcfMore > summary.button-link') &&
-                row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + SIX[id][1] + '"]');
-        }));
+                row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]');
+        };
+        check('0.15 page: the six newer switches show (on by default)', Object.keys(SIX).every(id => s.q(id).checked));
+        check('0.15 page: ...each under its device\'s heading, with a description and Details linking its issue', Object.keys(SIX).every(id => fixRow(id, SIX[id][0], SIX[id][1])));
+        check('0.16 page: the TV header switch shows (on by default), under TVs after the Pause key, with a description and Details linking its issue',
+            s.q('FixTvHeader').checked && fixRow('FixTvHeader', 'TVs', 'jellyfin-web/issues/8868') &&
+            s.q('FixPauseKey').closest('.checkboxContainer').nextElementSibling === s.q('FixTvHeader').closest('.checkboxContainer'));
         {
             // 0.16: server-name, last under Every device, written like the rows before it.
             const row = s.q('FixServerName').closest('.checkboxContainer'), group = s.q('FixServerName').closest('.wcfGroup');
@@ -83,24 +88,19 @@ async function open(status, config) {
             kde.closest('.wcfGroup').querySelector('h3').textContent === 'Computers' && kdeRow.previousElementSibling.contains(s.q('FixCardOverlay')) &&
             kdeRow.classList.contains('checkboxContainer-withDescription') && kdeRow.querySelector('.fieldDescription.checkboxFieldDescription') && kdeRow.querySelector('details.wcfMore > summary.button-link') &&
             ['5208', '5087'].every(n => kdeRow.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/jellyfin-web/issues/' + n + '"]')));
-                row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]');
-        };
-        check('0.15 page: the six newer switches show (on by default)', Object.keys(SIX).every(id => s.q(id).checked));
-        check('0.15 page: ...each under its device\'s heading, with a description and Details linking its issue', Object.keys(SIX).every(id => fixRow(id, SIX[id][0], SIX[id][1])));
-        check('0.16 page: the TV header switch shows (on by default), under TVs after the Pause key, with a description and Details linking its issue',
-            s.q('FixTvHeader').checked && fixRow('FixTvHeader', 'TVs', 'jellyfin-web/issues/8868') &&
-            s.q('FixPauseKey').closest('.checkboxContainer').nextElementSibling === s.q('FixTvHeader').closest('.checkboxContainer'));
-        s.q('FixPauseKey').checked = false;
-        await s.save();
-        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader'].every(id => s.saved[0][id] === true));
+        {
             // user-policy: not reported to Jellyfin, so its Details name no issue.
             const row = s.q('FixUserPolicy').closest('.checkboxContainer');
             check('page: the user-policy switch shows (on by default), under Every device, after the dashboard crash fix, with a description and Details',
                 s.q('FixUserPolicy').checked && s.q('FixUserPolicy').closest('.wcfGroup').querySelector('h3').textContent === 'Every device' &&
                 row.previousElementSibling.querySelector('#FixDashboardPages') && row.classList.contains('checkboxContainer-withDescription') &&
                 row.querySelector('.fieldDescription.checkboxFieldDescription') && row.querySelector('details.wcfMore > summary.button-link') && !row.querySelector('details a'));
+        }
+        s.q('FixPauseKey').checked = false;
+        await s.save();
+        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader'].every(id => s.saved[0][id] === true));
         const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
-        check('page: every checkbox on the page is saved, under its id', boxes.length === 22 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
+        check('page: every checkbox on the page is saved, under its id', boxes.length === 25 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
         s.q('wcfStatus').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
