@@ -22,13 +22,15 @@ public sealed class ToolsController : AudiobooksControllerBase
 {
     private readonly LibraryHealth _health;
     private readonly SeriesLookup _series;
+    private readonly NewInSeries _newInSeries;
     private readonly M4bCombiner _combiner;
 
-    public ToolsController(BookService books, LibraryHealth health, SeriesLookup series, M4bCombiner combiner, IUserManager users)
+    public ToolsController(BookService books, LibraryHealth health, SeriesLookup series, NewInSeries newInSeries, M4bCombiner combiner, IUserManager users)
         : base(books, users)
     {
         _health = health;
         _series = series;
+        _newInSeries = newInSeries;
         _combiner = combiner;
     }
 
@@ -37,7 +39,7 @@ public sealed class ToolsController : AudiobooksControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<List<HealthIssueDto>> GetHealth() => _health.Check();
 
-    /// <summary>Books of a series that aren't in the library, from Audible.</summary>
+    /// <summary>Books of a series that aren't in the library, from Audible; the ones out since it was first looked at are new.</summary>
     [HttpGet("Series/Missing")]
     public async Task<ActionResult<List<MissingBookDto>>> GetMissing([FromQuery] string series, [FromQuery] string? author, CancellationToken ct)
     {
@@ -47,7 +49,15 @@ public sealed class ToolsController : AudiobooksControllerBase
             return Unauthorized();
         }
 
-        return string.IsNullOrWhiteSpace(series) ? new List<MissingBookDto>() : await _series.MissingAsync(user, series, author, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(series))
+        {
+            return new List<MissingBookDto>();
+        }
+
+        var missing = await _series.MissingAsync(user, series, author, ct).ConfigureAwait(false);
+        var fresh = _newInSeries.NewAsins(series, author);
+        missing.ForEach(m => m.IsNew = m.Asin is not null && fresh.Contains(m.Asin));
+        return missing;
     }
 
     /// <summary>Starts combining a multi-file book into one m4b (admins).</summary>

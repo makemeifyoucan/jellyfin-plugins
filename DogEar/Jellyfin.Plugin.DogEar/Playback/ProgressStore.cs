@@ -85,6 +85,12 @@ public sealed class UserProgress
 
     /// <summary>Gets or sets the speed of books the user hasn't set one for: the last speed they picked.</summary>
     public double? DefaultSpeed { get; set; }
+
+    /// <summary>Gets or sets the sleep timer the user picked last: minutes, or "chapter" (the end of the chapter).</summary>
+    public string? SleepTimer { get; set; }
+
+    /// <summary>Gets or sets the hour from which starting a book also starts <see cref="SleepTimer"/> (until 6:00; null: off).</summary>
+    public int? BedtimeHour { get; set; }
 }
 
 /// <summary>
@@ -191,6 +197,27 @@ public sealed class ProgressStore : IDisposable
             }
 
             u.DefaultSpeed = defaultSpeed ?? u.DefaultSpeed;
+            MarkDirty();
+        }
+    }
+
+    /// <summary>The user's last sleep timer and bedtime hour (see <see cref="UserProgress.SleepTimer"/>).</summary>
+    public (string? SleepTimer, int? BedtimeHour) GetSleep(Guid userId)
+    {
+        lock (_lock)
+        {
+            return _users.TryGetValue(userId, out var u) ? (u.SleepTimer, u.BedtimeHour) : (null, null);
+        }
+    }
+
+    /// <summary>Saves what was given: null leaves a setting as it is, a negative bedtime hour turns bedtime off.</summary>
+    public void SaveSleep(Guid userId, string? sleepTimer, int? bedtimeHour)
+    {
+        lock (_lock)
+        {
+            var u = GetOrCreate(userId);
+            u.SleepTimer = sleepTimer ?? u.SleepTimer;
+            u.BedtimeHour = bedtimeHour is null ? u.BedtimeHour : bedtimeHour < 0 ? null : bedtimeHour;
             MarkDirty();
         }
     }

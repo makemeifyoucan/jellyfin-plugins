@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -8,7 +9,10 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.DogEar.Web;
 
@@ -21,6 +25,8 @@ namespace Jellyfin.Plugin.DogEar.Web;
 /// tiny bridge class like any of its own plugins and hands it its playbackManager, so the player can play, stop and
 /// seek on the device directly in a browser too, instead of through the server and back over the websocket.</item>
 /// </list>
+/// The edited files go out as Jellyfin's own would: compressed by Jellyfin's response compression as the device asks, with
+/// an ETag, and as a 304 to a device that has them already.
 /// </summary>
 public sealed class WebClientInjectionStartupFilter : IStartupFilter
 {
@@ -45,6 +51,14 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
     {
         return app =>
         {
+            // Jellyfin's own response compression (its providers and options), around the edit: the edit takes the
+            // device's Accept-Encoding off to get the plain file, and puts it back before writing the edited one. Inside a
+            // plugin that took it off already, it has nothing to put back: that plugin decides.
+            if (app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null)
+            {
+                app.UseWhen(context => TargetOfEdit(context.Request) != Target.None, file => file.UseResponseCompression());
+            }
+
             app.Use(InjectAsync);
             next(app);
         };
@@ -107,6 +121,27 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
         }
     }
 
+    /// <summary>
+    /// The edited file's ETag, from its bytes, so it changes exactly when the file does. Weak: Jellyfin's compression sends
+    /// the same file as Brotli, gzip or plain under it, and a strong tag would have to differ between those. Pure, for tests.
+    /// </summary>
+    public static string EntityTag(byte[] file) => "W/\"dogear-" + Convert.ToHexStringLower(SHA256.HashData(file), 0, 8) + "\"";
+
+    /// <summary>
+    /// Whether an If-None-Match header names the ETag: "*", or a list of tags compared weakly (a W/ prefix doesn't
+    /// count), as RFC 9110 has it for GET. A header that isn't a valid list matches nothing, so the file goes out in
+    /// full. Pure, for tests.
+    /// </summary>
+    public static bool NoneMatchHas(string ifNoneMatch, string etag)
+    {
+        var file = EntityTagHeaderValue.Parse(etag);
+        return EntityTagHeaderValue.TryParseStrictList(new[] { ifNoneMatch }, out var tags)
+            && tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(file, useStrongComparison: false));
+    }
+
+    // The file this request edits: none while the player isn't added (Jellyfin's own compression has the files then).
+    private static Target TargetOfEdit(HttpRequest request) => Plugin.Config.InjectWebClient ? TargetOf(request) : Target.None;
+
     private static Target TargetOf(HttpRequest request)
     {
         if (!HttpMethods.IsGet(request.Method))
@@ -125,14 +160,18 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
 
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        var target = Plugin.Config.InjectWebClient ? TargetOf(context.Request) : Target.None;
+        var target = TargetOfEdit(context.Request);
         if (target == Target.None)
         {
             await next().ConfigureAwait(false);
             return;
         }
 
-        // We need the plain, full body to edit it.
+        // The plain, full body is needed to edit it. What the device asked for is answered on the edited file: its
+        // If-None-Match below, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
+        // same way has taken these off already: then the file goes to it plain and in full, and it decides.
+        var acceptEncoding = context.Request.Headers.AcceptEncoding;
+        var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
         context.Request.Headers.Remove("Accept-Encoding");
         context.Request.Headers.Remove("If-None-Match");
         context.Request.Headers.Remove("If-Modified-Since");
@@ -150,6 +189,10 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             finally
             {
                 context.Response.Body = original;
+                if (acceptEncoding.Count > 0)
+                {
+                    context.Request.Headers.AcceptEncoding = acceptEncoding;
+                }
             }
 
             byte[]? edited = null;
@@ -157,7 +200,8 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             {
                 var contentType = context.Response.ContentType ?? string.Empty;
                 if (context.Response.StatusCode == StatusCodes.Status200OK
-                    && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase))
+                    && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
                     var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
@@ -178,9 +222,25 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
                 return;
             }
 
-            context.Response.Headers.Remove("ETag");
-            context.Response.Headers.Remove("Last-Modified");
-            context.Response.ContentLength = edited.Length;
+            // Jellyfin's Cache-Control stays: devices ask on every load, and get a 304 while the file is the one they have.
+            var headers = context.Response.Headers;
+            var etag = EntityTag(edited);
+            headers.Remove("Last-Modified");
+            headers.ETag = etag;
+            if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                headers.Append("Vary", "Accept-Encoding");
+            }
+
+            if (NoneMatchHas(ifNoneMatch, etag))
+            {
+                context.Response.StatusCode = StatusCodes.Status304NotModified;
+                context.Response.ContentLength = null;
+                context.Response.ContentType = null;
+                return;
+            }
+
+            context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
             await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
         }
     }

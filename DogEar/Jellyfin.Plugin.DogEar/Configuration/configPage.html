@@ -150,6 +150,14 @@
                         <label><input is="emby-checkbox" type="checkbox" id="ShowNextInSeries"><span>Show the next book of a series in Continue Listening</span></label>
                         <div class="fieldDescription checkboxFieldDescription">For series you're part-way through.</div>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowNewInSeriesShelf"><span>Show "New in Your Series" on the home screen</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">New Audible releases in series you've started, looked for once a day, also marked New on the series page.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowListenAgainShelf"><span>Show "Listen Again" on the home screen</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Books you've finished, the last finished first, after the other audiobook rows.</div>
+                    </div>
                     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowDetailButtons"><span>Add Listen and Chapters buttons to audiobook pages</span></label>
                     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="AlwaysShowNativeStopButton"><span>Always show a Stop button in Jellyfin's now-playing bar</span></label>
                     <div class="inputContainer">
@@ -231,7 +239,7 @@
             var pluginId = 'ef06ba72-e80c-4f01-b8f2-1394c9d9b014';
             var page = document.querySelector('#AudiobooksConfigPage');
             var bools = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
-                'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons',
+                'ShowNewInSeriesShelf', 'ShowListenAgainShelf', 'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons',
                 'AlwaysShowNativeStopButton', 'FetchMetadataAfterScan', 'OverwriteExistingMetadata', 'UseOnlineTitles', 'ReadSidecarChapters', 'UseAudibleChapters',
                 'SmartRewind', 'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost'];
             var ints = ['SkipBackSeconds', 'SkipForwardSeconds', 'ResumeRewindSeconds', 'PreviousChapterThresholdSeconds', 'HomeShelfLimit', 'AutoPlayCountdownSeconds'];

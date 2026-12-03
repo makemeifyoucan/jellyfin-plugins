@@ -116,6 +116,7 @@ public sealed partial class M4bCombiner
         }
 
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
+        _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
 
         if (_overrides.Get(book.Key) is { } o)
         {

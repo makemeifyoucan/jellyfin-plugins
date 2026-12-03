@@ -41,6 +41,7 @@ public sealed partial class BookService
     private readonly IProviderManager _providers;
     private readonly BookOverrides _overrides;
     private readonly WatchState _watch;
+    private readonly ListeningLog _listening;
     private readonly ILogger<BookService> _logger;
     private readonly ConcurrentDictionary<(Guid User, Guid Item), DateTime> _intents = new();
 
@@ -55,6 +56,7 @@ public sealed partial class BookService
         IProviderManager providers,
         BookOverrides overrides,
         WatchState watch,
+        ListeningLog listening,
         ILogger<BookService> logger)
     {
         _index = index;
@@ -67,12 +69,16 @@ public sealed partial class BookService
         _providers = providers;
         _overrides = overrides;
         _watch = watch;
+        _listening = listening;
         _logger = logger;
     }
 
     public BookIndex Index => _index;
 
     public ProgressStore Store => _store;
+
+    /// <summary>Gets the time listened and the books finished, per user.</summary>
+    public ListeningLog Listening => _listening;
 
     /// <summary>
     /// Whether the user may see this book (library access and parental controls).
@@ -329,7 +335,9 @@ public sealed partial class BookService
             })
             .ToList();
         var (settings, defaultSpeed) = _store.GetSettings(user.Id, book.Id);
-        detail.Settings = new BookSettingsDto { Speed = settings.Speed, DefaultSpeed = defaultSpeed, Boost = settings.Boost };
+        var (sleepTimer, bedtimeHour) = _store.GetSleep(user.Id);
+        detail.Settings = new BookSettingsDto { Speed = settings.Speed, DefaultSpeed = defaultSpeed, Boost = settings.Boost, SleepTimer = sleepTimer, BedtimeHour = bedtimeHour };
+        detail.Book.TimesFinished = TimesFinished(book, user, rp);
         return detail;
     }
 
@@ -405,26 +413,36 @@ public sealed partial class BookService
         var fileNames = book.Files.Select(f => f.Name ?? string.Empty).ToList();
         var namesAreUseless = fileNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() < fileNames.Count
             || fileNames.All(n => string.Equals(n, book.Title, StringComparison.OrdinalIgnoreCase));
+        var edits = _overrides.Get(book.Key)?.ChaptersFor(book); // an admin's edit wins
 
         for (var fi = 0; fi < book.Files.Count; fi++)
         {
             var file = book.Files[fi];
             var runtime = file.RunTimeTicks ?? 0;
             IReadOnlyList<ChapterInfo> markers = Array.Empty<ChapterInfo>();
-            try
+            IReadOnlyList<ChapterMark>? marks = null;
+            var edited = edits?.Marks?.TryGetValue(fi, out marks) == true;
+            if (edited)
             {
-                markers = _chapters.GetChapters(file.Id);
+                markers = marks!.Select(m => m.ToInfo()).ToList();
             }
-            catch (Exception ex)
+            else
             {
-                _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
+                try
+                {
+                    markers = _chapters.GetChapters(file.Id);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
+                }
             }
 
             var ordered = markers.Where(c => c.StartPositionTicks >= 0 && (runtime <= 0 || c.StartPositionTicks < runtime))
                 .OrderBy(c => c.StartPositionTicks)
                 .ToList();
 
-            if (ordered.Count > 1)
+            if (ordered.Count > 1 || (edited && ordered.Count == 1))
             {
                 embedded = true;
                 for (var ci = 0; ci < ordered.Count; ci++)
@@ -446,7 +464,12 @@ public sealed partial class BookService
             else
             {
                 string title;
-                if (book.Files.Count == 1)
+                string? named = null;
+                if (edits?.Titles?.TryGetValue(fi, out named) == true)
+                {
+                    title = named!;
+                }
+                else if (book.Files.Count == 1)
                 {
                     title = book.Title;
                 }
@@ -500,15 +523,91 @@ public sealed partial class BookService
     // ------------------------------------------------------------------ shelves
 
     /// <summary>
-    /// Both home shelves in one pass over the user's books.
+    /// How many times the user finished the book: as recorded, and at least once while it is finished (a book finished
+    /// before the record was kept).
+    /// </summary>
+    public int TimesFinished(Book book, User user, ResumePoint resume) =>
+        Math.Max(_listening.TimesFinished(user.Id, book.Id), resume.IsFinished ? 1 : 0);
+
+    /// <summary>
+    /// Records where the user is in one file of a book (playback, a stop, the queue moving on), and the book's finish
+    /// when this file turning finished finishes the book.
+    /// </summary>
+    public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, FileKey? key)
+    {
+        var turnsFinished = finished && book is not null && _store.Get(user.Id, fileId) is not { F: true };
+        var wasFinished = turnsFinished && GetResume(book!, user).IsFinished;
+        _store.Set(user.Id, fileId, ticks, finished, key);
+        if (turnsFinished)
+        {
+            NoteFinished(book!, user, wasFinished);
+        }
+    }
+
+    /// <summary>
+    /// Records a finish when the book is finished now and wasn't before the change the caller just made (playback reaching
+    /// the end, Mark played, "listened up to here" on the last chapter). A book finished before counts again only once at
+    /// least half of it was heard since (at any speed): replaying its end, or Mark unplayed and played, isn't another
+    /// listen. <paramref name="byHand"/>: marked rather than played, so Mark unplayed soon after takes it back.
+    /// </summary>
+    public void NoteFinished(Book book, User user, bool wasFinished, bool byHand = false)
+    {
+        if (wasFinished || !GetResume(book, user).IsFinished)
+        {
+            return;
+        }
+
+        if (_listening.TimesFinished(user.Id, book.Id) > 0
+            && _listening.ListenedSinceFinished(user.Id, book.Id) * TimeSpan.TicksPerSecond < book.DurationTicks / 2)
+        {
+            return;
+        }
+
+        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand);
+    }
+
+    /// <summary>
+    /// The home shelves in one pass over the user's books.
     /// Continue Listening: books in progress, plus the next unstarted book of any series the user is part-way
     /// through (only when nothing in that series is in progress, so there is never a second card for one series).
-    /// Recently Added: newest books the user has never started.
+    /// Recently Added: newest books the user has never started. Listen again (when asked for): finished books, the most
+    /// recently finished first.
     /// </summary>
-    public HomeDto GetHome(User user, int limit, bool includeNextInSeries)
+    public HomeDto GetHome(User user, int limit, bool includeNextInSeries, bool includeListenAgain = false) =>
+        GetHome(user, BooksWithProgress(user), limit, new HomeRows(true, includeNextInSeries, true, includeListenAgain));
+
+    /// <summary>The user's books, each with its progress: what the home rows choose from.</summary>
+    public List<(Book Book, ResumePoint Resume)> BooksWithProgress(User user) =>
+        GetVisibleBooks(user).Select(b => (b, GetResume(b, user))).ToList();
+
+    /// <summary>The home rows asked for, from the user's books and their progress (<see cref="BooksWithProgress"/>).</summary>
+    public HomeDto GetHome(User user, IReadOnlyList<(Book Book, ResumePoint Resume)> all, int limit, HomeRows rows)
     {
         // Progress is needed for every book to choose; the full card (cover tag etc.) only for the ones shown.
-        var all = GetVisibleBooks(user).Select(b => (Book: b, Resume: GetResume(b, user))).ToList();
+        var home = new HomeDto();
+        if (rows.RecentlyAdded)
+        {
+            home.RecentlyAdded = all.Where(x => !x.Resume.IsStarted)
+                .OrderByDescending(x => x.Book.DateAdded)
+                .Take(limit)
+                .Select(x => ToSummary(x.Book, user, x.Resume))
+                .ToList();
+        }
+
+        if (rows.ListenAgain)
+        {
+            home.ListenAgain = all.Where(x => x.Resume.IsFinished)
+                .OrderByDescending(x => x.Resume.LastActivityUtc ?? DateTime.MinValue)
+                .Take(limit)
+                .Select(x => ToSummary(x.Book, user, x.Resume))
+                .ToList();
+        }
+
+        if (!rows.ContinueListening)
+        {
+            return home;
+        }
+
         static bool InProgress(ResumePoint r) => r.IsStarted && !r.IsFinished;
         var shelf = new List<(Book Book, ResumePoint Resume, DateTime Activity, bool Next)>();
 
@@ -520,7 +619,7 @@ public sealed partial class BookService
             }
         }
 
-        if (includeNextInSeries)
+        if (rows.NextInSeries)
         {
             foreach (var g in all.Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))
                          .GroupBy(x => (x.Book.Series!.ToUpperInvariant(), (x.Book.Author ?? string.Empty).ToUpperInvariant())))
@@ -543,20 +642,13 @@ public sealed partial class BookService
             }
         }
 
-        return new HomeDto
+        home.ContinueListening = shelf.OrderByDescending(x => x.Activity).Take(limit).Select(x =>
         {
-            ContinueListening = shelf.OrderByDescending(x => x.Activity).Take(limit).Select(x =>
-            {
-                var s = ToSummary(x.Book, user, x.Resume);
-                s.NextInSeries = x.Next;
-                return s;
-            }).ToList(),
-            RecentlyAdded = all.Where(x => !x.Resume.IsStarted)
-                .OrderByDescending(x => x.Book.DateAdded)
-                .Take(limit)
-                .Select(x => ToSummary(x.Book, user, x.Resume))
-                .ToList()
-        };
+            var s = ToSummary(x.Book, user, x.Resume);
+            s.NextInSeries = x.Next;
+            return s;
+        }).ToList();
+        return home;
     }
 
     /// <summary>
@@ -583,3 +675,6 @@ public sealed partial class BookService
         ChapterIndex = chapterIndex
     };
 }
+
+/// <summary>Which home rows to build: Continue Listening (with the next book of series part-way through), Recently Added, Listen Again.</summary>
+public readonly record struct HomeRows(bool ContinueListening, bool NextInSeries, bool RecentlyAdded, bool ListenAgain);
