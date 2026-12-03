@@ -222,6 +222,14 @@ function addAudio(w, itemId, seconds, opts = {}) {
     Object.defineProperty(a, 'paused', { get: () => paused });
     // opts.rateEvents: ratechange as browsers send it, a queued event after the change (not while it is made).
     Object.defineProperty(a, 'playbackRate', { get: () => rate, set: v => { rate = v; if (opts.rateEvents) { queueMicrotask(() => a.dispatchEvent(new w.Event('ratechange'))); } } });
+    // Loading a new source puts the rate back to the element's default (the HTML load algorithm), as browsers do.
+    const setSrc = a.setAttribute.bind(a);
+    a.setAttribute = (name, value) => {
+        if (name === 'src' && rate !== a.defaultPlaybackRate) {
+            a.playbackRate = a.defaultPlaybackRate;
+        }
+        setSrc(name, value);
+    };
     Object.defineProperty(a, 'readyState', { get: () => 4 });
     a.play = () => { paused = false; fire('play'); fire('playing'); return Promise.resolve(); };
     a.pause = () => { paused = true; a.__pauses++; fire('pause'); };
