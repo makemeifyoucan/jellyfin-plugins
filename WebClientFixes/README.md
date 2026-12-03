@@ -167,10 +167,10 @@ compression as the device's `Accept-Encoding` asks (the plugin takes the header 
 back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
 page, it is compressed only over plain HTTP: Jellyfin leaves compression off over HTTPS it serves itself (ASP.NET
 Core's default), so there the page goes out plain, as it does without the plugin, and behind a reverse proxy the
-proxy's own compression applies. It also goes out with an ETag made from the edited page and Jellyfin's
-`Cache-Control: no-cache`, so a device loading it again gets a 304 with no body until the page changes (a switch, a
-check starting, an update). DogEar and Home Load Probe add their scripts to the same
-page the same way, each wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads
+proxy's own compression applies. It also goes out with an ETag made from the edited page (a weak one, since its Brotli,
+gzip and plain copies share it) and Jellyfin's `Cache-Control: no-cache`, so a device loading it again gets a 304 with
+no body until the page changes (a switch, a check starting, an update). DogEar and Home Load Probe add their scripts to
+the same page the same way, each wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads
 them) decides how the page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk
 changes, so it survives Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the
 hooks of the fixes that are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the
