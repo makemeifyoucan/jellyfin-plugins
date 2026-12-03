@@ -48,9 +48,6 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether changing quality, audio or subtitles while the video is still loading from a change keeps the position instead of starting at 0:00 (jellyfin-web #8725).</summary>
     public bool FixStreamPosition { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether the browser is told the playback position, so lock screens and media widgets can show the timeline (jellyfin-web #8384, #5208).</summary>
-    public bool FixMediaPosition { get; set; } = true;
-
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).
