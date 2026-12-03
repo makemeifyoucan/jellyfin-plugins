@@ -39,6 +39,23 @@ it once it ships (its changelog line is then the record). Rough effort: S (an af
 - Multi-file books whose chapters are the files: only titles can change there (kept as an override, since they come
   from file names).
 
+## Web player: events instead of a 1-second tick (M)
+
+- `audiobooks.js` checks the page once a second (`setInterval`): which element plays what, the position, the sleep timer,
+  credits, the end of the book. Most of that has an event to wait on instead: the element's `loadedmetadata`,
+  `emptied`, `timeupdate`, `ratechange`, `pause`/`play` and `ended`, Jellyfin's `playbackstart`/`playbackstop` on the
+  playback manager, and one `setTimeout` for the next moment that matters (the sleep timer's end, the start of credits).
+- What it fixes: the timing windows that stand in for events today (5 s before a missing source counts as a stop,
+  20 s for a file switch to land, the timer's 1 s granularity), and the work done each second on a phone or TV that
+  is only playing.
+- Keep one slow check (say every 10 s) as a safety net for elements that are swapped without events.
+- With it, two things that need a device to check: count Jellyfin's own Stop (`playbackManager.stop`) as a stop, once
+  it is sure Jellyfin doesn't call it between two files; and set only `playbackRate` for a book's speed, re-applied on
+  each file's `loadedmetadata`, not `defaultPlaybackRate`, which carries into whatever plays next on the element (today
+  `resetElement` puts it back).
+- Script size isn't a reason: Jellyfin already serves the plugin's scripts Brotli-compressed (measured on 12.4:
+  `audiobooks.js` is 193 KB, 59 KB on the wire).
+
 ## Small things
 
 - Metadata lookups don't remember "not found": a book whose ASIN Audnexus doesn't know asks Audnexus again on every

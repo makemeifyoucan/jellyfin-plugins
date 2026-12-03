@@ -49,7 +49,8 @@ public sealed class ClientController : AudiobooksControllerBase
     public ActionResult<ClientConfigDto> GetClientConfig()
     {
         var c = Plugin.Config;
-        var libraries = Books.Index.GetLibraries();
+        var user = CurrentUser();
+        var libraries = user is null ? new() : Books.GetUserLibraries(user); // only the user's own
         return new ClientConfigDto
         {
             SkipBackSeconds = Math.Clamp(c.SkipBackSeconds, 5, 300),

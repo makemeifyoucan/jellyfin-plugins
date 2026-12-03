@@ -6,6 +6,7 @@ using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 using User = Jellyfin.Database.Implementations.Entities.User;
 
@@ -21,16 +22,20 @@ public sealed class WatchState : IDisposable
 {
     private readonly IUserDataManager _userData;
     private readonly ILibraryManager _library;
+    private readonly ProgressStore _store;
+    private readonly Library.BookIndex _index;
     private readonly ILogger<WatchState> _logger;
     private readonly ConcurrentDictionary<(Guid User, Guid Item), Entry> _latest = new();
 
     // Per user, the ids of everything they marked a favourite: one query the first time, then kept by the event.
     private readonly ConcurrentDictionary<Guid, HashSet<Guid>> _favorites = new();
 
-    public WatchState(IUserDataManager userData, ILibraryManager library, ILogger<WatchState> logger)
+    public WatchState(IUserDataManager userData, ILibraryManager library, ProgressStore store, Library.BookIndex index, ILogger<WatchState> logger)
     {
         _userData = userData;
         _library = library;
+        _store = store;
+        _index = index;
         _logger = logger;
         _userData.UserDataSaved += OnSaved;
     }
@@ -89,6 +94,20 @@ public sealed class WatchState : IDisposable
         if (e.Item is AudioBook)
         {
             _latest[(e.UserId, e.Item.Id)] = new Entry(ud.PlaybackPositionTicks, ud.Played, ud.LastPlayedDate);
+
+            // "Mark played" or "unplayed" (Jellyfin's pages, any app, or the plugin's own buttons, which already did
+            // the same): the listener's word, so the plugin's record follows. Jellyfin's other saves don't touch it.
+            if (e.SaveReason == UserDataSaveReason.TogglePlayed)
+            {
+                if (ud.Played)
+                {
+                    _store.Set(e.UserId, e.Item.Id, e.Item.RunTimeTicks ?? 0, true, _index.KeyOf(e.Item.Id));
+                }
+                else
+                {
+                    _store.Remove(e.UserId, new[] { e.Item.Id });
+                }
+            }
         }
 
         if ((e.Item is AudioBook || e.Item is Folder) && _favorites.TryGetValue(e.UserId, out var set))

@@ -203,11 +203,13 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// After an explicit match, the stored description/genres/people no longer apply (layout fields stay).
+    /// After an explicit match, the stored description/genres/people no longer apply (layout fields stay). The kept cover
+    /// goes too when the match brought a cover of its own; otherwise it is still the book's cover and stays restorable.
     /// </summary>
-    public void ForgetItemEdits(Book book)
+    public void ForgetItemEdits(Book book, bool coverReplaced)
     {
-        if (_overrides.Get(book.Key) is { } o && o.HasItemEdits)
+        // A cover set on its own (upload or URL) is no item edit, and is replaced all the same.
+        if (_overrides.Get(book.Key) is { } o && (o.HasItemEdits || (coverReplaced && (o.CoverFile is not null || o.CoverUrl is not null))))
         {
             o.HasItemEdits = false;
             o.Overview = null;
@@ -215,13 +217,17 @@ public sealed partial class BookService
             o.Narrators = null;
             o.Publisher = null;
             o.Asin = null;
-            if (o.CoverFile is not null)
+            if (coverReplaced)
             {
-                DeleteCoverCopy(o.CoverFile); // the match's cover replaced it: the copy would only take up space
+                if (o.CoverFile is not null)
+                {
+                    DeleteCoverCopy(o.CoverFile); // the match's cover replaced it: the copy would only take up space
+                }
+
+                o.CoverFile = null;
+                o.CoverUrl = null;
             }
 
-            o.CoverFile = null;
-            o.CoverUrl = null;
             _overrides.Set(book.Key, o);
         }
     }

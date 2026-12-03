@@ -163,8 +163,7 @@ public sealed class BooksController : AudiobooksControllerBase
             return Unauthorized();
         }
 
-        var visible = Books.GetUserLibraryIds(user);
-        var libraries = Books.Index.GetLibraries().Where(l => visible.Contains(l.Id)).ToList();
+        var libraries = Books.GetUserLibraries(user);
         if (libraries.Any(l => l.Id.Equals(itemId)))
         {
             return Ok(new LocateDto { LibraryId = itemId });

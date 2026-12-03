@@ -81,6 +81,16 @@ var orwell = BookPathParser.Parse(R, $"{R}/George Orwell/Classics/1984/1984.m4b"
 Eq("4-digit title in series kept", "1984", orwell.Title);
 var habits = BookPathParser.Parse(R, $"{R}/Stephen Covey/7 Habits of Highly Effective People/x.m4b");
 Eq("bare number outside series kept", "7 Habits of Highly Effective People", habits.Title);
+Eq("a title that is all numbers: not an index and a rest", "11.22.63", BookPathParser.Parse(R, $"{R}/Stephen King/11.22.63/x.m4b").Title);
+Eq("a loose file whose title is all numbers", "11.22.63", BookPathParser.Parse(R, $"{R}/Stephen King/11.22.63.m4b").Title);
+Eq("a decimal number leading a title isn't book 4", "4.50 from Paddington", BookPathParser.Parse(R, $"{R}/Agatha Christie/4.50 from Paddington/x.m4b").Title);
+var marple = BookPathParser.Parse(R, $"{R}/Agatha Christie/Miss Marple/4.50 from Paddington/x.m4b");
+Check("...inside a series folder too", marple.Title == "4.50 from Paddington" && marple.SeriesIndex is null, $"{marple.Title} {marple.SeriesIndex}");
+var novella = BookPathParser.Parse(R, $"{R}/Author/Series/1.5 - Novella/x.mp3");
+Check("a half-step number before a dash is still an index", novella.Title == "Novella" && novella.SeriesIndex == 1.5m, $"{novella.Title} {novella.SeriesIndex}");
+Eq("a year before a title is still a year", 2004, BookPathParser.Parse(R, $"{R}/Author/2004 - Some Book/x.mp3").Year);
+var odyssey = BookPathParser.Parse(R, $"{R}/Arthur C. Clarke/Space Odyssey/Book 2 - 2010/x.m4b");
+Check("a book number before a title that is a number: both kept", odyssey.Title == "2010" && odyssey.SeriesIndex == 2m, $"{odyssey.Title} {odyssey.SeriesIndex}");
 
 // ---------------- Natural sort + file ordering
 var names = new[] { "Chapter 10.mp3", "Chapter 2.mp3", "Chapter 1.mp3", "chapter 11.mp3", "Chapter 02b.mp3" };
@@ -132,7 +142,7 @@ rp = ResumeCalculator.Calculate(new[] { F(600, 125, false, 60, jfPos: 0, jfAgo: 
 Check("tracked beats LastPlayedDate bump", rp.PositionTicks == 125 * T, rp.PositionTicks.ToString());
 
 rp = ResumeCalculator.Calculate(new[] { F(600, 125, false, 60, jfPos: 0, jfPlayed: true, jfAgo: 1) });
-Check("marked played in Jellyfin wins", rp.IsFinished);
+Check("Jellyfin's played flag and newer date don't override the plugin's record (its 5-minute rules, reports while paused)", !rp.IsFinished && rp.PositionTicks == 125 * T);
 
 rp = ResumeCalculator.Calculate(new[] { F(600, jfPos: 200, jfAgo: 100) });
 Check("jellyfin only", rp.PositionTicks == 200 * T);
@@ -171,10 +181,39 @@ Check("sim subtitle words", TextMatch.Similarity("Circe", "Circe A Novel") > 0.9
 Check("sim marked subtitle", TextMatch.Similarity("Leviathan Wakes", "Leviathan Wakes: The Expanse, Book 1") > 0.9);
 Check("sim long titles compared fairly", TextMatch.Similarity(new string('x', 250), new string('y', 250)) < 0.05);
 Check("author flip", TextMatch.AuthorSimilarity("Weir, Andy", new[] { "Andy Weir" }) == 1);
+Check("author: a short first name still matches", TextMatch.AuthorSimilarity("Matt Dinniman", new[] { "Matthew Dinniman" }) > 0.75, TextMatch.AuthorSimilarity("Matt Dinniman", new[] { "Matthew Dinniman" }).ToString("0.000"));
 var good = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Final Empire", "Mistborn, Book 1", new[] { "Brandon Sanderson" });
 var bad = TextMatch.Score("The Final Empire", "Brandon Sanderson", "The Well of Ascension", null, new[] { "Brandon Sanderson" });
 Check("score ranks", good > 0.9 && bad < good - 0.2, $"{good} {bad}");
 Check("accent", TextMatch.Similarity("Les Misérables", "Les Miserables") == 1);
+
+// automatic matching (at the default threshold): the right book in, its neighbours out
+var auto = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration().MatchThreshold;
+void Match(string name, bool expected, string title, string author, string candidate)
+{
+    var score = TextMatch.Score(title, author, candidate, null, new[] { author });
+    Check($"{name} ('{title}' / '{candidate}')", score >= auto == expected, score.ToString("0.000"));
+}
+
+Match("'Series - Title' folder: the title after the dash", true, "Red Rising - Golden Son", "Pierce Brown", "Golden Son");
+Match("'Series - Title' folder: not book 1 named after the series", false, "Red Rising - Golden Son", "Pierce Brown", "Red Rising");
+Match("another volume number isn't the book", false, "The Primal Hunter 3", "Zogarth", "The Primal Hunter 4");
+Match("the same volume is", true, "The Primal Hunter 3", "Zogarth", "The Primal Hunter 3");
+Match("'Series 3' isn't book 1 named after the series", false, "Dungeon Crawler Carl 3", "Matt Dinniman", "Dungeon Crawler Carl");
+Match("a sibling with different words isn't the book", false, "Harry Potter and the Goblet of Fire", "J.K. Rowling", "Harry Potter and the Order of the Phoenix");
+Match("a sibling with different words isn't the book", false, "Children of Time", "Adrian Tchaikovsky", "Children of Ruin");
+Match("still matched: a typo in the folder name", true, "Leviathon Wakes", "James S. A. Corey", "Leviathan Wakes");
+Match("still matched: the series name in front of the candidate's title", true, "The Final Empire", "Brandon Sanderson", "Mistborn: The Final Empire");
+Match("still matched: another country's title", true, "Harry Potter and the Philosopher's Stone", "J.K. Rowling", "Harry Potter and the Sorcerer's Stone");
+Match("still matched: a number that is the title", true, "Fahrenheit 451", "Ray Bradbury", "Fahrenheit 451");
+Match("still matched: a number that is the title", true, "Catch-22", "Joseph Heller", "Catch-22: 50th Anniversary Edition");
+Check("still matched: subtitle words after a dash in the folder", TextMatch.Similarity("Circe - A Novel", "Circe") > 0.9);
+Match("'Title - Series N' folder: the title before the dash", true, "Leviathan Wakes - The Expanse 1", "James S. A. Corey", "Leviathan Wakes");
+Match("'Title - Series N' folder, a later book", true, "Caliban's War - The Expanse 2", "James S. A. Corey", "Caliban's War");
+Match("'Series - N' isn't book 1 named after the series", false, "Dungeon Crawler Carl - 3", "Matt Dinniman", "Dungeon Crawler Carl");
+Match("'Series - Book N' isn't either", false, "Dungeon Crawler Carl - Book 3 Part", "Matt Dinniman", "Dungeon Crawler Carl");
+Match("a hyphenated series name before the dash", true, "Spider-Man - Forever Young", "Stefan Petrucha", "Forever Young");
+Match("'Series 1' is book 1, named after the series", true, "Dungeon Crawler Carl 1", "Matt Dinniman", "Dungeon Crawler Carl");
 Eq("html", "Para one.\n\nPara two & more", TextMatch.HtmlToText("<p>Para one.</p><p>Para two &amp; more</p>"));
 
 // ---------------- RenameTracker.Match

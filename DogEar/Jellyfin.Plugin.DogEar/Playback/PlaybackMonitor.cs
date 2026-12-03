@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Storage;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -22,6 +23,13 @@ public sealed class PlaybackMonitor : IHostedService
 {
     private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
     private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
+
+    // A stop this close to the end is the end: a VBR file's real length can fall a little short of the one measured.
+    private static readonly long StopAtEndTicks = TimeSpan.FromSeconds(30).Ticks;
+
+    // Files whose stop Jellyfin called complete though their position was short of the end, for 30 s (see
+    // OnPlaybackStopped and FinishPrevious).
+    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
 
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
@@ -96,7 +104,17 @@ public sealed class PlaybackMonitor : IHostedService
         {
             var prior = _store.Get(user.Id, e.Item.Id);
             var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
-            var finished = e.PlayedToCompletion || (runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks);
+
+            // For an audiobook, Jellyfin's PlayedToCompletion means "stopped in its last MaxAudiobookResume minutes" (5 by
+            // default), not "at the end": trusted only for a stop that reports no position. A file whose length Jellyfin
+            // measured too long (VBR) ends short of it; when the book's next file starts right after, it counts as
+            // finished then (OnPlaybackStart).
+            var finished = e.PlaybackPositionTicks is null ? e.PlayedToCompletion : runtime > 0 && pos >= runtime - StopAtEndTicks;
+            if (!finished && e.PlayedToCompletion)
+            {
+                _completeStops.Set((user.Id, e.Item.Id), true);
+            }
+
             if (!finished && pos < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > pos)
             {
                 // Stopped almost immediately after a resume: keep the earlier position.
@@ -131,6 +149,7 @@ public sealed class PlaybackMonitor : IHostedService
         foreach (var u in e.Users)
         {
             _books.StartedPlaying(book, u);
+            FinishPrevious(book, u, item.Id);
         }
 
         var user = e.Users[0];
@@ -176,6 +195,20 @@ public sealed class PlaybackMonitor : IHostedService
             var plan = _books.BuildPlan(book, user, null, null, false);
             _ = ReplanLaterAsync(session, user.Id, plan, book.Title);
         }
+    }
+
+    // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
+    // (short of the length Jellyfin measured for it).
+    private void FinishPrevious(Book book, Jellyfin.Database.Implementations.Entities.User user, Guid startedId)
+    {
+        var at = book.IndexOf(startedId);
+        if (at <= 0 || !_completeStops.TryTake((user.Id, book.Files[at - 1].Id)))
+        {
+            return;
+        }
+
+        var previous = book.Files[at - 1];
+        _store.Set(user.Id, previous.Id, previous.RunTimeTicks ?? 0, true, book.KeyAt(at - 1));
     }
 
     private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)

@@ -76,29 +76,41 @@ public sealed class LibraryIntegration : IHostedService
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            var previouslyAdded = (config.ExcludedFromLatestByPlugin ?? Array.Empty<Guid>()).ToHashSet();
+            // Settings from before 0.5.4 kept one list for everyone: each user's share of it is read as the plugin's.
+            var legacy = (config.ExcludedFromLatestByPlugin ?? Array.Empty<Guid>()).ToHashSet();
+            var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
+                .GroupBy(x => x.UserId)
+                .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
+            var next = new Dictionary<Guid, HashSet<Guid>>(); // the present users' additions; users that are gone drop out
             var wanted = !removeAll && config.HideNativeRecentlyAdded
                 ? _index.GetLibraries().Select(l => l.Id).ToHashSet()
                 : new HashSet<Guid>();
 
-            foreach (var user in _users.GetUsers().ToList())
+            foreach (var user in _users.GetUsers())
             {
                 try
                 {
                     var userConfig = _users.GetUserDto(user).Configuration;
                     var excludes = (userConfig.LatestItemsExcludes ?? Array.Empty<Guid>()).ToHashSet();
+                    var added = record.TryGetValue(user.Id, out var known) ? new HashSet<Guid>(known) : legacy.Where(excludes.Contains).ToHashSet();
                     var before = excludes.Count;
                     var changed = false;
 
-                    // Remove what we added earlier but no longer want.
-                    foreach (var id in previouslyAdded.Where(id => !wanted.Contains(id)))
+                    // Take out only what the plugin added and no longer wants; a library the user excluded themselves
+                    // was never the plugin's to add, so it is never recorded and never removed.
+                    foreach (var id in added.Where(id => !wanted.Contains(id)).ToList())
                     {
                         changed |= excludes.Remove(id);
+                        added.Remove(id);
                     }
 
                     foreach (var id in wanted)
                     {
-                        changed |= excludes.Add(id);
+                        if (excludes.Add(id))
+                        {
+                            added.Add(id);
+                            changed = true;
+                        }
                     }
 
                     if (changed)
@@ -107,16 +119,33 @@ public sealed class LibraryIntegration : IHostedService
                         await _users.UpdateConfigurationAsync(user.Id, userConfig).ConfigureAwait(false);
                         _logger.LogInformation("DogEar: updated Recently Added exclusions for {User} ({Before} -> {After})", user.Username, before, excludes.Count);
                     }
+
+                    if (added.Count > 0)
+                    {
+                        next[user.Id] = added;
+                    }
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "DogEar: could not update home settings for {User}", user.Username);
+
+                    // What the plugin added for them stays recorded, the old single list's share too (it is cleared
+                    // below): ids they don't have are dropped from the record on the next run.
+                    var kept = record.TryGetValue(user.Id, out var known) ? known : legacy;
+                    if (kept.Count > 0)
+                    {
+                        next[user.Id] = new HashSet<Guid>(kept);
+                    }
                 }
             }
 
-            if (!previouslyAdded.SetEquals(wanted))
+            // Legacy entries are a change too: moved to the per-user record.
+            if (legacy.Count > 0 || !SameRecord(record, next))
             {
-                config.ExcludedFromLatestByPlugin = wanted.ToArray();
+                config.ExcludedForUsers = next.OrderBy(kv => kv.Key)
+                    .Select(kv => new UserExclusions { UserId = kv.Key, LibraryIds = kv.Value.OrderBy(id => id).ToArray() })
+                    .ToArray();
+                config.ExcludedFromLatestByPlugin = Array.Empty<Guid>();
                 save();
             }
         }
@@ -125,6 +154,10 @@ public sealed class LibraryIntegration : IHostedService
             _gate.Release();
         }
     }
+
+    // Whether the saved record holds the same additions as the new one (which has no users with none).
+    private static bool SameRecord(Dictionary<Guid, HashSet<Guid>> saved, Dictionary<Guid, HashSet<Guid>> next) =>
+        saved.Count(kv => kv.Value.Count > 0) == next.Count && next.All(kv => saved.TryGetValue(kv.Key, out var ids) && ids.SetEquals(kv.Value));
 
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration e)
     {

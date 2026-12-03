@@ -106,6 +106,13 @@ public sealed partial class BookService
         }
     }
 
+    /// <summary>The audiobook libraries the user can open.</summary>
+    public List<(Guid Id, string Name, string[] Locations)> GetUserLibraries(User user)
+    {
+        var visible = GetUserLibraryIds(user);
+        return Index.GetLibraries().Where(l => visible.Contains(l.Id)).ToList();
+    }
+
     public IEnumerable<Book> GetVisibleBooks(User user, Guid? libraryId = null)
     {
         var visibleLibraries = GetUserLibraryIds(user);

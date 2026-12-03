@@ -65,7 +65,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether opening an audiobook library opens the audiobook browser.</summary>
     public bool OpenLibrariesInBrowser { get; set; } = true;
 
-    /// <summary>Gets or sets the library ids this plugin added to users' "exclude from latest" lists (so they can be removed again).</summary>
+    /// <summary>
+    /// Gets or sets, per user, the audiobook libraries this plugin added to their "exclude from latest" list: only those
+    /// are taken out again (a library the user excluded themselves stays excluded).
+    /// </summary>
+    public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
+
+    /// <summary>Gets or sets what settings before 0.5.4 kept instead of <see cref="ExcludedForUsers"/>: one list for every user.</summary>
     public Guid[] ExcludedFromLatestByPlugin { get; set; } = Array.Empty<Guid>();
 
     public bool ShowDetailButtons { get; set; } = true;
@@ -109,4 +115,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether Audible chapter timings are used for matched single-file books without embedded chapters (only when the runtime matches).</summary>
     public bool UseAudibleChapters { get; set; }
+}
+
+/// <summary>The audiobook libraries the plugin added to one user's "exclude from latest" list.</summary>
+public class UserExclusions
+{
+    public Guid UserId { get; set; }
+
+    public Guid[] LibraryIds { get; set; } = Array.Empty<Guid>();
 }

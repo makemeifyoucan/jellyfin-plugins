@@ -125,7 +125,7 @@ var store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 var savedImages = new List<string>();
 var providers = Fake<IProviderManager>.Create((m, a) => { if (m.Name == "SaveImage") { savedImages.Add(a![1]?.ToString() ?? "stream"); return Task.CompletedTask; } return Common(m, a); });
 Jellyfin.Plugin.DogEar.Plugin.Config.SmartRewind = false; // the fixed-rewind checks below; smart rewind has its own
-var watch = new WatchState(userDataMgr, library, NullLogger<WatchState>.Instance);
+var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
 var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, overrides, watch, NullLogger<BookService>.Instance);
 var monitor = new PlaybackMonitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : Common(m, a));
@@ -311,7 +311,7 @@ var coverCopy = overrides.Get(NewDir)!.CoverFile!;
 var copies = Directory.GetFiles(overrides.CoverDirectory).Length;
 Check("empty cover upload: refused, nothing kept", !await svc.SaveCoverAsync(renamed, new MemoryStream(), "image/png", default)
     && Directory.GetFiles(overrides.CoverDirectory).Length == copies && overrides.Get(NewDir)!.CoverFile == coverCopy);
-svc.ForgetItemEdits(renamed);
+svc.ForgetItemEdits(renamed, coverReplaced: true);
 Check("identify: the replaced cover's copy is deleted", !File.Exists(coverCopy) && overrides.Get(NewDir) is { CoverFile: null, Overview: null });
 
 // ---------- 1.2: rename a single file (name changes, size identifies it)
@@ -342,7 +342,7 @@ var http = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.
 var sources = (new AudibleSource(http, NullLogger<AudibleSource>.Instance), new ITunesSource(http, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(http, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(http, NullLogger<GoogleBooksSource>.Instance));
 var meta = new BookMetadataService(sources.Item1, sources.Item2, sources.Item3, sources.Item4, library, providers, NullLogger<BookMetadataService>.Instance);
 var scanState = new ScanState(paths, NullLogger<ScanState>.Instance);
-var processor = new BookProcessor(meta, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+var processor = new BookProcessor(meta, overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
 var watcher = new NewBookWatcher(library, index, processor, NullLogger<NewBookWatcher>.Instance);
 await watcher.StartAsync(default);
 var fresh = Ab($"{Root}/Becky Chambers/A Psalm for the Wild-Built/psalm.m4b", 240, mixed: false); fresh.Size = 111_111_111;
@@ -378,7 +378,7 @@ var r1 = await meta2.SearchAsync("Unfindable Book", "Nobody", default);
 var afterFirst = counter.Count;
 await meta2.SearchAsync("Unfindable Book", "Nobody", default);
 Check("repeat search answered from cache", afterFirst > 0 && counter.Count == afterFirst, $"{afterFirst} -> {counter.Count}");
-var proc2 = new BookProcessor(meta2, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+var proc2 = new BookProcessor(meta2, overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
 var multiBook = index.GetBooks().First(b => b.Representative is Folder);
 ResponseCache.Clear();
 await proc2.FillMetadataAsync(multiBook, false, default);
@@ -800,7 +800,7 @@ index.Invalidate();
 var relisten = index.FindByAnyId(againFiles[0].Id)!;
 svc.MarkFinished(relisten, user);
 await Task.Delay(20);
-PlaybackStopEventArgs Stop(BaseItem item, double minutes, bool completed = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, PlayedToCompletion = completed, Session = session };
+PlaybackStopEventArgs Stop(BaseItem item, double? minutes, bool completed = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, PlayedToCompletion = completed, Session = session };
 Raise("PlaybackProgress", Prog(againFiles[0], 12)); // part 1 again, past its first seconds
 rp = svc.GetResume(relisten, user);
 Check("listening again: in progress in part 1", rp.IsStarted && !rp.IsFinished && rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
@@ -870,6 +870,169 @@ await Task.Delay(100);
 Check("start over: lapses when the book doesn't start in time", svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
 BookService.StartOverLifetime = TimeSpan.FromMinutes(2);
 
+// ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
+var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
+var solo1 = Ab($"{soloPath}/The Dispossessed.m4b", 600, mixed: false, name: "The Dispossessed"); solo1.Size = 66_000_001;
+allItems.Add(solo1);
+index.Invalidate();
+var soloBook = index.FindByAnyId(solo1.Id)!;
+store.AddBookmark(user.Id, soloBook.Id, 0, TimeSpan.FromMinutes(42).Ticks, "Shevek's wall", soloBook.KeyAt(0));
+store.AddBookmark(user.Id, soloBook.Id, 0, TimeSpan.FromMinutes(43).Ticks, "no file key");
+store.SaveSettings(user.Id, soloBook.Id, 1.4, null, true, soloBook.KeyAt(0));
+var soloFolder = new Folder { Id = Guid.NewGuid(), Path = soloPath, Name = "The Dispossessed" };
+var solo2 = Ab($"{soloPath}/Bonus Interview.mp3", 20, mixed: true, name: "Bonus Interview"); solo2.Size = 66_000_002;
+folders.Add(soloFolder); allItems.Add(solo2);
+foreach (var f in new[] { solo1, solo2 }) { f.IsInMixedFolder = true; }
+index.Invalidate();
+var soloNow = index.FindByAnyId(solo1.Id)!;
+await renames.MigrateAsync();
+var soloMarks = store.GetBookmarks(user.Id, soloNow.Id);
+Check("one-file book became a folder: a new book id", soloNow.Id != soloBook.Id && soloNow.Files.Count == 2, $"{soloNow.Id == soloBook.Id} {soloNow.Files.Count}");
+Check("...its bookmarks follow, one without a file key too", soloMarks.Count == 2 && soloMarks.Any(b => b.Note == "Shevek's wall" && b.FileIndex == soloNow.IndexOf(solo1.Id)) && store.GetBookmarks(user.Id, soloBook.Id).Count == 0, string.Join(",", soloMarks.Select(b => b.Note + "@" + b.FileIndex)));
+Check("...the one without a file key into the same file, not the folder's first file", soloNow.IndexOf(solo1.Id) != 0 && soloMarks.Single(b => b.Note == "no file key").FileIndex == soloNow.IndexOf(solo1.Id), string.Join(",", soloMarks.Select(b => b.Note + "@" + b.FileIndex)));
+Check("...and its speed and voice boost", store.GetSettings(user.Id, soloNow.Id).Book is { Speed: 1.4, Boost: true });
+
+// ---------- Jellyfin's 5-minute rules don't decide where the listener is
+var parts = Enumerable.Range(1, 3).Select(n => { var x = Ab($"{Root}/Becky Chambers/Record of a Spaceborn Few/0{n} Part {n}.mp3", 30, name: "Part " + n); x.Size = 44_000_000 + n; return x; }).ToList();
+var longOne = Ab($"{Root}/Neal Stephenson/Anathem/Anathem.m4b", 960, mixed: false, name: "Anathem"); longOne.Size = 88_000_001;
+folders.Add(new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Becky Chambers/Record of a Spaceborn Few", Name = "Record of a Spaceborn Few" });
+allItems.AddRange(parts); allItems.Add(longOne);
+index.Invalidate();
+var spaceborn = index.FindByAnyId(parts[0].Id)!;
+var anathem = index.FindByAnyId(longOne.Id)!;
+Raise("PlaybackStopped", Stop(parts[0], 30, completed: true));
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(parts[1], 27, completed: true)); // 3 minutes left: Jellyfin calls it complete
+rp = svc.GetResume(spaceborn, user);
+Check("stop in a file's last 5 minutes: resumes there, not at the next file", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(27).Ticks && !store.Get(user.Id, parts[1].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
+Raise("PlaybackStopped", Stop(longOne, 956, completed: true)); // 15:56 of 16 h
+rp = svc.GetResume(anathem, user);
+var anathemPlan = svc.BuildPlan(anathem, user, null, null, false);
+Check("stop in a single-file book's last 5 minutes: not finished, Resume goes back there", !rp.IsFinished && anathemPlan.StartPositionTicks > TimeSpan.FromMinutes(950).Ticks, $"{rp.IsFinished} {anathemPlan.StartPositionTicks}");
+Raise("PlaybackStopped", Stop(longOne, null, completed: true));
+Check("a stop with no position: Jellyfin's word for it", svc.GetResume(anathem, user).IsFinished);
+Raise("PlaybackStopped", Stop(longOne, 959.8, completed: false));
+Check("a stop in the last 30 s is the end", store.Get(user.Id, longOne.Id)!.F);
+
+// a file Jellyfin measured too long ends short of it: finished once the next file starts right after
+Raise("PlaybackStopped", Stop(parts[1], 28.5, completed: true));
+svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 2, null, false));
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+await Task.Delay(100);
+Check("next file started right after a complete stop: that file finished", store.Get(user.Id, parts[1].Id)!.F);
+
+// paused in a file's last minutes: Jellyfin's progress reports mark it played and move its date; the plugin's record stands
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(parts[2], 27));
+userData[(user.Id, parts[2].Id)] = new UserItemData { Key = parts[2].Id.ToString("N"), Played = true, PlaybackPositionTicks = 0, LastPlayedDate = DateTime.UtcNow.AddMinutes(5) };
+void Saved(BaseItem item, UserDataSaveReason reason) => Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = user.Id, Item = item, UserData = userData[(user.Id, item.Id)], SaveReason = reason });
+Saved(parts[2], UserDataSaveReason.PlaybackProgress);
+rp = svc.GetResume(spaceborn, user);
+Check("Jellyfin's played flag from its own rules: the plugin's position stands", !rp.IsFinished && rp.FileIndex == 2 && rp.PositionTicks == TimeSpan.FromMinutes(27).Ticks, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
+Saved(parts[2], UserDataSaveReason.TogglePlayed);
+Check("an explicit mark played in Jellyfin: the plugin follows", store.Get(user.Id, parts[2].Id) is { F: true } && svc.GetResume(spaceborn, user).IsFinished);
+userData[(user.Id, parts[2].Id)] = new UserItemData { Key = parts[2].Id.ToString("N"), Played = false };
+Saved(parts[2], UserDataSaveReason.TogglePlayed);
+Check("an explicit mark unplayed in Jellyfin: the plugin follows", store.Get(user.Id, parts[2].Id) is null && !svc.GetResume(spaceborn, user).IsFinished);
+
+// ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
+System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h));
+BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
+{
+    var none = Http(new NotFoundHandler());
+    return new BookMetadataService(new AudibleSource(none, NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, providers, NullLogger<BookMetadataService>.Instance);
+}
+
+var olHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/search.json"] = """{"docs":[{"key":"/works/OL42W","title":"The Right Book","author_name":["Right Author"],"first_publish_year":2015,"publisher":["Right House"],"isbn":["9781111111111"]}]}""",
+    ["/works/OL42W.json"] = """{"title":"The Right Book","first_publish_date":"2015"}""",
+});
+ResponseCache.Clear();
+var idMeta = MetaWith(olHttp);
+var idItem = new Folder { Id = Guid.NewGuid(), Path = "/x/identify", Name = "Some Book", ProductionYear = 1990, Overview = "The wrong book's text.", Studios = new[] { "Wrong House" }, LockedFields = new[] { MetadataField.Name } };
+idItem.SetProviderId("Audible", "B0WRONG000");
+idItem.SetProviderId("ISBN", "9780000000001");
+var picked = await idMeta.GetByMatchIdAsync("OpenLibrary:OL42W", default);
+Check("an Open Library match is completed from its search index (the work record has no authors, publisher or ISBN)", picked is { Publisher: "Right House", Isbn: "9781111111111" } && picked.Authors.Contains("Right Author"), picked?.Publisher);
+await idMeta.ApplyAsync(idItem, picked!, ApplyMode.Replace, default);
+Check("identify: the pick's year, publisher and ISBN replace the old match's",
+    idItem.ProductionYear == 2015 && idItem.Studios.SequenceEqual(new[] { "Right House" }) && idItem.GetProviderId("ISBN") == "9781111111111", $"{idItem.ProductionYear} {string.Join(",", idItem.Studios)}");
+Check("identify: what the pick lacks is cleared, not left from the wrong book (description, the ASIN, even with the title locked)",
+    idItem.Overview is null && idItem.GetProviderId("Audible") is null, $"{idItem.Overview} {idItem.GetProviderId("Audible")}");
+idItem.SetProviderId("Audible", "B0EDITED00");
+await idMeta.ApplyAsync(idItem, new BookCandidate { Source = "Audible", Id = "B0OTHER000", Asin = "B0OTHER000", Title = "The Right Book" }, ApplyMode.Fill, default);
+Check("automatic refresh: an edited ASIN (title locked) stays", idItem.GetProviderId("Audible") == "B0EDITED00");
+await idMeta.ApplyAsync(idItem, new BookCandidate { Source = "Audible", Id = "B0RIGHT000", Asin = "B0RIGHT000", Title = "The Right Book" }, ApplyMode.Replace, default);
+Check("identify: the picked ASIN wins over an edited one", idItem.GetProviderId("Audible") == "B0RIGHT000");
+
+// "overwrite" on: an automatic run takes the match's text but leaves a cover an admin set
+var coverHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/search.json"] = """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":123}]}""",
+    ["/works/OL7W.json"] = """{"title":"Ancillary Justice","description":"Breq was a ship.","covers":[123]}""",
+});
+ResponseCache.Clear();
+overrides.Set(relisten.Key, new BookOverride { CoverUrl = "https://example.org/mine.jpg" });
+var coverProc = new BookProcessor(MetaWith(coverHttp), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+savedImages.Clear();
+await coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+Check("overwrite: the match's description applied, the admin's cover kept", againFolder.Overview == "Breq was a ship." && !savedImages.Any(u => u.Contains("covers.openlibrary.org")), string.Join(",", savedImages));
+
+// Identify picking a result without a cover: the uploaded cover is still the book's, so its kept copy stays
+var keptCover = Path.Combine(overrides.CoverDirectory, "kept-test.png");
+File.WriteAllBytes(keptCover, new byte[] { 1 });
+overrides.Set(relisten.Key, new BookOverride { HasItemEdits = true, CoverFile = keptCover, Overview = "edited" });
+svc.ForgetItemEdits(index.GetBook(relisten.Id)!, coverReplaced: false);
+Check("identify without a cover: the cover's kept copy stays", File.Exists(keptCover) && overrides.Get(relisten.Key)?.CoverFile == keptCover && overrides.Get(relisten.Key)?.Overview is null);
+
+// Identify bringing a cover over one uploaded on its own (no other edit): the upload is no longer the book's cover
+overrides.Set(relisten.Key, new BookOverride { CoverFile = keptCover });
+svc.ForgetItemEdits(index.GetBook(relisten.Id)!, coverReplaced: true);
+Check("identify with a cover over a cover-only edit: its copy and record go", !File.Exists(keptCover) && overrides.Get(relisten.Key) is not { CoverFile: not null });
+
+// ---------- the player's settings name only the libraries the user can open
+var outsider = new User("outsider", "Default", "Default");
+TestRoot.NoAccess.Add(outsider.Id);
+Jellyfin.Plugin.DogEar.Api.ClientConfigDto ConfigFor(User who)
+{
+    var controller = new ClientController(svc, Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? who : Common(m, a)))
+    {
+        ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+        {
+            HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[] { new System.Security.Claims.Claim("Jellyfin-UserId", who.Id.ToString()) }, "test")) }
+        }
+    };
+    return controller.GetClientConfig().Value!;
+}
+Check("client settings: the user's audiobook library is listed", ConfigFor(user).LibraryIds.Contains(libId));
+Check("client settings: a user without access gets neither its id nor its name", ConfigFor(outsider) is { LibraryIds.Length: 0, LibraryName: null });
+
+// ---------- the Audible id field: audiobooks and the audiobook libraries' folders only
+var audibleId = new AudibleExternalId(index);
+Check("audible id: on audiobooks and book folders", audibleId.Supports(phm) && audibleId.Supports(againFolder));
+Check("audible id: not on a TV series or another library's folder", !audibleId.Supports(new MediaBrowser.Controller.Entities.TV.Series { Path = Root + "/Not A Series" }) && !audibleId.Supports(new Folder { Path = "/media/Movies/Some Film" }));
+
+// ---------- cached metadata answers past their time are dropped, not kept until the cache fills
+ResponseCache.Clear();
+ResponseCache.Lifetime = TimeSpan.FromMilliseconds(50);
+ResponseCache.Set("https://example.org/a", "{}");
+await Task.Delay(100);
+Check("response cache: an expired answer is dropped where it's found", ResponseCache.TryGet("https://example.org/a") is null && ResponseCache.Count == 0);
+ResponseCache.Lifetime = TimeSpan.FromMinutes(30);
+var swept = new Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, string>(TimeSpan.FromMilliseconds(50), 10);
+swept.Set("a", "x");
+await Task.Delay(400);
+Check("expiring cache: swept on its own once expired (a scan's answers don't stay after it)", swept.Count == 0, swept.Count.ToString());
+var capped = new Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, string>(TimeSpan.FromHours(1), 8);
+for (var i = 0; i < 9; i++)
+{
+    capped.Set("k" + i, "x");
+    await Task.Delay(2); // distinct times, so "oldest" is well defined
+}
+
+Check("expiring cache: full, the oldest go first", capped.Count <= 8 && !capped.TryGet("k0", out _) && capped.TryGet("k8", out _), capped.Count.ToString());
+
 // ---------- data files: an unreadable one is kept aside, not overwritten by the next save
 var brokenPath = Path.Combine(tmp, "Audiobooks", "broken-test.json");
 File.WriteAllText(brokenPath, "{ not json");
@@ -901,11 +1064,23 @@ var integ = new LibraryIntegration(integUsers, index, NullLogger<LibraryIntegrat
 var integConfig = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
 var configSaves = 0;
 await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: false);
-Check("recently added: the audiobook library excluded for the user, their own exclusions kept",
-    userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedFromLatestByPlugin.SequenceEqual(new[] { libId }) && configSaves == 1);
+Check("recently added: the audiobook library excluded for the user, their own exclusions kept, the addition recorded for them",
+    userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedForUsers.Single() is { } rec && rec.UserId == user.Id && rec.LibraryIds.SequenceEqual(new[] { libId }) && configSaves == 1);
 await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
 Check("uninstall: the plugin's exclusion removed, the user's own kept",
-    !userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedFromLatestByPlugin.Length == 0 && configSaves == 2);
+    !userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedForUsers.Length == 0 && configSaves == 2);
+
+// a user who had excluded the audiobook library themselves keeps it, whatever the plugin does
+userConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: false);
+Check("their own exclusion: nothing to add, nothing recorded", integConfig.ExcludedForUsers.Length == 0 && userConfig.LatestItemsExcludes.SequenceEqual(new[] { libId }));
+await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
+Check("their own exclusion survives the setting turned off or an uninstall", userConfig.LatestItemsExcludes.Contains(libId));
+
+// settings from before kept one list for everyone: read as the plugin's for whoever has it, then kept per user
+var legacyConfig = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = false, ExcludedFromLatestByPlugin = new[] { libId } };
+await integ.ApplyAsync(legacyConfig, () => configSaves++, removeAll: false);
+Check("old settings: their single list is taken over and removed with the setting off", !userConfig.LatestItemsExcludes.Contains(libId) && legacyConfig.ExcludedFromLatestByPlugin.Length == 0);
 
 // ---------- speed and voice boost: kept per user and book, the default from the last speed picked
 var setBook = index.FindByAnyId(hp[2].Id)!;
@@ -1048,5 +1223,8 @@ public class TestRoot : Folder
 {
     private readonly BaseItem _lib;
     public TestRoot(BaseItem lib) { _lib = lib; }
-    public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery query = null) => new[] { _lib };
+    // Users that can open no library.
+    public static HashSet<Guid> NoAccess { get; } = new();
+    public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery query = null) =>
+        NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };
 }

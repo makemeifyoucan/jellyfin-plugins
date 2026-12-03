@@ -45,6 +45,16 @@ html.abp-cover header.MuiAppBar-root > .MuiToolbar-root + .MuiToolbar-root {
     display: block;
 }
 
+/* In the TV layout the card is the button a remote moves to (as cardBuilder draws it there): no button chrome of its own. */
+button.abp-card {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+}
+
 .abp-card .cardImageContainer,
 .abp-person .cardImageContainer,
 .detailImageContainer .cardImageContainer {
