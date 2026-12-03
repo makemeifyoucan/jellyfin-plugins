@@ -25,31 +25,31 @@ void Check(string name, bool ok, string? detail = null)
 
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
-Check("config: all on by default", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("config: all on by default", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixNowPlayingStop = false;
-Check("config: one off", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("config: one off", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixNowPlayingStop = true;
 cfg.FixNativeSubtitles = false;
-Check("0.10: native-subtitles has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("0.10: native-subtitles has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixNativeSubtitles = true;
 cfg.FixPauseKey = false;
-Check("0.11: pause-key has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("0.11: pause-key has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixPauseKey = true;
 cfg.FixBitrateCap = false;
-Check("0.12: bitrate-cap has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("0.12: bitrate-cap has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixBitrateCap = true;
 cfg.FixSubtitleOffset = false;
 cfg.FixDashboardPages = false;
-Check("0.13: subtitle-offset and dashboard-pages have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("0.13: subtitle-offset and dashboard-pages have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,native-subtitles,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixSubtitleOffset = true;
 cfg.FixDashboardPages = true;
 cfg.FixHomeRefresh = false;
 cfg.FixAppFullscreen = false;
-Check("0.14: home-refresh and app-fullscreen have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-rows,shuffle-order,app-links,stream-position,media-position");
+Check("0.14: home-refresh and app-fullscreen have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,app-links,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position");
 cfg.FixHomeRefresh = true;
 cfg.FixAppFullscreen = true;
 cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixMediaPosition = false;
-Check("0.15: the five new fixes have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen");
+Check("0.15: the five new fixes have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages");
 cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixMediaPosition = true;
 
 // ---------------- Inject (pure)
@@ -152,7 +152,7 @@ string Modes(FixRetirement x, PluginConfiguration c)
     return $"f={string.Join(',', m.Fix)} c={string.Join(',', m.Check)} w={string.Join(',', m.Watch)}";
 }
 
-const string All4 = "stale-player,nowplaying-stop,wake-audio,native-subtitles";
+const string All4 = "stale-player,wake-audio,nowplaying-stop,native-subtitles";
 // The walkthrough below spells out the first four fixes' modes, so it runs with the later fixes switched off.
 var conf = new PluginConfiguration { FixPauseKey = false, FixBitrateCap = false, FixSubtitleOffset = false, FixDashboardPages = false, FixHomeRefresh = false, FixAppFullscreen = false, FixHomeRows = false, FixShuffleOrder = false, FixAppLinks = false, FixStreamPosition = false, FixMediaPosition = false };
 var r = R();
@@ -503,13 +503,13 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen,home-rows,shuffle-order,app-links,stream-position,media-position\"></script>", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,media-position\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right", Encoding.UTF8.GetByteCount(on.Body) == (on.Resp.Content.Headers.ContentLength ?? -1));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"dashboard-pages,app-links\" data-c=\"stale-player,nowplaying-stop,wake-audio,pause-key,bitrate-cap,subtitle-offset,home-refresh,app-fullscreen,home-rows,shuffle-order,stream-position,media-position\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,nowplaying-stop,pause-key,subtitle-offset,home-rows,shuffle-order,stream-position,media-position\"></script>", StringComparison.Ordinal), checking.Body);
     cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixMediaPosition = false;
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));

@@ -19,7 +19,8 @@ namespace Jellyfin.Plugin.WebClientFixes;
 public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null);
 
 /// <summary>
-/// Every fix, in the order the device script and the settings page list them. Adding one: a switch in
+/// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
+/// device). Adding one: a switch in
 /// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
@@ -36,18 +37,18 @@ public static class FixCatalog
     public static readonly IReadOnlyList<FixInfo> All = new[]
     {
         new FixInfo("stale-player", "No audio after a video (Android)", "cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900)", c => c.FixStalePlayer, Evidence),
-        new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
         new FixInfo("wake-audio", "Sleeping audio output (Android)", "woke a suspended audio output", c => c.WakeAudio, Evidence),
-        new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
-        new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
         new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)", c => c.FixBitrateCap, Evidence),
-        new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
-        new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("home-refresh", "Home screen not updated after watching (Android app)", "announced the end of a video in the Android app's player, so the home screen refreshes (jellyfin-android #822)", c => c.FixHomeRefresh, Evidence),
         new FixInfo("app-fullscreen", "Stuck fullscreen and landscape after a video or casting (Android app)", "took the Android app out of fullscreen and landscape after a video ended or moved to another device (jellyfin-android #1133)", c => c.FixAppFullscreen, Evidence),
+        new FixInfo("app-links", "Links stuck inside the Android app", "opened a link in the phone's browser instead of inside the Android app (jellyfin-web #8394)", c => c.FixAppLinks, None),
+        new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
+        new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
+        new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
+        new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
+        new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
-        new FixInfo("app-links", "Links stuck inside the Android app", "opened a link in the phone's browser instead of inside the Android app (jellyfin-web #8394)", c => c.FixAppLinks, None),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
         new FixInfo("media-position", "Lock-screen and media-widget timeline missing", "told the browser the playback position, for lock screens and media widgets (jellyfin-web #8384)", c => c.FixMediaPosition, Evidence)
     };

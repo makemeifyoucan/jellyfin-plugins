@@ -81,6 +81,8 @@ function buggyPm() {
     return {
         plays: [], swallowed: 0, _loaded: false,
         _currentPlayer: audioPlayer,
+        getCurrentPlayer() { return this._currentPlayer; },
+        getPlayerState() { return {}; },
         currentItem(p) { return p === audioPlayer && this._loaded ? { Id: 'x' } : null; },
         play(o) {
             if (this._currentPlayer && !this.currentItem(this._currentPlayer)) { this.swallowed++; return Promise.resolve(); }
@@ -119,11 +121,16 @@ function fakeQueryClient(now) {
     };
 }
 
-// React 18's createRoot: the container gets __reactContainer$<random> pointing at the root fiber; the provider at the
-// top of jellyfin-web's tree has the query client as its `client` prop. Rendering also changes the DOM.
+// React 18's createRoot: the container gets __reactContainer$<random> pointing at the root fiber it was made with. A
+// render builds the tree on that fiber's alternate and swaps it in as its FiberRoot's current (stateNode.current), so
+// after the first render the container's own fiber is empty. The provider at the top of jellyfin-web's tree has the
+// query client as its `client` prop. Rendering also changes the DOM.
 function renderReact(w, client) {
     const root = w.document.getElementById('reactRoot');
-    root['__reactContainer$' + 'k3x9'] = { memoizedProps: null, child: { memoizedProps: { children: {} }, child: { memoizedProps: { client, persistOptions: {} }, child: null } } };
+    const fiberRoot = {};
+    const made = { memoizedProps: null, child: null, stateNode: fiberRoot };
+    fiberRoot.current = { memoizedProps: null, stateNode: fiberRoot, child: { memoizedProps: { children: {} }, child: { memoizedProps: { client, persistOptions: {} }, child: null } } };
+    root['__reactContainer$' + 'k3x9'] = made;
     root.appendChild(w.document.createElement('div'));
 }
 
@@ -149,7 +156,7 @@ function fakePm(extra = {}) {
     // ================================================================ stale-player (#8900)
     {
         const pm = buggyPm();
-        const { w, posts } = await setup(['stale-player'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        const { w, posts } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
         await wait(300);
         pm.play({ ids: ['a'] });
         check('stale: leftover cleared before play, so it plays', pm.plays.length === 1 && pm.swallowed === 0);
@@ -164,7 +171,7 @@ function fakePm(extra = {}) {
     }
     {
         const pm = buggyPm();
-        const { w } = await setup(['stale-player']);
+        const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; } });
         await wait(700);
         w.NavigationHelper = { playbackManager: pm }; // the app's native plugins load after this script
         await wait(4600);
@@ -174,14 +181,14 @@ function fakePm(extra = {}) {
     {
         const pm = buggyPm();
         pm._loaded = true;
-        const { w } = await setup(['stale-player'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
         await wait(4600);
         check('stale: a player with something loaded is left alone', pm._currentPlayer !== null && !w.__webClientFixes.applied['stale-player']);
         w.close();
     }
     {
         const pm = buggyPm();
-        const { w } = await setup(['stale-player'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
         addMedia(w, 'audio');
         await wait(4600);
         check('stale: not cleared while an element has media loaded', pm._currentPlayer !== null);
@@ -193,6 +200,18 @@ function fakePm(extra = {}) {
         const { w } = await setup(['wake-audio'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
         await wait(500);
         check('stale switched off: playbackManager untouched', pm.play === play && pm._currentPlayer !== null);
+        w.close();
+    }
+    {
+        // A browser: playbackManager found through Events.on (shuffle-order wants it), but no Android app.
+        const pm = buggyPm();
+        const play = pm.play;
+        const { w } = await setup(['stale-player', 'shuffle-order'], { before: win => { win.Events = jellyfinEvents(); } });
+        w.Events.on(pm, 'playbackstart', () => {});
+        await wait(4600);
+        check('stale: a browser (no Android app): its playbackManager is left as it is', w.__webClientFixes.found.playbackManager && pm.play.__wcfShuffle && pm._currentPlayer !== null && !w.__webClientFixes.applied['stale-player']);
+        pm.play({ ids: ['a'] });
+        check('stale: ...not even cleared before play', pm.swallowed === 1 && play !== pm.play);
         w.close();
     }
 
@@ -458,6 +477,8 @@ function fakePm(extra = {}) {
         return {
             audioPlayer, plays: [], item: { Id: 'song', MediaType: 'Audio' },
             _currentPlayer: audioPlayer,
+            getCurrentPlayer() { return this._currentPlayer; },
+            getPlayerState() { return {}; },
             currentItem(p) { return p === audioPlayer ? this.item : null; },
             play(o) {
                 this.plays.push(o);
@@ -483,7 +504,7 @@ function fakePm(extra = {}) {
         const pm = videoPm(fixed);
         const events = jellyfinEvents();
         pm.events = opts.noStopEvent ? null : events;
-        const env = await setup(query, { before: win => { win.NavigationHelper = { playbackManager: pm }; win.Events = events; } });
+        const env = await setup(query, { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; win.Events = events; } });
         await wait(300);
         pm.play(playArgs);
         await wait(opts.waitMs || 6700);
@@ -715,6 +736,7 @@ function fakePm(extra = {}) {
         let offset = 0;
         const { w, posts } = await setup(['stale-player'], {
             before: win => {
+                win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
                 const later = win.setTimeout.bind(win);
                 win.setTimeout = (fn, ms) => (ms > 30000 ? held.push({ fn, ms }) : later(fn, ms)); // held: an id > 0, as browsers give
@@ -763,7 +785,7 @@ function fakePm(extra = {}) {
     }
     {
         const pm = buggyPm();
-        const { w } = await setup(['stale-player']);
+        const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; } });
         // Like the app's NavigationPlugin: window.NavigationHelper first, its playbackManager right after.
         const helper = {};
         w.NavigationHelper = helper;
@@ -775,7 +797,7 @@ function fakePm(extra = {}) {
     }
     {
         const pm = buggyPm();
-        const { w } = await setup(['stale-player'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
         pm._loaded = true;
         await wait(4000);
         pm._loaded = false; // the app's video player took over: the leftover, while the page was hidden
@@ -1274,7 +1296,7 @@ function fakePm(extra = {}) {
     // fullscreen and landscape, and back. jellyfin-web's video page calls enableFullscreen as it opens.
     const shellSetup = async (query, opts = {}) => {
         const calls = [];
-        const pm = {};
+        const pm = fakePm();
         const s = await setup(query, {
             hash: opts.hash || '#/details?id=1',
             before: win => {
@@ -1439,7 +1461,7 @@ function fakePm(extra = {}) {
     {
         // Two signs within a second (the page left while playback moves to a cast): one check, no false clean pass.
         const calls = [];
-        const pm = {};
+        const pm = fakePm();
         const s = await setup('f=&c=app-fullscreen', {
             hash: '#/video',
             before: win => {
@@ -1465,6 +1487,8 @@ function fakePm(extra = {}) {
         const events = jellyfinEvents();
         const pm = {
             _currentPlayer: audioPlayer, loaded: true, plays: 0,
+            getCurrentPlayer() { return this._currentPlayer; },
+            getPlayerState() { return {}; },
             currentItem(p) { return p === audioPlayer && this.loaded ? { Id: 'song', MediaType: 'Audio' } : null; },
             play() {
                 this.plays++;
@@ -1475,7 +1499,7 @@ function fakePm(extra = {}) {
                 return Promise.resolve();
             }
         };
-        const { w } = await setup(['stale-player'], { before: win => { win.Events = events; win.NavigationHelper = { playbackManager: pm }; } });
+        const { w } = await setup(['stale-player'], { before: win => { win.Events = events; win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
         await wait(50);
         pm.play({ ids: ['film'] });
         await wait(5200);
@@ -1530,6 +1554,7 @@ function fakePm(extra = {}) {
         let clock = 1000000;
         const s = await setup(fixes, { before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; win.Date.now = () => clock; } });
         const client = fakeQueryClient(() => clock);
+        if (opts.saved) { await client.fetchQuery({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: opts.saved }) }); client.fetched.length = 0; }
         if (opts.renderLater) { await wait(50); }
         renderReact(s.w, client);
         await wait(20);
@@ -1547,13 +1572,42 @@ function fakePm(extra = {}) {
         check('0.15 home-rows: refreshed within the minute: fetched fresh, the finished episode gone', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
         await wait(20);
         check('0.15 home-rows: counted as stepping in (the cached row was out of date)', h.s.w.__webClientFixes.applied['home-rows'] === 1 && /Continue Watching/.test(h.s.w.__webClientFixes.log[0].detail));
+        h.tick(5000);
+        await h.row();
+        check('0.15 home-rows: back to the home screen with no change since: Jellyfin\'s cache (no request)', h.client.fetched.length === 2, h.client.fetched.join());
+        await h.statusChanged(); // a change that leaves the row as it was
+        h.tick(5000);
         await h.row();
         await wait(20);
-        check('0.15 home-rows: a fresh fetch that changes nothing isn\'t counted', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        check('0.15 home-rows: a fresh fetch that changes nothing isn\'t counted', h.client.fetched.length === 3 && h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        await h.client.invalidateQueries({ queryKey: ['User', 'u2', 'Items'] });
+        h.tick(5000);
+        await h.row();
+        check('0.15 home-rows: another user\'s change leaves this user\'s rows cached', h.client.fetched.length === 3, h.client.fetched.join());
         const other = { queryKey: ['User', 'u1', 'Items', 'x'], queryFn: () => Promise.resolve({ Items: [] }) };
         await h.client.fetchQuery(other);
         await h.client.fetchQuery(other);
         check('0.15 home-rows: other queries keep Jellyfin\'s cache', h.client.fetched.filter(k => k === 'Items').length === 1);
+        h.s.w.close();
+    }
+    {
+        // Saved before a reload 20 s ago (the episode since finished on another device): fetched anew once, then cached.
+        const h = await homeRows(['home-rows'], { saved: [{ Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } }] });
+        h.server.resume = [];
+        h.tick(20000);
+        check('0.15 home-rows: the first load after a reload doesn\'t trust the saved answer', await h.row() === '' && h.client.fetched.length === 1);
+        await wait(20);
+        check('0.15 home-rows: ...counted, the saved row was out of date', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        h.tick(5000);
+        await h.row();
+        check('0.15 home-rows: ...and from then on Jellyfin\'s cache', h.client.fetched.length === 1);
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows([], { saved: [{ Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } }] });
+        h.server.resume = [];
+        h.tick(20000);
+        check('0.15 home-rows: off: the saved answer is shown after a reload (the bug the fix is for)', await h.row() === 'e1' && h.client.fetched.length === 0);
         h.s.w.close();
     }
     {
@@ -1802,7 +1856,7 @@ function fakePm(extra = {}) {
         const ms = s.w.navigator.mediaSession;
         const audio = s.doc.querySelector('audio');
         const media = type => audio.dispatchEvent(new s.w.Event(type));
-        return { s, ms, calls, state, media, tick: n => { clock += n; } };
+        return { s, ms, calls, state, pm, media, tick: n => { clock += n; } };
     }
     {
         const m = await mediaPosition(['media-position']);
@@ -1858,6 +1912,19 @@ function fakePm(extra = {}) {
         m.ms.metadata = { title: 'Song' };
         m.media('play');
         check('0.15 media-position: off: nothing passed on (the bug the fix is for)', !m.calls.length);
+        m.s.w.close();
+    }
+    {
+        // Jellyfin's player state is built afresh on each call: not asked for while there is no title, and at most once
+        // a second while one plays, whether or not anything is sent (watching).
+        const m = await mediaPosition('f=&w=media-position');
+        let asked = 0;
+        m.pm.getPlayerState = () => { asked++; return m.state; };
+        for (let i = 0; i < 8; i++) { m.tick(250); m.media('timeupdate'); }
+        check('0.15 media-position: no title: Jellyfin\'s player state not asked for', asked === 0, String(asked));
+        m.ms.metadata = { title: 'Song' };
+        for (let i = 0; i < 8; i++) { m.tick(250); m.media('timeupdate'); }
+        check('0.15 media-position: a title, timeupdate 4 times a second: asked twice in 2 s', asked === 2, String(asked));
         m.s.w.close();
     }
 

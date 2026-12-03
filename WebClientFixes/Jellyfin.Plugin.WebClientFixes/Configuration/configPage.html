@@ -209,7 +209,7 @@
                         <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh.</div>
                         <details class="fieldDescription checkboxFieldDescription wcfMore">
                             <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin 12 keeps these rows' answers for a minute, and saves them across reloads, but doesn't mark them out of date when an item's watch status changes. The fix fetches these rows fresh each time the home screen loads or refreshes, as before 12.0. Every browser and the Android app. Jellyfin issues:
+                            <div>Jellyfin 12 keeps these rows' answers for a minute, and saves them across reloads, but doesn't mark them out of date when an item's watch status changes. The fix marks them out of date along with the item, so the home screen fetches them again, and doesn't trust answers saved before a reload. Every browser and the Android app. Jellyfin issues:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8498" target="_blank" rel="noopener">jellyfin-web #8498</a>,
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8543" target="_blank" rel="noopener">#8543</a>.</div>
                         </details>

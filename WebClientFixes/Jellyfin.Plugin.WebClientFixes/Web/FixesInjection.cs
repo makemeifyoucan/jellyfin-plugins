@@ -20,6 +20,9 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
 {
     public const string ScriptPath = "WebClientFixes/fixes.js";
 
+    // The script URL's ?v=: the plugin version, which only an update changes.
+    private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+
     private readonly ILogger<FixesInjectionStartupFilter> _logger;
 
     public FixesInjectionStartupFilter(ILogger<FixesInjectionStartupFilter> logger)
@@ -136,8 +139,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
                     && (context.Response.ContentType ?? string.Empty).Contains("text/html", StringComparison.OrdinalIgnoreCase))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
-                    edited = Encoding.UTF8.GetBytes(Inject(text, version, modes));
+                    edited = Encoding.UTF8.GetBytes(Inject(text, Version, modes));
                 }
             }
             catch (Exception ex)
