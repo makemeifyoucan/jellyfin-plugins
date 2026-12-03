@@ -569,7 +569,7 @@ File.WriteAllText(Path.Combine(webRoot, "config.json"), "{\"plugins\":[]}");
 var builder = WebApplication.CreateBuilder();
 builder.Logging.ClearProviders();
 builder.WebHost.UseUrls("http://127.0.0.1:18098");
-builder.Services.AddResponseCompression(o => o.EnableForHttps = true);
+builder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
 #if WITH_DOGEAR
 builder.Services.AddTransient<IStartupFilter, Jellyfin.Plugin.DogEar.Web.WebClientInjectionStartupFilter>();
 #endif
@@ -645,7 +645,7 @@ File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
 var pageBuilder = WebApplication.CreateBuilder();
 pageBuilder.Logging.ClearProviders();
 pageBuilder.WebHost.UseUrls("http://127.0.0.1:18099");
-pageBuilder.Services.AddResponseCompression(o => o.EnableForHttps = true);
+pageBuilder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
 pageBuilder.Services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
 pageBuilder.Services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
 pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));

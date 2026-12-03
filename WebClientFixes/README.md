@@ -160,13 +160,16 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
-server reads it once, without its whole-line comments (92 KB of `fixes.js`'s 137), compresses it once and sends it
+server reads it once, without its whole-line comments (92 KB of `fixes.js`'s 138), compresses it once and sends it
 Brotli-compressed (about 19 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
 (about 22 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
 compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
-back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB), and with an ETag made
-from the edited page and Jellyfin's `Cache-Control: no-cache`, so a device loading it again gets a 304 with no body
-until the page changes (a switch, a check starting, an update). DogEar and Home Load Probe add their scripts to the same
+back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
+page, it is compressed only over plain HTTP: Jellyfin leaves compression off over HTTPS it serves itself (ASP.NET
+Core's default), so there the page goes out plain, as it does without the plugin, and behind a reverse proxy the
+proxy's own compression applies. It also goes out with an ETag made from the edited page and Jellyfin's
+`Cache-Control: no-cache`, so a device loading it again gets a 304 with no body until the page changes (a switch, a
+check starting, an update). DogEar and Home Load Probe add their scripts to the same
 page the same way, each wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads
 them) decides how the page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk
 changes, so it survives Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the
