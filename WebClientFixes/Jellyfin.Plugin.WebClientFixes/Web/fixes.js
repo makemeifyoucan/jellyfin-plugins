@@ -405,10 +405,42 @@
     // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
     // that leftover; it is cleared before every play, and once it has sat idle 3 s, looked at when playbackManager
     // announces a stop (the leftover forms right then) and when the app comes back to the front: no timer runs between.
-    // Checking: a video started while audio played is the situation behind the bug. Six seconds on, the audio player
-    // having let go (it isn't current any more) is a clean pass; still current with nothing loaded is the bug. Watching
-    // (off): only that leftover is cleared, once seen, which is all this fix ever does; it just gets reported as well.
+    // Every change of item looks the same for a moment: playbackManager stops the old item (onPlaybackChanging sets its
+    // streamInfo to null and announces the stop) and sets the new one only once the server has answered (getItem,
+    // PlaybackInfo), so while a play is under way nothing is judged or cleared: from playbackManager.play until the
+    // promise it returns settles (it settles once the new item is set, or the play failed), and from a stop that names a
+    // next item (nextTrack and the queue go round play()) until playbackManager announces playbackstart,
+    // playbackcancelled or playbackerror; 15 s at most either way. The bug's own play (a video handed to the app's
+    // player) settles with the leftover in place, so it is looked at then.
+    // Checking: a video started while audio played is the situation behind the bug. Six seconds on (or once that play
+    // has settled), the audio player having let go (it isn't current any more) is a clean pass; still current with
+    // nothing loaded is the bug. Watching (off): only that leftover is cleared, once seen, which is all this fix ever
+    // does; it just gets reported as well.
+    var PLAY_SETTLES = 15000; // a play under way longer than this no longer holds the judgement back
     var hookedPm = null, staleSince = 0, staleRepairs = 0, staleCheck = null;
+    var playsUnderWay = [], changeUnderWay = 0; // the start of each play() not settled yet; of a change of item announced
+
+    // Whether a play is under way (see above), forgetting those past PLAY_SETTLES.
+    function playUnderWay() {
+        var now = Date.now();
+        playsUnderWay = playsUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
+        if (changeUnderWay && now - changeUnderWay >= PLAY_SETTLES) {
+            changeUnderWay = 0;
+        }
+        return playsUnderWay.length > 0 || changeUnderWay > 0;
+    }
+
+    // A play under way has landed (or given up): what it left is looked at now.
+    function playLanded() {
+        if (lookTimer) {
+            clearTimeout(lookTimer);
+            lookTimer = null;
+        }
+        lookForLeftover();
+        if (staleCheck) {
+            checkStaleOutcome();
+        }
+    }
 
     function isStale(pm) {
         try {
@@ -453,8 +485,8 @@
 
     function checkStaleOutcome() {
         var c = staleCheck;
-        if (!c || Date.now() - c.at < 6000) {
-            return;
+        if (!c || Date.now() - c.at < 6000 || playUnderWay()) {
+            return; // too early, or a play still under way: looked at again once it has landed
         }
         staleCheck = null;
         if (staleRepairs !== c.repairs) {
@@ -469,6 +501,15 @@
         }
     }
 
+    // One look once a play under way can no longer hold the judgement back (if nothing else looked before).
+    function capPlay() {
+        setTimeout(function () {
+            if (!playUnderWay()) {
+                playLanded();
+            }
+        }, PLAY_SETTLES + 100);
+    }
+
     function hookStalePlayer(pm) {
         hookedPm = pm;
         var play = pm.play;
@@ -476,23 +517,63 @@
             if (checking('stale-player')) {
                 noteInterruption(pm, options);
             }
-            clearLeftover(pm, 'before play');
-            return play.apply(this, arguments);
+            if (!playUnderWay()) {
+                clearLeftover(pm, 'before play'); // during another play, its change of item is what looks like one
+            }
+            var at = Date.now(), result;
+            playsUnderWay.push(at);
+            var settled = function () {
+                var i = playsUnderWay.indexOf(at);
+                if (i < 0) {
+                    return; // forgotten already (past PLAY_SETTLES): looked at then
+                }
+                playsUnderWay.splice(i, 1);
+                if (changeUnderWay >= at) {
+                    changeUnderWay = 0; // the change of item this play announced: it has landed with it
+                }
+                playLanded();
+            };
+            capPlay();
+            try {
+                result = play.apply(this, arguments);
+            } catch (e) {
+                settled();
+                throw e;
+            }
+            if (result && typeof result.then === 'function') {
+                result.then(settled, settled);
+            } else {
+                settled();
+            }
+            return result;
         };
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
         // asynchronous bitrate detection), and it announces that stop: look then. Played by id, the item wasn't at hand
-        // in play(): the stop also says what plays next.
+        // in play(): the stop also says what plays next. A stop that names a next item starts a change of item.
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             if (staleCheck && info && info.player === staleCheck.player && info.nextMediaType === 'Video') {
                 staleCheck.video = true;
             }
+            if (info && info.nextItem) {
+                changeUnderWay = Date.now();
+                capPlay();
+            }
             lookForLeftover();
+        });
+        // The new item started, or playbackManager gave up on it (cancelPlayback, onPlaybackError).
+        ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
+            onPlaybackEvent(pm, type, function () {
+                if (changeUnderWay) {
+                    changeUnderWay = 0;
+                    playLanded();
+                }
+            });
         });
         lookForLeftover(); // one already there
     }
 
-    // A leftover is cleared once it has sat 3 s with no media loaded: seen now, then looked at again 3 s on (a few
-    // timers per look, none in between).
+    // A leftover is cleared once it has sat 3 s with no media loaded and no play under way: seen now, then looked at
+    // again 3 s on (a few timers per look, none in between; a play landing looks again).
     var lookTimer = null;
 
     function lookForLeftover() {
@@ -504,7 +585,7 @@
     function idleLook() {
         lookTimer = null;
         var pm = hookedPm;
-        if (!pm || mediaLoaded() || !isStale(pm)) {
+        if (!pm || mediaLoaded() || !isStale(pm) || playUnderWay()) {
             staleSince = 0;
             return;
         }
@@ -533,12 +614,25 @@
     // jellyfin-web creates once and never resumes. Android suspends it when something else takes the audio (the app's
     // own video player, a call, another app); from then on audio loads but stays silent and frozen. Contexts that
     // route a media element are woken whenever media plays, and on the next tap if Android insists on one.
-    // Checking and watching: media starting while a context sleeps gets 1.5 s for Jellyfin (or the browser) to wake it.
-    // Awake by then is a clean pass (counted on Android only, where the bug is); still asleep is the bug, and it's woken.
-    var contexts = [], waitingForTap = false, lastWake = 0, wakes = 0, considering = null;
+    // Checking and watching: media starting while a context that routes it sleeps gets 1.5 s for Jellyfin (or the
+    // browser) to wake it. Awake by then is a clean pass (counted on Android only, where the bug is); still asleep is the
+    // bug, and it's woken. Only the element that started counts: a video (jellyfin-web routes only its audio player
+    // through Web Audio) says nothing about the audio player's sleeping context.
+    var contexts = [], routes = [], waitingForTap = false, lastWake = 0, wakes = 0, considering = null; // routes[i]: the elements contexts[i] routes
 
     function asleep(ctx) {
         return ctx.state !== 'running' && ctx.state !== 'closed';
+    }
+
+    function elementPlays(el) {
+        return !!(el && (el.currentSrc || (el.getAttribute && el.getAttribute('src'))) && !el.paused && !el.ended);
+    }
+
+    // The contexts that route el (createMediaElementSource's argument), or with no element, those routing one that plays.
+    function contextsFor(el) {
+        return contexts.filter(function (ctx, i) {
+            return el ? routes[i].indexOf(el) >= 0 : routes[i].some(elementPlays);
+        });
     }
 
     function hookAudioContext() {
@@ -548,15 +642,20 @@
             }
             var orig = AC.prototype.createMediaElementSource;
             AC.prototype.__wcfHooked = true;
-            AC.prototype.createMediaElementSource = function () {
+            AC.prototype.createMediaElementSource = function (el) {
                 var source = orig.apply(this, arguments);
-                if (contexts.indexOf(this) < 0) {
-                    contexts.push(this);
+                var i = contexts.indexOf(this);
+                if (i < 0) {
+                    i = contexts.push(this) - 1;
+                    routes[i] = [];
                     var ctx = this;
                     if (typeof ctx.addEventListener === 'function') {
                         // Android suspending it says so: no need to look every second.
                         ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
                     }
+                }
+                if (el && routes[i].indexOf(el) < 0) {
+                    routes[i].push(el);
                 }
                 return source;
             };
@@ -595,17 +694,19 @@
         return any;
     }
 
-    function considerWake(reason) {
-        if (considering || !contexts.some(asleep)) {
+    // el: the element that started (none: whichever routed element plays).
+    function considerWake(reason, el) {
+        if (considering || !contextsFor(el).some(asleep)) {
             return;
         }
         var c = considering = { reason: reason, wakes: wakes };
         setTimeout(function () {
             considering = null;
-            if (!mediaPlaying()) {
+            var routing = contextsFor(el);
+            if (el ? !elementPlays(el) : !routing.length) {
                 return; // paused or stopped meanwhile: nothing to tell
             }
-            if (!contexts.some(asleep)) {
+            if (!routing.some(asleep)) {
                 if (c.wakes === wakes && /Android/i.test(navigator.userAgent || '')) {
                     evidence('wake-audio', 'clean', 'the audio output woke by itself (' + reason + ')');
                 }
@@ -617,11 +718,11 @@
     }
 
     // Media starts or comes back: woken at once when on; given its chance first while checking or watching.
-    function mediaWakes(reason) {
+    function mediaWakes(reason, el) {
         if (mode['wake-audio'] === 'fix') {
             wake(reason);
         } else {
-            considerWake(reason);
+            considerWake(reason, el);
         }
     }
 
@@ -640,8 +741,8 @@
         document.addEventListener('keydown', once, true);
     }
 
-    // A context went to sleep while media plays: woken (or, checking, given its chance), at most every 3 s, so a
-    // context the system keeps taking can't make a loop of it; within those 3 s, once they're up.
+    // A context went to sleep while an element it routes plays: woken (or, checking, given its chance), at most every
+    // 3 s, so a context the system keeps taking can't make a loop of it; within those 3 s, once they're up.
     var sleepTimer = null;
 
     function fellAsleep(ctx) {
@@ -656,9 +757,10 @@
             }, wait);
             return;
         }
-        if (mediaPlaying()) {
+        var el = routes[contexts.indexOf(ctx)].filter(elementPlays)[0];
+        if (el) {
             lastWake = Date.now();
-            mediaWakes('asleep while playing');
+            mediaWakes('asleep while playing', el);
         }
     }
 
@@ -672,7 +774,7 @@
     FIXES['wake-audio'] = function () {
         hookAudioContext(); // before jellyfin-web creates its context
         // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
-        document.addEventListener('play', function () { mediaWakes('play'); }, true);
+        document.addEventListener('play', function (e) { mediaWakes('play', e.target); }, true);
         onVisible(function () {
             if (mediaPlaying()) {
                 mediaWakes('back in front');
@@ -899,13 +1001,48 @@
     // step before leaving, and a cast keeps the page open with nothing playing here. Here, once the page that asked has
     // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
     // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
-    // stops the cast, as Jellyfin does.
+    // stops the cast, as Jellyfin does. Pages change through the router's history.pushState as well as Back (popstate,
+    // hashchange), so all three are watched. Only the video page's request is this bug's: the book reader asks for
+    // fullscreen too where the browser can't give it (BookOsd), and gives it back itself.
     // Checking: Jellyfin giving it back by itself is a clean pass; not doing so is the bug (and it's given back, as the
     // fix always does). Watching (off): staying fullscreen is reported, and the fix is back on.
-    var appFullscreen = null; // { route }: the page that asked, while the app is fullscreen
+    var VIDEO_ROUTE = '/video';
+    var appFullscreen = null; // { route, video }: the page that asked, while the app is fullscreen
+    var routesWatched = false;
 
     function routeOf(hash) {
         return String(hash || '').replace(/^#!?/, '').split('?')[0];
+    }
+
+    function videoPageLeft() {
+        if (appFullscreen && appFullscreen.video && routeOf(location.hash) !== appFullscreen.route) {
+            stillFullscreen('the video page was left');
+        }
+    }
+
+    // Every change of page: Back and Forward (popstate, and hashchange with it), and the router's own navigation
+    // (history.pushState and replaceState, which fire neither).
+    function watchRoutes() {
+        if (routesWatched) {
+            return;
+        }
+        routesWatched = true;
+        window.addEventListener('hashchange', videoPageLeft);
+        window.addEventListener('popstate', videoPageLeft);
+        var h = window.history;
+        ['pushState', 'replaceState'].forEach(function (name) {
+            var original = h && h[name];
+            if (typeof original !== 'function') {
+                return;
+            }
+            h[name] = function () {
+                var result = original.apply(this, arguments);
+                try {
+                    videoPageLeft();
+                } catch (e) { /* the page changed as asked either way */ }
+                return result;
+            };
+        });
     }
 
     function hookAppShell(shell) {
@@ -915,23 +1052,20 @@
         shell.__wcfFullscreen = true;
         var enable = shell.enableFullscreen, disable = shell.disableFullscreen;
         shell.enableFullscreen = function () {
-            appFullscreen = { route: routeOf(location.hash) };
+            var route = routeOf(location.hash);
+            appFullscreen = { route: route, video: route === VIDEO_ROUTE };
             return enable.apply(this, arguments);
         };
         shell.disableFullscreen = function () {
             appFullscreen = null;
             return disable.apply(this, arguments);
         };
-        window.addEventListener('hashchange', function () {
-            if (appFullscreen && routeOf(location.hash) !== appFullscreen.route) {
-                stillFullscreen('the video page was left');
-            }
-        });
+        watchRoutes();
     }
 
     function hookPlayerChanges(pm) {
         onPlaybackEvent(pm, 'playerchange', function (e, player) {
-            if (appFullscreen && player && !player.isLocalPlayer) {
+            if (appFullscreen && appFullscreen.video && player && !player.isLocalPlayer) {
                 stillFullscreen('playback moved to ' + String(player.name || 'another device').slice(0, 40));
             }
         });
@@ -1033,9 +1167,16 @@
     // Here, listeners of that one event run each on their own; when one failed and none asked to go back, the back
     // step Now Playing meant to take is taken. Every other event goes to Jellyfin's own trigger unchanged.
     // Checking: a player's stop with nothing next while Now Playing is open in the phone layout is the situation behind
-    // the bug; every listener getting through it is a clean pass. Watching (off): Jellyfin's own trigger runs the event
-    // as it is, and a listener failing is reported (and the error goes on as before).
+    // the bug; every listener getting through it is a clean pass, one failing with a TypeError (item.Type on undefined,
+    // whatever the browser words it) is the bug. A listener failing anywhere else is still contained, but says nothing
+    // about this bug. Watching (off): Jellyfin's own trigger runs the event as it is, and that failure is reported (and
+    // the error goes on as before).
     var stopPm = null; // playbackManager, once found: whether a video plays
+
+    // Now Playing's failure (remotecontrol.js reading item.Type): a TypeError, in the bug's situation.
+    function nowPlayingFailure(e, situation) {
+        return situation && !!e && e.name === 'TypeError';
+    }
 
     function mobileLayout() {
         return document.documentElement.classList.contains('layout-mobile');
@@ -1071,7 +1212,9 @@
                 try {
                     return original.apply(this, arguments);
                 } catch (e) {
-                    evidence('nowplaying-stop', 'bug', message(e));
+                    if (nowPlayingFailure(e, situation)) {
+                        evidence('nowplaying-stop', 'bug', message(e));
+                    }
                     throw e;
                 }
             }
@@ -1104,7 +1247,9 @@
             if (failed) {
                 var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
                 var leave = !askedBack && !next && back && nowPlayingOpen();
-                evidence('nowplaying-stop', 'bug', message(failed));
+                if (nowPlayingFailure(failed, situation)) {
+                    evidence('nowplaying-stop', 'bug', message(failed));
+                }
                 applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
                 if (leave) {
                     try {
@@ -1546,11 +1691,20 @@
     // saved before the reload may predate a change no handler was there to hear. Otherwise the rows keep Jellyfin's
     // cache. It counts as stepping in when the cached answer Jellyfin would have shown turns out out of date.
     // Checking: a watch-status change after which Jellyfin leaves the rows' cached answers valid is the bug; Jellyfin
-    // marking them stale itself, or fetching them with a staleTime of its own, is a clean pass. Watching (off): the
-    // cache runs as Jellyfin has it until that bug is seen.
+    // marking them stale itself, or fetching them with a staleTime of its own, is a clean pass. A watch-status change is
+    // a UserDataChanged message (heard on jellyfin-web's own websocket subscription, apiClient.subscribe) that changes
+    // an item's Played or PlaybackPositionTicks from what was last heard or cached: a favourite (whose button marks
+    // ['User', id, 'Items'] stale itself, and whose message changes neither) isn't one. Jellyfin gets 1.5 s from the
+    // message; only rows it would still have served as they were just before count (an answer younger than its minute
+    // for the whole wait, not marked stale: the image editor and the home screen settings mark every query stale, which
+    // says nothing about watch-status changes). Checking still marks the rows stale as when on, once judged, or at once
+    // for any other ['User', id, 'Items'] mark. Watching (off): the cache runs as Jellyfin has it until that bug is seen.
     var HOME_ROWS = { ResumeItems: 'Continue Watching', NextUp: 'Next Up', LatestMedia: 'Recently Added' };
     var JELLYFIN_STALE_TIME = 60000; // jellyfin-web's queryClient default
+    var JUDGE_AFTER = 1500; // Jellyfin's time to mark the rows stale after a watch-status change
     var homeRowsFetched = {}; // query key -> true, for each row fetched since the page loaded
+    var watchStates = {}; // item id -> { state, at }: its watch state as last heard in a UserDataChanged message
+    var judging = null; // the watch-status change being judged
 
     function homeRowOf(key) {
         return Array.isArray(key) && key[0] === 'User' && Object.prototype.hasOwnProperty.call(HOME_ROWS, key[2]) ? key[2] : null;
@@ -1610,20 +1764,135 @@
         return cache.find({ queryKey: queryKey, exact: true });
     }
 
-    // Checking or watching, after a watch-status change: did Jellyfin leave the rows' answers valid?
-    function judgeHomeRows(client, invalidate, userId) {
-        var kept = validHomeRows(client, userId);
-        if (!kept) {
+    // Ids as jellyfin-web and the server write them (with or without dashes).
+    function idOf(id) {
+        return String(id).replace(/-/g, '').toLowerCase();
+    }
+
+    // Every home row with an answer cached (of one user, given their id).
+    function homeRowsOf(client, userId) {
+        try {
+            return client.getQueryCache().findAll({ queryKey: ['User'] }).filter(function (q) {
+                return homeRowOf(q.queryKey) && q.state && q.state.status === 'success' && (userId === undefined || idOf(q.queryKey[1]) === idOf(userId));
+            });
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function watchStateOf(userData) {
+        return (userData && userData.Played ? 1 : 0) + ':' + ((userData && userData.PlaybackPositionTicks) || 0);
+    }
+
+    // The item's watch state in the freshest of the user's cached answers that has it ({ state, at }), or null.
+    function cachedWatchState(client, userId, itemId) {
+        var found = null, queries;
+        try {
+            queries = client.getQueryCache().findAll({ queryKey: ['User'] });
+        } catch (e) {
+            return null;
+        }
+        queries.forEach(function (q) {
+            var data = q.state && q.state.status === 'success' ? q.state.data : null;
+            if (!data || idOf(q.queryKey[1]) !== idOf(userId) || (found && found.at >= q.state.dataUpdatedAt)) {
+                return;
+            }
+            var items = Array.isArray(data) ? data : (Array.isArray(data.Items) ? data.Items : [data]);
+            for (var i = 0; i < items.length; i++) {
+                if (items[i] && items[i].UserData && items[i].Id && idOf(items[i].Id) === itemId) {
+                    found = { state: watchStateOf(items[i].UserData), at: q.state.dataUpdatedAt };
+                    return;
+                }
+            }
+        });
+        return found;
+    }
+
+    // Whether a UserDataChanged message changes an item's watch state from what was last heard or cached (an item known
+    // to neither tells nothing); what it says is remembered for the next one.
+    function changesWatchState(client, userId, list, now) {
+        var changed = false;
+        list.forEach(function (u) {
+            if (!u || !u.ItemId) {
+                return;
+            }
+            var id = idOf(u.ItemId), heard = watchStates[id], cached = cachedWatchState(client, userId, id);
+            var before = heard && (!cached || heard.at >= cached.at) ? heard : cached;
+            if (before && before.state !== watchStateOf(u)) {
+                changed = true;
+            }
+            watchStates[id] = { state: watchStateOf(u), at: now };
+        });
+        return changed;
+    }
+
+    // The user's rows as Jellyfin's cache had them just before a watch-status change: answers it would still serve as
+    // they are by the judgement (younger than its minute until then), not marked stale, or marked stale by a call of
+    // Jellyfin's within the last second (the message's own handlers may have run before this one). Rows marked stale
+    // here, or by anything else before, tell nothing.
+    function rowsBefore(client, userId, at) {
+        return homeRowsOf(client, userId).filter(function (q) {
+            if (q.__wcfShowed !== undefined || at + JUDGE_AFTER - q.state.dataUpdatedAt >= JELLYFIN_STALE_TIME) {
+                return false;
+            }
+            return !q.state.isInvalidated || (q.__wcfStaleAt !== undefined && at - q.__wcfStaleAt <= 1000);
+        });
+    }
+
+    // Checking or watching: a watch-status change was heard. Judged JUDGE_AFTER on, one at a time.
+    function userDataChanged(client, invalidate, msg) {
+        var data = msg && msg.Data, list = data && data.UserDataList, now = Date.now();
+        if (mode['home-rows'] === 'fix' || !data || !Array.isArray(list) || !data.UserId) {
             return;
         }
+        if (!changesWatchState(client, data.UserId, list, now) || judging) {
+            return;
+        }
+        var rows = rowsBefore(client, data.UserId, now);
+        if (!rows.length) {
+            return;
+        }
+        var answers = rows.map(function (q) { return q.state.dataUpdatedAt; }); // the answers they had then
+        judging = { at: now, rows: rows };
+        setTimeout(function () {
+            judging = null;
+            judgeHomeRows(client, invalidate, rows, answers, now);
+        }, JUDGE_AFTER);
+    }
+
+    // Did Jellyfin leave the rows' answers valid? Marked stale (not here) or fetched anew since is Jellyfin handling it;
+    // still the same answer, not marked stale, is the bug. A fetch this fix made fresh itself tells nothing.
+    function judgeHomeRows(client, invalidate, rows, answers, at) {
+        var told = rows.filter(function (q) { return !(q.__wcfForced >= at); });
+        if (!told.length) {
+            return;
+        }
+        var kept = told.filter(function (q) {
+            return q.__wcfShowed !== undefined || (!q.state.isInvalidated && q.state.dataUpdatedAt === answers[rows.indexOf(q)]);
+        });
         if (!kept.length) {
             evidence('home-rows', 'clean', 'Jellyfin marked the home rows stale after a watch-status change');
             return;
         }
         evidence('home-rows', 'bug', 'a watch-status change left ' + kept.map(function (q) { return HOME_ROWS[q.queryKey[2]]; }).join(', ') + ' cached');
         if (repairing('home-rows')) {
-            staleHomeRows(client, invalidate, userId, kept);
+            staleHomeRows(client, invalidate, kept[0].queryKey[1], kept);
         }
+    }
+
+    function hearUserData(client, invalidate) {
+        whenSet('ApiClient', function (apiClient) {
+            if (typeof apiClient.subscribe !== 'function') {
+                return; // no watch-status changes heard: nothing judged
+            }
+            try {
+                apiClient.subscribe(['UserDataChanged'], function (msg) {
+                    try {
+                        userDataChanged(client, invalidate, msg);
+                    } catch (e) { /* jellyfin-web's own handlers still run */ }
+                });
+            } catch (e) { /* nothing judged */ }
+        });
     }
 
     function hookHomeRows(client) {
@@ -1654,6 +1923,7 @@
                 } else if (first && q && q.state && q.state.status === 'success' && !q.state.isInvalidated && Date.now() - q.state.dataUpdatedAt < JELLYFIN_STALE_TIME) {
                     // Saved before the page loaded, and fresh by Jellyfin's minute: fetched anew this once.
                     showed = rowSignature(q.state.data);
+                    q.__wcfForced = Date.now();
                     var fresh = copyOf(options);
                     fresh.staleTime = 0;
                     args = Array.prototype.slice.call(arguments);
@@ -1673,21 +1943,41 @@
         fetchRow.__wcfHomeRows = true;
         client.fetchQuery = fetchRow;
         client.invalidateQueries = function (filters) {
+            // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
+            var valid = mode['home-rows'] === 'fix' ? [] : homeRowsOf(client).filter(function (q) { return !q.state.isInvalidated; });
             var result = invalidateQueries.apply(this, arguments);
+            var now = Date.now();
+            valid.forEach(function (q) {
+                if (q.state.isInvalidated) {
+                    q.__wcfStaleAt = now;
+                }
+            });
             var key = filters && filters.queryKey;
             if (Array.isArray(key) && key.length === 3 && key[0] === 'User' && key[2] === 'Items') {
-                if (mode['home-rows'] === 'fix') {
-                    var rows = validHomeRows(client, key[1]);
+                var userId = key[1];
+                var stale = function () {
+                    var rows = validHomeRows(client, userId);
                     if (rows) {
-                        staleHomeRows(client, invalidateQueries, key[1], rows);
+                        staleHomeRows(client, invalidateQueries, userId, rows);
                     }
-                } else {
-                    // After any invalidation of Jellyfin's own that follows.
-                    setTimeout(function () { judgeHomeRows(client, invalidateQueries, key[1]); }, 0);
+                };
+                if (mode['home-rows'] === 'fix') {
+                    stale();
+                } else if (repairing('home-rows')) {
+                    // Checking: as when on, unless this is a watch-status change being judged (heard in the same
+                    // message, before or after this): the judgement marks them if Jellyfin didn't.
+                    setTimeout(function () {
+                        if (!judging) {
+                            stale();
+                        }
+                    }, 0);
                 }
             }
             return result;
         };
+        if (mode['home-rows'] !== 'fix') {
+            hearUserData(client, invalidateQueries);
+        }
     }
 
     FIXES['home-rows'] = function () {
@@ -1762,13 +2052,16 @@
     // screen is still black reads the position as 0 (or another stream's offset) and the video starts over. The position
     // before the first change is kept; while that change's reload runs (from the video element's loadstart, within 15 s
     // of the change, to its playing), a further change finds the player's time answered from it, so playbackManager
-    // reloads at the kept position. A kept position belongs to its item and player, and a seek replaces it; a change
-    // that reloads nothing within 15 s lets it go, so no later, unrelated reload (another video's, a seek's) takes it.
+    // reloads at the kept position. Each change made while one is kept expects a reload of its own: a reload that starts
+    // playing while a later change's is still to come (it hasn't started loading) leaves the position kept for that one,
+    // so a third quick change, during the second reload, still finds it. A kept position belongs to its item and player,
+    // and a seek replaces it; a change that reloads nothing within 15 s lets it go, so no later, unrelated reload
+    // (another video's, a seek's) takes it.
     // Checking: a change during a reload where Jellyfin's own position is over 10 s off the kept one is the bug; one
     // where it agrees is a clean pass. Watching (off): Jellyfin's position is used, and the bug reported.
     var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'];
     var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
-    var reloadPending = null; // { player, item, ticks, reloading, since, answerMs }
+    var reloadPending = null; // { player, item, ticks, reloading, since, expected (reloads still to start), answerMs }
 
     // Ticks (1/10,000,000 s) as m:ss.
     function clock(ticks) {
@@ -1836,13 +2129,17 @@
             return;
         }
         var p = pendingFor(player, now.item);
-        if (!p || !p.reloading) {
-            // The current stream still plays: Jellyfin's position is right. Kept for a change during the reload.
-            endReload();
-            reloadPending = { player: player, item: now.item, ticks: now.ticks, reloading: false, since: Date.now() };
+        if (!p) {
+            // The current stream plays: Jellyfin's position is right. Kept for a change during the reload.
+            reloadPending = { player: player, item: now.item, ticks: now.ticks, reloading: false, since: Date.now(), expected: 1 };
             return;
         }
         p.since = Date.now();
+        p.expected++;
+        if (!p.reloading) {
+            p.ticks = now.ticks; // a stream plays (none of the reloads has started yet, or an earlier one plays): right too
+            return;
+        }
         if (p.answerMs !== undefined) {
             return; // answered from the kept position already in this reload: Jellyfin reads that again
         }
@@ -1864,17 +2161,24 @@
         // Media events don't bubble; on the document in the capture phase they are seen for every video element.
         document.addEventListener('loadstart', function (e) {
             var p = reloadPending;
-            if (p && !p.reloading && e.target && e.target.tagName === 'VIDEO') {
-                if (Date.now() - p.since <= RELOAD_STARTS) {
+            if (p && e.target && e.target.tagName === 'VIDEO') {
+                if (p.reloading || Date.now() - p.since <= RELOAD_STARTS) {
                     p.reloading = true;
+                    p.expected = Math.max(0, p.expected - 1);
+                    p.answerMs = undefined; // a new stream (its own offset): Jellyfin's position is looked at afresh
                 } else {
                     endReload(); // not the change's reload: that change reloaded nothing
                 }
             }
         }, true);
         document.addEventListener('playing', function (e) {
-            if (reloadPending && reloadPending.reloading && e.target && e.target.tagName === 'VIDEO') {
-                endReload();
+            var p = reloadPending;
+            if (p && p.reloading && e.target && e.target.tagName === 'VIDEO') {
+                if (p.expected > 0) {
+                    p.reloading = false; // a later change's reload is still to start: kept for it
+                } else {
+                    endReload();
+                }
             }
         }, true);
         STREAM_CHANGES.forEach(function (name) {
