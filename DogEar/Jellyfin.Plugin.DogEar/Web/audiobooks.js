@@ -869,10 +869,15 @@
         return -1;
     }
 
+    // The file playing now. Another file than the one the position was read in starts from its beginning as far as is
+    // known, until its position is read: what is drawn before that (the new file's speed redraws the player) would
+    // otherwise put the listener as far into it as they were into the last one, and tick the chapter just begun.
+    // A planned start (playBook) sets the file and the position together, so its file is no change here.
     function locateFile(id) {
         var i = fileIndexOf(id);
-        if (i >= 0) {
+        if (i >= 0 && i !== state.fileIndex) {
             state.fileIndex = i;
+            state.pos = 0;
         }
     }
 
@@ -2604,14 +2609,34 @@
         return idx;
     }
 
+    // Where the listener is, for a book's chapter ticks: the player's position while the book is in it, and where it
+    // stopped for details drawn while it played (a book's details are loaded afresh after a stop, with the server's
+    // progress); otherwise the progress the details were loaded with.
+    function heardTo(d) {
+        var p = d.Book.Progress || {};
+        if (state.detail && state.detail.Book.Id === d.Book.Id && (state.playing || d.heardTicks != null)) {
+            d.heardTicks = bookPos();
+        }
+        return d.heardTicks != null ? d.heardTicks : p.IsFinished ? Infinity : p.BookPositionTicks || 0;
+    }
+
+    // Ticked: heard to within a second of its end, or half of a shorter chapter ("End of chapter" pauses a moment early,
+    // and a book's last reading can fall a little short of its length).
+    function chapterHeard(c, heard) {
+        return heard >= c.BookStartTicks + c.DurationTicks - Math.min(TICKS, c.DurationTicks / 2);
+    }
+
     // Chapters as Jellyfin lists an album's tracks: number, title, length, then played (listened up to here) and more.
     // The chapter playing now shows Jellyfin's equalizer in place of its number, as in its Now Playing list.
     function chapterRowsHtml(d) {
         var p = d.Book.Progress || {};
         var playingThis = state.playing && state.detail && state.detail.Book.Id === d.Book.Id;
-        var cur = playingThis ? (currentChapter() || {}).Index : (p.IsStarted && !p.IsFinished ? chapterIndexAt(d, p.BookPositionTicks || 0) : -1);
+        var heard = heardTo(d), live = d.heardTicks != null;
+        var cur = playingThis ? (currentChapter() || {}).Index
+            : live ? (heard >= d.Book.DurationTicks - TICKS ? -1 : chapterIndexAt(d, heard))
+            : (p.IsStarted && !p.IsFinished ? chapterIndexAt(d, heard) : -1);
         return d.Chapters.map(function (c) {
-            var done = p.IsFinished || (p.BookPositionTicks >= c.BookStartTicks + c.DurationTicks);
+            var done = chapterHeard(c, heard);
             var now = c.Index === cur;
             return '<div class="listItem listItem-border abp-row focusable' + (now ? ' abp-current' : '') + (done ? ' abp-done' : '') + (c.IsCredits ? ' abp-credits' : '') + '" tabindex="0" data-chapter="' + c.Index + '">' +
                 '<div class="listItem-indexnumberleft">' + (now && playingThis
@@ -4103,13 +4128,14 @@
         markNowPlaying(parts.list, d);
     }
 
-    // The chapter list redraws only when the chapter, progress or pause state changes.
+    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change.
     function markNowPlaying(list, d) {
         if (!list) {
             return;
         }
-        var c = currentChapter();
-        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + (state.paused ? 1 : 0) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0);
+        var c = currentChapter(), heard = heardTo(d);
+        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + (state.paused ? 1 : 0) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' +
+            d.Chapters.filter(function (x) { return chapterHeard(x, heard); }).length;
         if (list.__abpKey === key) {
             return;
         }

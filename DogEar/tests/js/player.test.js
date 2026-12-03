@@ -1938,6 +1938,92 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- chapter ticks follow the listening while the book plays, and stay after it stops
+    {
+        const { w, doc } = await setup('#/home');
+        const pm = { play() {}, nextTrack() {}, previousTrack() {} };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // in chapter 2, as the progress was loaded
+        await wait(1300);
+        const ticks = root => [...root.querySelectorAll('[data-chapter]')].map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        await openQueue(w);
+        const list = () => doc.querySelector('.abp-player .abp-chapter-list');
+        check('chapter ticks: chapter 1 heard as the player opens', ticks(list()) === 'x--', ticks(list()));
+        a.currentTime = 20 * 60 + 5; // played on into chapter 3
+        await wait(300);
+        check('chapter ticks: chapter 2 ticked once chapter 3 plays, without reloading the book', ticks(list()) === 'xx-', ticks(list()));
+        w.location.hash = '#/home';
+        await wait(300);
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer').click();
+        await wait(300);
+        const page = () => doc.querySelector('.abp-book:not(.hide) .abp-chapters');
+        check('chapter ticks: the book\'s page opened while it plays follows the player', !!page() && ticks(page()) === 'xx-', page() && ticks(page()));
+        a.currentTime = 30 * 60 - 0.4; // the book's last moment, a little short of its length
+        a.dispatchEvent(new w.Event('ended')); // as browsers do there (away from the player, a time update alone isn't read)
+        await wait(300);
+        a.setAttribute('src', '');
+        w.Events.trigger(pm, 'playbackstop', [{ nextItem: null }]);
+        await wait(400);
+        check('chapter ticks: played to the end, the open page ticks every chapter and stays so after the stop', ticks(page()) === 'xxx' && !page().querySelector('.abp-current'), ticks(page()));
+        w.close();
+    }
+    {
+        const done = JSON.parse(JSON.stringify(single));
+        done.Book.Progress = { IsStarted: true, IsFinished: true, FileIndex: 0, PositionTicks: 0, BookPositionTicks: 0, Percent: 100 };
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': done });
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60); // listening again from the start
+        await wait(1300);
+        await openQueue(w);
+        const rows = [...doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]')].map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        check('chapter ticks: listening to a finished book again ticks from where it plays', rows === '---', rows);
+        a.currentTime = 10 * 60 + 1;
+        await wait(300);
+        const rows2 = [...doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]')].map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        check('chapter ticks: and on as it plays', rows2 === 'x--', rows2);
+        w.close();
+    }
+    {
+        // The next file starts. Its speed is set before its position is read (a new file starts at the element's default
+        // speed), and that redraws the player: the listener is at the new file's beginning by then, not as far into it
+        // as they were into the last one (which ticked the chapter they had only just started).
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
+        const a = addAudio(w, multiFiles[0].ItemId, 5 * 60 - 3);
+        await wait(1300);
+        await openQueue(w);
+        const ticks = rows => rows.map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        const rows = () => ticks([...doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]')]);
+        check('chapter ticks: none three seconds before the end of the first chapter', rows() === '---', rows());
+        a.currentTime = 5 * 60 - 0.5;
+        await wait(300);
+        check('chapter ticks: its last second ticks it, though it is still the chapter playing', rows() === 'x--', rows());
+        const drawn = []; // every redraw of the list, not only the last
+        new w.MutationObserver(records => records.forEach(r => {
+            if (r.target.classList && r.target.classList.contains('abp-chapter-list') && r.addedNodes.length) {
+                drawn.push(ticks([...r.addedNodes].filter(n => n.nodeType === 1 && n.hasAttribute('data-chapter'))));
+            }
+        })).observe(doc.querySelector('.abp-player'), { childList: true, subtree: true });
+        // As Jellyfin and Chromium go from one file to the next: the old source cleared, the new one set (at 0 and the
+        // element's default speed) and played; its metadata, where the book's speed is set again, comes a moment later.
+        a.setAttribute('src', '');
+        await wait(50);
+        w.Element.prototype.setAttribute.call(a, 'src', `http://srv/Audio/${multiFiles[1].ItemId}/universal?UserId=u&StartTimeTicks=0&EnableRedirection=true`);
+        a.playbackRate = 1;
+        a.currentTime = 0;
+        a.dispatchEvent(new w.Event('play'));
+        a.dispatchEvent(new w.Event('loadstart'));
+        await wait(20);
+        a.dispatchEvent(new w.Event('loadedmetadata'));
+        a.dispatchEvent(new w.Event('playing'));
+        await wait(150);
+        const label = doc.querySelector('.abp-player .abp-chapter-name').textContent;
+        check('chapter ticks: the next file just started, only the first is ticked', rows() === 'x--' && label.includes('Part 2'), rows() + ' ' + label);
+        check('chapter ticks: and never more on the way there', drawn.length > 0 && drawn.every(t => t === 'x--'), drawn.join(' '));
+        a.currentTime = 2;
+        await wait(300);
+        check('chapter ticks: and still once it plays on', rows() === 'x--', rows());
+        w.close();
+    }
+
     // ---------------- events: a file switch lands at once; the book's speed is the element's playbackRate only
     {
         const { w, calls, doc } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
