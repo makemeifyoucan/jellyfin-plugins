@@ -221,6 +221,16 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8542" target="_blank" rel="noopener">jellyfin-web #8542</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixKdeMediaKeys"><span>Next and Previous greyed out in KDE Plasma's media controls (Plasma Browser Integration)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Once you have moved to another page in Jellyfin, Plasma's media player widget and the keyboard's media keys can't skip to the next or previous track until the page is reloaded. Play and Pause still work.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin announces each page change with an event that reaches the whole browser tab, and the Plasma Browser Integration extension takes it for the tab closing: it forgets the controls Jellyfin set up when it started, and Jellyfin sets them up only once. The fix keeps that event inside the page, where Jellyfin's own pages still get it. Only where the extension is on the page, in Firefox, Chrome and other Chromium browsers on KDE Plasma. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5208" target="_blank" rel="noopener">jellyfin-web #5208</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5087" target="_blank" rel="noopener">#5087</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
