@@ -5,10 +5,14 @@ it once it ships (its changelog line is then the record). Rough effort: S (an af
 
 ## Waiting for the next release
 
-- **Weak ETag for the edited page** (done, not released): commit `e8de701` on `claude/gracious-bohr-d3ivra` makes the
-  edited `index.html`'s ETag weak (`W/"wcf-…"`), as DogEar's is, since Jellyfin's compression sends its Brotli, gzip
-  and plain copies under the same tag. It isn't on `main`: merge that branch, or cherry-pick the commit, into the next
-  release's branch, then remove this item.
+Two commits on `claude/gracious-bohr-d3ivra` are done but not on `main`. Merge that branch into the next release's
+branch (or cherry-pick both commits), then remove this section.
+
+- **Weak ETag for the edited page** (`e8de701`): the edited `index.html`'s ETag is weak (`W/"wcf-…"`), as DogEar's
+  is, since Jellyfin's compression sends its Brotli, gzip and plain copies under the same tag.
+- **A steadier settings-page check** (`7aa54b0`, `tools/live-pages.js`): after signing in, it waits for the home
+  screen's `/UserViews` request to finish. Leaving the home screen while that request runs made about one run in four
+  fail with jellyfin-web's own "Uncaught CancelledError" (its library menu doesn't catch the cancelled request).
 
 ## Waiting on a device
 
