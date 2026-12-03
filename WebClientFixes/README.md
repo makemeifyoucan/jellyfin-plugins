@@ -235,7 +235,9 @@ where the provider is the second fiber, so it is found as React's first render f
 bridge is, which the app puts in place before the page loads; so do the other fixes' waits for the app's own globals
 (`NavigationHelper`, `ExoPlayer`). The fixes that step into one event type's dispatch (`nowplaying-stop` for
 `playbackstop`, `tv-header` for `modechange`) share one wrapper of `Events.trigger` (`onTrigger`), whichever is on;
-every other event goes to Jellyfin's own trigger unchanged.
+every other event goes to Jellyfin's own trigger unchanged. The fixes that watch requests the server accepted
+(`user-policy`, `playing-favorite`) share one wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open`
+(`onRequestDone`); a GET isn't looked at.
 
 ## Adding a fix for a new Jellyfin bug
 

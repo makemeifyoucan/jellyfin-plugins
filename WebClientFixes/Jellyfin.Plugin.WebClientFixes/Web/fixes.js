@@ -162,12 +162,12 @@
             return;
         }
         try {
-            settled(c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' }));
+            ignoreFailure(c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' }));
         } catch (e) { /* the fix worked either way */ }
     }
 
     // A promise whose failure is Jellyfin's to show, or doesn't matter: not left unhandled.
-    function settled(p) {
+    function ignoreFailure(p) {
         if (p && typeof p.catch === 'function') {
             p.catch(function () { /* as it is */ });
         }
@@ -2523,7 +2523,7 @@
             return;
         }
         try {
-            settled(client.invalidateQueries({ queryKey: q.queryKey, exact: true }));
+            ignoreFailure(client.invalidateQueries({ queryKey: q.queryKey, exact: true }));
         } catch (e) {
             return;
         }
@@ -2606,7 +2606,7 @@
             q.__wcfShowed = rowSignature(q.state.data);
         });
         try {
-            settled(invalidate.call(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } }));
+            ignoreFailure(invalidate.call(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } }));
         } catch (e) { /* the rows keep their answers */ }
     }
 
