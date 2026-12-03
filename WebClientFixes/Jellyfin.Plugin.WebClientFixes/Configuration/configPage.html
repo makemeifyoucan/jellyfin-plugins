@@ -288,6 +288,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixServerName"><span>Server name shows as "Jellyfin" after signing in again</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you sign out and back in, the top bar and the menu show "Jellyfin" instead of the server's name, and the dashboard's server name and version are blank, for a minute or longer, even after a refresh.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>While you sign out, Jellyfin asks the server for its name once more with the sign-in that is ending. The server refuses, and Jellyfin keeps the refusal as an empty answer for a minute, and across reloads, so signing back in doesn't ask again; anything else asked for at that moment is kept empty the same way. The fix marks such an answer out of date, so the next sign-in, page or reload asks again. Every browser and the Android app. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8753" target="_blank" rel="noopener">jellyfin-web #8753</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection wcfGroup">

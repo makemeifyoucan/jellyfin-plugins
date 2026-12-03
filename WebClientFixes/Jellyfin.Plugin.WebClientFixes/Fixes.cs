@@ -55,7 +55,8 @@ public static class FixCatalog
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
-        new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence)
+        new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
+        new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);

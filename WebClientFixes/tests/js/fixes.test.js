@@ -3081,6 +3081,234 @@ function fakePm(extra = {}) {
         f.w.close();
     });
 
+    // ================================================================ 0.16: server-name (jellyfin-web #8753)
+    // jellyfin-web 12.4's query cache (TanStack Query 5.91) as far as a refused request goes. A fetch that fails
+    // dispatches 'error' (status 'error', marked stale), tells the cache's listeners, then calls the cache's onError:
+    // jellyfin-web's (utils/query/queryClient.ts) answers a 401 with cancelQueries and setQueryData(key, null), a manual
+    // 'success' stamped now and no longer marked stale (opts.jellyfin(client, key): what a Jellyfin with another handler
+    // does instead). saved(): what the persister writes to IndexedDB (successes, state as it is, isInvalidated
+    // included), which hydrate() restores after a reload.
+    function jellyfin12Cache(now, opts = {}) {
+        const queries = new Map(), listeners = [], hashKey = key => JSON.stringify(key);
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const dispatch = (q, action) => {
+            const s = q.state;
+            if (action.type === 'fetch') { q.state = Object.assign({}, s, { fetchStatus: 'fetching' }); }
+            if (action.type === 'success') { q.state = Object.assign({}, s, { data: action.data, dataUpdatedAt: action.dataUpdatedAt !== undefined ? action.dataUpdatedAt : now(), error: null, isInvalidated: false, status: 'success' }, action.manual ? {} : { fetchStatus: 'idle' }); }
+            if (action.type === 'error') { q.state = Object.assign({}, s, { error: action.error, errorUpdatedAt: now(), fetchStatus: 'idle', status: 'error', isInvalidated: true }); }
+            if (action.type === 'invalidate') { q.state = Object.assign({}, s, { isInvalidated: true }); }
+            notify({ type: 'updated', query: q, action });
+        };
+        const build = key => {
+            let q = queries.get(hashKey(key));
+            if (!q) {
+                q = { queryKey: key, queryHash: hashKey(key), state: { data: undefined, dataUpdatedAt: 0, error: null, errorUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
+                q.invalidate = () => { if (!q.state.isInvalidated) { dispatch(q, { type: 'invalidate' }); } };
+                queries.set(q.queryHash, q);
+                notify({ type: 'added', query: q });
+            }
+            return q;
+        };
+        const remove = q => { if (queries.get(q.queryHash) === q) { queries.delete(q.queryHash); notify({ type: 'removed', query: q }); } };
+        const cache = {
+            listeners,
+            get: hash => queries.get(hash),
+            find: f => queries.get(hashKey(f.queryKey)),
+            findAll: () => [...queries.values()],
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
+        };
+        const client = {
+            getQueryCache: () => cache,
+            fetchQuery: () => Promise.resolve(null), // (findQueryClient knows the client by these)
+            invalidateQueries: () => Promise.resolve(),
+            cancelQueries: () => Promise.resolve(),
+            setQueryData(key, data, o = {}) {
+                if (data === undefined) { return undefined; }
+                dispatch(build(key), { type: 'success', data, manual: true, dataUpdatedAt: o.updatedAt });
+                return data;
+            },
+            removeQueries(f) { const q = queries.get(hashKey(f.queryKey)); if (q) { remove(q); } },
+            clear() { [...queries.values()].forEach(remove); },
+            // How an observer (useQuery) or fetchQuery decides to fetch: no data, marked stale, or older than the minute.
+            stale(key) { const q = queries.get(hashKey(key)); return !q || q.state.data === undefined || q.state.isInvalidated || now() - q.state.dataUpdatedAt >= 60000; },
+            async fetch(key, queryFn) {
+                const q = build(key);
+                dispatch(q, { type: 'fetch' });
+                let data;
+                try {
+                    data = await queryFn();
+                } catch (error) {
+                    dispatch(q, { type: 'error', error });
+                    onError(error, q);
+                    throw error;
+                }
+                dispatch(q, { type: 'success', data });
+                return data;
+            },
+            saved: () => [...queries.values()].filter(q => q.state.status === 'success').map(q => ({ queryKey: q.queryKey, state: Object.assign({}, q.state) })),
+            hydrate(saved) { saved.forEach(d => { build(d.queryKey).state = Object.assign({}, d.state, { fetchStatus: 'idle' }); }); }
+        };
+        const onError = (error, q) => {
+            const status = (error && error.response && error.response.status) || (error && error.status) || (error && error.statusCode);
+            if (status !== 401) { return; }
+            if (opts.jellyfin) { opts.jellyfin(client, q.queryKey); return; }
+            void client.cancelQueries({ queryKey: q.queryKey });
+            client.setQueryData(q.queryKey, null);
+        };
+        return client;
+    }
+    // Signing out and back in with the modern layout's toolbar mounted throughout. show(): ServerButton.tsx with
+    // useSystemInfo, enabled while there's an api (its token), fetching ['SystemInfo'] when stale, showing
+    // `systemInfo?.ServerName || 'Jellyfin'`; the server answers GET /System/Info for the token it holds, and refuses
+    // others with opts.refusal (401). signOut(): Dashboard.logout: the server revokes the token, the cache is cleared,
+    // and the toolbar renders once more with the old api (the query it builds anew is fetched) before it is disabled.
+    const SYSTEM_INFO = ['SystemInfo'];
+    async function signInAgain(fixes, opts = {}) {
+        let clock = 5000000;
+        const s = await setup(fixes, { before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; win.Date.now = () => clock; } });
+        const client = jellyfin12Cache(() => clock, opts);
+        const original = { setQueryData: client.setQueryData, fetchQuery: client.fetchQuery, invalidateQueries: client.invalidateQueries, cancelQueries: client.cancelQueries };
+        renderReact(s.w, client);
+        await wait(20);
+        const server = { token: null, requests: 0 };
+        let api = null;
+        const getInfo = token => () => {
+            server.requests++;
+            return token === server.token ? Promise.resolve({ ServerName: 'Living Room', Version: '12.4.0' }) : Promise.reject({ response: { status: opts.refusal || 401 } });
+        };
+        const show = async (c = client, token = api) => {
+            if (token && c.stale(SYSTEM_INFO)) { await c.fetch(SYSTEM_INFO, getInfo(token)).catch(() => {}); }
+            await wait(0);
+            const q = c.getQueryCache().find({ queryKey: SYSTEM_INFO });
+            return (q && q.state.data && q.state.data.ServerName) || 'Jellyfin';
+        };
+        const signIn = token => { server.token = api = token; return show(); };
+        const signOut = async () => {
+            server.token = null;
+            client.clear();
+            await show();
+            api = null;
+        };
+        const systemInfo = () => client.getQueryCache().find({ queryKey: SYSTEM_INFO });
+        const reload = token => { // the page reloaded: the cache as saved, the toolbar mounting signed in
+            const c = jellyfin12Cache(() => clock);
+            c.hydrate(client.saved());
+            server.token = token;
+            return show(c, token);
+        };
+        return { s, client, original, server, signIn, signOut, show, reload, systemInfo, tick: ms => { clock += ms; } };
+    }
+    test('server-name', async check => {
+        const n = await signInAgain(['server-name']);
+        check('0.16 server-name: signed in, the toolbar shows the server\'s name', await n.signIn('t1') === 'Living Room' && n.server.requests === 1);
+        n.tick(1000);
+        await n.signOut();
+        await wait(0);
+        const q = n.systemInfo();
+        check('0.16 server-name: signing out: the toolbar\'s fetch with the revoked token is refused (401)', n.server.requests === 2 && q.state.errorUpdatedAt > 0);
+        check('0.16 server-name: ...Jellyfin\'s null stays, marked stale', q.state.status === 'success' && q.state.data === null && q.state.isInvalidated === true, JSON.stringify(q.state));
+        check('0.16 server-name: ...counted, naming the query', appliedCount(n.s.w, 'server-name') === 1 && /^SystemInfo: /.test(n.s.w.__webClientFixes.log[0].detail), JSON.stringify(n.s.w.__webClientFixes.log));
+        check('0.16 server-name: ...saved stale, so a reload within the minute fetches it', n.client.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && d.state.isInvalidated) && await n.reload('t2') === 'Living Room');
+        n.tick(5000);
+        check('0.16 server-name: signing back in within the minute fetches the server\'s name again', await n.signIn('t3') === 'Living Room' && n.server.requests === 4, String(n.server.requests));
+        check('0.16 server-name: nothing of jellyfin-web\'s wrapped: the query cache\'s events are listened to', Object.keys(n.original).every(k => n.client[k] === n.original[k]) && n.client.getQueryCache().listeners.length === 1);
+        n.s.w.close();
+    });
+    test('server-name', async check => {
+        const n = await signInAgain([]);
+        await n.signIn('t1');
+        n.tick(1000);
+        await n.signOut();
+        await wait(0);
+        check('0.16 server-name: off: the query cache isn\'t listened to', n.client.getQueryCache().listeners.length === 0);
+        check('0.16 server-name: off: the null is saved as a fresh answer, and a reload within the minute shows "Jellyfin" (the bug the fix is for)', n.client.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && !d.state.isInvalidated) && await n.reload('t2') === 'Jellyfin');
+        n.tick(5000);
+        check('0.16 server-name: off: signing back in shows "Jellyfin", nothing fetched (the bug)', await n.signIn('t3') === 'Jellyfin' && n.server.requests === 2, String(n.server.requests));
+        n.s.w.close();
+    });
+    test('server-name', async check => {
+        // No bug to repair: another refusal (500); a Jellyfin that leaves the refused query failed, or writes its null
+        // and marks it stale itself, or stamps it old. Each still fetches the name at the next sign-in.
+        const variants = [
+            { refusal: 500 },
+            { jellyfin: () => {} },
+            { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
+            { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) }
+        ];
+        const runs = await Promise.all(variants.map(async v => {
+            const n = await signInAgain(['server-name'], v);
+            await n.signIn('t1');
+            await n.signOut();
+            await wait(0);
+            n.tick(5000);
+            n.name = await n.signIn('t2');
+            return n;
+        }));
+        check('0.16 server-name: without the bug: nothing done', runs.every(n => appliedCount(n.s.w, 'server-name') === 0), runs.map(n => appliedCount(n.s.w, 'server-name')).join());
+        check('0.16 server-name: ...and the name comes back by itself', runs.every(n => n.name === 'Living Room'), runs.map(n => n.name).join());
+        runs.forEach(n => n.s.w.close());
+    });
+    test('server-name', async check => {
+        // Any query refused while signing out, not only SystemInfo: the user's libraries (/UserViews) too. A successful
+        // fetch, and a malformed event, are let be.
+        const n = await signInAgain(['server-name']);
+        const views = ['User', 'f00d0000-0000-0000-0000-000000000001', 'Views'];
+        await n.client.fetch(views, () => Promise.resolve({ Items: [{ Id: 'films' }] }));
+        await n.client.fetch(views, () => Promise.reject({ status: 401 })).catch(() => {});
+        await wait(0);
+        const q = n.client.getQueryCache().find({ queryKey: views });
+        check('0.16 server-name: a user-scoped query refused (401 in .status): marked stale too, named without the id', q.state.data === null && q.state.isInvalidated && /^User Views: /.test(n.s.w.__webClientFixes.log[0].detail), JSON.stringify(n.s.w.__webClientFixes.log));
+        let threw = null;
+        try {
+            n.client.getQueryCache().listeners.forEach(l => l({ type: 'updated', action: { type: 'error', error: { statusCode: 401 } }, query: {} }));
+            n.client.getQueryCache().listeners.forEach(l => l(null));
+            await wait(0);
+        } catch (e) { threw = e; }
+        check('0.16 server-name: a malformed event: nothing thrown into jellyfin-web, nothing done', !threw && appliedCount(n.s.w, 'server-name') === 1, String(threw));
+        n.s.w.close();
+    });
+    test('server-name', async check => {
+        // Checking after an upgrade: jellyfin-web 12.4, and Jellyfins that handle the refusal differently.
+        const variants = {
+            '12.4': {},
+            'left failed': { jellyfin: () => {} },
+            'null marked stale by Jellyfin': { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
+            'null stamped old': { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) },
+            'removed': { jellyfin: (c, key) => c.removeQueries({ queryKey: key }) },
+            'refused with 500': { refusal: 500 }
+        };
+        const names = Object.keys(variants);
+        const runs = await Promise.all(names.map(async name => {
+            const n = await signInAgain('f=&c=server-name', variants[name]);
+            await n.signIn('t1');
+            await n.signOut();
+            await wait(0);
+            n.tick(5000);
+            n.name = await n.signIn('t2');
+            return n;
+        }));
+        const told = runs.map(n => checks(n.s.posts).join());
+        const byName = name => told[names.indexOf(name)];
+        check('0.16 server-name check: 12.4\'s fresh null is the bug, and repaired', byName('12.4') === 'server-name:bug' && runs[names.indexOf('12.4')].name === 'Living Room' && appliedCount(runs[names.indexOf('12.4')].s.w, 'server-name') === 1, told.join(' / '));
+        check('0.16 server-name check: a refused query Jellyfin leaves stale (failed, marked stale, stamped old) is a clean pass', ['left failed', 'null marked stale by Jellyfin', 'null stamped old'].every(name => byName(name) === 'server-name:clean'), told.join(' / '));
+        check('0.16 server-name check: one gone from the cache with no answer written, or another refusal, tells nothing', byName('removed') === '' && byName('refused with 500') === '', told.join(' / '));
+        runs.forEach(n => n.s.w.close());
+    });
+    test('server-name', async check => {
+        const runs = await Promise.all([signInAgain('f=&w=server-name', { jellyfin: () => {} }), signInAgain('f=&w=server-name')]);
+        const [fixed, buggy] = runs;
+        for (const n of runs) {
+            await n.signIn('t1');
+            await n.signOut();
+            await wait(0);
+            n.tick(5000);
+            n.name = await n.signIn('t2');
+        }
+        check('0.16 server-name watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['server-name'] === 'watch' && appliedCount(fixed.s.w, 'server-name') === 0 && fixed.name === 'Living Room');
+        check('0.16 server-name watch: the bug reported, the fix back on, and the null marked stale', checks(buggy.s.posts).join() === 'server-name:bug' && buggy.s.w.__webClientFixes.modes['server-name'] === 'fix' && appliedCount(buggy.s.w, 'server-name') === 1 && buggy.name === 'Living Room', checks(buggy.s.posts).join());
+        runs.forEach(n => n.s.w.close());
+    });
+
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {
         fail++;
         console.log('FAIL [' + t.name + '] threw: ' + ((e && e.stack) || e));
