@@ -28,6 +28,9 @@ public sealed class FixRetirement
 
     /// <summary>Clean passes must come from this many devices: one device alone can't retire a fix for everyone.</summary>
     public const int DevicesNeeded = 2;
+
+    /// <summary>The most devices a check keeps track of; clean passes from further new devices are ignored.</summary>
+    public const int MaxDevicesTracked = 32;
     public const string AutoRetireSwitch = "auto-retire";
     public static readonly TimeSpan CheckFor = TimeSpan.FromDays(30);
     public static readonly TimeSpan WatchFor = TimeSpan.FromDays(30);
@@ -101,7 +104,7 @@ public sealed class FixRetirement
                 foreach (var info in _catalog)
                 {
                     var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && SwitchOf(config, info.Id) && info.Checks != FixCatalog.None)
+                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && info.IsOn(config) && info.Checks != FixCatalog.None)
                     {
                         SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix, until {(now + CheckFor):yyyy-MM-dd} at the latest");
                     }
@@ -119,6 +122,7 @@ public sealed class FixRetirement
                     var fixedOn = ParseVersion(s.FixedOn);
                     if (s.Mode is FixMode.Watching or FixMode.Retired && (fixedOn is null || jellyfin < fixedOn))
                     {
+                        s.FixedInApplied = null;
                         SetMode(info, s, FixMode.Active, now, null, $"Jellyfin went back to {shown}, older than {Display(fixedOn) ?? "the version"} that handled the bug: switched back on");
                     }
                     else if (s.Mode == FixMode.Checking)
@@ -128,13 +132,20 @@ public sealed class FixRetirement
                 }
             }
 
+            // A FixedIn retires its fix once (FixedInApplied): an admin who turns it back on afterwards keeps it on through
+            // restarts. Going back below that Jellyfin clears it, so the next upgrade past it retires the fix again.
             foreach (var info in _catalog)
             {
                 var s = State(info.Id);
-                if (info.FixedIn is not null && jellyfin >= Normalize(info.FixedIn) && s.Mode != FixMode.Retired)
+                var fixedIn = info.FixedIn is null ? null : Display(info.FixedIn);
+                if (fixedIn is not null && config.AutoRetire && jellyfin >= Normalize(info.FixedIn!) && s.FixedInApplied != fixedIn)
                 {
-                    s.FixedOn = Display(info.FixedIn);
-                    SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {Display(info.FixedIn)} fixed this bug (the plugin's list of fixes Jellyfin has made)");
+                    s.FixedInApplied = fixedIn;
+                    if (s.Mode != FixMode.Retired)
+                    {
+                        s.FixedOn = fixedIn;
+                        SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {fixedIn} fixed this bug (the plugin's list of fixes Jellyfin has made)");
+                    }
                 }
             }
 
@@ -294,8 +305,6 @@ public sealed class FixRetirement
 
     private static Version? ParseVersion(string? s) => Version.TryParse(s, out var v) ? Normalize(v) : null;
 
-    private static bool SwitchOf(PluginConfiguration config, string id) => config.EnabledFixes().Contains(id);
-
     private static string Where(string? deviceName, string? detail)
     {
         var device = FixLog.Clean(deviceName, 60);
@@ -321,6 +330,12 @@ public sealed class FixRetirement
     private bool CountClean(FixInfo info, FixState s, string key, string version, DateTime now)
     {
         if (s.LastCleanByDevice.TryGetValue(key, out var last) && now - last < CleanSpacing)
+        {
+            return false;
+        }
+
+        // Device ids come from the device: past MaxDevicesTracked new ones are ignored, so retirement.json stays small.
+        if (!s.LastCleanByDevice.ContainsKey(key) && s.LastCleanByDevice.Count >= MaxDevicesTracked)
         {
             return false;
         }
@@ -354,7 +369,7 @@ public sealed class FixRetirement
         var changed = false;
         foreach (var info in _catalog)
         {
-            var on = SwitchOf(config, info.Id);
+            var on = info.IsOn(config);
             var known = _data.Switches.TryGetValue(info.Id, out var was);
             if (known && !was && on)
             {
@@ -466,7 +481,7 @@ public sealed class FixRetirement
         {
             if (File.Exists(_path))
             {
-                return JsonSerializer.Deserialize<RetirementData>(File.ReadAllText(_path), JsonOptions) ?? new RetirementData();
+                return Sanitize(JsonSerializer.Deserialize<RetirementData>(File.ReadAllText(_path), JsonOptions) ?? new RetirementData());
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -475,6 +490,20 @@ public sealed class FixRetirement
         }
 
         return new RetirementData();
+    }
+
+    // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
+    private static RetirementData Sanitize(RetirementData data)
+    {
+        data.Fixes = (data.Fixes ?? new()).Where(p => p.Value is not null).ToDictionary(p => p.Key, p => p.Value);
+        data.Switches ??= new();
+        foreach (var s in data.Fixes.Values)
+        {
+            s.CleanDays ??= new();
+            s.LastCleanByDevice ??= new();
+        }
+
+        return data;
     }
 
     private void Save()

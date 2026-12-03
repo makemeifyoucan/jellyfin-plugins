@@ -1,24 +1,33 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
 
 /// <summary>
 /// While any fix is switched on, adds the fixes script to jellyfin-web's index.html as it is served (nothing on disk
 /// changes, and the Android app, which loads the same page, gets it too). All off or retired: index.html passes through
-/// untouched.
+/// untouched. The edited page goes out as Jellyfin's own would: compressed by Jellyfin's response compression as the
+/// device asks, with an ETag, and as a 304 to a device that has it already.
 /// </summary>
 public sealed class FixesInjectionStartupFilter : IStartupFilter
 {
     public const string ScriptPath = "WebClientFixes/fixes.js";
+
+    // The script URL's ?v=: the plugin version, which only an update changes.
+    private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
 
     private readonly ILogger<FixesInjectionStartupFilter> _logger;
 
@@ -31,6 +40,14 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
     {
         return app =>
         {
+            // Jellyfin's own response compression (its providers and options), around the edit: the edit takes the
+            // device's Accept-Encoding off to get the plain page, and puts it back before writing the edited one. Inside a
+            // plugin that took it off already (DogEar, Home Load Probe), it has nothing to put back: that plugin decides.
+            if (app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null)
+            {
+                app.UseWhen(context => IsIndex(context.Request), page => page.UseResponseCompression());
+            }
+
             app.Use(InjectAsync);
             next(app);
         };
@@ -69,6 +86,21 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         return idx < 0 ? html + tag : html.Insert(idx, tag);
     }
 
+    /// <summary>The edited page's ETag: strong, from its bytes, so it changes exactly when the page does. Pure, for tests.</summary>
+    public static string EntityTag(byte[] page) => "\"wcf-" + Convert.ToHexStringLower(SHA256.HashData(page), 0, 8) + "\"";
+
+    /// <summary>
+    /// Whether an If-None-Match header names the ETag: "*", or a list of tags compared weakly (a W/ prefix doesn't
+    /// count), as RFC 9110 has it for GET. A header that isn't a valid list matches nothing, so the page goes out in
+    /// full. Pure, for tests.
+    /// </summary>
+    public static bool NoneMatchHas(string ifNoneMatch, string etag)
+    {
+        var page = new EntityTagHeaderValue(etag);
+        return EntityTagHeaderValue.TryParseStrictList(new[] { ifNoneMatch }, out var tags)
+            && tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(page, useStrongComparison: false));
+    }
+
     private static bool IsIndex(HttpRequest request)
     {
         if (!HttpMethods.IsGet(request.Method))
@@ -89,14 +121,31 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
 
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        var modes = IsIndex(context.Request) ? CurrentModes() : null;
+        ScriptModes? modes = null;
+        if (IsIndex(context.Request))
+        {
+            try
+            {
+                modes = CurrentModes();
+            }
+            catch (Exception ex)
+            {
+                // The page loads as Jellyfin serves it rather than failing.
+                _logger.LogError(ex, "Web Client Fixes: could not work out which fixes to add to {Path}", context.Request.Path);
+            }
+        }
+
         if (modes is null || !modes.Any)
         {
             await next().ConfigureAwait(false);
             return;
         }
 
-        // The plain, full body is needed to edit it.
+        // The plain, full body is needed to edit it. What the device asked for is answered on the edited page: its
+        // If-None-Match below, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
+        // same way (DogEar, Home Load Probe) has taken these off already: then the page goes to it plain and in full.
+        var acceptEncoding = context.Request.Headers.AcceptEncoding;
+        var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
         context.Request.Headers.Remove("Accept-Encoding");
         context.Request.Headers.Remove("If-None-Match");
         context.Request.Headers.Remove("If-Modified-Since");
@@ -114,17 +163,21 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
             finally
             {
                 context.Response.Body = original;
+                if (acceptEncoding.Count > 0)
+                {
+                    context.Request.Headers.AcceptEncoding = acceptEncoding;
+                }
             }
 
             byte[]? edited = null;
             try
             {
                 if (context.Response.StatusCode == StatusCodes.Status200OK
-                    && (context.Response.ContentType ?? string.Empty).Contains("text/html", StringComparison.OrdinalIgnoreCase))
+                    && (context.Response.ContentType ?? string.Empty).Contains("text/html", StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
-                    edited = Encoding.UTF8.GetBytes(Inject(text, version, modes));
+                    edited = Encoding.UTF8.GetBytes(Inject(text, Version, modes));
                 }
             }
             catch (Exception ex)
@@ -141,9 +194,26 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
                 return;
             }
 
-            context.Response.Headers.Remove("ETag");
-            context.Response.Headers.Remove("Last-Modified");
-            context.Response.ContentLength = edited.Length;
+            // Jellyfin's Cache-Control (no-cache) stays: devices ask on every load, and get a 304 while the page is the
+            // one they have.
+            var headers = context.Response.Headers;
+            var etag = EntityTag(edited);
+            headers.Remove("Last-Modified");
+            headers.ETag = etag;
+            if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                headers.Append("Vary", "Accept-Encoding");
+            }
+
+            if (NoneMatchHas(ifNoneMatch, etag))
+            {
+                context.Response.StatusCode = StatusCodes.Status304NotModified;
+                context.Response.ContentLength = null;
+                context.Response.ContentType = null;
+                return;
+            }
+
+            context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
             await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
         }
     }

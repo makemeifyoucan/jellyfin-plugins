@@ -22,16 +22,26 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 
 | Fix | Symptom | Cause in jellyfin-web 12.4 | What the fix does |
 |---|---|---|---|
-| `stale-player` | Android app: after a video is started while audio plays, no audio or video plays again until the app restarts | `playbackManager` stops the audio player with its "stopped" event unbound, so it stays `_currentPlayer` with nothing loaded; the next play throws in `onPlaybackChanging` (`currentItem(activePlayer).ServerId`), and `playInternal` swallows it. Filed as [jellyfin-web #8900](https://github.com/jellyfin/jellyfin-web/issues/8900) | Clears that leftover before every `playbackManager.play`, and after 3 s idle |
-| `nowplaying-stop` | Phone layout: after stopping while Now Playing is open, the now-playing bar comes back showing the stopped item, and its play button does nothing | `remotecontrol.js` `updatePlayerState` tests `item !== null` (true for `undefined`), then reads `item.Type`. `Events.trigger` loops without a try, so the throw also aborts `playbackManager`'s own stop handling, and Now Playing's `appRouter.back()` | Runs each `playbackstop` listener on its own; when one failed and none went back, takes the back step Now Playing meant to |
+| `stale-player` | Android app: after a video is started while audio plays, no audio or video plays again until the app restarts | `playbackManager` stops the audio player with its "stopped" event unbound, so it stays `_currentPlayer` with nothing loaded; the next play throws in `onPlaybackChanging` (`currentItem(activePlayer).ServerId`), and `playInternal` swallows it. Filed as [jellyfin-web #8900](https://github.com/jellyfin/jellyfin-web/issues/8900) | Clears that leftover before every `playbackManager.play`, and after 3 s idle, but not while a play is under way (from `play()` until its promise settles, or from a stop that names the next item until that one starts; 15 s at most): every change of item looks like the leftover until the server has answered |
 | `wake-audio` | Audio silent and frozen after a video, a call or another app took the audio (mostly Android) | With audio normalization on (the default), audio plays through a Web Audio context that jellyfin-web creates once and never resumes | Wakes contexts that route a media element whenever media plays, while it plays, when the app comes back to the front, and on the next tap if one is required |
-| `native-subtitles` | Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles vanish once the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves | Subtitle styling "Auto" (the default) uses Jellyfin's own subtitle element for Firefox, Safari and others, but leaves Chromium on the browser's text track renderer, whose subtitles vanish there. Reported as [jellyfin-web #6728](https://github.com/jellyfin/jellyfin-web/issues/6728) and [#8621](https://github.com/jellyfin/jellyfin-web/issues/8621) (also #5665, #8622) | While a video plays, "Auto" means Jellyfin's subtitle element on desktop Chromium too. "Native" or "Custom" chosen in Settings › Subtitles is left alone, and no setting is changed |
-| `pause-key` | LG webOS TVs (webOS 6 and others that send the key the same way): pressing Pause on the remote does nothing since Jellyfin 12.0; Play and the on-screen pause button still work | The remote sends key code 19 with an empty `code`. `keyboardNavigation.js` `getKeyName` names a key by its key code first, then by its `code`, and 12.0 dropped `19: 'Pause'` from its table, so the key has no name. Reported as [jellyfin-web #8484](https://github.com/jellyfin/jellyfin-web/issues/8484) (and jellyfin-webos #360) | When Jellyfin leaves a key code 19 press unhandled (it marks every key it acts on), whatever `code` came with it (empty, or another name) but `"Pause"`, passes it on as the key newer firmware sends (`code: "Pause"`). Samsung's Tizen app bundles its own jellyfin-web, which no server plugin reaches |
 | `bitrate-cap` | Android phones and tablets, in Chrome and in the Android app (its own video player too): with quality on Auto away from home, playback is capped far too low (about 9 Mbps on 5G, sometimes under 1 Mbps), so videos look poor or are transcoded down needlessly | `getMaxBandwidth` (`bitrateTest.ts`, also `ServerConnections.js`) caps the measured bitrate by `navigator.connection.downlinkMax`, which is in megabits per second, but divides it by 8 first: a byte rate used as a bit rate, so the cap is 8 times too low (`downlinkMax` 100 gives 8.75 Mbps, 2 gives 0.175). Only Android Chrome and WebView report `downlinkMax`, and on the home network Jellyfin lifts the result to at least 140 Mbps. Reported as [jellyfin-web #8554](https://github.com/jellyfin/jellyfin-web/issues/8554), confirmed by a maintainer | `downlinkMax` reads 8 times larger on the page (Jellyfin reads it nowhere else), so the cap comes out as Jellyfin means it: 70% of the link's top speed |
-| `subtitle-offset` | Every web player (browsers, the Android app, TVs): a subtitle offset typed into the box beyond 30 s either way is cut back to 30 when you press Enter | `subtitlesync.js` hands the typed number to the slider beside the box (`subtitleSyncSlider.updateOffset`), a range input limited to `min="-30" max="30"`, which clamps it; the offset applied and the box then show 30. Reported as [jellyfin-web #3783](https://github.com/jellyfin/jellyfin-web/issues/3783) (confirmed) | After Jellyfin has handled Enter, a typed value outside the slider's range that came back clamped is set again through the slider's own `updateOffset`, with the slider's range widened to hold it |
-| `dashboard-pages` | Dashboard: "Unexpected Application Error! r.map is not a function", often behind a reverse proxy, and it stays broken until the browser's stored data is cleared | The dashboard menu lists plugin pages from `GET /web/ConfigurationPages` (`PluginDrawerSection.tsx`: `pagesInfo?.map`). An answer that isn't JSON (an empty body, or `index.html` from a proxy serving `/web/` itself) comes back from axios as text (`silentJSONParsing`), and `.map` on text throws. react-query keeps it in IndexedDB (`jellyfin-query-cache`, up to a day) and the dashboard crashes on it before fetching again. Reported as [jellyfin-web #8190](https://github.com/jellyfin/jellyfin-web/issues/8190) | Such an answer reads as an empty list (`XMLHttpRequest` `responseText` for that request only), and at start-up a saved non-list for `ConfigurationPages` is dropped from idb-keyval's store before jellyfin-web restores it |
 | `home-refresh` | Android app with its own video player (the default, ExoPlayer): after watching, Continue Watching and Next Up on the home screen don't change until you change page and come back | Those rows reload on playbackManager's `playbackstop` for a video (`emby-itemscontainer`, `data-monitor="videoplayback"`). The app's player manages its own playlist, so playbackManager would only send that on its `itemstopped`, which the app never sends: it reports to the server instead. Reported as [jellyfin-android #822](https://github.com/jellyfin/jellyfin-android/issues/822) (confirmed; a maintainer: "We probably need to explicitly refresh the screen after closing the player") | Notes the video the app's player was given (`window.ExoPlayer.play`), and once you're back on the page (the first touch or key press, or the page getting focus back; none reach it while the player covers it), sends playbackManager's `playbackstop` for it as Jellyfin would have |
-| `app-fullscreen` | Android app with Jellyfin's web player: after a video ends, or after casting it to a Chromecast or another device (Play To), the app stays fullscreen and locked in landscape, sometimes on a black video screen with the controls over it | The video page calls `shell.enableFullscreen()` as it opens, and `disableFullscreen()` only in `onViewHideStopPlayback`, when you leave while a video still plays here; its stop handler removes that step before going back, and a cast keeps the page open with nothing playing here. Reported as [jellyfin-android #1133](https://github.com/jellyfin/jellyfin-android/issues/1133) and [#1850](https://github.com/jellyfin/jellyfin-android/issues/1850) | Once the page that asked for fullscreen has been left, or playback has moved to a player that isn't local, and Jellyfin hasn't given fullscreen back within a second, calls `NativeShell.disableFullscreen()`. Back on that page still stops the cast, as Jellyfin does |
+| `app-fullscreen` | Android app with Jellyfin's web player: after a video ends, or after casting it to a Chromecast or another device (Play To), the app stays fullscreen and locked in landscape, sometimes on a black video screen with the controls over it | The video page calls `shell.enableFullscreen()` as it opens, and `disableFullscreen()` only in `onViewHideStopPlayback`, when you leave while a video still plays here; its stop handler removes that step before going back, and a cast keeps the page open with nothing playing here. Reported as [jellyfin-android #1133](https://github.com/jellyfin/jellyfin-android/issues/1133) and [#1850](https://github.com/jellyfin/jellyfin-android/issues/1850) | Once the video page that asked for fullscreen has been left (by Back, or by the router's own `history.pushState` / `replaceState`, which fire no `hashchange`), or playback has moved to a player that isn't local, and Jellyfin hasn't given fullscreen back within a second, calls `NativeShell.disableFullscreen()`. Back on that page still stops the cast, as Jellyfin does. Fullscreen asked for elsewhere (the book reader asks where the browser can't give it, and gives it back itself) is left alone |
+| `app-links` | Android app: a link to another site, such as a plugin's changelog in the dashboard, opens inside the app with no way back; the app has to be closed and reopened | Markdown text (`MarkdownBox.tsx`) renders plain `<a href>` links. The app's web view hands links that open a new window to the browser (`onCreateWindow`), but its own client doesn't intercept same-window navigation. Reported as [jellyfin-web #8394](https://github.com/jellyfin/jellyfin-web/issues/8394) | Such a click goes to the phone's browser through `NativeShell.openUrl`, as jellyfin-web's own link buttons do. Only where the app's `NativeInterface` bridge exists |
+| `app-autoplay` | Android app with Jellyfin's web player: a video started without a tap on the phone (from another device, with SyncPlay or "Play on", or one slow to load) stays black at 0:00 with no controls, and tapping it does nothing | The app's web view lets media start only right after a tap (`mediaPlaybackRequiresUserGesture`, Android's default). `htmlMediaHelper.js` `playWithPromise` swallows the `NotAllowedError` "because the user can still click the play button on the video element", but Jellyfin's video page has no such button and shows its controls only once playback starts. Reported as [jellyfin-android #2259](https://github.com/jellyfin/jellyfin-android/issues/2259) (closed without a fix) | A start the web view refused is made again at the next tap or key press on the page, which the web view allows; taps on buttons and links, and Back, are left alone. Only in the app (its `NativeInterface` bridge), only for Jellyfin's own video and audio elements |
+| `app-bitrate` | Android app with its own video player (the default, ExoPlayer), quality on Auto: videos are held to 1.5 Mbps, so they are transcoded down and look poor, at home or away | The app's `ExoPlayerPlugin.js` hands the player both bitrates at once, `appSettings.maxStreamingBitrate(true/false, 'Video')`. Auto saves its detection only for the network Jellyfin thinks the phone is on (`maxbitrate-Video-<inNetwork>`), and `appSettings.js` answers 1,500,000 for one with nothing saved; the app's player then picks local or remote by its own, fresher, look at the network. Reported as [jellyfin-android #2227](https://github.com/jellyfin/jellyfin-android/issues/2227) | For a network on Auto with nothing saved, the player gets what it used for Auto before it read the web client's setting (jellyfin-android 2.7.2): no limit of the web client's, so the 120 Mbps of its own device profile, under the server's own limits. Not the other network's detection: that measured another link, and at home is lifted to at least 140 Mbps. A quality chosen in the settings, or a bitrate saved for that network, is left alone, and nothing is saved. Only in the app, wrapping its `ExoPlayer.play` |
+| `nowplaying-stop` | Phone layout: after stopping while Now Playing is open, the now-playing bar comes back showing the stopped item, and its play button does nothing | `remotecontrol.js` `updatePlayerState` tests `item !== null` (true for `undefined`), then reads `item.Type`. `Events.trigger` loops without a try, so the throw also aborts `playbackManager`'s own stop handling, and Now Playing's `appRouter.back()` | Runs each `playbackstop` listener on its own; when one failed and none went back, takes the back step Now Playing meant to |
+| `mouse-cursor` | Phone layout with a mouse (Samsung DeX, Chromebooks, a phone or tablet with a mouse, a narrow browser window): over a video the pointer disappears once the controls fade, and moving the mouse doesn't bring it back | The video page hides the pointer with its controls (`mouseManager.js` `hideCursor`, the `mouseIdle` class on `<body>`), but `mouseManager.js` listens for pointer moves only when `!layoutManager.mobile`, so in the phone layout nothing takes `mouseIdle` off. Reported as [jellyfin-web #8716](https://github.com/jellyfin/jellyfin-web/issues/8716) and [jellyfin-android #2231](https://github.com/jellyfin/jellyfin-android/issues/2231) | A mouse moving more than 10 px (Jellyfin's own threshold) takes `mouseIdle` off, and when the controls fade again (the video page's `SHOW_VIDEO_OSD` event, `false`) it is put back. Touch and pens are left alone; the listener is there only while the page has the phone layout |
+| `pause-key` | LG webOS TVs (webOS 6 and others that send the key the same way): pressing Pause on the remote does nothing since Jellyfin 12.0; Play and the on-screen pause button still work | The remote sends key code 19 with an empty `code`. `keyboardNavigation.js` `getKeyName` names a key by its key code first, then by its `code`, and 12.0 dropped `19: 'Pause'` from its table, so the key has no name. Reported as [jellyfin-web #8484](https://github.com/jellyfin/jellyfin-web/issues/8484) (and jellyfin-webos #360) | When Jellyfin leaves a key code 19 press unhandled (it marks every key it acts on), whatever `code` came with it (empty, or another name) but `"Pause"`, passes it on as the key newer firmware sends (`code: "Pause"`). Samsung's Tizen app bundles its own jellyfin-web, which no server plugin reaches |
+| `native-subtitles` | Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles vanish once the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves | Subtitle styling "Auto" (the default) uses Jellyfin's own subtitle element for Firefox, Safari and others, but leaves Chromium on the browser's text track renderer, whose subtitles vanish there. Reported as [jellyfin-web #6728](https://github.com/jellyfin/jellyfin-web/issues/6728) and [#8621](https://github.com/jellyfin/jellyfin-web/issues/8621) (also #5665, #8622) | While a video plays, "Auto" means Jellyfin's subtitle element on desktop Chromium too. "Native" or "Custom" chosen in Settings › Subtitles is left alone, and no setting is changed |
+| `letter-bar` | Computers with a short window (about 610 to 775 px tall, such as 1366×768 laptops) and phones held upright with one about 575 to 715 px tall: the letter bar beside a library runs off the window; on a computer # and A sit under the top bar and can't be clicked, and on both the last letters (Y and Z) are below the window. (Below those heights Jellyfin shows no letter bar.) | `AlphabetPicker.tsx` puts the letters in a fixed box (`.alphaPicker-fixed-right`, from 96 px below the top to the bottom, its content centred) inside a MUI `Paper` with no height limit, so a column taller than the box overflows it at both ends. Reported as [jellyfin-web #8562](https://github.com/jellyfin/jellyfin-web/issues/8562) | The column is kept to the box's height and scrolls when it doesn't fit (`max-height: 100%; overflow-y: auto` on the `Paper`); where it fits, nothing changes. One style rule; the moment a letter bar appears (a 1 ms CSS animation's start event) is looked at once, to count and check it |
+| `card-overlay` | Computers: after clicking a button on an item's picture (Mark played, Favourite, the ⋮ menu), the picture stays darkened with its buttons showing once the mouse leaves, until something else is clicked | `card.scss` shows the overlay on `.card-hoverable:hover` and on `:focus-within`. `:focus-within` is there for the keyboard and the remote, but a click focuses the button too, and it keeps the focus after the mouse leaves. Reported as [jellyfin-web #8542](https://github.com/jellyfin/jellyfin-web/issues/8542) | While the mouse isn't over the card and nothing in it has keyboard focus (`:focus-visible`), the overlay is hidden (`opacity: 0`), so keyboard and remote navigation keep it. Only the desktop layout has hoverable cards; browsers without `:has()` keep Jellyfin's behaviour |
+| `subtitle-offset` | Every web player (browsers, the Android app, TVs): a subtitle offset typed into the box beyond 30 s either way is cut back to 30 when you press Enter | `subtitlesync.js` hands the typed number to the slider beside the box (`subtitleSyncSlider.updateOffset`), a range input limited to `min="-30" max="30"`, which clamps it; the offset applied and the box then show 30. Reported as [jellyfin-web #3783](https://github.com/jellyfin/jellyfin-web/issues/3783) (confirmed) | After Jellyfin has handled Enter, a typed value outside the slider's range that came back clamped is set again through the slider's own `updateOffset`, with the slider's range widened to hold it |
+| `dashboard-pages` | Dashboard: "Unexpected Application Error! r.map is not a function", often behind a reverse proxy, and it stays broken until the browser's stored data is cleared | The dashboard menu lists plugin pages from `GET /web/ConfigurationPages` (`PluginDrawerSection.tsx`: `pagesInfo?.map`). An answer that isn't JSON (an empty body, or `index.html` from a proxy serving `/web/` itself) comes back from axios as text (`silentJSONParsing`), and `.map` on text throws. react-query keeps it in IndexedDB (`jellyfin-query-cache`, up to a day) and the dashboard crashes on it before fetching again. Reported as [jellyfin-web #8190](https://github.com/jellyfin/jellyfin-web/issues/8190) | Such an answer reads as an empty list (`XMLHttpRequest` `responseText` for that request only), and a saved non-list for `ConfigurationPages` is dropped from idb-keyval's store at start-up, before jellyfin-web restores it: the store is looked through once a week while the fix is on (no such answer gets saved then), and at the first page load after it was off |
+| `home-rows` | Every web client on 12.x: after watching something or marking it played, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh | 12.x loads those rows through its query cache (`queryClient.fetchQuery`, keys `['User', id, 'ResumeItems' / 'NextUp' / 'LatestMedia', ...]`), which counts an answer fresh for a minute and saves it to IndexedDB across reloads. A watch-status change (`UserDataChanged`, `QueryClientEventHandler.tsx`) marks only `['User', id, 'Items']` stale, which doesn't cover those keys. Reported as [jellyfin-web #8498](https://github.com/jellyfin/jellyfin-web/issues/8498) (reproducible on the demo server) and [#8543](https://github.com/jellyfin/jellyfin-web/issues/8543) | When Jellyfin marks `['User', id, 'Items']` stale, that user's cached home rows are marked stale with it, so the home screen fetches them anew; and each row's first fetch after the page loads is fresh (an answer saved before a reload may predate a change). Otherwise they keep Jellyfin's cache. The query client is the `client` prop of the provider at the top of jellyfin-web's React tree, found from `#reactRoot` as soon as React first renders |
+| `shuffle-order` | Every web client: with a filter on (only unplayed movies, favourite songs), Shuffle plays the items in the order shown | The library's Shuffle button (`ShuffleButton.tsx`), with filters on, calls `playbackManager.play({ items, queryOptions: { SortBy: ['Random'] } })` without `shuffle: true`; for movies, episodes and songs `play()` takes `items` as they come, and the random sort only applies when a folder's contents are fetched. Reported as [jellyfin-web #8617](https://github.com/jellyfin/jellyfin-web/issues/8617) (confirmed) | Such a queue is shuffled before it plays. Series and albums are left as they are |
+| `stream-position` | Every web player: changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00 | `playbackManager` reloads at `getCurrentTicks(player)`: `player.currentTime()` plus the stream's transcoding offset. Until the new stream starts it still holds the old stream's offset while the video element is already at 0, so a second change reads the old offset (often 0). Reported as [jellyfin-web #8725](https://github.com/jellyfin/jellyfin-web/issues/8725) | The position before the first change is kept; while the reloads run (from the video element's `loadstart` until the last change's reload is `playing`; each change expects a reload of its own), a further change finds the player's time answered from it, so the reload starts there |
+| `playing-favorite` | Every device: marking the song or video that's playing as a favourite, or taking it off the favourites, is undone within seconds, or when it stops | The server, not jellyfin-web: each progress report and the stop report (`POST /Sessions/Playing/Progress` and `/Stopped`) save the item's user data back as it was when playback started, favourite mark included, so a change made in between is written over. Reported as [jellyfin #14981](https://github.com/jellyfin/jellyfin/issues/14981) and [jellyfin-web #8595](https://github.com/jellyfin/jellyfin-web/issues/8595) | The script notes a favourite change the web client sends for the item playing (`POST` or `DELETE` to `FavoriteItems`); after that item's stop report it reads the item's user data, and if the change was undone sends it again, which then sticks. Between the change and the stop, other screens may still show the old mark |
 
 Other plugins can use `window.__webClientFixes`: `wakeAudio(reason)` and `contextStates()`. DogEar calls
 `wakeAudio` before it starts a book. The object also holds `modes` (each fix's mode on this page), `applied` (counts),
@@ -49,46 +59,95 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
-Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most,
-and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
+Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
+(and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
 ends after 30 days and the fix stays on.
 Changes reach a device at its next page load, like a change of switches.
 
 What counts, for each fix:
 
 - `stale-player`: a video started in the Android app while audio played. Six seconds later the audio player having let
-  go is a clean pass; still current with nothing loaded is the bug (and it is cleared, as the fix always does).
+  go, with no other local player current (the app's own player took the video), is a clean pass; still current with
+  nothing loaded is the bug (and it is cleared, as the fix always does). The app's web or external video player
+  becoming current tells nothing either way. While a play is under way (as in the table above) nothing is judged or
+  cleared: an ordinary change of item, a tap on another song while the server answers, or `nextTrack`, leaves the audio
+  player current with nothing loaded for that long too. The judgement comes once that play has landed.
+- `wake-audio`: media starting while the audio output that routes it sleeps. While checking or watching, Jellyfin gets
+  1.5 s to wake it by itself: awake by then is a clean pass (counted on Android only, where the bug is), still asleep is
+  the bug, and it is woken. Only the element that started counts: jellyfin-web routes only its audio player through Web
+  Audio, so a video starting says nothing about that context; nor does a context falling asleep while nothing it routes
+  plays. While checking, a wake another plugin asks for (DogEar's) is done at once, and that play isn't counted.
+- `bitrate-cap`: an Auto bitrate detection away from home, as Jellyfin saves it (`maxbitrate-Video-false`). While checking
+  the fix still corrects the link speed, so the result shows which formula Jellyfin used: exactly at the cap its division
+  by 8 gives is the bug; above it is a clean pass. A result below either cap says nothing, so with typical mobile speeds
+  checks are often inconclusive and simply end with the fix on. Only a link speed read for that very detection counts
+  (one read at home, or for a detection Jellyfin keeps without saving, doesn't carry over). Watching (off), a result exactly at the 8-times-too-low
+  cap is the bug, and the fix is on again from the next detection (Jellyfin keeps a detection for up to an hour).
+- `home-refresh`: coming back from the app's player after a video. Jellyfin announcing the end by itself (playbackManager's
+  `playbackstop` for that video) before you're back is a clean pass; no announcement is the bug (and it is announced, as
+  the fix always does).
+- `app-fullscreen`: in the Android app only (LG's webOS app has the same shell functions, not the bug), leaving the video
+  page that asked for fullscreen (by Back or by the router's own navigation), or playback moving to another device,
+  while the app is fullscreen. Jellyfin giving fullscreen back within a second is a clean pass; staying fullscreen is
+  the bug (and it's given back, as the fix always does). A page that gives it back before it is left tells nothing
+  either way, and neither does fullscreen asked for by any other page (the book reader's).
+- `app-links`: not checked: finding out would mean letting a link trap the app. A plugin release retires it once the app
+  is known to be fixed.
+- `app-autoplay`: the first start of one of Jellyfin's video or audio elements in the Android app made without a tap
+  (`navigator.userActivation` not active). Starting is a clean pass; the web view refusing it (`NotAllowedError`) is
+  the bug (and it starts at the next tap, as the fix always does). Later starts of the same element tell nothing: once
+  it has played, the web view lets it play.
+- `app-bitrate`: the app's own player starting with Auto on and nothing saved for a network. Jellyfin handing the
+  player anything but its 1.5 Mbps fallback for that network is a clean pass; 1.5 Mbps is the bug (and the app's own
+  Auto is handed over instead, as the fix always does).
 - `nowplaying-stop`: playback stopping with nothing next while Now Playing is open in the phone layout. Every listener
-  getting through is a clean pass; one failing is the bug. Watching, Jellyfin's own event dispatch runs untouched.
-- `wake-audio`: media starting while the audio output sleeps. While checking or watching, Jellyfin gets 1.5 s to wake it
-  by itself: awake by then is a clean pass (counted on Android only, where the bug is), still asleep is the bug, and it
-  is woken. While checking, a wake another plugin asks for (DogEar's) is done at once, and that play isn't counted.
+  getting through is a clean pass; one failing with a `TypeError` (Now Playing reading `item.Type` on `undefined`,
+  however the browser words it) is the bug. A video's stop (a cast's, say) tells nothing: Now Playing only fails on
+  audio. A listener failing anywhere else (the computer layout, Now Playing closed) or with another error tells nothing
+  either, though it is still run on its own. Watching, Jellyfin's own event dispatch runs untouched.
+- `mouse-cursor`: a mouse moving in the phone layout while Jellyfin has the pointer hidden. Jellyfin showing it again
+  by itself is a clean pass; still hidden is the bug (and it is shown, as the fix always does). Touch, pens and the
+  desktop layout tell nothing.
+- `pause-key`: a Pause press from the remote (key code 19 with any `code` but `"Pause"`). Jellyfin handling it by itself
+  is a clean pass; leaving it unhandled is the bug (and the press is passed on, as the fix always does).
 - `native-subtitles`: clean passes don't apply. Instead, once a page, one video reads subtitle styling as Jellyfin's own
   "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track means
   the fix is still needed: it stays on, and is back from the next subtitle track on (that one video shows subtitles
   the browser's way). Jellyfin's own subtitle element means Jellyfin fixed it: the fix is retired at once. It looks
   only outside fullscreen, and three times a page at most.
-- `pause-key`: a Pause press from the remote (key code 19 with any `code` but `"Pause"`). Jellyfin handling it by itself
-  is a clean pass; leaving it unhandled is the bug (and the press is passed on, as the fix always does).
-- `bitrate-cap`: an Auto bitrate detection away from home, as Jellyfin saves it (`maxbitrate-Video-false`). While checking
-  the fix still corrects the link speed, so the result shows which formula Jellyfin used: exactly at the cap its division
-  by 8 gives is the bug; above it is a clean pass. A result below either cap says nothing, so with typical mobile speeds
-  checks are often inconclusive and simply end with the fix on. Watching (off), a result exactly at the 8-times-too-low
-  cap is the bug, and the fix is on again from the next detection (Jellyfin keeps a detection for up to an hour).
+- `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
+  inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
+  fix's rule, so the check sees what Jellyfin does by itself.
+- `card-overlay`: the mouse leaving a card after a click on one of its overlay buttons, the button still focused (and
+  not by the keyboard). Jellyfin's overlay gone by itself is a clean pass; still showing is the bug. It is measured
+  without the fix's rule.
 - `subtitle-offset`: a subtitle offset typed outside the slider's range. Jellyfin keeping it (the box shows the typed value
   after Enter) is a clean pass; cutting it back is the bug (and it is set again, as the fix always does).
 - `dashboard-pages`: not checked. A plugin page list that isn't a list shows only that the situation came up, not what
   Jellyfin would do with it, and finding out would mean letting the dashboard crash. It stays on through upgrades, and a
   plugin release that knows the Jellyfin version with the fix (`FixedIn`, below) retires it.
-- `home-refresh`: coming back from the app's player after a video. Jellyfin announcing the end by itself (playbackManager's
-  `playbackstop` for that video) before you're back is a clean pass; no announcement is the bug (and it is announced, as
-  the fix always does).
-- `app-fullscreen`: leaving the page that asked for fullscreen, or playback moving to another device, while the app is
-  fullscreen. Jellyfin giving fullscreen back within a second is a clean pass; staying fullscreen is the bug (and it's
-  given back, as the fix always does). A page that gives it back before it is left tells nothing either way.
+- `home-rows`: a watch-status change: a `UserDataChanged` message from the server (heard through jellyfin-web's own
+  `apiClient.subscribe`) that changes an item's `Played` or `PlaybackPositionTicks` from what was last heard or cached.
+  A favourite isn't one (its button marks `['User', id, 'Items']` stale itself, and its message changes neither), and
+  an item known to neither tells nothing. Jellyfin gets 1.5 s from the message: leaving the home rows' cached answers
+  valid by then is the bug; marking them stale itself, or fetching them with a `staleTime` of its own, is a clean pass.
+  Only rows Jellyfin would still have served as they were just before count: not marked stale already (the image
+  editor and the home screen settings mark every query stale, which says nothing about watch-status changes) and
+  younger than Jellyfin's minute until the judgement. While checking, the rows are still marked stale as when the fix is
+  on: after the judgement, or at once for any other `['User', id, 'Items']` mark.
+- `shuffle-order`: a random-sorted play of a list of movies, episodes or songs. Without `shuffle: true` it is the bug (and
+  shuffled, as the fix always does); with it, a clean pass.
+- `stream-position`: a quality, audio or subtitle change while a reload from an earlier one runs (until the last
+  change's reload plays, so a third quick change counts too). Jellyfin reading a position more than 10 s off the one
+  before the first change is the bug (and the kept one is used, as the fix always does); agreeing with it is a clean
+  pass.
+- `playing-favorite`: a favourite changed for the item playing, once its stop report is sent. The server keeping the
+  change is a clean pass; having undone it is the bug (and it is sent again, as the fix always does). A change set
+  back before the stop tells nothing.
 
-Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in
-`Retirement/FixRetirement.cs`): on that Jellyfin or later the fix is retired at start-up without checks.
+Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in `Fixes.cs`): on that
+Jellyfin or later the fix is retired at start-up without checks, once: an admin who turns it back on keeps it on through
+restarts, and going back below that Jellyfin switches it on again until the next upgrade past it.
 
 *Turn off fixes Jellyfin no longer needs* on the settings page switches all of this off: every fix then simply follows
 its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device ids only as short
@@ -98,14 +157,28 @@ hashes), and every change of mode is a line in the server log, such as
 ## How it works
 
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
-jellyfin-web's own scripts:
-`<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>" data-c="<being checked>" data-w="<being watched>">`
-(`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
-cached copy of the script per version, whatever the switches; the server reads it once and sends it gzipped (about 16 KB)
-to devices that accept that. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or retired,
-nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can happen
-(the subtitle fix's on desktop Chromium, the home screen fix's touch listener while a video is out in the app's player);
-nothing in it runs on a timer.
+jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
+data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
+only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
+server reads it once, without its whole-line comments (92 KB of `fixes.js`'s 138), compresses it once and sends it
+Brotli-compressed (about 19 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
+(about 22 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
+compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
+back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
+page, it is compressed only over plain HTTP: Jellyfin leaves compression off over HTTPS it serves itself (ASP.NET
+Core's default), so there the page goes out plain, as it does without the plugin, and behind a reverse proxy the
+proxy's own compression applies. It also goes out with an ETag made from the edited page and Jellyfin's
+`Cache-Control: no-cache`, so a device loading it again gets a 304 with no body until the page changes (a switch, a
+check starting, an update). DogEar and Home Load Probe add their scripts to the same
+page the same way, each wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads
+them) decides how the page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk
+changes, so it survives Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the
+hooks of the fixes that are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the
+Android app's waits for its `NavigationHelper` and `ExoPlayer` only in the app, the home screen fix's touch listener
+while a video is out in the app's player). Nothing in it polls between events: its timers are single looks a moment
+after one (the stale player 3 s after playback stops, say). The one exception is the subtitle check: while it is
+checking, it looks four times a second for at most 10 s after a video reads the subtitle setting, three times a page at
+most.
 
 Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
 times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
@@ -115,15 +188,30 @@ device and app names come from its sign-in. The settings page reads `GET /WebCli
 with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
 
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, the Jellyfin release that
-fixed it); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
-helpers, then one section per fix ending with `FIXES['<id>']`, the function that installs its hooks. `Retirement/` holds
-the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
+fixed it), in the settings page's order (Android, phones, TVs, computers, every device); the switches, the server log,
+the settings page and retirement all read it. `Web/fixes.js` has shared helpers (modes and the console, telling the
+server, the page, jellyfin-web's objects), then one section per fix in the same order, each ending with
+`FIXES['<id>']`, the function that installs its hooks. `evidence` sends what a check saw: a clean pass at most once
+an hour per fix (the server counts no more), anything else once a page; any result but a clean pass also brings a
+watched fix back on this device (`comeBack`), so its hooks repair from then on. Comments are for people: the server
+drops whole-line ones before sending the script, so they cost devices nothing. `Retirement/` holds the checks after
+upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
+
+Two shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from the
+Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
+`Events.on(playbackManager, ...)` jellyfin-web makes once the page shows (`Events.on` is wrapped only until then);
+`onPlaybackEvent` subscribes to its events. `withQueryClient` finds jellyfin-web's query cache in React's tree:
+`#reactRoot` keeps the root fiber React made it with, and the tree on screen hangs off that fiber's `stateNode.current`,
+where the provider is the second fiber, so it is found as React's first render fills `#reactRoot` (an observer on
+`#reactRoot` until then, giving up after a while). The Android app's fixes install only where its `NativeInterface`
+bridge is, which the app puts in place before the page loads; so do the other fixes' waits for the app's own globals
+(`NavigationHelper`, `ExoPlayer`).
 
 ## Adding a fix for a new Jellyfin bug
 
 1. **Confirm it in Jellyfin's source.** Check the release being built against (`release-12.z` today) and `master`,
    and note the file, function and line. Search jellyfin-web's issues for an existing report.
-2. **Write the fix in `Web/fixes.js`** as its own section, before the start:
+2. **Write the fix in `Web/fixes.js`** as its own section, in its group (the settings page's order, as in `Fixes.cs`):
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
    - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
      installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install
@@ -132,18 +220,18 @@ the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page 
    - checks for after an upgrade: `evidence('<id>', 'clean', detail)` when the situation behind the bug came up and
      Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
      `evidence('<id>', 'bug', detail)` when it happened; in watch mode (`watching('<id>')`) let Jellyfin's own code run,
-     and on the bug call `comeBack('<id>')` before repairing; a fix that can't be checked without letting the bug
-     happen isn't checked (`FixCatalog.None`)
+     and on the bug call `evidence` before repairing (it brings the fix back on, so `repairing('<id>')` is true from
+     then on); a fix that can't be checked without letting the bug happen isn't checked (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
-   - `configPage.html`: a checkbox under its device's heading, loaded and saved with the others. The label is the
-     symptom, then the scope in parentheses; below it one or two sentences on what the user sees, and under
-     *Details* the cause, what the fix does, who it affects and the Jellyfin issue. Colours come only from Jellyfin's
-     classes and theme variables, so every Jellyfin theme applies
+   - `configPage.html`: a checkbox under its device's heading, its id the setting's name (every checkbox on the form is
+     loaded and saved as its setting). The label is the symptom, then the scope in parentheses; below it one or two
+     sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
+     Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,

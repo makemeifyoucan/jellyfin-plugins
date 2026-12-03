@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -27,11 +26,14 @@ public sealed class FixLog : IDisposable
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>Above this many device and fix pairs remembered for the log's spacing, the stale ones are dropped.</summary>
+    public const int MaxLogged = 500;
+
     /// <summary>The most one report counts for: a device reports a fix at most once a minute, with its count since.</summary>
     public const int MaxCount = 1000;
 
     private readonly object _lock = new();
-    private readonly ConcurrentDictionary<string, DateTime> _logged = new();
+    private readonly Dictionary<string, DateTime> _logged = new(); // fix|device -> last log line, under _lock
     private readonly ILogger _logger;
     private readonly string? _path;
     private readonly Func<string?> _version;
@@ -79,6 +81,8 @@ public sealed class FixLog : IDisposable
         detail = Clean(detail, 200);
         device = Clean(device, 100);
         client = Clean(client, 100);
+        var key = fix + "|" + device;
+        bool log;
         lock (_lock)
         {
             if (!_data.Fixes.TryGetValue(fix, out var e))
@@ -103,13 +107,26 @@ public sealed class FixLog : IDisposable
             e.Detail = detail;
             _data.Since ??= at;
             SaveSoonLocked(at);
+
+            // Checked and set together, so reports arriving at once log one line between them.
+            log = !_logged.TryGetValue(key, out var last) || at - last >= LogEvery;
+            if (log)
+            {
+                if (_logged.Count > MaxLogged)
+                {
+                    // Device names come from the device: old entries go, so this can't grow without end.
+                    foreach (var old in _logged.Where(p => at - p.Value >= LogEvery).Select(p => p.Key).ToList())
+                    {
+                        _logged.Remove(old);
+                    }
+                }
+
+                _logged[key] = at;
+            }
         }
 
-        var key = fix + "|" + device;
-        var last = _logged.GetValueOrDefault(key);
-        if (at - last >= LogEvery)
+        if (log)
         {
-            _logged[key] = at;
             _logger.LogInformation("Web Client Fixes {What} on {Device} ({Client}){Detail}", what, device ?? "a device", client ?? "?", string.IsNullOrEmpty(detail) ? string.Empty : ": " + detail);
         }
 
@@ -118,7 +135,7 @@ public sealed class FixLog : IDisposable
 
     public IReadOnlyList<FixStatus> Status()
     {
-        var on = Plugin.Config.EnabledFixes();
+        var config = Plugin.Config;
         var version = _version();
         lock (_lock)
         {
@@ -126,7 +143,7 @@ public sealed class FixLog : IDisposable
             {
                 _data.Fixes.TryGetValue(f.Id, out var e);
                 var onThisVersion = e is not null && e.Version == version;
-                return new FixStatus(f.Id, on.Contains(f.Id), e?.Count ?? 0, e?.LastUtc, e?.Device, e?.Client, e?.Detail)
+                return new FixStatus(f.Id, f.IsOn(config), e?.Count ?? 0, e?.LastUtc, e?.Device, e?.Client, e?.Detail)
                 {
                     Name = f.Name,
                     Checks = f.Checks,
@@ -229,7 +246,10 @@ public sealed class FixLog : IDisposable
         {
             if (_path is not null && File.Exists(_path))
             {
-                return JsonSerializer.Deserialize<AppliedData>(File.ReadAllText(_path), JsonOptions) ?? new AppliedData();
+                var data = JsonSerializer.Deserialize<AppliedData>(File.ReadAllText(_path), JsonOptions) ?? new AppliedData();
+                // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
+                data.Fixes = (data.Fixes ?? new()).Where(p => p.Value is not null).ToDictionary(p => p.Key, p => p.Value);
+                return data;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
