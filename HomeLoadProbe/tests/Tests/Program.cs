@@ -198,7 +198,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         var on = await Get(path);
         Check("live: both scripts on " + path, on.Body.Contains("../HomeLoadProbe/probe.js", StringComparison.Ordinal) && (!WithDogEar || on.Body.Contains("../Audiobooks/Client/audiobooks.js", StringComparison.Ordinal)), on.Body);
         Check("live: probe ahead of jellyfin-web " + path, on.Body.IndexOf("probe.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-        Check("live: length right " + path, on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? -1));
+        Check("live: length right where one is given (a compressed page goes out chunked) " + path, on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
         Check("live: rest of the page intact " + path, on.Body.Contains("<div id=\"reactRoot\"></div><script src=\"late.js\"></script>", StringComparison.Ordinal));
     }
 
