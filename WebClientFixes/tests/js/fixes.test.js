@@ -125,6 +125,24 @@ function buggyPm() {
     };
 }
 
+// Requests as jellyfin-web sends them: fetch (12.4's API client) and XMLHttpRequest (the SDK; its load listeners hear the
+// answer a moment after send). answer(method, url, body) gives the response ({ ok, status }). The stubs are returned, to
+// tell whether they were wrapped.
+function fakeRequests(win, answer) {
+    win.fetch = (url, init = {}) => Promise.resolve(answer(String(init.method || 'GET').toUpperCase(), String(url), init.body));
+    class FakeXhr {
+        constructor() { this.listeners = {}; this.status = 0; }
+        open(method, url) { this.method = String(method).toUpperCase(); this.url = url; }
+        addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+        send(body) {
+            const r = answer(this.method, this.url, body);
+            setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
+        }
+    }
+    win.XMLHttpRequest = FakeXhr;
+    return { fetchStub: win.fetch, openStub: FakeXhr.prototype.open };
+}
+
 // TanStack Query 5's QueryClient as jellyfin-web 12.x uses it (@tanstack/query-core): each query is kept, for its whole
 // life, under the hash of its key (hashKey: the key as JSON, object keys sorted), which defaultQueryOptions works out
 // and queryCache.get looks up; fetchQuery serves a cached answer younger than its staleTime (jellyfin-web's default:
@@ -239,7 +257,7 @@ function fakePm(extra = {}) {
         await wait(300);
         check('0.13 timer: every fix on: no polling timer', t.started === 0);
         w.Events = jellyfinEvents();
-        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__wcfGuarded === true);
+        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__abpGuarded === true);
         w.close();
     });
 
@@ -1488,7 +1506,7 @@ function fakePm(extra = {}) {
         s.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         let otherThrew = false;
         try { s.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
-        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger.__wcfGuarded && otherThrew);
+        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger.__abpGuarded && otherThrew);
         const okPlayer = {}, seen = [];
         s.events.on(okPlayer, 'playbackstop', (e, st) => seen.push(e.type + ':' + st.x));
         s.events.trigger(okPlayer, 'playbackstop', [{ x: 1 }]);
@@ -1498,7 +1516,7 @@ function fakePm(extra = {}) {
     });
     test('nowplaying-stop', async check => {
         const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = jellyfinEvents(); } });
-        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__wcfGuarded === true);
+        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__abpGuarded === true);
         w.close();
     });
     test('nowplaying-stop', async check => {
@@ -1973,14 +1991,14 @@ function fakePm(extra = {}) {
         alone.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
         let threw = false;
         try { alone.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threw = true; }
-        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on), DogEar\'s old guard not told to stand down', threw && !alone.w.Events.trigger.__wcfGuarded && !alone.w.Events.trigger.__abpGuarded);
+        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on), DogEar\'s old guard not told to stand down', threw && !alone.w.Events.trigger.__abpGuarded);
         alone.w.close();
         const both = await tvSetup(['nowplaying-stop', 'tv-header'], { saved: '' });
         both.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
         let threwBoth = false;
         try { both.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threwBoth = true; }
         await both.save();
-        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one guarded wrapper', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.w.Events.trigger.__wcfGuarded && both.w.Events.trigger.__abpGuarded);
+        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one guarded wrapper', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.w.Events.trigger.__abpGuarded);
         let otherThrew = false;
         both.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         try { both.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
@@ -2794,18 +2812,7 @@ function fakePm(extra = {}) {
             hash: '#/dashboard/users/u1/profile',
             before: win => {
                 win.document.body.innerHTML = '<div id="reactRoot"></div>';
-                fetchStub = win.fetch = (url, init = {}) => Promise.resolve(answer(String(init.method || 'GET').toUpperCase(), String(url), init.body));
-                class FakeXhr {
-                    constructor() { this.listeners = {}; this.status = 0; }
-                    open(method, url) { this.method = String(method).toUpperCase(); this.url = url; }
-                    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
-                    send(body) {
-                        const r = answer(this.method, this.url, body);
-                        setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
-                    }
-                }
-                openStub = FakeXhr.prototype.open;
-                win.XMLHttpRequest = FakeXhr;
+                ({ fetchStub, openStub } = fakeRequests(win, answer));
             }
         });
         const client = fakeQueryClient(() => Date.now());
@@ -2823,18 +2830,19 @@ function fakePm(extra = {}) {
             x.send(body);
         });
         // 12.4's Access tab: ApiClient.getUser, then ApiClient.updateUserPolicy (ajax, through fetch).
-        const accessSave = async (change, user = 'u1') => {
+        // Each save makes the same change: the user kept to chosen devices (Access), a maximum rating (Parental Control).
+        const accessSave = async (user = 'u1') => {
             tab('access');
             const u = await getUser();
-            change(u.Policy);
+            u.Policy.EnableAllDevices = false;
             const r = await s.w.fetch('http://srv/Users/' + user + '/Policy', { method: 'POST', body: JSON.stringify(u.Policy), headers: { 'Content-Type': 'application/json' } });
             if (r.ok) { refreshed(); }
         };
         // master's Parental Control tab: the SDK's getUserById, then its updateUserPolicy.
-        const parentalSave = async change => {
+        const parentalSave = async () => {
             tab('parentalcontrol');
             const u = await getUser();
-            change(u.Policy);
+            u.Policy.MaxParentalRating = 7;
             if (await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy)) === 204) { refreshed(); }
         };
         const userQuery = () => client.getQueryCache().find({ queryKey: ['User', 'u1'] });
@@ -2856,7 +2864,7 @@ function fakePm(extra = {}) {
     const POLICY_JUDGED = 600; // judged half a second after the server's answer
     test('user-policy', async check => {
         const p = await userPage(['user-policy']);
-        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await p.accessSave();
         check('user-policy: 12.4\'s Access tab (the API client, fetch) saved to the server', p.server.policy.EnableAllDevices === false);
         await wait(POLICY_JUDGED);
         check('user-policy: ...and left the user cached as before: marked stale, that query only', p.marked() === 1 && p.userQuery().state.isInvalidated, JSON.stringify(p.client.invalidations));
@@ -2867,7 +2875,7 @@ function fakePm(extra = {}) {
     });
     test('user-policy', async check => {
         const p = await userPage(['user-policy']);
-        await p.parentalSave(pol => { pol.MaxParentalRating = 7; });
+        await p.parentalSave();
         await wait(POLICY_JUDGED);
         await p.profileSave();
         check('user-policy: master\'s Parental Control tab (the SDK, XMLHttpRequest): saving Profile afterwards keeps the maximum rating', p.server.policy.MaxParentalRating === 7 && p.marked() === 1 && p.count() === 1 && /^Parental Control tab saved/.test(p.w.__webClientFixes.log[0].detail), JSON.stringify(p.server.policy));
@@ -2876,8 +2884,8 @@ function fakePm(extra = {}) {
     test('user-policy', async check => {
         const p = await userPage([]);
         check('user-policy: off: fetch and XMLHttpRequest left alone', p.w.fetch === p.fetchStub && p.w.XMLHttpRequest.prototype.open === p.openStub);
-        await p.accessSave(pol => { pol.EnableAllDevices = false; });
-        await p.parentalSave(pol => { pol.MaxParentalRating = 7; });
+        await p.accessSave();
+        await p.parentalSave();
         await wait(POLICY_JUDGED);
         await p.profileSave();
         check('user-policy: off: saving Profile puts the old access and parental settings back (the bug the fix is for)', p.server.policy.EnableAllDevices === true && p.server.policy.MaxParentalRating === null && p.marked() === 0);
@@ -2887,7 +2895,7 @@ function fakePm(extra = {}) {
         // A Jellyfin that marks the user stale itself after the save, a moment later (the fix waits for it).
         const runs = await Promise.all([userPage(['user-policy'], { fixed: 0 }), userPage(['user-policy'], { fixed: 100 })]);
         for (const p of runs) {
-            await p.accessSave(pol => { pol.EnableAllDevices = false; });
+            await p.accessSave();
             await wait(POLICY_JUDGED);
             await p.profileSave();
         }
@@ -2896,16 +2904,16 @@ function fakePm(extra = {}) {
     });
     test('user-policy', async check => {
         const p = await userPage(['user-policy']);
-        await p.accessSave(pol => { pol.EnableAllDevices = false; }, 'u2');
+        await p.accessSave('u2');
         await wait(POLICY_JUDGED);
         check('user-policy: another user\'s policy, not cached: nothing done', p.marked() === 0 && p.count() === 0 && p.server.saves === 1);
         p.server.refuse = true;
-        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await p.accessSave();
         await wait(POLICY_JUDGED);
         check('user-policy: a save the server refused: nothing done', p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === true);
         p.server.refuse = false;
         p.userQuery().state.fetchStatus = 'fetching'; // the page fetching the user anew as the answer comes
-        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await p.accessSave();
         await wait(POLICY_JUDGED);
         check('user-policy: Jellyfin fetching the user anew already: nothing done', p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === false);
         p.userQuery().state.fetchStatus = 'idle';
@@ -2917,8 +2925,8 @@ function fakePm(extra = {}) {
     test('user-policy', async check => {
         const runs = await Promise.all([userPage('f=&c=user-policy'), userPage('f=&c=user-policy', { fixed: 0 })]);
         const [buggy, fixed] = runs;
-        await buggy.accessSave(pol => { pol.EnableAllDevices = false; });
-        await fixed.parentalSave(pol => { pol.MaxParentalRating = 7; });
+        await buggy.accessSave();
+        await fixed.parentalSave();
         await wait(POLICY_JUDGED);
         check('user-policy check: the user left cached after an Access save is the bug (and repaired)', checks(buggy.posts).join() === 'user-policy:bug' && buggy.marked() === 1, checks(buggy.posts).join());
         check('user-policy check: Jellyfin marking it stale after a Parental Control save is a clean pass, nothing done', checks(fixed.posts).join() === 'user-policy:clean' && fixed.marked() === 0, checks(fixed.posts).join());
@@ -2949,7 +2957,7 @@ function fakePm(extra = {}) {
         // after the save, so it isn't a clean pass.
         const p = await userPage('f=&c=user-policy');
         p.userQuery().state.fetchStatus = 'fetching';
-        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await p.accessSave();
         Object.assign(p.userQuery().state, { fetchStatus: 'idle', dataUpdatedAt: Date.now() + 1 });
         await wait(POLICY_JUDGED);
         check('user-policy check: a fetch under way as the answer came: nothing told', !checks(p.posts).length && p.marked() === 0, checks(p.posts).join());
@@ -2959,8 +2967,8 @@ function fakePm(extra = {}) {
         const runs = await Promise.all([userPage('f=&w=user-policy'), userPage('f=&w=user-policy', { fixed: 0 })]);
         const [buggy, fixed] = runs;
         check('user-policy watch: saves looked at, Jellyfin\'s query cache left as it is', buggy.w.fetch !== buggy.fetchStub && buggy.untouched());
-        await fixed.accessSave(pol => { pol.EnableAllDevices = false; });
-        await buggy.accessSave(pol => { pol.EnableAllDevices = false; });
+        await fixed.accessSave();
+        await buggy.accessSave();
         await wait(POLICY_JUDGED);
         check('user-policy watch: Jellyfin refreshing the user itself: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['user-policy'] === 'watch' && fixed.marked() === 0);
         check('user-policy watch: the bug reported, the fix back on, the user marked stale', checks(buggy.posts).join() === 'user-policy:bug' && buggy.w.__webClientFixes.modes['user-policy'] === 'fix' && buggy.marked() === 1 && buggy.count() === 1, checks(buggy.posts).join());
@@ -3437,18 +3445,7 @@ function fakePm(extra = {}) {
         let fetchStub = null, openStub = null;
         const s = await setup(fixes, {
             before: win => {
-                fetchStub = win.fetch = (url, init) => Promise.resolve(answer(String(url), init));
-                class FakeXhr {
-                    constructor() { this.listeners = {}; this.status = 0; }
-                    open(method, url) { this.method = method; this.url = url; }
-                    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
-                    send() {
-                        const r = answer(this.url, { method: this.method });
-                        setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
-                    }
-                }
-                openStub = FakeXhr.prototype.open;
-                win.XMLHttpRequest = FakeXhr;
+                ({ fetchStub, openStub } = fakeRequests(win, (method, url, body) => answer(url, { method, body })));
                 Object.assign(win.ApiClient, {
                     getCurrentUserId: () => 'u1',
                     getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(q) : ''),
@@ -3686,8 +3683,24 @@ function fakePm(extra = {}) {
             server.token = token;
             return show(c, token);
         };
-        return { s, client, original, server, signIn, signOut, show, reload, systemInfo, tick: ms => { clock += ms; } };
+        // Signed in, signed out, and in again 5 s later: the name the toolbar shows then.
+        const cycle = async () => {
+            await signIn('t1');
+            await signOut();
+            await wait(0);
+            clock += 5000;
+            return signIn('t2');
+        };
+        return { s, client, original, server, signIn, signOut, show, reload, systemInfo, cycle, tick: ms => { clock += ms; } };
     }
+    // Jellyfins that handle a refused query their own way, and another refusal than 401.
+    const REFUSALS = {
+        'left failed': { jellyfin: () => {} },
+        'null marked stale by Jellyfin': { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
+        'null stamped old': { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) },
+        'removed': { jellyfin: (c, key) => c.removeQueries({ queryKey: key }) },
+        'refused with 500': { refusal: 500 }
+    };
     test('server-name', async check => {
         const n = await signInAgain(['server-name']);
         check('0.16 server-name: signed in, the toolbar shows the server\'s name', await n.signIn('t1') === 'Living Room' && n.server.requests === 1);
@@ -3719,19 +3732,9 @@ function fakePm(extra = {}) {
     test('server-name', async check => {
         // No bug to repair: another refusal (500); a Jellyfin that leaves the refused query failed, or writes its null
         // and marks it stale itself, or stamps it old. Each still fetches the name at the next sign-in.
-        const variants = [
-            { refusal: 500 },
-            { jellyfin: () => {} },
-            { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
-            { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) }
-        ];
-        const runs = await Promise.all(variants.map(async v => {
-            const n = await signInAgain(['server-name'], v);
-            await n.signIn('t1');
-            await n.signOut();
-            await wait(0);
-            n.tick(5000);
-            n.name = await n.signIn('t2');
+        const runs = await Promise.all(['refused with 500', 'left failed', 'null marked stale by Jellyfin', 'null stamped old'].map(async name => {
+            const n = await signInAgain(['server-name'], REFUSALS[name]);
+            n.name = await n.cycle();
             return n;
         }));
         check('0.16 server-name: without the bug: nothing done', runs.every(n => appliedCount(n.s.w, 'server-name') === 0), runs.map(n => appliedCount(n.s.w, 'server-name')).join());
@@ -3759,22 +3762,11 @@ function fakePm(extra = {}) {
     });
     test('server-name', async check => {
         // Checking after an upgrade: jellyfin-web 12.4, and Jellyfins that handle the refusal differently.
-        const variants = {
-            '12.4': {},
-            'left failed': { jellyfin: () => {} },
-            'null marked stale by Jellyfin': { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
-            'null stamped old': { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) },
-            'removed': { jellyfin: (c, key) => c.removeQueries({ queryKey: key }) },
-            'refused with 500': { refusal: 500 }
-        };
+        const variants = Object.assign({ '12.4': {} }, REFUSALS);
         const names = Object.keys(variants);
         const runs = await Promise.all(names.map(async name => {
             const n = await signInAgain('f=&c=server-name', variants[name]);
-            await n.signIn('t1');
-            await n.signOut();
-            await wait(0);
-            n.tick(5000);
-            n.name = await n.signIn('t2');
+            n.name = await n.cycle();
             return n;
         }));
         const told = runs.map(n => checks(n.s.posts).join());
@@ -3788,11 +3780,7 @@ function fakePm(extra = {}) {
         const runs = await Promise.all([signInAgain('f=&w=server-name', { jellyfin: () => {} }), signInAgain('f=&w=server-name')]);
         const [fixed, buggy] = runs;
         for (const n of runs) {
-            await n.signIn('t1');
-            await n.signOut();
-            await wait(0);
-            n.tick(5000);
-            n.name = await n.signIn('t2');
+            n.name = await n.cycle();
         }
         check('0.16 server-name watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['server-name'] === 'watch' && appliedCount(fixed.s.w, 'server-name') === 0 && fixed.name === 'Living Room');
         check('0.16 server-name watch: the bug reported, the fix back on, and the null marked stale', checks(buggy.s.posts).join() === 'server-name:bug' && buggy.s.w.__webClientFixes.modes['server-name'] === 'fix' && appliedCount(buggy.s.w, 'server-name') === 1 && buggy.name === 'Living Room', checks(buggy.s.posts).join());
