@@ -935,6 +935,34 @@ userData[(user.Id, parts[2].Id)] = new UserItemData { Key = parts[2].Id.ToString
 Saved(parts[2], UserDataSaveReason.TogglePlayed);
 Check("an explicit mark unplayed in Jellyfin: the plugin follows", store.Get(user.Id, parts[2].Id) is null && !svc.GetResume(spaceborn, user).IsFinished);
 
+// the book's last file, measured too long (VBR), has no next file to show it ended: a complete stop near its end is the end
+Raise("PlaybackStopped", Stop(parts[2], 27, completed: true));
+Check("last file: a complete stop 3 minutes before its end is not the end", store.Get(user.Id, parts[2].Id) is { F: false });
+Raise("PlaybackStopped", Stop(parts[2], 28.5, completed: true));
+Check("last file: a complete stop in its last 2 minutes is the end", store.Get(user.Id, parts[2].Id) is { F: true } && svc.GetResume(spaceborn, user).IsFinished);
+
+// ---------- a book split across two folders: each bookmark goes to the book its file is in now
+var duoPath = $"{Root}/Iain M. Banks/Culture Omnibus";
+var duoA = Ab($"{duoPath}/01 Consider Phlebas.mp3", 60, name: "Consider Phlebas"); duoA.Size = 77_000_001;
+var duoB = Ab($"{duoPath}/02 The Player of Games.mp3", 60, name: "The Player of Games"); duoB.Size = 77_000_002;
+var duoFolder = new Folder { Id = Guid.NewGuid(), Path = duoPath, Name = "Culture Omnibus" };
+folders.Add(duoFolder); allItems.AddRange(new[] { duoA, duoB });
+index.Invalidate();
+var duo = index.FindByAnyId(duoA.Id)!;
+store.AddBookmark(user.Id, duo.Id, 0, TimeSpan.FromMinutes(5).Ticks, "Horza", duo.KeyAt(0));
+store.AddBookmark(user.Id, duo.Id, 1, TimeSpan.FromMinutes(6).Ticks, "Gurgeh", duo.KeyAt(1));
+folders.Remove(duoFolder); allItems.Remove(duoA); allItems.Remove(duoB); // moved into a folder each: new items
+var splitA = Ab($"{Root}/Iain M. Banks/Consider Phlebas/01 Consider Phlebas.mp3", 60, mixed: false, name: "Consider Phlebas"); splitA.Size = 77_000_001;
+var splitB = Ab($"{Root}/Iain M. Banks/The Player of Games/02 The Player of Games.mp3", 60, mixed: false, name: "The Player of Games"); splitB.Size = 77_000_002;
+allItems.AddRange(new[] { splitA, splitB });
+index.Invalidate();
+await renames.MigrateAsync();
+var phlebas = index.FindByAnyId(splitA.Id)!;
+var games = index.FindByAnyId(splitB.Id)!;
+Check("a book split across two folders: each bookmark goes with its file, none is lost",
+    phlebas.Id != games.Id && store.GetBookmarks(user.Id, phlebas.Id).Any(b => b.Note == "Horza" && b.FileIndex == 0) && store.GetBookmarks(user.Id, games.Id).Any(b => b.Note == "Gurgeh" && b.FileIndex == 0) && store.GetBookmarks(user.Id, duo.Id).Count == 0,
+    $"{string.Join(",", store.GetBookmarks(user.Id, phlebas.Id).Select(b => b.Note))} | {string.Join(",", store.GetBookmarks(user.Id, games.Id).Select(b => b.Note))}");
+
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h));
 BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)

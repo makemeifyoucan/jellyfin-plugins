@@ -27,6 +27,10 @@ public sealed class PlaybackMonitor : IHostedService
     // A stop this close to the end is the end: a VBR file's real length can fall a little short of the one measured.
     private static readonly long StopAtEndTicks = TimeSpan.FromSeconds(30).Ticks;
 
+    // The book's last file has no next file to show it ended: a stop Jellyfin calls complete this close to its measured
+    // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
+    private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
+
     // Files whose stop Jellyfin called complete though their position was short of the end, for 30 s (see
     // OnPlaybackStopped and FinishPrevious).
     private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
@@ -106,10 +110,12 @@ public sealed class PlaybackMonitor : IHostedService
             var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
 
             // For an audiobook, Jellyfin's PlayedToCompletion means "stopped in its last MaxAudiobookResume minutes" (5 by
-            // default), not "at the end": trusted only for a stop that reports no position. A file whose length Jellyfin
-            // measured too long (VBR) ends short of it; when the book's next file starts right after, it counts as
-            // finished then (OnPlaybackStart).
-            var finished = e.PlaybackPositionTicks is null ? e.PlayedToCompletion : runtime > 0 && pos >= runtime - StopAtEndTicks;
+            // default), not "at the end": trusted only for a stop that reports no position, or in the book's last file
+            // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
+            // book's next file starts right after, it counts as finished then (OnPlaybackStart).
+            var finished = e.PlaybackPositionTicks is null
+                ? e.PlayedToCompletion
+                : runtime > 0 && (pos >= runtime - StopAtEndTicks || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
             if (!finished && e.PlayedToCompletion)
             {
                 _completeStops.Set((user.Id, e.Item.Id), true);
@@ -196,6 +202,8 @@ public sealed class PlaybackMonitor : IHostedService
             _ = ReplanLaterAsync(session, user.Id, plan, book.Title);
         }
     }
+
+    private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
     // (short of the length Jellyfin measured for it).

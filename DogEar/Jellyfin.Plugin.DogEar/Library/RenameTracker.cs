@@ -186,10 +186,9 @@ public sealed class RenameTracker : IHostedService
                 continue;
             }
 
-            Book? targetBook = null;
-            var remapped = new List<Bookmark>();
+            // Each bookmark goes to the book its file is in now (a book split across folders keeps all of them).
+            var targets = new Dictionary<Guid, BookmarkTarget>();
             var unmatched = new List<Bookmark>();
-            var newIndex = new Dictionary<int, int>(); // old file number -> new, from the bookmarks placed by their file
             foreach (var bm in list)
             {
                 if (bm.S is not > 0 || bm.N is null || Find(keyed, new FileKey(bm.S.Value, bm.N)) is not Guid fileId)
@@ -199,29 +198,35 @@ public sealed class RenameTracker : IHostedService
                 }
 
                 var (book, index) = files[fileId];
-                if (targetBook is not null && targetBook.Id != book.Id)
+                if (!targets.TryGetValue(book.Id, out var target))
                 {
-                    continue; // bookmarks of one book should land in one book
+                    targets[book.Id] = target = new BookmarkTarget(book);
                 }
 
-                targetBook = book;
-                newIndex.TryAdd(bm.FileIndex, index);
+                target.NewIndex.TryAdd(bm.FileIndex, index);
                 bm.FileIndex = index;
-                remapped.Add(bm);
+                target.Bookmarks.Add(bm);
             }
 
-            if (targetBook is not null && remapped.Count > 0 && Moved(bookId, files))
+            if (targets.Count == 0 || !Moved(bookId, files))
             {
-                // Bookmarks that can't be placed by their file go along rather than being lost: into the file their old
-                // file number now is (a one-file book's file 0 needn't be the folder's first file), else that number.
-                foreach (var bm in unmatched)
-                {
-                    bm.FileIndex = newIndex.TryGetValue(bm.FileIndex, out var mapped) ? mapped : Math.Clamp(bm.FileIndex, 0, targetBook.Files.Count - 1);
-                    remapped.Add(bm);
-                }
+                continue;
+            }
 
-                _store.MoveBookmarks(userId, bookId, targetBook.Id, remapped);
-                moved += remapped.Count;
+            // Bookmarks that can't be placed by their file go along with most of the others rather than being lost: into
+            // the file their old file number now is (a one-file book's file 0 needn't be the folder's first file), else
+            // that number.
+            var main = targets.Values.MaxBy(t => t.Bookmarks.Count)!;
+            foreach (var bm in unmatched)
+            {
+                bm.FileIndex = main.NewIndex.TryGetValue(bm.FileIndex, out var mapped) ? mapped : Math.Clamp(bm.FileIndex, 0, main.Book.Files.Count - 1);
+                main.Bookmarks.Add(bm);
+            }
+
+            foreach (var t in targets.Values)
+            {
+                _store.MoveBookmarks(userId, bookId, t.Book.Id, t.Bookmarks);
+                moved += t.Bookmarks.Count;
             }
         }
 
@@ -293,5 +298,15 @@ public sealed class RenameTracker : IHostedService
                 _logger.LogError(ex, "DogEar: rename tracking failed");
             }
         });
+    }
+
+    // Where a moved book's bookmarks go: one book, the bookmarks for it, and its old file numbers -> new.
+    private sealed class BookmarkTarget(Book book)
+    {
+        public Book Book { get; } = book;
+
+        public List<Bookmark> Bookmarks { get; } = new();
+
+        public Dictionary<int, int> NewIndex { get; } = new();
     }
 }
