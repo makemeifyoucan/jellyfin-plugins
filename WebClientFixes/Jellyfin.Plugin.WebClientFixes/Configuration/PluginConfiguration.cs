@@ -48,6 +48,24 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether changing quality, audio or subtitles while the video is still loading from a change keeps the position instead of starting at 0:00 (jellyfin-web #8725).</summary>
     public bool FixStreamPosition { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the Android app, a video the app's web view refused to start without a tap (SyncPlay, "Play on") starts at the next tap (jellyfin-android #2259).</summary>
+    public bool FixAppAutoplay { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the Android app's own player gets its own Auto (up to 120 Mbps), not 1.5 Mbps, for a network on Auto with nothing saved (jellyfin-android #2227).</summary>
+    public bool FixAppBitrate { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, in the phone layout, moving the mouse shows the pointer the video player hid (jellyfin-web #8716, jellyfin-android #2231).</summary>
+    public bool FixMouseCursor { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the library's letter bar keeps its letters inside the window, scrolling when they don't fit (jellyfin-web #8562).</summary>
+    public bool FixLetterBar { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a card's overlay fades once the mouse leaves after a click on one of its buttons (jellyfin-web #8542).</summary>
+    public bool FixCardOverlay { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
+    public bool FixPlayingFavorite { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).

@@ -42,14 +42,20 @@ public static class FixCatalog
         new FixInfo("home-refresh", "Home screen not updated after watching (Android app)", "announced the end of a video in the Android app's player, so the home screen refreshes (jellyfin-android #822)", c => c.FixHomeRefresh, Evidence),
         new FixInfo("app-fullscreen", "Stuck fullscreen and landscape after a video or casting (Android app)", "took the Android app out of fullscreen and landscape after a video ended or moved to another device (jellyfin-android #1133)", c => c.FixAppFullscreen, Evidence),
         new FixInfo("app-links", "Links stuck inside the Android app", "opened a link in the phone's browser instead of inside the Android app (jellyfin-web #8394)", c => c.FixAppLinks, None),
+        new FixInfo("app-autoplay", "Video frozen at 0:00 when started without a tap (Android app)", "started a video the Android app held back until a tap (jellyfin-android #2259)", c => c.FixAppAutoplay, Evidence),
+        new FixInfo("app-bitrate", "Auto quality held to 1.5 Mbps in the app's player (Android app)", "gave the Android app's player its own Auto instead of 1.5 Mbps (jellyfin-android #2227)", c => c.FixAppBitrate, Evidence),
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
+        new FixInfo("mouse-cursor", "Mouse pointer gone in the video player (phone layout)", "showed the mouse pointer again over the video player in the phone layout (jellyfin-web #8716)", c => c.FixMouseCursor, Evidence),
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
         new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
+        new FixInfo("letter-bar", "Letter bar running off short windows", "kept the library's letter bar on screen (jellyfin-web #8562)", c => c.FixLetterBar, Evidence),
+        new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
-        new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence)
+        new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
+        new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);

@@ -11,7 +11,11 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 
 const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
-const wait = ms => new Promise(r => setTimeout(r, ms));
+// A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
+// moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
+// blocks run at once a bare 20 ms wait could end before a 0 ms timer set ahead of it.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const wait = ms => sleep(0).then(() => sleep(ms)).then(() => sleep(0));
 let pass = 0, fail = 0;
 const tests = [], inGroup = {};
 function test(group, fn) {
@@ -1176,6 +1180,254 @@ function fakePm(extra = {}) {
         a.s.w.close();
     });
 
+    // ================================================================ app-autoplay (jellyfin-android #2259)
+    // The app's web view: an element's play() needs a tap from the last few seconds (navigator.userActivation.isActive)
+    // until it has played once; else it is refused with NotAllowedError, which jellyfin-web swallows (playWithPromise).
+    const autoplay = async (fixes, opts = {}) => {
+        const ua = { isActive: false };
+        let stub = null;
+        const s = await setup(fixes, {
+            before: win => {
+                if (opts.app !== false) { win.NativeInterface = {}; }
+                Object.defineProperty(win.navigator, 'userActivation', { get: () => ua, configurable: true });
+                stub = win.HTMLMediaElement.prototype.play = function () {
+                    if (opts.allow || ua.isActive || this.__unlocked) {
+                        this.__unlocked = true;
+                        this.__paused = false;
+                        return Promise.resolve();
+                    }
+                    return Promise.reject(new win.DOMException('play() can only be initiated by a user gesture.', 'NotAllowedError'));
+                };
+            }
+        });
+        const media = (kind, cls) => {
+            const el = addMedia(s.w, kind, { paused: true });
+            if (cls) { el.className = cls; }
+            return el;
+        };
+        const video = media('video', 'htmlvideoplayer');
+        const start = async el => { el.play().catch(() => {}); await wait(10); };
+        const tap = async target => {
+            ua.isActive = true;
+            target.dispatchEvent(new s.w.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+            await wait(20);
+            ua.isActive = false;
+        };
+        const key = async k => {
+            ua.isActive = true;
+            s.doc.body.dispatchEvent(new s.w.KeyboardEvent('keydown', { key: k, bubbles: true }));
+            await wait(20);
+            ua.isActive = false;
+        };
+        const count = () => s.w.__webClientFixes.applied['app-autoplay'] || 0;
+        return Object.assign(s, { ua, stub, media, video, start, tap, key, count });
+    };
+    test('app-autoplay', async check => {
+        const a = await autoplay(['app-autoplay']);
+        await a.start(a.video);
+        check('0.15 app-autoplay: the refused start stays paused until a tap', a.video.paused && a.count() === 0);
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay: the next tap starts it', !a.video.paused && a.count() === 1 && a.w.__webClientFixes.log[0].detail === 'started a video the app held back until a tap', JSON.stringify(a.w.__webClientFixes.log));
+        a.video.__paused = true; // paused by the user since
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay: once: a later tap is Jellyfin\'s', a.video.paused && a.count() === 1);
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay(['app-autoplay']);
+        const button = a.doc.createElement('button');
+        a.doc.body.appendChild(button);
+        await a.start(a.video);
+        await a.tap(button);
+        check('0.15 app-autoplay: a tap on a button is left to it, still waiting', a.video.paused && a.count() === 0);
+        await a.key('Escape');
+        await a.key('GoBack');
+        check('0.15 app-autoplay: keys that go back are left alone too', a.video.paused && a.count() === 0);
+        await a.key('Enter');
+        check('0.15 app-autoplay: another key press starts it', !a.video.paused && a.count() === 1);
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay(['app-autoplay']);
+        await a.start(a.video);
+        a.doc.body.addEventListener('click', () => { a.video.play(); }); // Jellyfin's own handler starts it on the tap
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay: started by Jellyfin\'s own handler for the tap: not started again or counted', !a.video.paused && a.count() === 0);
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay(['app-autoplay']);
+        const other = a.media('video'); // a trailer's or another plugin's element
+        await a.start(other);
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay: another element than Jellyfin\'s players: left alone', other.paused && a.count() === 0);
+        const audio = a.media('audio', 'mediaPlayerAudio');
+        await a.start(audio);
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay: Jellyfin\'s audio element is started by a tap too', !audio.paused && a.count() === 1 && /started audio/.test(a.w.__webClientFixes.log[0].detail));
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const off = await autoplay([]);
+        await off.start(off.video);
+        await off.tap(off.doc.body);
+        check('0.15 app-autoplay: off: play() left alone', off.w.HTMLMediaElement.prototype.play === off.stub && off.video.paused);
+        off.w.close();
+    });
+    test('app-autoplay', async check => {
+        const browser = await autoplay(['app-autoplay'], { app: false });
+        check('0.15 app-autoplay: not the Android app: play() left alone', browser.w.HTMLMediaElement.prototype.play === browser.stub);
+        browser.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay('f=&c=app-autoplay');
+        await a.start(a.video);
+        check('0.15 app-autoplay check: a start without a tap refused is the bug', checks(a.posts).join() === 'app-autoplay:bug', checks(a.posts).join());
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay check: ...and repaired', !a.video.paused && a.count() === 1);
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay('f=&c=app-autoplay', { allow: true });
+        await a.start(a.video);
+        check('0.15 app-autoplay check: a start without a tap that plays is a clean pass', checks(a.posts).join() === 'app-autoplay:clean', checks(a.posts).join());
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay('f=&c=app-autoplay');
+        a.ua.isActive = true;
+        await a.start(a.video);
+        a.ua.isActive = false;
+        a.video.__paused = true;
+        await a.start(a.video); // played once: the web view lets it play now
+        check('0.15 app-autoplay check: a start right after a tap, or of an element that has played, tells nothing', checks(a.posts).length === 0, checks(a.posts).join());
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const a = await autoplay('f=&w=app-autoplay');
+        check('0.15 app-autoplay watch: play() hooked to look', a.w.HTMLMediaElement.prototype.play !== a.stub);
+        await a.start(a.video);
+        check('0.15 app-autoplay watch: a refusal is reported and brings the fix back', checks(a.posts).join() === 'app-autoplay:bug' && a.w.__webClientFixes.modes['app-autoplay'] === 'fix');
+        await a.tap(a.doc.body);
+        check('0.15 app-autoplay watch: ...so the next tap starts it', !a.video.paused && a.count() === 1);
+        a.w.close();
+    });
+    test('app-autoplay', async check => {
+        const ok = await autoplay('f=&w=app-autoplay', { allow: true });
+        await ok.start(ok.video);
+        check('0.15 app-autoplay watch: a start that plays sends nothing', ok.posts.length === 0);
+        ok.w.close();
+    });
+
+    // ================================================================ app-bitrate (jellyfin-android #2227)
+    // jellyfin-web's appSettings (appSettings.js), and the app's ExoPlayerPlugin.js play(), which reads both bitrates and
+    // hands them to the app's player before it returns. opts.fallback: a Jellyfin answering something else with nothing saved.
+    class AppSettings {
+        constructor(saved, opts) { this.store = Object.assign({}, saved); this.fallback = opts.fallback || 1500000; }
+        get(k) { return this.store[k] === undefined ? null : this.store[k]; }
+        set(k, v) { this.store[k] = String(v); }
+        enableAutomaticBitrateDetection(inNetwork, mediaType) { return this.get('enableautobitratebitrate-' + mediaType + '-' + inNetwork) !== 'false'; }
+        maxStreamingBitrate(inNetwork, mediaType, val) {
+            const key = 'maxbitrate-' + mediaType + '-' + inNetwork;
+            if (val !== undefined && !(inNetwork && mediaType === 'Audio')) { this.set(key, val); }
+            if (inNetwork && mediaType === 'Audio') { return 150000000; }
+            return parseInt(this.get(key) || '0', 10) || this.fallback;
+        }
+    }
+    const appBitrate = async (fixes, saved, opts = {}) => {
+        const settings = new AppSettings(saved, opts);
+        const exo = {
+            appSettings: settings, handed: null,
+            async play(options) {
+                this.handed = { local: this.appSettings.maxStreamingBitrate(true, 'Video'), remote: this.appSettings.maxStreamingBitrate(false, 'Video') };
+                this.saved = opts.saveDuring ? this.appSettings.maxStreamingBitrate(false, 'Video', opts.saveDuring) : null;
+                return options;
+            }
+        };
+        const play = exo.play;
+        const s = await setup(fixes, { before: win => { if (opts.app !== false) { win.NativeInterface = {}; } if (opts.early) { win.ExoPlayer = exo; } } });
+        if (!opts.early) { s.w.ExoPlayer = exo; } // the app's player plugin, made as jellyfin-web loads its plugins
+        const run = async () => { await exo.play({ items: [{ Id: 'x' }] }); return exo.handed; };
+        const count = () => s.w.__webClientFixes.applied['app-bitrate'] || 0;
+        return Object.assign(s, { settings, exo, play, run, count });
+    };
+    test('app-bitrate', async check => {
+        const b = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' });
+        const h = await b.run();
+        check('0.15 app-bitrate: away from home with nothing saved: the app\'s own Auto (120 Mbps) instead of 1.5 Mbps; home\'s detection left to home', h.remote === 120000000 && h.local === 80000000, JSON.stringify(h));
+        check('0.15 app-bitrate: counted', b.count() === 1 && b.w.__webClientFixes.log[0].detail === 'Auto quality away from home with nothing saved: gave the app\'s player its own Auto (120 Mbps) instead of 1.5 Mbps', JSON.stringify(b.w.__webClientFixes.log));
+        check('0.15 app-bitrate: only while the player is handed its bitrates: Jellyfin\'s settings as they were, nothing saved', b.settings.maxStreamingBitrate(false, 'Video') === 1500000 && !Object.prototype.hasOwnProperty.call(b.settings, 'maxStreamingBitrate') && b.settings.get('maxbitrate-Video-false') === null);
+        b.w.close();
+    });
+    test('app-bitrate', async check => {
+        const b = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-false': '20000000' }, { early: true });
+        const h = await b.run();
+        check('0.15 app-bitrate: at home with nothing saved: the app\'s own Auto too (player made before the script)', h.local === 120000000 && h.remote === 20000000, JSON.stringify(h));
+        b.w.close();
+    });
+    test('app-bitrate', async check => {
+        const b = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-false': '400000', 'maxbitrate-Video-true': '2147483647' });
+        const h = await b.run();
+        check('0.15 app-bitrate: a bitrate saved for a network is that network\'s, however low or high', h.local === 2147483647 && h.remote === 400000 && b.count() === 0, JSON.stringify(h));
+        b.w.close();
+    });
+    test('app-bitrate', async check => {
+        const none = await appBitrate(['app-bitrate'], {});
+        const n = await none.run();
+        check('0.15 app-bitrate: nothing saved at all: the app\'s own Auto for both', n.local === 120000000 && n.remote === 120000000 && none.count() === 2, JSON.stringify(n));
+        none.w.close();
+    });
+    test('app-bitrate', async check => {
+        const b = await appBitrate(['app-bitrate'], { 'enableautobitratebitrate-Video-false': 'false', 'maxbitrate-Video-true': '80000000' });
+        const h = await b.run();
+        check('0.15 app-bitrate: Auto off away from home: Jellyfin\'s answer left alone', h.remote === 1500000 && h.local === 80000000 && b.count() === 0, JSON.stringify(h));
+        b.w.close();
+    });
+    test('app-bitrate', async check => {
+        const chosen = await appBitrate(['app-bitrate'], { 'enableautobitratebitrate-Video-false': 'false', 'maxbitrate-Video-false': '3000000', 'maxbitrate-Video-true': '80000000' });
+        const c = await chosen.run();
+        check('0.15 app-bitrate: a quality chosen in the settings is left alone', c.remote === 3000000 && chosen.count() === 0, JSON.stringify(c));
+        chosen.w.close();
+    });
+    test('app-bitrate', async check => {
+        const saving = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' }, { saveDuring: 5000000 });
+        await saving.run();
+        check('0.15 app-bitrate: a bitrate saved during the call goes through as Jellyfin\'s', saving.exo.saved === 5000000 && saving.settings.get('maxbitrate-Video-false') === '5000000');
+        saving.w.close();
+    });
+    test('app-bitrate', async check => {
+        const off = await appBitrate([], { 'maxbitrate-Video-true': '80000000' });
+        const h = await off.run();
+        check('0.15 app-bitrate: off: the player left alone (1.5 Mbps, the bug)', off.exo.play === off.play && h.remote === 1500000);
+        off.w.close();
+    });
+    test('app-bitrate', async check => {
+        const browser = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' }, { app: false });
+        check('0.15 app-bitrate: not the Android app: nothing hooked', browser.exo.play === browser.play);
+        browser.w.close();
+    });
+    test('app-bitrate', async check => {
+        const b = await appBitrate('f=&c=app-bitrate', { 'maxbitrate-Video-true': '80000000' });
+        const h = await b.run();
+        await wait(20);
+        check('0.15 app-bitrate check: 1.5 Mbps with nothing saved is the bug (and repaired)', checks(b.posts).join() === 'app-bitrate:bug' && h.remote === 120000000, checks(b.posts).join() + ' ' + JSON.stringify(h));
+        b.w.close();
+    });
+    test('app-bitrate', async check => {
+        const b = await appBitrate('f=&c=app-bitrate', { 'maxbitrate-Video-true': '80000000' }, { fallback: 20000000 });
+        const h = await b.run();
+        await wait(20);
+        check('0.15 app-bitrate check: Jellyfin answering something else by itself is a clean pass, its answer kept', checks(b.posts).join() === 'app-bitrate:clean' && h.remote === 20000000 && b.count() === 0, checks(b.posts).join() + ' ' + JSON.stringify(h));
+        b.w.close();
+    });
+    test('app-bitrate', async check => {
+        const b = await appBitrate('f=&w=app-bitrate', { 'maxbitrate-Video-true': '80000000' });
+        const h = await b.run();
+        await wait(20);
+        check('0.15 app-bitrate watch: the bug reported, the fix back on and repairing at once', checks(b.posts).join() === 'app-bitrate:bug' && b.w.__webClientFixes.modes['app-bitrate'] === 'fix' && h.remote === 120000000, checks(b.posts).join() + ' ' + JSON.stringify(h));
+        b.w.close();
+    });
+
     // ================================================================ nowplaying-stop
     const stopSetup = async (hash, opts = {}) => {
         const events = jellyfinEvents();
@@ -1385,6 +1637,129 @@ function fakePm(extra = {}) {
         check('0.15 stop watch: another listener failing (computer layout, away from Now Playing, not a TypeError): not told, still off, the error goes on', [watchDesktop, watchHome, watchOther].every(r => !r.posts.length && r.threw && r.w.__webClientFixes.modes['nowplaying-stop'] === 'watch'), [watchDesktop, watchHome, watchOther].map(r => checks(r.posts).join() + ':' + r.threw).join(' / '));
         check('0.15 stop check: ...nor told while checking (still contained)', [checkDesktop, checkVideo, checkOther].every(r => !checks(r.posts).length && !r.threw && r.w.__webClientFixes.applied['nowplaying-stop'] === 1), [checkDesktop, checkVideo, checkOther].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
+    });
+
+    // ================================================================ mouse-cursor (jellyfin-web #8716)
+    // The video page hides the pointer with its controls (body.mouseIdle) and triggers SHOW_VIDEO_OSD; jellyfin-web's
+    // mouseManager shows it on a mouse move only outside the phone layout. opts.fixed: a Jellyfin that does in every layout.
+    const cursor = async (fixes, opts = {}) => {
+        const events = jellyfinEvents();
+        const s = await setup(fixes, {
+            hash: '#/video',
+            before: win => {
+                win.document.documentElement.classList.add(opts.layout || 'layout-mobile');
+                win.Events = events;
+                if (opts.fixed) { // mouseManager's onPointerMove, which notes the first move only
+                    let moves = 0;
+                    win.document.addEventListener('pointermove', () => { if (moves++) { win.document.body.classList.remove('mouseIdle'); } });
+                }
+            }
+        });
+        let x = 100;
+        const move = async (type = 'mouse', dx = 50) => {
+            x += dx;
+            const e = new s.w.MouseEvent('pointermove', { bubbles: true, screenX: x, screenY: 300 });
+            Object.defineProperty(e, 'pointerType', { value: type });
+            s.doc.body.dispatchEvent(e);
+            await wait(10);
+        };
+        const osd = shown => events.trigger(s.doc, 'SHOW_VIDEO_OSD', [shown]);
+        const hide = () => { s.doc.body.classList.add('mouseIdle'); osd(false); }; // hideOsd
+        const hidden = () => s.doc.body.classList.contains('mouseIdle');
+        const count = () => s.w.__webClientFixes.applied['mouse-cursor'] || 0;
+        return Object.assign(s, { events, move, osd, hide, hidden, count });
+    };
+    test('mouse-cursor', async check => {
+        const c = await cursor(['mouse-cursor']);
+        c.hide();
+        await c.move(); // the first move only notes where the mouse is, as mouseManager does
+        await c.move('mouse', 5);
+        check('0.15 mouse-cursor: a first move, and one under 10 px, don\'t count', c.hidden() && c.count() === 0);
+        await c.move();
+        check('0.15 mouse-cursor: the mouse moving shows the pointer again', !c.hidden() && c.count() === 1);
+        c.osd(false); // the controls fade again: Jellyfin, counting it hidden, doesn't hide it
+        check('0.15 mouse-cursor: hidden again with the controls', c.hidden());
+        await c.move();
+        check('0.15 mouse-cursor: ...and shown by the next move', !c.hidden() && c.count() === 2);
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor(['mouse-cursor']);
+        c.hide();
+        await c.move('touch');
+        await c.move('touch');
+        await c.move('pen');
+        await c.move('pen');
+        check('0.15 mouse-cursor: touch and pens left alone', c.hidden() && c.count() === 0);
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor(['mouse-cursor'], { layout: 'layout-desktop' });
+        c.hide();
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor: desktop layout (Jellyfin\'s own mouseManager there): not listening', c.hidden() && c.count() === 0);
+        c.doc.documentElement.classList.replace('layout-desktop', 'layout-mobile');
+        await wait(10);
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor: the page switched to the phone layout: listening from then', !c.hidden() && c.count() === 1);
+        c.doc.documentElement.classList.replace('layout-mobile', 'layout-desktop');
+        await wait(10);
+        c.hide();
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor: ...and back to the desktop layout: not any more', c.hidden() && c.count() === 1);
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor([]);
+        c.hide();
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor: off: the pointer stays hidden (the bug)', c.hidden() && c.count() === 0);
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor(['mouse-cursor'], { fixed: true });
+        c.hide();
+        await c.move();
+        await c.move();
+        c.osd(false);
+        check('0.15 mouse-cursor: Jellyfin showing it itself: not counted, and not hidden again by the fix', !c.hidden() && c.count() === 0);
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor('f=&c=mouse-cursor');
+        c.hide();
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor check: the pointer staying hidden is the bug (and repaired)', checks(c.posts).join() === 'mouse-cursor:bug' && !c.hidden(), checks(c.posts).join());
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor('f=&c=mouse-cursor', { fixed: true });
+        c.hide();
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor check: Jellyfin showing it is a clean pass', checks(c.posts).join() === 'mouse-cursor:clean' && c.count() === 0, checks(c.posts).join());
+        c.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const desk = await cursor('f=&c=mouse-cursor', { layout: 'layout-desktop' });
+        desk.hide();
+        await desk.move();
+        await desk.move();
+        check('0.15 mouse-cursor check: the desktop layout tells nothing', desk.posts.length === 0);
+        desk.w.close();
+    });
+    test('mouse-cursor', async check => {
+        const c = await cursor('f=&w=mouse-cursor');
+        c.hide();
+        await c.move();
+        await c.move();
+        check('0.15 mouse-cursor watch: the bug reported, the fix back on, the pointer shown', checks(c.posts).join() === 'mouse-cursor:bug' && c.w.__webClientFixes.modes['mouse-cursor'] === 'fix' && !c.hidden() && c.count() === 1, checks(c.posts).join());
+        c.w.close();
     });
 
     // ================================================================ pause-key (#8484)
@@ -1666,6 +2041,213 @@ function fakePm(extra = {}) {
         s.w.close();
     });
 
+    // ================================================================ letter-bar (jellyfin-web #8562)
+    // AlphabetPicker.tsx: a fixed box from 96 px down to the window's bottom, its MUI Paper of letters centred in it.
+    // jsdom lays nothing out: the sizes are a 1366×768 laptop's (673 px of letters, 561 px of room in a 657 px window),
+    // the letters running off both ends unless something keeps them to the box: the fix's class on <html> (its rule,
+    // checked once through jsdom's style cascade, which is too slow to lay out with), or opts.fixed for a Jellyfin that
+    // does it itself.
+    const letterBar = async (fixes, opts = {}) => {
+        const s = await setup(fixes, { hash: '#/movies' });
+        const { w, doc } = s;
+        const box = doc.createElement('div');
+        box.className = 'alphaPicker-fixed-right';
+        const paper = doc.createElement('div');
+        paper.className = 'MuiPaper-root';
+        if (opts.fixed) { paper.style.maxHeight = '100%'; paper.style.overflowY = 'auto'; }
+        box.appendChild(paper);
+        const need = opts.need || 673, room = 561, top = 96;
+        const rect = (t, h) => ({ top: t, bottom: t + h, height: h, left: 1300, right: 1340, width: 40, x: 1300, y: t });
+        box.getBoundingClientRect = () => rect(top, room);
+        paper.getBoundingClientRect = () => {
+            const h = opts.fixed || doc.documentElement.classList.contains('wcf-letter-bar') ? Math.min(need, room) : need;
+            return rect(top + (room - h) / 2, h);
+        };
+        Object.defineProperty(paper, 'scrollHeight', { get: () => need });
+        const show = (name = 'wcf-letter-bar-shown') => {
+            if (!box.isConnected) { doc.body.appendChild(box); }
+            const e = new w.Event('animationstart', { bubbles: true });
+            Object.defineProperty(e, 'animationName', { value: name });
+            box.dispatchEvent(e);
+        };
+        const inside = () => { const b = box.getBoundingClientRect(), p = paper.getBoundingClientRect(); return p.top >= b.top && p.bottom <= b.bottom; };
+        const styles = () => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
+        const count = () => w.__webClientFixes.applied['letter-bar'] || 0;
+        return Object.assign(s, { box, paper, show, inside, styles, count });
+    };
+    test('letter-bar', async check => {
+        const l = await letterBar(['letter-bar']);
+        const st = l.styles();
+        check('0.15 letter-bar: one style element, with the rule and the bar\'s appearance animation', st.length === 1 && /\.wcf-letter-bar \.alphaPicker-fixed-right > \.MuiPaper-root \{ max-height: 100%; overflow-y: auto;/.test(st[0]) && /@keyframes wcf-letter-bar-shown/.test(st[0]) && /\.alphaPicker-fixed-right \{ animation: wcf-letter-bar-shown 1ms; \}/.test(st[0]), st.join('|'));
+        l.show();
+        check('0.15 letter-bar: the letters kept inside their space', l.doc.documentElement.classList.contains('wcf-letter-bar') && l.inside());
+        check('0.15 letter-bar: the rule reaches the bar\'s Paper', l.w.getComputedStyle(l.paper).overflowY === 'auto' && l.w.getComputedStyle(l.paper).maxHeight === '100%');
+        check('0.15 letter-bar: counted when the rule mattered', l.count() === 1 && l.w.__webClientFixes.log[0].detail === 'kept the letter bar inside its space (673 px of letters in 561 px)', JSON.stringify(l.w.__webClientFixes.log));
+        l.w.close();
+    });
+    test('letter-bar', async check => {
+        const l = await letterBar(['letter-bar'], { need: 400 });
+        l.show();
+        l.show('MuiFade'); // anyone else's animation
+        check('0.15 letter-bar: letters that fit (a taller window): nothing to count', l.inside() && l.count() === 0);
+        l.w.close();
+    });
+    test('letter-bar', async check => {
+        const l = await letterBar([]);
+        l.show();
+        check('0.15 letter-bar: off: no style added, the letters run off (the bug)', l.styles().length === 0 && !l.inside() && l.count() === 0);
+        l.w.close();
+    });
+    test('letter-bar', async check => {
+        const l = await letterBar('f=&c=letter-bar');
+        l.show();
+        check('0.15 letter-bar check: letters running off is the bug (and repaired)', checks(l.posts).join() === 'letter-bar:bug' && l.inside(), checks(l.posts).join());
+        l.w.close();
+    });
+    test('letter-bar', async check => {
+        const l = await letterBar('f=&c=letter-bar', { fixed: true });
+        l.show();
+        check('0.15 letter-bar check: Jellyfin keeping them inside is a clean pass', checks(l.posts).join() === 'letter-bar:clean' && l.count() === 0, checks(l.posts).join());
+        l.w.close();
+    });
+    test('letter-bar', async check => {
+        const fits = await letterBar('f=&c=letter-bar', { need: 400 });
+        fits.show();
+        check('0.15 letter-bar check: letters that fit tell nothing', fits.posts.length === 0);
+        fits.w.close();
+    });
+    test('letter-bar', async check => {
+        const l = await letterBar('f=&w=letter-bar');
+        check('0.15 letter-bar watch: the rule off', !l.doc.documentElement.classList.contains('wcf-letter-bar') && l.styles().length === 1);
+        l.show();
+        check('0.15 letter-bar watch: the bug reported, and the rule on from then', checks(l.posts).join() === 'letter-bar:bug' && l.w.__webClientFixes.modes['letter-bar'] === 'fix' && l.inside() && l.count() === 1, checks(l.posts).join());
+        l.w.close();
+    });
+
+    // ================================================================ card-overlay (jellyfin-web #8542)
+    // card.scss: a hoverable card's overlay shows on :hover and on :focus-within. jsdom has no hover, counts every focus
+    // as the keyboard's (:focus-visible) and doesn't restyle on focus changes, so here the overlay's opacity is
+    // Jellyfin's rule as a fake (shown while the focus is inside the card, unless the fix's class is on <html>, or
+    // opts.fixed for a Jellyfin that hides it itself) and the button's :focus-visible is the test's to say. The rule
+    // itself is checked in a real browser.
+    const cardSetup = async (fixes, opts = {}) => {
+        const s = await setup(fixes, {
+            before: win => {
+                if (opts.css !== false) { win.CSS = { supports: () => true }; }
+                const gcs = win.getComputedStyle.bind(win);
+                win.getComputedStyle = (el, pseudo) => {
+                    if (el && el.classList && el.classList.contains('cardOverlayContainer')) {
+                        const card = el.closest('.card-hoverable');
+                        const within = !!card && card.contains(win.document.activeElement);
+                        const hidden = opts.fixed || win.document.documentElement.classList.contains('wcf-card-overlay');
+                        return { opacity: within && !hidden ? '1' : '0' };
+                    }
+                    return gcs(el, pseudo);
+                };
+            }
+        });
+        const { w, doc } = s;
+        const card = doc.createElement('div');
+        card.className = opts.hoverable === false ? 'card' : 'card card-hoverable';
+        card.innerHTML = '<div class="cardBox"><div class="cardOverlayContainer"><button is="paper-icon-button-light" class="cardOverlayButton cardOverlayButton-hover" data-action="markplayed"><span class="material-icons check"></span></button></div><button class="cardText">Name</button></div>';
+        doc.body.appendChild(card);
+        const button = card.querySelector('.cardOverlayButton'), icon = button.querySelector('span'), overlay = card.querySelector('.cardOverlayContainer');
+        let keyboard = false;
+        button.matches = function (sel) { return sel === ':focus-visible' ? keyboard && doc.activeElement === button : w.Element.prototype.matches.call(this, sel); };
+        const click = (target = icon, detail = 1) => {
+            (target.closest('button') || target).focus();
+            target.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+        };
+        const leave = async () => { card.dispatchEvent(new w.MouseEvent('pointerleave')); await wait(10); };
+        const shown = () => w.getComputedStyle(overlay).opacity === '1';
+        const styles = () => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
+        const count = () => w.__webClientFixes.applied['card-overlay'] || 0;
+        return Object.assign(s, { card, button, icon, overlay, click, leave, shown, styles, count, setKeyboard: v => { keyboard = v; } });
+    };
+    test('card-overlay', async check => {
+        const c = await cardSetup(['card-overlay']);
+        const st = c.styles();
+        check('0.15 card-overlay: one style rule: a card the mouse left, focused by a click, hides its overlay', st.length === 1 && st[0].includes('.wcf-card-overlay .card-hoverable:focus-within:not(:hover):not(:has(:focus-visible)) .cardOverlayContainer, .wcf-card-overlay .card-hoverable:focus-within:not(:hover):not(:has(:focus-visible)) .cardOverlayButton-hover { opacity: 0; }') && c.doc.documentElement.classList.contains('wcf-card-overlay'), st.join('|'));
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay: a click on an overlay button, then the mouse leaving: hidden, counted', !c.shown() && c.count() === 1 && c.w.__webClientFixes.log[0].detail === 'hid a card\'s overlay a click had kept showing', JSON.stringify(c.w.__webClientFixes.log));
+        c.click();
+        c.click();
+        await c.leave();
+        await c.leave();
+        check('0.15 card-overlay: one look per time the mouse leaves', c.count() === 2);
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup(['card-overlay']);
+        c.click(c.button, 0); // Enter on the focused button: a click with detail 0
+        await c.leave();
+        c.setKeyboard(true);
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay: the keyboard\'s clicks and focus are left alone', c.count() === 0);
+        c.setKeyboard(false);
+        c.click();
+        const other = c.doc.createElement('input');
+        c.doc.body.appendChild(other);
+        other.focus(); // the ⋮ menu's list took the focus
+        await c.leave();
+        check('0.15 card-overlay: the focus gone from the card before the mouse left: nothing to do', c.count() === 0);
+        c.click(c.card.querySelector('.cardText'));
+        await c.leave();
+        check('0.15 card-overlay: a button outside the overlay: left alone', c.count() === 0);
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup(['card-overlay'], { hoverable: false });
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay: phone and TV layouts\' cards (not hoverable): left alone', c.count() === 0);
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const old = await cardSetup(['card-overlay'], { css: false });
+        old.click();
+        await old.leave();
+        check('0.15 card-overlay: a browser without :has(): nothing installed', old.styles().length === 0 && !old.doc.documentElement.classList.contains('wcf-card-overlay') && old.count() === 0);
+        old.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup([]);
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay: off: no style, the overlay stays (the bug)', c.styles().length === 0 && c.shown() && c.count() === 0);
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup('f=&c=card-overlay');
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay check: Jellyfin\'s overlay still shown is the bug (and repaired)', checks(c.posts).join() === 'card-overlay:bug' && !c.shown(), checks(c.posts).join());
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup('f=&c=card-overlay', { fixed: true });
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay check: Jellyfin hiding it itself is a clean pass', checks(c.posts).join() === 'card-overlay:clean' && c.count() === 0, checks(c.posts).join());
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup('f=&w=card-overlay');
+        check('0.15 card-overlay watch: the rule off', !c.doc.documentElement.classList.contains('wcf-card-overlay'));
+        c.click();
+        await c.leave();
+        check('0.15 card-overlay watch: the bug reported, and the rule on from then', checks(c.posts).join() === 'card-overlay:bug' && c.w.__webClientFixes.modes['card-overlay'] === 'fix' && !c.shown() && c.count() === 1, checks(c.posts).join());
+        c.w.close();
+    });
+    test('card-overlay', async check => {
+        const c = await cardSetup(['card-overlay', 'letter-bar']);
+        const st = c.styles();
+        check('0.15 styles: the style fixes share one style element', st.length === 1 && st[0].includes('wcf-card-overlay') && st[0].includes('wcf-letter-bar'), st.length);
+        c.w.close();
+    });
+
     // ================================================================ subtitle-offset (#3783)
     // jellyfin-web's subtitle offset (subtitlesync.js + template): a box, and a range slider of -30..+30 s whose
     // updateOffset sets its value (the browser clamps it), the player's offset, and the box. Enter in the box hands the
@@ -1786,9 +2368,13 @@ function fakePm(extra = {}) {
     const fakeIdb = (saved) => {
         const dbs = {};
         if (saved !== undefined) { dbs['keyval-store'] = { keyval: new Map([['jellyfin-query-cache', saved]]) }; }
-        const later = fn => setTimeout(fn, 0);
+        // Its callbacks are tasks, as in a real IndexedDB. idle() gives the script 50 ms to start (or not start) reading
+        // the store, then waits for every callback, however busy the other blocks keep the event loop.
+        let pending = 0;
+        const later = fn => { pending++; setTimeout(() => { pending--; fn(); }, 0); };
         const api = {
             dbs, opens: 0,
+            async idle() { await wait(50); for (let i = 0; i < 300 && pending; i++) { await wait(10); } },
             open(name) {
                 api.opens++;
                 const req = {};
@@ -1819,10 +2405,6 @@ function fakePm(extra = {}) {
         };
         return api;
     };
-    // The fake's requests finish a few timer turns after they are made; with every block starting at once, 50 ms can be
-    // over before the first turn comes (bug review: the dashboard blocks failed now and then). Waiting 50 ms and then
-    // more turns than a request takes lets them finish first, whatever else runs meanwhile.
-    const idbSettled = async () => { await wait(50); for (let i = 0; i < 8; i++) { await wait(0); } };
     test('dashboard-pages', async check => {
         const saved = { timestamp: 1, buster: '12.4', clientState: { mutations: [], queries: [
             { queryKey: ['ConfigurationPages', true], state: { data: '' } },
@@ -1831,7 +2413,7 @@ function fakePm(extra = {}) {
         ] } };
         const idb = fakeIdb(saved);
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; } });
-        await idbSettled();
+        await idb.idle();
         const kept = idb.dbs['keyval-store'].keyval.get('jellyfin-query-cache').clientState.queries;
         check('dashboard: a saved plugin page list that isn\'t a list is dropped before jellyfin-web restores it', kept.length === 2 && !kept.some(q => q.state.data === ''), JSON.stringify(kept));
         check('dashboard: ...the rest of the saved data kept, and counted', kept[0].queryKey[0] === 'Plugins' && Array.isArray(kept[1].state.data) && s.w.__webClientFixes.applied['dashboard-pages'] === 1);
@@ -1840,7 +2422,7 @@ function fakePm(extra = {}) {
     test('dashboard-pages', async check => {
         const idb = fakeIdb(undefined);
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; } });
-        await idbSettled();
+        await idb.idle();
         check('dashboard: nothing saved yet: the store set up as idb-keyval would, nothing else', idb.dbs['keyval-store'] && idb.dbs['keyval-store'].keyval instanceof Map && idb.dbs['keyval-store'].keyval.size === 0 && !s.w.__webClientFixes.applied['dashboard-pages']);
         s.w.close();
     });
@@ -1848,7 +2430,7 @@ function fakePm(extra = {}) {
         const saved = { clientState: { queries: [{ queryKey: ['ConfigurationPages', true], state: { data: '' } }] } };
         const idb = fakeIdb(saved);
         const s = await setup([], { before: win => { win.indexedDB = idb; } });
-        await idbSettled();
+        await idb.idle();
         check('dashboard: switched off: the saved data left alone', idb.dbs['keyval-store'].keyval.get('jellyfin-query-cache').clientState.queries.length === 1);
         s.w.close();
     });
@@ -1858,7 +2440,7 @@ function fakePm(extra = {}) {
     test('dashboard-pages', async check => {
         const idb = fakeIdb(badSave());
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; win.localStorage.setItem('wcf-pages-scan', String(Date.now() - DAY)); } });
-        await idbSettled();
+        await idb.idle();
         check('0.15 dashboard: looked through a day ago, the fix on since: the saved cache isn\'t opened at start-up', idb.opens === 0 && !s.w.__webClientFixes.applied['dashboard-pages']);
         s.w.close();
     });
@@ -1866,7 +2448,7 @@ function fakePm(extra = {}) {
         const idb = fakeIdb({ clientState: { queries: [] } });
         const before = Date.now();
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; } });
-        await idbSettled();
+        await idb.idle();
         const at = Number(s.w.localStorage.getItem('wcf-pages-scan'));
         check('0.15 dashboard: never looked through on this device: looked through, and the time noted', idb.opens === 1 && at >= before && at <= Date.now(), String(at));
         s.w.close();
@@ -1874,7 +2456,7 @@ function fakePm(extra = {}) {
     test('dashboard-pages', async check => {
         const idb = fakeIdb(badSave());
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; win.localStorage.setItem('wcf-pages-scan', String(Date.now() - 8 * DAY)); } });
-        await idbSettled();
+        await idb.idle();
         check('0.15 dashboard: looked through over a week ago: looked through again', idb.opens === 1 && idb.dbs['keyval-store'].keyval.get('jellyfin-query-cache').clientState.queries.length === 0 && Date.now() - Number(s.w.localStorage.getItem('wcf-pages-scan')) < 5000);
         s.w.close();
     });
@@ -1886,7 +2468,7 @@ function fakePm(extra = {}) {
     test('dashboard-pages', async check => {
         const idb = fakeIdb(badSave());
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; Object.defineProperty(win, 'localStorage', { get() { throw new Error('SecurityError'); }, configurable: true }); } });
-        await idbSettled();
+        await idb.idle();
         check('0.15 dashboard: storage blocked: looked through at every page load, and the bad list dropped', idb.opens === 1 && s.w.__webClientFixes.applied['dashboard-pages'] === 1);
         s.w.close();
     });
@@ -2333,6 +2915,164 @@ function fakePm(extra = {}) {
         await wait(20);
         check('0.15 stream-position check: Jellyfin keeping the position itself is a clean pass', checks(t.s.posts).includes('stream-position:clean') && !checks(t.s.posts).includes('stream-position:bug'), checks(t.s.posts).join());
         t.s.w.close();
+    });
+
+    // ================================================================ playing-favorite (jellyfin #14981)
+    // A server with the bug: each progress report and the stop report write back the favourite flag the item had when
+    // it started (opts.fixed: one without). jellyfin-web's API client sends favourites and playback reports through
+    // fetch, its SDK sends favourites through XMLHttpRequest.
+    const ITEM = 'f00d0000000000000000000000000001', ITEM_DASHED = 'f00d0000-0000-0000-0000-000000000001', OTHER = 'beef0000000000000000000000000002';
+    const favorites = async (fixes, opts = {}) => {
+        const server = { fav: {}, atStart: {}, reads: 0, updates: 0, sent: [] };
+        const key = id => id.replace(/-/g, '').toLowerCase();
+        const answer = (url, init = {}) => {
+            const method = (init.method || 'GET').toUpperCase();
+            server.sent.push(method + ' ' + url);
+            let m;
+            if ((m = /FavoriteItems\/([^/?#]+)/.exec(url))) {
+                if (opts.refuse) { return { ok: false, status: 500 }; }
+                server.fav[key(m[1])] = method === 'POST';
+            } else if ((m = /\/Sessions\/Playing(\/Progress|\/Stopped)?$/.exec(url))) {
+                const id = key(JSON.parse(init.body).ItemId);
+                if (!m[1]) { server.atStart[id] = !!server.fav[id]; } else if (!opts.fixed) { server.fav[id] = server.atStart[id]; }
+            }
+            return { ok: true, status: 204 };
+        };
+        let fetchStub = null, openStub = null;
+        const s = await setup(fixes, {
+            before: win => {
+                fetchStub = win.fetch = (url, init) => Promise.resolve(answer(String(url), init));
+                class FakeXhr {
+                    constructor() { this.listeners = {}; this.status = 0; }
+                    open(method, url) { this.method = method; this.url = url; }
+                    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+                    send() {
+                        const r = answer(this.url, { method: this.method });
+                        setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
+                    }
+                }
+                openStub = FakeXhr.prototype.open;
+                win.XMLHttpRequest = FakeXhr;
+                Object.assign(win.ApiClient, {
+                    getCurrentUserId: () => 'u1',
+                    getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(q) : ''),
+                    getJSON(url) {
+                        server.reads++;
+                        const m = /UserItems\/([^/]+)\/UserData\?userId=u1$/.exec(url);
+                        return m ? Promise.resolve({ IsFavorite: !!server.fav[key(m[1])] }) : Promise.reject(new Error('bad url ' + url));
+                    },
+                    updateFavoriteStatus(user, id, fav) { // apiclient: ajax, through fetch
+                        server.updates++;
+                        return win.fetch('http://srv/Users/' + user + '/FavoriteItems/' + id, { method: fav ? 'POST' : 'DELETE' });
+                    }
+                });
+            }
+        });
+        const report = async (kind, id = ITEM_DASHED) => { await s.w.fetch('http://srv/Sessions/Playing' + kind, { method: 'POST', body: JSON.stringify({ ItemId: id, PositionTicks: 0 }), headers: {} }); await wait(5); };
+        const favourite = async (id, on) => { await s.w.fetch('http://srv/Users/u1/FavoriteItems/' + id, { method: on ? 'POST' : 'DELETE' }); await wait(5); };
+        const sdkFavourite = async (id, on) => {
+            const x = new s.w.XMLHttpRequest();
+            x.open(on ? 'POST' : 'DELETE', 'http://srv/UserFavoriteItems/' + id + '?userId=u1');
+            x.send();
+            await wait(10);
+        };
+        const count = () => s.w.__webClientFixes.applied['playing-favorite'] || 0;
+        return Object.assign(s, { server, fetchStub, openStub, report, favourite, sdkFavourite, count });
+    };
+    test('playing-favorite', async check => {
+        const f = await favorites(['playing-favorite']);
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.report('/Progress');
+        check('0.15 playing-favorite: the server with the bug: a progress report undoes the favourite', f.server.fav[ITEM] === false);
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite: after the stop, read back and sent again', f.server.fav[ITEM] === true && f.server.reads === 1 && f.server.updates === 1, JSON.stringify(f.server));
+        check('0.15 playing-favorite: counted', f.count() === 1 && f.w.__webClientFixes.log[0].detail === 'sent a favourite set again after the server\'s stop report undid it', JSON.stringify(f.w.__webClientFixes.log));
+        await f.report('', OTHER);
+        await f.report('/Stopped', OTHER);
+        await wait(20);
+        check('0.15 playing-favorite: once: its own re-send, and the next item, start nothing', f.server.reads === 1 && f.server.updates === 1 && f.server.fav[ITEM] === true);
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites(['playing-favorite']);
+        f.server.fav[ITEM] = true;
+        await f.report('');
+        await f.favourite(ITEM, false);
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite: a favourite taken off is taken off again', f.server.fav[ITEM] === false && f.server.updates === 1 && /favourite taken off/.test(f.w.__webClientFixes.log[0].detail));
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites(['playing-favorite']);
+        await f.report('');
+        await f.sdkFavourite(ITEM, true);
+        await f.report('/Progress');
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite: a favourite from the SDK (XMLHttpRequest, /UserFavoriteItems) too', f.server.fav[ITEM] === true && f.server.updates === 1, JSON.stringify(f.server));
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites(['playing-favorite']);
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.favourite(ITEM, false); // changed back: nothing for the stop to undo
+        await f.favourite(OTHER, true); // not the item playing: nothing writes over it
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite: changed back while playing, or another item: nothing read or sent', f.server.reads === 0 && f.server.updates === 0, JSON.stringify(f.server));
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const refused = await favorites(['playing-favorite'], { refuse: true });
+        await refused.report('');
+        await refused.favourite(ITEM, true);
+        await refused.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite: a favourite the server refused: nothing', refused.server.reads === 0 && refused.server.updates === 0);
+        refused.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites([]);
+        check('0.15 playing-favorite: off: fetch and XMLHttpRequest left alone', f.w.fetch === f.fetchStub && f.w.XMLHttpRequest.prototype.open === f.openStub);
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite: off: the favourite stays undone (the bug)', f.server.fav[ITEM] === false && f.server.reads === 0);
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites('f=&c=playing-favorite');
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite check: undone by the stop is the bug (and repaired)', checks(f.posts).join() === 'playing-favorite:bug' && f.server.fav[ITEM] === true, checks(f.posts).join());
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites('f=&c=playing-favorite', { fixed: true });
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.report('/Progress');
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite check: the server keeping it is a clean pass, nothing sent', checks(f.posts).join() === 'playing-favorite:clean' && f.server.updates === 0 && f.server.fav[ITEM] === true, checks(f.posts).join());
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        const f = await favorites('f=&w=playing-favorite');
+        check('0.15 playing-favorite watch: requests looked at', f.w.fetch !== f.fetchStub);
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.15 playing-favorite watch: the bug reported, the fix back on, the favourite sent again', checks(f.posts).join() === 'playing-favorite:bug' && f.w.__webClientFixes.modes['playing-favorite'] === 'fix' && f.server.fav[ITEM] === true && f.count() === 1, checks(f.posts).join());
+        f.w.close();
     });
 
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {
