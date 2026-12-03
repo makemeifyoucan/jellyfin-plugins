@@ -50,6 +50,7 @@ public static class FixCatalog
         new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
         new FixInfo("letter-bar", "Letter bar running off short windows", "kept the library's letter bar on screen (jellyfin-web #8562)", c => c.FixLetterBar, Evidence),
         new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
+        new FixInfo("kde-media-keys", "Next and Previous greyed out in media controls (KDE Plasma)", "kept a page change from greying out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208)", c => c.FixKdeMediaKeys, Evidence),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
