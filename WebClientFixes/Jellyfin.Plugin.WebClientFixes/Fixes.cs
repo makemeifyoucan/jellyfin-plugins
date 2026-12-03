@@ -52,6 +52,7 @@ public static class FixCatalog
         new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
+        new FixInfo("user-policy", "Access and parental settings undone by Profile (dashboard)", "reloaded a user the dashboard kept from before an Access or Parental Control save (which saving Profile would have undone)", c => c.FixUserPolicy, Evidence),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),

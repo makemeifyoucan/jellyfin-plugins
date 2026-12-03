@@ -251,6 +251,14 @@
                         </details>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixUserPolicy"><span>Access and parental control changes undone by saving Profile (Dashboard › Users)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you save a user's Access or Parental Control tab, saving their Profile tab in the same visit quietly puts those settings back as they were, parental limits included.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The user page loads the user once, and the Profile tab saves that copy, with the access and parental settings it had then; the other two tabs save to the server without updating it. After either of them saves, the fix has the page load the user again, so Profile saves the settings as they are now. Every browser and app the dashboard is used from.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="FixHomeRows"><span>Home rows not updated after watching or marking played</span></label>
                         <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh.</div>
                         <details class="fieldDescription checkboxFieldDescription wcfMore">

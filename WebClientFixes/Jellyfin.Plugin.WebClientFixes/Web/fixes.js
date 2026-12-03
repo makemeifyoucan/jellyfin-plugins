@@ -2163,6 +2163,149 @@
         }
     };
 
+    // ================================================================== fix: user-policy
+    //
+    // Dashboard › Users › a user: after the Access tab (libraries, channels, devices) or the Parental Control tab
+    // (maximum rating, tags, schedules) is saved, saving the Profile tab in the same visit silently puts those settings
+    // back on the server, parental limits included. The user page (routes/users/edit.tsx) loads the user once through
+    // the query cache (useUser, key ['User', id]); its tabs are one route (users/:userId/:tab), so it stays mounted and
+    // doesn't fetch the user again. Profile (Profile.tsx) saves that cached user with its whole Policy (POST /Users/<id>,
+    // then /Users/<id>/Policy). Access and Parental Control read the user afresh and save its policy (12.4:
+    // ApiClient.updateUserPolicy, through fetch; master: the SDK's updateUserPolicy, through XMLHttpRequest) without
+    // marking ['User', id] stale, so Profile sends back the policy from before. The cache keeps an answer a minute and
+    // across reloads, so coming back to the user within that does the same. Not reported to Jellyfin.
+    // Here a policy save the server accepted is looked at again half a second after its answer: the user's cached answer
+    // still the one it was when the answer came, not marked stale and not being fetched, is marked stale (Jellyfin's own
+    // invalidateQueries, that query only), so the page, while it shows, fetches the user again and Profile saves what
+    // the server has. A user not cached, or one Jellyfin was already fetching anew or had marked stale when the answer
+    // came (Profile's own save, whose first request does that), is left alone and tells nothing.
+    // Checking: a policy save from the Access or Parental Control tab (the page's address says which) is the situation;
+    // Jellyfin marking the user stale, fetching it or changing it within that half second is a clean pass. The answer
+    // from before still cached is the bug (and it is marked stale, as the fix always does), after a policy save from
+    // anywhere. Watching (off): the bug is reported and repaired, and the fix is on from then on.
+    var POLICY_URL = /\/Users\/([^/?#]+)\/Policy(?:[?#]|$)/i;
+    var POLICY_JUDGE_AFTER = 500; // after the save's answer: Jellyfin's own refresh comes within it (microtasks)
+    var POLICY_TABS = { access: 'Access', parentalcontrol: 'Parental Control' }; // the user page's tabs that save policies
+    var policyHooked = false;
+
+    // The user's own query (['User', id]) with an answer cached, or null.
+    function cachedUser(client, userId) {
+        var queries;
+        try {
+            queries = client.getQueryCache().findAll({ queryKey: ['User'] });
+        } catch (e) {
+            return null;
+        }
+        for (var i = 0; i < queries.length; i++) {
+            var q = queries[i], key = q && q.queryKey;
+            if (Array.isArray(key) && key.length === 2 && idOf(key[1]) === userId && q.state && q.state.status === 'success' && q.state.data) {
+                return q;
+            }
+        }
+        return null;
+    }
+
+    // A request being sent, if it saves a user's policy: whose, and the tab of the user page it is sent from ('' from
+    // anywhere else). Null for any other request.
+    function policySave(method, url) {
+        var m = method === 'POST' && POLICY_URL.exec(url);
+        if (!m) {
+            return null;
+        }
+        var id = m[1], tab = /#\/dashboard\/users\/[^/?#]+\/([^/?#]+)/i.exec(window.location.hash || '');
+        try {
+            id = decodeURIComponent(id);
+        } catch (e) { /* as it is */ }
+        return { user: idOf(id), tab: tab ? tab[1].toLowerCase() : '' };
+    }
+
+    // The server accepted a policy save: the user's cached answer is noted as it is now, before Jellyfin hears of it,
+    // and judged POLICY_JUDGE_AFTER on.
+    function policySaved(client, save) {
+        var q = cachedUser(client, save.user);
+        if (!q || q.state.isInvalidated || q.state.fetchStatus === 'fetching') {
+            return; // nothing cached, or Jellyfin is getting it anew already
+        }
+        var answer = q.state.dataUpdatedAt;
+        setTimeout(function () {
+            judgePolicySave(client, save, answer);
+        }, POLICY_JUDGE_AFTER);
+    }
+
+    function judgePolicySave(client, save, answer) {
+        var q = cachedUser(client, save.user), tab = POLICY_TABS[save.tab];
+        if (!q) {
+            return;
+        }
+        if (q.state.isInvalidated || q.state.fetchStatus === 'fetching' || q.state.dataUpdatedAt !== answer) {
+            if (tab) {
+                evidence('user-policy', 'clean', 'Jellyfin refreshed the user after a save on the ' + tab + ' tab');
+            }
+            return;
+        }
+        evidence('user-policy', 'bug', 'a policy save' + (tab ? ' on the ' + tab + ' tab' : '') + ' left the user cached as before it');
+        if (!repairing('user-policy')) {
+            return;
+        }
+        try {
+            var p = client.invalidateQueries({ queryKey: q.queryKey, exact: true });
+            if (p && typeof p.catch === 'function') {
+                p.catch(function () { /* a refetch Jellyfin shows its own error for */ });
+            }
+        } catch (e) {
+            return;
+        }
+        applied('user-policy', (tab ? tab + ' tab saved' : 'a policy saved') + ': the user loaded again, so saving Profile won\'t undo it');
+    }
+
+    // Policy saves from jellyfin-web's API client (fetch: 12.4's Access and Parental Control tabs) and from its SDK
+    // (XMLHttpRequest: Profile, and the other tabs on master); only those the server accepted are looked at.
+    function hookPolicySaves(client) {
+        if (policyHooked) {
+            return;
+        }
+        policyHooked = true;
+        var f = window.fetch;
+        if (typeof f === 'function') {
+            window.fetch = function (input, init) {
+                var result = f.apply(window, arguments);
+                try {
+                    var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+                    var save = method === 'POST' && result && typeof result.then === 'function' &&
+                        policySave(method, typeof input === 'string' ? input : String((input && input.url) || input));
+                    if (save) {
+                        // Ahead of the API client's own handlers (added after this returns): noted before Jellyfin acts.
+                        result.then(function (response) {
+                            if (response && response.ok) {
+                                policySaved(client, save);
+                            }
+                        }, function () { /* failed: nothing changed on the server */ });
+                    }
+                } catch (e) { /* the request goes on as it was */ }
+                return result;
+            };
+        }
+        onXhrOpen(function (xhr, method, url) {
+            var save = policySave(method, url);
+            xhr.__wcfPolicy = save;
+            if (save && !xhr.__wcfPolicyHeard) {
+                xhr.__wcfPolicyHeard = true;
+                // load comes before the SDK (axios, on loadend) settles: noted before Jellyfin acts.
+                xhr.addEventListener('load', function () {
+                    var s = xhr.__wcfPolicy;
+                    xhr.__wcfPolicy = null;
+                    if (s && xhr.status >= 200 && xhr.status < 300) {
+                        policySaved(client, s);
+                    }
+                });
+            }
+        });
+    }
+
+    FIXES['user-policy'] = function () {
+        withQueryClient(hookPolicySaves);
+    };
+
     // ================================================================== fix: home-rows: jellyfin-web #8498, #8543
     //
     // Jellyfin 12.x loads the home screen's Continue Watching, Next Up and Recently Added through its query cache
