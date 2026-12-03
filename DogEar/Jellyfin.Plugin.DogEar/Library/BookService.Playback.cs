@@ -238,9 +238,7 @@ public sealed partial class BookService
             var jellyfin = _watch.Get(user, f);
             if (tracked is { F: true } || (tracked is null && jellyfin.Played))
             {
-                // Not before Jellyfin's own date, so its "played" from that listen doesn't read as a newer "mark played".
-                var heard = tracked?.T ?? DateTime.MinValue.AddDays(1);
-                _store.Reopen(user.Id, f.Id, jellyfin.LastPlayedUtc > heard ? jellyfin.LastPlayedUtc.Value : heard, book.KeyAt(i));
+                _store.Reopen(user.Id, f.Id, tracked?.T ?? jellyfin.LastPlayedUtc ?? DateTime.MinValue.AddDays(1), book.KeyAt(i));
             }
         }
     }

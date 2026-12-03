@@ -159,15 +159,11 @@ public static class ResumeCalculator
 
     private static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
     {
-        var hasTracked = f.TrackedUpdatedUtc.HasValue;
-
-        // The plugin's own record is exact, so it normally wins. Jellyfin bumps LastPlayedDate on every playback
-        // start, so a newer date alone means nothing; only an explicit "mark played" in Jellyfin overrides us.
-        var markedPlayedInJellyfin = hasTracked && f.JellyfinPlayed && !f.TrackedFinished
-            && f.JellyfinLastPlayedUtc.HasValue && f.JellyfinLastPlayedUtc.Value > f.TrackedUpdatedUtc!.Value.AddSeconds(30);
-        var useJellyfin = !hasTracked || markedPlayedInJellyfin;
-
-        if (useJellyfin)
+        // The plugin's own record is exact, so it wins whenever there is one. Jellyfin's played flag and dates follow its
+        // own rules (an audiobook counts as played in its last 5 minutes, and the date moves with every report, paused
+        // or not), so they say nothing about where the listener is. An explicit "mark played" or "unplayed" in Jellyfin
+        // is the listener's word: WatchState copies it into the plugin's record when it is made.
+        if (!f.TrackedUpdatedUtc.HasValue)
         {
             pos = f.JellyfinPositionTicks;
             finished = f.JellyfinPlayed;

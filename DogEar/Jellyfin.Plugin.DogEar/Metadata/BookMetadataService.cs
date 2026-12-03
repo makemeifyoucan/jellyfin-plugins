@@ -156,44 +156,27 @@ public sealed class BookMetadataService
         }
 
         d.Score = c.Score;
-        d.Title = string.IsNullOrEmpty(d.Title) ? c.Title : d.Title;
-        d.Subtitle ??= c.Subtitle;
-        d.Description ??= c.Description;
-        d.CoverUrl ??= c.CoverUrl;
-        d.Series ??= c.Series;
-        d.SeriesIndex ??= c.SeriesIndex;
-        d.Year ??= c.Year;
-        d.ReleaseDate ??= c.ReleaseDate;
-        d.Publisher ??= c.Publisher;
-        d.Isbn ??= c.Isbn;
-        d.DurationMinutes ??= c.DurationMinutes;
-        if (d.Authors.Count == 0)
-        {
-            d.Authors = c.Authors;
-        }
-
-        if (d.Narrators.Count == 0)
-        {
-            d.Narrators = c.Narrators;
-        }
-
-        if (d.Genres.Count == 0)
-        {
-            d.Genres = c.Genres;
-        }
-
+        d.FillFrom(c);
         return d;
     }
 
     /// <summary>
     /// Copies a match onto a library item (used for multi-file book folders, which Jellyfin's provider pipeline skips).
+    /// <see cref="ApplyMode.Replace"/> (Identify) replaces what the previous match brought, clearing what the new one
+    /// lacks, so a wrong book's year, people, publisher, ids or description don't stay behind. <paramref name="keepCover"/>:
+    /// the book has a cover an admin chose (uploaded or from a URL), which automatic runs leave alone.
     /// </summary>
-    public async Task ApplyAsync(BaseItem item, BookCandidate c, bool overwrite, CancellationToken ct, bool explicitMatch = false)
+    /// <returns>Whether the match's cover was saved.</returns>
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, bool keepCover = false)
     {
+        var replace = mode == ApplyMode.Replace;
+        var overwrite = mode != ApplyMode.Fill;
+        T? Take<T>(T? match, T? current) => replace ? match : match ?? current;
+
         // Automatic fetches never touch fields locked by an edit (or by the user in Jellyfin).
         // An explicit "Fix match" replaces them and unlocks them again.
         var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());
-        if (explicitMatch)
+        if (replace)
         {
             locked.ExceptWith(new[] { MetadataField.Overview, MetadataField.Genres, MetadataField.Studios, MetadataField.Cast });
             item.LockedFields = locked.ToArray();
@@ -201,29 +184,29 @@ public sealed class BookMetadataService
 
         if (!locked.Contains(MetadataField.Overview) && (overwrite || string.IsNullOrWhiteSpace(item.Overview)))
         {
-            item.Overview = c.Description ?? item.Overview;
+            item.Overview = Take(c.Description, item.Overview);
         }
 
         if (!locked.Contains(MetadataField.Genres) && (overwrite || item.Genres is null || item.Genres.Length == 0))
         {
-            if (c.Genres.Count > 0)
-            {
-                item.Genres = c.Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            }
+            var genres = c.Genres.Count > 0 ? c.Genres.Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : null;
+            item.Genres = Take(genres, item.Genres) ?? Array.Empty<string>();
         }
 
         if (!locked.Contains(MetadataField.Studios) && (overwrite || item.Studios is null || item.Studios.Length == 0))
         {
-            if (!string.IsNullOrWhiteSpace(c.Publisher))
-            {
-                item.Studios = new[] { c.Publisher };
-            }
+            var studios = string.IsNullOrWhiteSpace(c.Publisher) ? null : new[] { c.Publisher };
+            item.Studios = Take(studios, item.Studios) ?? Array.Empty<string>();
         }
 
-        item.ProductionYear ??= c.Year;
+        if (overwrite || item.ProductionYear is null)
+        {
+            item.ProductionYear = Take(c.Year, item.ProductionYear);
+        }
+
         if (overwrite || item.PremiereDate is null)
         {
-            item.PremiereDate = c.ReleaseDate ?? item.PremiereDate;
+            item.PremiereDate = Take(c.ReleaseDate, item.PremiereDate);
         }
 
         if (Plugin.Config.UseOnlineTitles && !string.IsNullOrWhiteSpace(c.Title) && !locked.Contains(MetadataField.Name))
@@ -232,23 +215,25 @@ public sealed class BookMetadataService
         }
 
         var keepAsin = item.GetProviderId(ProviderKeys.Audible);
-        SetIds(item, c);
-        if (locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(keepAsin))
+        SetIds(item, c, replace);
+        if (!replace && locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(keepAsin))
         {
-            item.SetProviderId(ProviderKeys.Audible, keepAsin); // an edited ASIN wins
+            item.SetProviderId(ProviderKeys.Audible, keepAsin); // an edited ASIN wins over automatic runs, not over Identify
         }
 
         var people = BuildPeople(c);
-        if (people.Count > 0 && !locked.Contains(MetadataField.Cast))
+        if ((people.Count > 0 || replace) && !locked.Contains(MetadataField.Cast))
         {
             await _library.UpdatePeopleAsync(item, people, ct).ConfigureAwait(false);
         }
 
-        if (!string.IsNullOrEmpty(c.CoverUrl) && (overwrite || !item.HasImage(ImageType.Primary, 0)))
+        var coverSaved = false;
+        if (!string.IsNullOrEmpty(c.CoverUrl) && (overwrite || !item.HasImage(ImageType.Primary, 0)) && !keepCover)
         {
             try
             {
                 await _providers.SaveImage(item, c.CoverUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
+                coverSaved = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -257,19 +242,26 @@ public sealed class BookMetadataService
         }
 
         await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
+        return coverSaved;
     }
 
-    public static void SetIds(IHasProviderIds item, BookCandidate c)
+    /// <summary>Stores the match's ids; <paramref name="replace"/> (an explicit match) also removes ids it doesn't have.</summary>
+    public static void SetIds(IHasProviderIds item, BookCandidate c, bool replace = false)
     {
         item.SetProviderId(ProviderKeys.Match, c.MatchId);
-        if (!string.IsNullOrWhiteSpace(c.Asin))
-        {
-            item.SetProviderId(ProviderKeys.Audible, c.Asin);
-        }
+        SetOrRemove(item, ProviderKeys.Audible, c.Asin, replace);
+        SetOrRemove(item, ProviderKeys.Isbn, c.Isbn, replace);
+    }
 
-        if (!string.IsNullOrWhiteSpace(c.Isbn))
+    private static void SetOrRemove(IHasProviderIds item, string key, string? value, bool remove)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
         {
-            item.SetProviderId(ProviderKeys.Isbn, c.Isbn);
+            item.SetProviderId(key, value);
+        }
+        else if (remove)
+        {
+            item.RemoveProviderId(key);
         }
     }
 
@@ -288,4 +280,17 @@ public sealed class BookMetadataService
 
         return people;
     }
+}
+
+/// <summary>How <see cref="BookMetadataService.ApplyAsync"/> treats what an item already has.</summary>
+public enum ApplyMode
+{
+    /// <summary>Fill in only what the item lacks (automatic runs).</summary>
+    Fill,
+
+    /// <summary>Take what the match has, keep the rest (automatic runs with "overwrite" on).</summary>
+    Overwrite,
+
+    /// <summary>Make the item the match: what it lacks is cleared, and the fields it sets are unlocked (Identify).</summary>
+    Replace,
 }

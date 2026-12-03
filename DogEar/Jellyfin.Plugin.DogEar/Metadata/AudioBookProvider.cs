@@ -164,13 +164,23 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
 /// </summary>
 public sealed class AudibleExternalId : IExternalId
 {
+    private readonly BookIndex _index;
+
+    public AudibleExternalId(BookIndex index)
+    {
+        _index = index;
+    }
+
     public string ProviderName => "Audible";
 
     public string Key => ProviderKeys.Audible;
 
     public ExternalIdMediaType? Type => ExternalIdMediaType.Book;
 
-    public bool Supports(IHasProviderIds item) => item is AudioBook || item is Folder;
+    // Audiobooks, and the plain folders of the plugin's audiobook libraries (multi-file books): not TV series, seasons,
+    // albums or collections, which are folders too.
+    public bool Supports(IHasProviderIds item) =>
+        item is AudioBook || (item is BaseItem b && b.GetType() == typeof(Folder) && _index.IsManagedPath(b.Path));
 }
 
 /// <summary>

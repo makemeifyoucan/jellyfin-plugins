@@ -23,48 +23,25 @@ public sealed class OpenLibrarySource : SourceBase
 
     public override string Name => "OpenLibrary";
 
+    private const string Fields = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,subject,publisher";
+
     public override async Task<IReadOnlyList<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct)
     {
-        var url = "https://openlibrary.org/search.json?limit=8&fields=key,title,subtitle,author_name,first_publish_year,cover_i,isbn,subject,publisher&title=" + Q(title)
+        var url = $"https://openlibrary.org/search.json?limit=8&fields={Fields}&title=" + Q(title)
             + (string.IsNullOrWhiteSpace(author) ? string.Empty : "&author=" + Q(author));
         using var doc = await GetJsonAsync(url, ct).ConfigureAwait(false);
-        if (doc is null)
-        {
-            return Array.Empty<BookCandidate>();
-        }
-
-        var list = new List<BookCandidate>();
-        foreach (var d in doc.RootElement.Arr("docs"))
-        {
-            var key = d.Str("key");
-            var t = d.Str("title");
-            if (key is null || t is null)
-            {
-                continue;
-            }
-
-            var cover = d.Int("cover_i");
-            list.Add(new BookCandidate
-            {
-                Source = Name,
-                Id = key.Replace("/works/", string.Empty, StringComparison.Ordinal),
-                Title = t,
-                Subtitle = d.Str("subtitle"),
-                Authors = d.Strings("author_name").ToList(),
-                Year = d.Int("first_publish_year"),
-                Isbn = d.Strings("isbn").FirstOrDefault(i => i.Length == 13) ?? d.Strings("isbn").FirstOrDefault(),
-                Publisher = d.Strings("publisher").FirstOrDefault(),
-                Genres = d.Strings("subject").Take(5).ToList(),
-                CoverUrl = cover is > 0 ? $"https://covers.openlibrary.org/b/id/{cover}-L.jpg" : null
-            });
-        }
-
-        return list;
+        return doc is null ? Array.Empty<BookCandidate>() : doc.RootElement.Arr("docs").Select(FromSearch).OfType<BookCandidate>().ToList();
     }
 
+    /// <summary>
+    /// The work's record, completed from the search index: the record itself has no authors, publisher or ISBN, and a
+    /// match chosen in Identify or stored on a book is read back from here.
+    /// </summary>
     public override async Task<BookCandidate?> GetAsync(string id, CancellationToken ct)
     {
+        var searchTask = GetJsonAsync($"https://openlibrary.org/search.json?limit=1&fields={Fields}&q=key:" + Q($"\"/works/{id}\""), ct);
         using var doc = await GetJsonAsync($"https://openlibrary.org/works/{Q(id)}.json", ct).ConfigureAwait(false);
+        using var search = await searchTask.ConfigureAwait(false);
         if (doc is null)
         {
             return null;
@@ -78,7 +55,7 @@ public sealed class OpenLibrarySource : SourceBase
         }
 
         var cover = r.Arr("covers").Select(c => c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var v) ? v : 0).FirstOrDefault(v => v > 0);
-        return new BookCandidate
+        var work = new BookCandidate
         {
             Source = Name,
             Id = id,
@@ -88,6 +65,35 @@ public sealed class OpenLibrarySource : SourceBase
             Year = Json.YearOf(r.Str("first_publish_date")),
             Genres = r.Strings("subjects").Take(5).ToList(),
             CoverUrl = cover > 0 ? $"https://covers.openlibrary.org/b/id/{cover}-L.jpg" : null
+        };
+
+        var indexed = search?.RootElement.Arr("docs").Select(FromSearch).FirstOrDefault(c => c?.Id == id);
+        return indexed is null ? work : work.FillFrom(indexed);
+    }
+
+    private BookCandidate? FromSearch(JsonElement d)
+    {
+        var key = d.Str("key");
+        var t = d.Str("title");
+        if (key is null || t is null)
+        {
+            return null;
+        }
+
+        var cover = d.Int("cover_i");
+        var isbns = d.Strings("isbn").ToList();
+        return new BookCandidate
+        {
+            Source = Name,
+            Id = key.Replace("/works/", string.Empty, StringComparison.Ordinal),
+            Title = t,
+            Subtitle = d.Str("subtitle"),
+            Authors = d.Strings("author_name").ToList(),
+            Year = d.Int("first_publish_year"),
+            Isbn = isbns.FirstOrDefault(i => i.Length == 13) ?? isbns.FirstOrDefault(),
+            Publisher = d.Strings("publisher").FirstOrDefault(),
+            Genres = d.Strings("subject").Take(5).ToList(),
+            CoverUrl = cover is > 0 ? $"https://covers.openlibrary.org/b/id/{cover}-L.jpg" : null
         };
     }
 }

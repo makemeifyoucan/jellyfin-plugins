@@ -145,8 +145,8 @@ public sealed class EditController : AudiobooksControllerBase
             return NotFound("That result could not be loaded");
         }
 
-        await _metadata.ApplyAsync(book!.Representative, c, true, ct, explicitMatch: true).ConfigureAwait(false);
-        Books.ForgetItemEdits(book);
+        var coverSaved = await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, ct).ConfigureAwait(false);
+        Books.ForgetItemEdits(book, coverReplaced: coverSaved);
         Books.Index.Invalidate();
         return NoContent();
     }

@@ -162,7 +162,7 @@
         a.addEventListener('error', function () {
             var err = a.error;
             diag('audio error', { code: err && err.code, kind: err && MEDIA_ERRORS[err.code], msg: err && err.message, item: itemIdFromSrc(a.src) });
-            if (state.detail || itemIdFromSrc(a.src)) {
+            if (state.detail || playingItemId(a)) {
                 sendDiagnostics('audio error: ' + ((err && MEDIA_ERRORS[err.code]) || 'unknown'));
             }
         });
@@ -259,22 +259,39 @@
         return !!err && err.status === 404;
     }
 
-    // The book's id; false when the item is no book (remembered), null when the server couldn't be asked.
-    function resolveItem(itemId) {
-        if (resolveCache[itemId] !== undefined) {
-            return Promise.resolve(resolveCache[itemId]);
+    // The book an item belongs to (its card, with the listener's progress); false when the item is no book (remembered),
+    // null when the server couldn't be asked. A request already on its way is shared: Jellyfin's detail page sets
+    // itself up from two events.
+    var resolvePending = {};
+
+    function resolveBook(itemId) {
+        if (resolveCache[itemId] === false) {
+            return Promise.resolve(false);
         }
-        var cache = resolveCache;
-        return api.get('Resolve/' + itemId).then(function (s) {
+        if (resolvePending[itemId]) {
+            return resolvePending[itemId];
+        }
+        var cache = resolveCache, pending = resolvePending;
+        return (pending[itemId] = api.get('Resolve/' + itemId).then(function (s) {
+            delete pending[itemId];
             cache[itemId] = s.Id;
-            return s.Id;
+            return s;
         }, function (err) {
+            delete pending[itemId];
             if (notFound(err)) {
                 cache[itemId] = false;
                 return false;
             }
             return null;
-        });
+        }));
+    }
+
+    // The book's id, as resolveBook.
+    function resolveItem(itemId) {
+        if (resolveCache[itemId] !== undefined) {
+            return Promise.resolve(resolveCache[itemId]);
+        }
+        return resolveBook(itemId).then(function (s) { return s && s.Id; });
     }
 
     // The book a playing file belongs to couldn't be loaded: ask again in a few seconds, while it still plays.
@@ -322,12 +339,52 @@
     function audioEl() {
         var a = document.querySelector('audio.mediaPlayerAudio');
         // Jellyfin clears the element with src = '' on stop, which reads back as the page URL.
-        return a && a.getAttribute('src') && itemIdFromSrc(a.src) ? a : null;
+        return a && a.getAttribute('src') && playingItemId(a) ? a : null;
     }
 
+    // Jellyfin's stream URLs: /Audio/<id>/stream.m4b for direct play, /audio/<id>/stream.mp3 or master.m3u8 for a transcode.
     function itemIdFromSrc(src) {
-        var m = /\/Audio\/([0-9a-fA-F-]{32,36})\//.exec(src || '');
+        var m = /\/audio\/([0-9a-f-]{32,36})\//i.exec(src || '');
         return m ? m[1].replace(/-/g, '').toLowerCase() : null;
+    }
+
+    function isBlob(src) {
+        return /^blob:/i.test(src || '');
+    }
+
+    // The item the element plays: from its URL, or, when hls.js plays a transcode through a blob: URL that names nothing,
+    // from Jellyfin's player.
+    function playingItemId(a) {
+        var id = itemIdFromSrc(a.src);
+        if (id || !isBlob(a.src)) {
+            return id;
+        }
+        var item = fromPlayer('currentItem');
+        return item && item.Id ? normId(item.Id) : null;
+    }
+
+    // Where Jellyfin's player is in the item, transcoding offset included (its getCurrentTicks), or null.
+    function playerTicks() {
+        var t = fromPlayer('getCurrentTicks');
+        return typeof t === 'number' && t >= 0 ? t : null;
+    }
+
+    // What Jellyfin's local player answers, or null when there is none yet. playbackManager's currentItem and
+    // getCurrentTicks take the player to ask (they throw without one), so the current player is passed.
+    function fromPlayer(method) {
+        var pm = localPlayer();
+        try {
+            if (!pm || typeof pm[method] !== 'function') {
+                return null;
+            }
+            var player = typeof pm.getCurrentPlayer === 'function' ? pm.getCurrentPlayer() : pm._currentPlayer;
+            if (player && player.isLocalPlayer === false) {
+                return null; // another device is being controlled: not what this page's element plays
+            }
+            return pm[method](player);
+        } catch (e) {
+            return null;
+        }
     }
 
     // The StartTimeTicks a transcoded stream was started at (0 for direct play / HLS / copied timestamps).
@@ -347,20 +404,33 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
+    // Between two files Jellyfin's player has no source for a moment (it removes the old one, then asks the server for
+    // the next one's playback info, and in browsers checks its URL, before setting it): only a source missing this long
+    // is a stop.
+    var GAP_MS = 5000;
+
     // Reads the live player state; loads the book when a new file shows up.
     function tick() {
         watchAudioElement();
         var a = audioEl();
         if (!a) {
             if (state.playing || state.itemId) {
+                state.goneAt = state.goneAt || Date.now();
+                var asked = state.stopAsked && Date.now() - state.stopAsked < 15000; // a Stop pressed here: no need to wait
+                if (Date.now() - state.goneAt < GAP_MS && !asked) {
+                    return;
+                }
+                state.goneAt = 0;
+                state.stopAsked = 0;
                 state.playing = false;
                 state.paused = true;
                 onStopped();
             }
             return;
         }
+        state.goneAt = 0;
 
-        var id = itemIdFromSrc(a.src);
+        var id = playingItemId(a);
         if (state.resolving) {
             return;
         }
@@ -369,14 +439,16 @@
 
         if (id !== state.itemId) {
             state.itemId = id;
-            var known = state.detail && state.detail.Files.some(function (f) { return normId(f.ItemId) === id; });
-            if (!known) {
-                // A different book (or not a book at all) started.
+            if (fileIndexOf(id) < 0) {
+                // A different book (or not a book at all) started. Jellyfin reuses one audio element, so the last
+                // book's speed and voice boost would carry over: back to its own until this turns out to be a book.
                 state.playing = false;
                 state.resolving = true;
+                resetElement(a);
                 resolveItem(id).then(function (bookId) {
                     if (!bookId) {
                         state.detail = null;
+                        clearSleep(); // a book's timer, not this one's
                         if (bookId === null) {
                             retryResolve(id);
                         }
@@ -412,6 +484,16 @@
         }
 
         state.playing = true;
+        // Until the player has switched to the file playBook planned, the old one is still loaded: reading it back would
+        // undo the planned position, and acting on it (credits, the end, the sleep timer) would act on the wrong place.
+        var sw = state.switching;
+        if (sw) {
+            if (id !== sw.target && Date.now() - sw.at < 20000) {
+                render();
+                return;
+            }
+            state.switching = null;
+        }
         locateFile(id);
         var wasPaused = state.paused;
         state.paused = a.paused;
@@ -565,6 +647,12 @@
 
     function livePos(a) {
         var pos = Math.floor(a.currentTime * TICKS) + state.offsetTicks;
+        if (isBlob(a.src)) {
+            var t = playerTicks(); // hls.js: Jellyfin's player knows the stream's timeline
+            if (t != null) {
+                pos = t;
+            }
+        }
         var f = state.detail && state.detail.Files[state.fileIndex];
         return f && f.RuntimeTicks > 0 ? Math.max(0, Math.min(pos, f.RuntimeTicks)) : Math.max(0, pos);
     }
@@ -591,30 +679,40 @@
     }
 
     document.addEventListener('seeking', function (e) {
-        if (e.target && e.target.classList && e.target.classList.contains('mediaPlayerAudio')) {
+        var a = e.target;
+        if (a && a.classList && a.classList.contains('mediaPlayerAudio')) {
             state.lastSeekAt = Date.now();
+            // Where it lands in the book, known in direct play (the element's time is already the new one); see checkSleep.
+            var i = isDirect(a.src) && state.offsetTicks === 0 ? fileIndexOf(playingItemId(a)) : -1;
+            state.seekTarget = i >= 0 ? fileStart(i) + Math.floor(a.currentTime * TICKS) : null;
         }
     }, true);
 
     // Refresh position from the element right before acting on a button press.
     function syncNow() {
         var a = audioEl();
-        if (a && state.detail && itemIdFromSrc(a.src) === state.itemId && state.offsetKnown) {
+        if (a && state.detail && playingItemId(a) === state.itemId && state.offsetKnown) {
             locateFile(state.itemId);
             state.pos = livePos(a);
             state.paused = a.paused;
         }
     }
 
-    function locateFile(id) {
-        if (!state.detail) {
-            return;
-        }
-        for (var i = 0; i < state.detail.Files.length; i++) {
-            if (normId(state.detail.Files[i].ItemId) === id) {
-                state.fileIndex = i;
-                return;
+    // Which of the loaded book's files the item is: -1 when none (or no book is loaded).
+    function fileIndexOf(id) {
+        var files = state.detail ? state.detail.Files : [];
+        for (var i = 0; i < files.length; i++) {
+            if (normId(files[i].ItemId) === id) {
+                return i;
             }
+        }
+        return -1;
+    }
+
+    function locateFile(id) {
+        var i = fileIndexOf(id);
+        if (i >= 0) {
+            state.fileIndex = i;
         }
     }
 
@@ -627,6 +725,7 @@
         state.itemId = null;
         state.src = null;
         clearSleep();
+        resetElement(document.querySelector('audio.mediaPlayerAudio'));
         render();
         updateBar();
         if (state.detail) {
@@ -695,6 +794,9 @@
         var pm = localPlayer(), fn = pm && pm[LOCAL_COMMANDS[command]];
         diag('control', { c: command, t: ticks, local: typeof fn === 'function' });
         expectResponse(command);
+        if (command === 'Stop') {
+            state.stopAsked = Date.now(); // a stop, not the gap between two files (tick)
+        }
         if (typeof fn === 'function') {
             try {
                 fn.apply(pm, command === 'Seek' ? [ticks] : []);
@@ -731,7 +833,7 @@
     // ------------------------------------------------------------------ commands
 
     function playingOneOf(ids) {
-        var a = audioEl(), id = a && itemIdFromSrc(a.src);
+        var a = audioEl(), id = a && playingItemId(a);
         return !!id && (ids || []).some(function (x) { return normId(x) === id; });
     }
 
@@ -815,6 +917,7 @@
 
     function playBook(bookId, opts) {
         opts = opts || {};
+        var switching = state.switching = { at: Date.now(), target: null }; // see tick
         var q = {};
         if (opts.chapterIndex != null) {
             q.chapterIndex = opts.chapterIndex;
@@ -841,6 +944,11 @@
             return plan;
         });
         return request.then(function (plan) {
+            if (plan && !plan.Error && plan.ItemIds) {
+                switching.target = normId(plan.ItemIds[plan.StartIndex || 0]);
+            } else {
+                switching.at = 0; // nothing to wait for
+            }
             if (plan && plan.Error) {
                 toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
                 diag('play error', plan.Error);
@@ -870,11 +978,16 @@
                 state.fileIndex = plan.StartIndex || 0;
                 state.pos = plan.StartPositionTicks || 0;
                 state.lastSeekAt = Date.now();
+                state.seekTarget = bookPos();
                 var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
                 state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index, at: Date.now() } : null;
+                if (opts.chapterIndex != null) {
+                    retargetSleep(); // a chapter picked
+                }
                 render();
             });
         }, function () {
+            switching.at = 0;
             toast('Could not start playback');
         });
     }
@@ -897,6 +1010,7 @@
 
     function seekInFile(ticks) {
         state.lastSeekAt = Date.now();
+        state.seekTarget = fileStart(state.fileIndex) + ticks;
         var a = audioEl();
         if (a && isDirect(a.src) && state.offsetTicks === 0) {
             a.currentTime = ticks / TICKS;   // instant for direct play
@@ -943,6 +1057,7 @@
         }
         if (c.FileIndex === state.fileIndex && audioEl()) {
             seekInFile(c.StartTicks);
+            retargetSleep();
         } else {
             playBook(state.detail.Book.Id, { chapterIndex: index });
         }
@@ -968,13 +1083,18 @@
     function stop() {
         clearSleep();
         playToken++; // the listener stopped it: no start-up retry
-        control('Stop').catch(function () {
+        askStop();
+        setTimeout(refreshShelf, 1500);
+    }
+
+    // Stop, or at least pause when the player can't be told.
+    function askStop() {
+        return control('Stop').catch(function () {
             var a = audioEl();
             if (a) {
                 a.pause();
             }
         });
-        setTimeout(refreshShelf, 1500);
     }
 
     // ------------------------------------------------------------------ voice boost
@@ -1070,6 +1190,12 @@
         if (g.ctx.state === 'suspended' && g.ctx.resume) {
             g.ctx.resume();
         }
+        routeBoost(g, on);
+        return true;
+    }
+
+    // Wires the voice boost's nodes into the element's graph, or takes them out.
+    function routeBoost(g, on) {
         g.input.disconnect();
         g.comp.disconnect();
         g.makeup.disconnect();
@@ -1081,7 +1207,18 @@
             g.input.connect(g.output);
         }
         g.on = on;
-        return true;
+    }
+
+    // The element back to Jellyfin's own speed and sound (another item plays on it, or nothing).
+    function resetElement(a) {
+        if (!a) {
+            return;
+        }
+        writeRate(a, 1);
+        var g = graphs && graphs.get(a);
+        if (g && !g.plain && g.on) {
+            routeBoost(g, false);
+        }
     }
 
     function boostOn() {
@@ -1092,7 +1229,9 @@
     // Per book, like speed, and the same on every device (see saveSettings). Never creates a context on its own (see
     // above).
     function applySavedBoost() {
-        if (state.detail && boostSupported()) {
+        var a = audioEl();
+        // Only on the book's own file, as applySavedRate: Jellyfin may build its graph for an item that is no book.
+        if (a && fileIndexOf(playingItemId(a)) >= 0 && boostSupported()) {
             setBoost(savedBoost(state.detail), false);
         }
     }
@@ -1152,8 +1291,9 @@
     }
 
     function applySavedRate() {
-        var a = audioEl();
-        if (!a || !state.detail) {
+        var a = audioEl(), id = a && playingItemId(a);
+        // Only on the book's own file: a new item loads before the player knows whether it is one.
+        if (!a || fileIndexOf(id) < 0) {
             return;
         }
         var saved = savedSpeed(state.detail);
@@ -1167,17 +1307,22 @@
         if (!a) {
             return;
         }
-        settingRate = true;
-        a.defaultPlaybackRate = r;
-        a.playbackRate = r;
-        try {
-            a.preservesPitch = true;
-        } catch (e) { /* older engines */ }
-        settingRate = false;
+        writeRate(a, r);
         if (state.detail && !silent) {
             saveSettings(state.detail, { Speed: r, DefaultSpeed: r }); // the last speed picked is the default for new books
         }
         render();
+    }
+
+    // The element's speed (and the next file's: defaultPlaybackRate), unseen by the ratechange listener.
+    function writeRate(a, r) {
+        settingRate = true;
+        try {
+            a.defaultPlaybackRate = r;
+            a.playbackRate = r;
+            a.preservesPitch = true;
+        } catch (e) { /* older engines */ }
+        settingRate = false;
     }
 
     // New files reset the element's rate; reapply. Changes made by Jellyfin's own menu are adopted.
@@ -1186,9 +1331,12 @@
             setTimeout(applySavedRate, 50);
         }
     }, true);
+    // ratechange arrives after the change (a queued event), when settingRate is false again: only a rate on one of the
+    // loaded book's files is the book's, not resetElement's 1 for the next item while that book is still loaded.
     document.addEventListener('ratechange', function (e) {
         var a = e.target;
-        if (!settingRate && a && a.classList && a.classList.contains('mediaPlayerAudio') && state.detail && a.playbackRate > 0 && a.readyState > 0
+        if (!settingRate && a && a.classList && a.classList.contains('mediaPlayerAudio') && state.detail && !state.resolving && a.playbackRate > 0 && a.readyState > 0
+            && fileIndexOf(playingItemId(a)) >= 0
             && Math.abs(((state.detail.Settings || {}).Speed || 0) - a.playbackRate) > 0.001) {
             saveSettings(state.detail, { Speed: a.playbackRate });
         }
@@ -1214,14 +1362,23 @@
         if (option === 'off') {
             toast('Sleep timer off');
         } else if (option === 'chapter') {
-            var c = currentChapter();
-            sleep = c ? { mode: 'chapter', chapter: c.Index, end: c.BookStartTicks + c.DurationTicks } : null;
+            sleep = currentChapter() ? { mode: 'chapter', book: state.detail.Book.Id } : null;
+            retargetSleep();
             toast('Pausing at the end of this chapter');
         } else {
             sleep = { mode: 'time', endAt: Date.now() + option * 60000 };
             toast('Pausing in ' + option + ' minutes');
         }
         render();
+    }
+
+    // "End of chapter": the end of the chapter playing now (set, a chapter picked, or a jump past the old end).
+    function retargetSleep() {
+        var c = sleep && sleep.mode === 'chapter' && currentChapter();
+        if (c) {
+            sleep.end = c.BookStartTicks + c.DurationTicks;
+            sleep.at = Date.now();
+        }
     }
 
     function sleepLabel() {
@@ -1239,12 +1396,14 @@
         if (!sleep) {
             return;
         }
+        // Ran out while the listener had paused: it's over, not waiting to pause the next play. "End of chapter" was
+        // the end of a chapter of the book it was set on.
+        if ((sleep.mode === 'time' && state.paused && Date.now() >= sleep.endAt) || (sleep.mode === 'chapter' && sleep.book !== state.detail.Book.Id)) {
+            clearSleep();
+            render();
+            return;
+        }
         if (state.paused) {
-            // Ran out while the listener had paused: it's over, not waiting to pause the next play.
-            if (sleep.mode === 'time' && Date.now() >= sleep.endAt) {
-                clearSleep();
-                render();
-            }
             return;
         }
         var a = audioEl();
@@ -1263,6 +1422,18 @@
             }
             due = left <= 0;
         } else if (sleep.mode === 'chapter') {
+            if ((state.lastSeekAt || 0) > sleep.at) {
+                if (Date.now() - state.lastSeekAt < 2500) {
+                    return; // right after a seek the position can still be the old one
+                }
+                sleep.at = Date.now();
+                // Where the jump landed (the player's own jumps, Jellyfin's slider in direct play), else where it is
+                // now: a jump to just before the end that has played past it since still pauses there.
+                var landed = state.seekTarget != null ? state.seekTarget : bookPos();
+                if (landed >= sleep.end - TICKS / 2) {
+                    retargetSleep(); // got past the end by a jump (Next, Jellyfin's own slider), not by listening
+                }
+            }
             due = bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
@@ -1382,6 +1553,10 @@
 
     function isMobileLayout() {
         return document.documentElement.classList.contains('layout-mobile');
+    }
+
+    function isTvLayout() {
+        return document.documentElement.classList.contains('layout-tv');
     }
 
     function serverId() {
@@ -1970,7 +2145,7 @@
     // icon when there's no cover.
     function cardImageHtml(b, size, extra, label) {
         var url = imageUrl(b, size);
-        var tag = document.documentElement.classList.contains('layout-tv') ? 'div' : 'a';
+        var tag = isTvLayout() ? 'div' : 'a';
         return '<' + tag + (tag === 'a' ? ' href="#/details?id=' + esc(b.Id) + '&serverId=' + esc(serverId()) + '"' : '') +
             ' class="cardImageContainer coveredImage cardContent itemAction' + (url ? '' : ' defaultCardBackground defaultCardBackground' + (1 + (b.Title || '').length % 5)) + ' abp-card-image" data-card-act="info" role="img" aria-label="' + esc(label || b.Title) + '">' +
             (url ? '<img class="abp-img" loading="lazy" alt="" src="' + esc(url) + '">' : icon('headphones', 'cardImageIcon')) +
@@ -2002,7 +2177,10 @@
     function cardHtml(b, shape) {
         shape = shape || 'overflowSquareCard';
         var secondary = b.NextInSeries ? 'Up next' + (b.Series ? ' \u00b7 ' + seriesLine(b) : '') : (b.Author || seriesLine(b));
-        return '<div class="card ' + shape + ' card-hoverable card-withuserdata abp-card" data-book="' + esc(b.Id) + '">' +
+        // In the TV layout the card itself is the button a remote moves to and presses, as cardBuilder draws it there.
+        var tag = isTvLayout() ? 'button' : 'div';
+        return '<' + tag + (tag === 'button' ? ' type="button" data-card-act="info"' : '') + ' class="card ' + shape + ' card-hoverable card-withuserdata abp-card' +
+            (tag === 'button' ? ' itemAction' : '') + '" data-book="' + esc(b.Id) + '">' +
             '<div class="cardBox cardBox-bottompadded"><div class="cardScalable">' +
                 '<div class="cardPadder cardPadder-' + (shape === 'squareCard' ? 'square' : 'overflowSquare') + ' lazy-hidden-children">' + icon('headphones', 'cardImageIcon') + '</div>' +
                 cardImageHtml(b, 300, playedIndicatorHtml(b) + progressBarHtml(b, 'innerCardFooter fullInnerCardFooter innerCardFooterClear'), b.Title + ', ' + leftLabel(b)) +
@@ -2010,7 +2188,7 @@
             '</div>' +
             '<div class="cardText cardTextCentered cardText-first" data-card-act="info"><bdi>' + esc(b.Title) + '</bdi></div>' +
             '<div class="cardText cardTextCentered cardText-secondary" data-card-act="info"><bdi>' + (secondary ? esc(secondary) : '&nbsp;') + '</bdi></div>' +
-            '</div></div>';
+            '</div></' + tag + '>';
     }
 
     function mobilePlayButtonHtml(b) {
@@ -2120,7 +2298,7 @@
         return d.Chapters.map(function (c) {
             var done = p.IsFinished || (p.BookPositionTicks >= c.BookStartTicks + c.DurationTicks);
             var now = c.Index === cur;
-            return '<div class="listItem listItem-border abp-row' + (now ? ' abp-current' : '') + (done ? ' abp-done' : '') + (c.IsCredits ? ' abp-credits' : '') + '" data-chapter="' + c.Index + '">' +
+            return '<div class="listItem listItem-border abp-row focusable' + (now ? ' abp-current' : '') + (done ? ' abp-done' : '') + (c.IsCredits ? ' abp-credits' : '') + '" tabindex="0" data-chapter="' + c.Index + '">' +
                 '<div class="listItem-indexnumberleft">' + (now && playingThis
                     ? '<span class="playlistIndexIndicatorImage abp-eq' + (state.paused ? ' playlistIndexIndicatorPausedImage' : '') + '"></span>'
                     : (c.Index + 1)) + '</div>' +
@@ -2138,7 +2316,7 @@
     function bookmarkRowsHtml(d) {
         return d.Bookmarks.map(function (bm) {
             var c = d.Chapters[chapterIndexAt(d, bm.BookPositionTicks)];
-            return '<div class="listItem listItem-border abp-row abp-bm" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '">' +
+            return '<div class="listItem listItem-border abp-row abp-bm focusable" tabindex="0" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '">' +
                 '<div class="listItem-indexnumberleft">' + icon('bookmark') + '</div>' +
                 '<div class="listItemBody itemAction listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(bm.Note || 'Bookmark') + '</bdi></div>' +
                     (c ? '<div class="listItemBodyText secondary">' + esc(c.Title) + ' \u00b7 ' + fmt(bm.BookPositionTicks - c.BookStartTicks) + '</div>' : '') + '</div>' +
@@ -2365,7 +2543,7 @@
             return null;
         }
         // The TV layout puts library tiles first when no library section was chosen (homesections.js).
-        if (document.documentElement.classList.contains('layout-tv') && order.indexOf('smalllibrarytiles') < 0 && order.indexOf('librarybuttons') < 0) {
+        if (isTvLayout() && order.indexOf('smalllibrarytiles') < 0 && order.indexOf('librarybuttons') < 0) {
             i++;
         }
         for (var c = container.firstElementChild; c; c = c.nextElementSibling) {
@@ -3275,7 +3453,7 @@
         }
         var page = topScreen();
         if (page && page.kind === 'book' && page.detail && state.detail && page.detail.Book.Id === state.detail.Book.Id) {
-            markNowPlaying(page.el.querySelector('.abp-chapters'), page.detail);
+            markNowPlaying(page.el.querySelector('.abp-chapters .itemsContainer'), page.detail); // the rows, not the heading
         }
     }
 
@@ -3332,7 +3510,15 @@
             return;
         }
         list.__abpKey = key;
+        // The rows take focus (a TV remote moves between them): the focused one is focused again once redrawn, or
+        // pressing OK on a chapter (which changes the current chapter) would leave the remote nowhere.
+        var focused = document.activeElement, row = focused && list.contains(focused) && focused.closest ? focused.closest('[data-chapter]') : null;
+        var at = row && row.getAttribute('data-chapter');
         list.innerHTML = chapterRowsHtml(d);
+        var again = at != null && list.querySelector('[data-chapter="' + at + '"]');
+        if (again) {
+            again.focus();
+        }
     }
 
     function onPlayerClick(s, e) {
@@ -3521,13 +3707,13 @@
         }
         setText(upNextEl.querySelector('.upNextDialog-nextVideoText'), 'Up next in ' + seconds + ' s');
         setText(upNextEl.querySelector('.upNextDialog-title'), next.Title);
-        upNextEl.classList.remove('upNextDialog-hidden');
+        upNextEl.classList.remove('upNextDialog-hidden', 'hide');
         upNextEl.classList.add('abp-open');
     }
 
     function hideUpNext() {
         if (upNextEl) {
-            upNextEl.classList.add('upNextDialog-hidden');
+            upNextEl.classList.add('upNextDialog-hidden', 'hide'); // out of reach of focus too (it only faded out)
             upNextEl.classList.remove('abp-open');
         }
     }
@@ -3796,13 +3982,9 @@
             }
             bar.querySelectorAll('.abp-detail-btn').forEach(function (n) { n.remove(); });
             // The book's card carries its progress, which is all the buttons need (no chapter list).
-            var cache = resolveCache;
-            api.get('Resolve/' + normId(id)).then(function (book) {
-                cache[normId(id)] = book.Id;
-                addDetailButtons(bar, id, book);
-            }, function (err) {
-                if (notFound(err)) {
-                    cache[normId(id)] = false;
+            resolveBook(normId(id)).then(function (book) {
+                if (book) {
+                    addDetailButtons(bar, id, book);
                 }
             });
         };
@@ -3982,12 +4164,7 @@
         var b = el('<button type="button" class="mediaButton abp-native-stop paper-icon-button-light" title="' + esc(L('ButtonStop', 'Stop')) + '">' + icon('stop') + '</button>');
         b.addEventListener('click', function (e) {
             e.stopPropagation();
-            control('Stop').catch(function () {
-                var a = audioEl();
-                if (a) {
-                    a.pause();
-                }
-            });
+            askStop();
         });
         var pp = right.querySelector('.playPauseButton');
         right.insertBefore(b, pp ? pp.nextSibling : right.firstChild);
@@ -4043,6 +4220,7 @@
     // may show, not the cached books, the rows, nor where their items lead.
     function forgetUser() {
         resolveCache = {};
+        resolvePending = {};
         detailCache = {};
         detailPending = {};
         locateCache = {};
@@ -4180,6 +4358,15 @@
                     updateScrollButtons(sh);
                 }
             });
+        });
+
+        // A remote's OK (Enter) on a focused chapter or bookmark row presses it, as it does a button.
+        document.addEventListener('keydown', function (e) {
+            var t = e.target;
+            if ((e.key === 'Enter' || e.keyCode === 13) && t && t.classList && t.classList.contains('abp-row') && t.classList.contains('focusable')) {
+                e.preventDefault();
+                t.click();
+            }
         });
 
         // The home page re-renders its sections; keep the rows in place.
