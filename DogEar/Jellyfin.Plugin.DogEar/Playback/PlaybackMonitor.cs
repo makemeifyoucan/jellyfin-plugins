@@ -230,7 +230,7 @@ public sealed class PlaybackMonitor : IHostedService
             var listened = ListeningCounter.Listened(last.At, last.Ticks, last.Paused, now, ticks);
             if (listened > TimeSpan.Zero && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } b)
             {
-                _books.Listening.Add(user.Id, b.Id, now - listened, now, b.KeyAt(0));
+                _books.Listening.Add(user.Id, b.Id, now - listened, now, b.KeyAt(0), TimeSpan.FromTicks(ticks - last.Ticks));
             }
         }
 

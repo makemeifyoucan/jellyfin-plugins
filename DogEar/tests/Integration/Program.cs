@@ -1273,6 +1273,16 @@ for (var i = 0; i < 10; i++)
     log.Add(user.Id, bookB, lastHour.AddMinutes(30).AddMilliseconds(250 * i), lastHour.AddMinutes(30).AddMilliseconds(250 * (i + 1))); // a fading sleep timer's reports
 }
 
+var bookU = Guid.NewGuid();
+log.Finish(user.Id, bookU, nowUtc.AddDays(-30));
+log.Add(user.Id, bookU, lastHour.AddMinutes(40), lastHour.AddMinutes(41), heard: TimeSpan.FromSeconds(150));
+Check("log: what is heard of a finished book counts in book time", log.ListenedSinceFinished(user.Id, bookU) == 150);
+log.Finish(user.Id, bookU, nowUtc, undoable: true);
+Check("log: a finish undone soon after: gone, and what was heard before it counts again",
+    log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 1 && log.ListenedSinceFinished(user.Id, bookU) == 150
+    && !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)));
+log.Finish(user.Id, bookU, nowUtc.AddMinutes(-11), undoable: true);
+Check("log: ...not one marked longer ago", !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 2);
 Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
 log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
 log.Finish(user.Id, bookA, nowUtc.AddDays(-60));
@@ -1362,9 +1372,9 @@ svc.MarkFinished(tally, user);
 Check("finishes: ...nor Mark unplayed, then played", listening.TimesFinished(user.Id, tally.Id) == 1);
 await Task.Delay(20);
 Raise("PlaybackProgress", Prog(tallyFile, 12));
-listening.Add(user.Id, tally.Id, DateTime.UtcNow.AddMinutes(-301), DateTime.UtcNow); // more than half of the 600 minutes heard again
+listening.Add(user.Id, tally.Id, DateTime.UtcNow.AddMinutes(-121), DateTime.UtcNow, heard: TimeSpan.FromMinutes(302)); // half the 600 minutes again, at 2.5×
 svc.SetPosition(tally, user, tally.DurationTicks);
-Check("finishes: \"listened up to here\" at the end, after half the book again, counts", svc.ToDetail(tally, user).Book.TimesFinished == 2, svc.ToDetail(tally, user).Book.TimesFinished.ToString());
+Check("finishes: \"listened up to here\" at the end, after half the book heard again (at any speed), counts", svc.ToDetail(tally, user).Book.TimesFinished == 2, svc.ToDetail(tally, user).Book.TimesFinished.ToString());
 var olderFile = Ab($"{Root}/Martha Wells/Artificial Condition/Artificial Condition.m4b", 400, mixed: false, name: "Artificial Condition"); olderFile.Size = 99_000_002;
 allItems.Add(olderFile);
 index.Invalidate();
@@ -1379,6 +1389,20 @@ listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-201), DateTime.UtcN
 await Task.Delay(20);
 Raise("PlaybackStopped", Stop(olderFile, 400, completed: true));
 Check("finishes: ...and twice at the end, after listening to it again", svc.ToDetail(older, user).Book.TimesFinished == 2);
+var slipFile = Ab($"{Root}/Martha Wells/Rogue Protocol/Rogue Protocol.m4b", 300, mixed: false, name: "Rogue Protocol"); slipFile.Size = 99_000_003;
+allItems.Add(slipFile);
+index.Invalidate();
+var slip = index.FindByAnyId(slipFile.Id)!;
+svc.MarkFinished(slip, user);
+svc.MarkUnplayed(slip, user);
+Check("finishes: Mark played undone by Mark unplayed counts none", listening.TimesFinished(user.Id, slip.Id) == 0 && svc.ToDetail(slip, user).Book.TimesFinished == 0);
+svc.MarkFinished(slip, user);
+listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
+svc.MarkUnplayed(slip, user);
+Check("finishes: ...a finish some of it was heard after stays", listening.TimesFinished(user.Id, slip.Id) == 1 && svc.ToDetail(slip, user).Book.TimesFinished == 1);
+svc.MarkUnplayed(older, user);
+Check("finishes: ...as does one that was played to", listening.TimesFinished(user.Id, older.Id) == 2);
+svc.MarkFinished(older, user);
 Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && svc.GetHome(user, 50, true).ContinueListening.All(b => b.TimesFinished == 0));
 
 var againRow = svc.GetHome(user, 50, true, includeListenAgain: true).ListenAgain;
@@ -1393,10 +1417,14 @@ Check("listen again: the setting turns the row on", homeAgain?.ListenAgain.First
 // The Stats endpoint: books gone from the library are left out of the most listened
 var goneBook = Guid.NewGuid();
 listening.Add(user.Id, goneBook, DateTime.UtcNow.AddMinutes(-3), DateTime.UtcNow.AddMinutes(-1));
+var goneMost = Enumerable.Range(0, ListeningStats.TopBooks).Select(_ => Guid.NewGuid()).ToList(); // listened most, then removed
+goneMost.ForEach(g => listening.Add(user.Id, g, DateTime.UtcNow.AddMinutes(-400), DateTime.UtcNow));
 var statsDto = (controller.GetStats("Etc/UTC", null).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ListeningStatsDto;
 Check("stats endpoint: totals, days and finishes", statsDto is { Days.Count: 30 } && statsDto.TodaySeconds >= 120 + afterStop && statsDto.Days[^1].Date == DateTime.UtcNow.ToString("yyyy-MM-dd") && statsDto.FinishedPerYear.Sum(y => y.Count) >= 4,
     $"{statsDto?.TodaySeconds} {statsDto?.Days.LastOrDefault()?.Date} {statsDto?.FinishedPerYear.Sum(y => y.Count)}");
-Check("stats endpoint: most listened books still in the library", statsDto?.TopBooks.Any(b => b.Book.Id == tally.Id && b.Book.Title == "All Systems Red") == true && statsDto.TopBooks.All(b => b.Book.Id != goneBook));
+Check("stats endpoint: most listened books still in the library, the next ones moving up past removed ones",
+    statsDto?.TopBooks.Any(b => b.Book.Id == tally.Id && b.Book.Title == "All Systems Red") == true && statsDto.TopBooks.Count >= 2
+    && statsDto.TopBooks.All(b => b.Book.Id != goneBook && !goneMost.Contains(b.Book.Id)), string.Join(",", statsDto?.TopBooks.Select(b => b.Book.Title) ?? Array.Empty<string>()));
 
 // A rename carries the history to the book's new id
 listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-10), DateTime.UtcNow.AddMinutes(-5));
@@ -1529,6 +1557,16 @@ Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or 
 Check("chapter editor: the endpoint saves a good one (a chapter deleted, one renamed)",
     edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } }) is Microsoft.AspNetCore.Mvc.NoContentResult
     && Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+var edFileRenamed = Ab($"{Root}/Octavia E. Butler/Kindred/01 - Kindred.m4b", 200, mixed: false, name: "Kindred"); edFileRenamed.Size = edFile.Size;
+allItems.Remove(edFile); allItems.Add(edFileRenamed); // the file renamed: Jellyfin makes a new item, reading the file's own chapters
+chapters[edFileRenamed.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };
+index.Invalidate();
+await renames.MigrateAsync();
+edFile = edFileRenamed;
+edBook = index.FindByAnyId(edFile.Id)!;
+Check("chapter editor: a renamed file keeps the edit", Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: ...and the next scan puts it into Jellyfin's new item", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Finale" }));
 edFile.Size = 61_000_009; // replaced by another encode: the markers were set on the old one
 index.Invalidate();
 edBook = index.FindByAnyId(edFile.Id)!;

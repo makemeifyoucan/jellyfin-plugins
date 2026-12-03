@@ -20,7 +20,10 @@ public static class ListeningStats
 
     public const int TopBooks = 6;
 
-    /// <summary>The stats, all but the top books' cards: those come as ids, most listened first, for the caller to show.</summary>
+    /// <summary>
+    /// The stats, all but the top books' cards: every book listened to this month comes as an id, most listened first, for
+    /// the caller to show the first <see cref="TopBooks"/> still in the library.
+    /// </summary>
     public static (ListeningStatsDto Stats, List<(Guid Book, long Seconds)> TopBooks) Compute(UserListening log, TimeZoneInfo zone, DateTime nowUtc)
     {
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone));
@@ -81,7 +84,7 @@ public static class ListeningStats
             .GroupBy(at => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(at, DateTimeKind.Utc), zone).Year)
             .OrderByDescending(g => g.Key)
             .Select(g => new FinishedYearDto { Year = g.Key, Count = g.Count() }));
-        return (s, monthBooks.OrderByDescending(b => b.Value).Take(TopBooks).Select(b => (b.Key, b.Value)).ToList());
+        return (s, monthBooks.OrderByDescending(b => b.Value).Select(b => (b.Key, b.Value)).ToList());
     }
 
     /// <summary>

@@ -848,12 +848,13 @@
     }, true);
 
     // Refresh position from the element right before acting on a button press.
+    // The position now, for an action that needs it. Only the position: a pause or a resume is look's to see (the sleep
+    // timer, bedtime and smart rewind act on the change).
     function syncNow() {
         var a = audioEl();
         if (a && state.detail && playingItemId(a) === state.itemId && state.offsetKnown) {
             locateFile(state.itemId);
             state.pos = livePos(a);
-            state.paused = a.paused;
         }
     }
 
@@ -1544,13 +1545,19 @@
     }
 
     function setSleep(option, how) {
-        clearSleep();
         var bedtime = how === 'bedtime';
+        if (option === 'chapter') {
+            syncNow(); // the chapter playing now (away from the player, the position is only read at moments that matter)
+            if (!currentChapter()) {
+                toast('Sleep timer: no chapter is playing');
+                return;
+            }
+        }
+        clearSleep();
         if (option === 'off') {
             toast('Sleep timer off');
         } else if (option === 'chapter') {
-            syncNow(); // the chapter playing now (away from the player, the position is only read at moments that matter)
-            sleep = currentChapter() ? { mode: 'chapter', book: state.detail.Book.Id } : null;
+            sleep = { mode: 'chapter', book: state.detail.Book.Id };
             retargetSleep();
             toast((bedtime ? 'Bedtime: p' : 'P') + 'ausing at the end of this chapter');
         } else {

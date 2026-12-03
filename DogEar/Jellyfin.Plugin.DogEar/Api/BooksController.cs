@@ -175,9 +175,15 @@ public sealed class BooksController : AudiobooksControllerBase
 
         var (dto, topBooks) = Playback.ListeningStats.Compute(Books.Listening.Snapshot(user.Id), Playback.ListeningStats.Zone(timeZone, offset), DateTime.UtcNow);
 
-        // Books renamed away or removed since are left out (a rename moves their history to the new id).
+        // Books renamed away or removed since are left out, and the next ones move up (a rename moves a book's history to
+        // its new id).
         foreach (var (bookId, seconds) in topBooks)
         {
+            if (dto.TopBooks.Count == Playback.ListeningStats.TopBooks)
+            {
+                break;
+            }
+
             if (Books.Index.GetBook(bookId) is { } book && Books.CanAccess(book, user))
             {
                 dto.TopBooks.Add(new BookTimeDto { Book = Books.ToSummary(book, user), Seconds = seconds });
@@ -291,7 +297,7 @@ public sealed class BooksController : AudiobooksControllerBase
             return error;
         }
 
-        Books.ResetProgress(book!, user!);
+        Books.MarkUnplayed(book!, user!);
         return NoContent();
     }
 

@@ -1541,6 +1541,16 @@ function addAudio(w, itemId, seconds, opts = {}) {
         a.play();
         await wait(1100);
         check('the next play isn\'t paused by it', !a.paused && a.__pauses === pauses);
+        await setTimer(10);
+        a.pause(); // paused, and the chapter menu (which reads the position) opened before the player was looked at
+        player.querySelector('.abp-chapter-list [data-chapter-menu="1"]').click();
+        await wait(100);
+        w.history.back();
+        await wait(250);
+        shift += 2 * 60000;
+        await wait(1100);
+        const held = player.querySelector('.abp-sleep-label').textContent;
+        check('a pause the chapter menu read first still holds the timer', /^(10:00|9:5\d)$/.test(held), held);
         w.close();
     }
 

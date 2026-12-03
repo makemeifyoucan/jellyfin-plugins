@@ -266,7 +266,20 @@ public sealed partial class BookService
             }
         }
 
-        NoteFinished(book, user, wasFinished);
+        NoteFinished(book, user, wasFinished, byHand: true);
+    }
+
+    /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
+    public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Mark unplayed: the book's progress cleared. Right after a Mark played (nothing heard since), that finish is taken
+    /// back too: it was a slip, not a listen.
+    /// </summary>
+    public void MarkUnplayed(Book book, User user)
+    {
+        _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
+        ResetProgress(book, user);
     }
 
     public void ResetProgress(Book book, User user)
@@ -340,6 +353,6 @@ public sealed partial class BookService
             acc += rt;
         }
 
-        NoteFinished(book, user, wasFinished);
+        NoteFinished(book, user, wasFinished, byHand: true);
     }
 }

@@ -19,8 +19,11 @@ public sealed class UserListening
     /// <summary>Gets or sets when each book turned finished (UTC), oldest first.</summary>
     public Dictionary<Guid, List<DateTime>> Finished { get; set; } = new();
 
-    /// <summary>Gets or sets the seconds listened to each finished book since it last turned finished.</summary>
-    public Dictionary<Guid, long> SinceFinished { get; set; } = new();
+    /// <summary>
+    /// Gets or sets how much of each finished book was heard since it last turned finished: seconds of the book (at 2×,
+    /// a minute listened is two), so a listen again counts the same at any speed.
+    /// </summary>
+    public Dictionary<Guid, double> SinceFinished { get; set; } = new();
 }
 
 /// <summary>What listening.json holds.</summary>
@@ -59,6 +62,7 @@ public sealed class ListeningLog : IDisposable
     private readonly Timer _saveTimer;
     private readonly ListeningData _data;
     private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
+    private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore)> _undoable = new(); // see UndoFinish
     private string? _prunedBefore;
     private bool _dirty;
     private long _version;
@@ -76,8 +80,11 @@ public sealed class ListeningLog : IDisposable
     public static DateTime HourOf(string key) =>
         DateTime.SpecifyKind(DateTime.ParseExact(key, HourFormat, CultureInfo.InvariantCulture), DateTimeKind.Utc);
 
-    /// <summary>Counts the time from <paramref name="fromUtc"/> to <paramref name="toUtc"/> as listened, split over the hours it spans.</summary>
-    public void Add(Guid userId, Guid bookId, DateTime fromUtc, DateTime toUtc, Library.FileKey? firstFile = null)
+    /// <summary>
+    /// Counts the time from <paramref name="fromUtc"/> to <paramref name="toUtc"/> as listened, split over the hours it
+    /// spans. <paramref name="heard"/>: how much of the book that time played (by its position; the time itself when not given).
+    /// </summary>
+    public void Add(Guid userId, Guid bookId, DateTime fromUtc, DateTime toUtc, Library.FileKey? firstFile = null, TimeSpan? heard = null)
     {
         if (toUtc <= fromUtc)
         {
@@ -117,34 +124,76 @@ public sealed class ListeningLog : IDisposable
             _carry[(userId, bookId)] = carry;
             if (user.Finished.ContainsKey(bookId))
             {
-                user.SinceFinished[bookId] = user.SinceFinished.GetValueOrDefault(bookId) + added;
+                user.SinceFinished[bookId] = user.SinceFinished.GetValueOrDefault(bookId) + (heard is { } h ? Math.Max(0, h.TotalSeconds) : added);
             }
 
             MarkDirty();
         }
     }
 
-    /// <summary>Records that the book turned finished.</summary>
-    public void Finish(Guid userId, Guid bookId, DateTime atUtc, Library.FileKey? firstFile = null)
+    /// <summary>
+    /// Records that the book turned finished. <paramref name="undoable"/>: marked by hand (Mark played), so Mark unplayed
+    /// soon after takes it back (<see cref="UndoFinish"/>).
+    /// </summary>
+    public void Finish(Guid userId, Guid bookId, DateTime atUtc, Library.FileKey? firstFile = null, bool undoable = false)
     {
         lock (_lock)
         {
             Remember(bookId, firstFile);
-            var finished = GetOrCreate(userId).Finished;
-            if (!finished.TryGetValue(bookId, out var list))
+            var user = GetOrCreate(userId);
+            if (!user.Finished.TryGetValue(bookId, out var list))
             {
-                finished[bookId] = list = new List<DateTime>();
+                user.Finished[bookId] = list = new List<DateTime>();
             }
 
             list.Add(atUtc);
             list.Sort();
-            GetOrCreate(userId).SinceFinished.Remove(bookId);
+            user.SinceFinished.Remove(bookId, out var heardBefore);
+            if (undoable)
+            {
+                _undoable[(userId, bookId)] = (atUtc, heardBefore);
+            }
+            else
+            {
+                _undoable.Remove((userId, bookId));
+            }
+
             MarkDirty();
         }
     }
 
-    /// <summary>The seconds listened to the book since it last turned finished (0: never finished).</summary>
-    public long ListenedSinceFinished(Guid userId, Guid bookId)
+    /// <summary>
+    /// Takes back a finish marked by hand within <paramref name="within"/>, when nothing of the book was heard since: Mark
+    /// played undone by Mark unplayed. What was heard before it counts towards the next finish again. Whether it did.
+    /// </summary>
+    public bool UndoFinish(Guid userId, Guid bookId, TimeSpan within)
+    {
+        lock (_lock)
+        {
+            if (!_undoable.Remove((userId, bookId), out var mark) || DateTime.UtcNow - mark.At > within
+                || !_data.Users.TryGetValue(userId, out var user) || user.SinceFinished.GetValueOrDefault(bookId) > 0
+                || !user.Finished.TryGetValue(bookId, out var list) || !list.Remove(mark.At))
+            {
+                return false;
+            }
+
+            if (list.Count == 0)
+            {
+                user.Finished.Remove(bookId);
+                user.SinceFinished.Remove(bookId);
+            }
+            else
+            {
+                user.SinceFinished[bookId] = mark.HeardBefore;
+            }
+
+            MarkDirty();
+            return true;
+        }
+    }
+
+    /// <summary>How much of the book was heard since it last turned finished, in seconds of the book (0: never finished).</summary>
+    public double ListenedSinceFinished(Guid userId, Guid bookId)
     {
         lock (_lock)
         {
@@ -174,7 +223,7 @@ public sealed class ListeningLog : IDisposable
             {
                 Hours = u.Hours.ToDictionary(h => h.Key, h => new Dictionary<Guid, int>(h.Value)),
                 Finished = u.Finished.ToDictionary(f => f.Key, f => f.Value.ToList()),
-                SinceFinished = new Dictionary<Guid, long>(u.SinceFinished)
+                SinceFinished = new Dictionary<Guid, double>(u.SinceFinished)
             };
         }
     }
