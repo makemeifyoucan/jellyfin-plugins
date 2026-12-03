@@ -157,18 +157,24 @@ hashes), and every change of mode is a line in the server log, such as
 ## How it works
 
 While any fix is on, the server adds one script tag to jellyfin-web's `index.html` as it is served, ahead of
-jellyfin-web's own scripts:
-`<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>" data-c="<being checked>" data-w="<being watched>">`
-(`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
-cached copy of the script per version, whatever the switches. The server reads it once, without its whole-line comments
-(92 KB of `fixes.js`'s 137), compresses it once and sends it Brotli-compressed (about 19 KB) to devices that accept `br`,
-which every current browser and WebView does, else gzipped (about 22 KB). Nothing on disk changes, so it survives
-Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the hooks of the fixes that
-are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the Android app's waits for its
-`NavigationHelper` and `ExoPlayer` only in the app, the home screen fix's touch listener while a video is out in the
-app's player). Nothing in it polls between events: its timers are single looks a moment after one (the stale player 3 s
-after playback stops, say). The one exception is the subtitle check: while it is checking, it looks four times a second
-for at most 10 s after a video reads the subtitle setting, three times a page at most.
+jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
+data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
+only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
+server reads it once, without its whole-line comments (92 KB of `fixes.js`'s 137), compresses it once and sends it
+Brotli-compressed (about 19 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
+(about 22 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed as the device's
+`Accept-Encoding` asks (q-values honoured; about 1.2 KB with Brotli, 1.5 KB gzipped, instead of 5.7 KB), each copy
+compressed once per page, and with an ETag made from the edited page and Jellyfin's `Cache-Control: no-cache`, so a
+device loading it again gets a 304 with no body until the page changes (a switch, a check starting, an update). DogEar
+and Home Load Probe add their scripts to the same page the same way, each wrapping the next, and the outermost (DogEar,
+then Home Load Probe, in the order Jellyfin loads them) decides how the page is sent: inside one of them this plugin
+hands the page on plain and in full. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
+retired, nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can
+happen (the subtitle fix's on desktop Chromium, the Android app's waits for its `NavigationHelper` and `ExoPlayer` only
+in the app, the home screen fix's touch listener while a video is out in the app's player). Nothing in it polls between
+events: its timers are single looks a moment after one (the stale player 3 s after playback stops, say). The one
+exception is the subtitle check: while it is checking, it looks four times a second for at most 10 s after a video reads
+the subtitle setting, three times a page at most.
 
 Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
 times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
