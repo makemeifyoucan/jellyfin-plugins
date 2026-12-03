@@ -96,11 +96,9 @@ public sealed partial class AudibleSource
                 if (p.Str("asin") is { } a)
                 {
                     var date = p.Str("release_date") ?? p.Str("publication_datetime");
-                    int? year = date is { Length: >= 4 } && int.TryParse(date.AsSpan(0, 4), NumberStyles.Integer, CultureInfo.InvariantCulture, out var y) ? y : null;
+                    var year = Json.YearOf(date);
                     // Released on the day, not the year: a book due in March isn't out on New Year's Day.
-                    var future = date is { Length: >= 10 } && DateOnly.TryParseExact(date.AsSpan(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
-                        ? day > today
-                        : year > today.Year;
+                    var future = Json.DateOf(date) is { } day ? DateOnly.FromDateTime(day) > today : year > today.Year;
                     titles[a] = (p.Str("title") ?? string.Empty, year, future, p.Obj("product_images") is JsonElement imgs ? imgs.Str("500") : null);
                 }
             }

@@ -56,7 +56,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             // plugin that took it off already, it has nothing to put back: that plugin decides.
             if (app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null)
             {
-                app.UseWhen(context => TargetOf(context.Request) != Target.None, file => file.UseResponseCompression());
+                app.UseWhen(context => TargetOfEdit(context.Request) != Target.None, file => file.UseResponseCompression());
             }
 
             app.Use(InjectAsync);
@@ -136,6 +136,9 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             && tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(file, useStrongComparison: false));
     }
 
+    // The file this request edits: none while the player isn't added (Jellyfin's own compression has the files then).
+    private static Target TargetOfEdit(HttpRequest request) => Plugin.Config.InjectWebClient ? TargetOf(request) : Target.None;
+
     private static Target TargetOf(HttpRequest request)
     {
         if (!HttpMethods.IsGet(request.Method))
@@ -154,7 +157,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
 
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        var target = Plugin.Config.InjectWebClient ? TargetOf(context.Request) : Target.None;
+        var target = TargetOfEdit(context.Request);
         if (target == Target.None)
         {
             await next().ConfigureAwait(false);

@@ -55,6 +55,7 @@ public sealed class ListeningLog : IDisposable
     private readonly Storage.JsonFile _file;
     private readonly Timer _saveTimer;
     private readonly ListeningData _data;
+    private string? _prunedBefore;
     private bool _dirty;
     private long _version;
 
@@ -96,7 +97,7 @@ public sealed class ListeningLog : IDisposable
                         hours[key] = books = new Dictionary<Guid, int>();
                     }
 
-                    books[bookId] = Math.Min(3600, (books.TryGetValue(bookId, out var s) ? s : 0) + seconds);
+                    AddCapped(books, bookId, seconds);
                 }
 
                 start = end;
@@ -150,13 +151,12 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    /// <summary>The books with a history, and their first file (for following renames).</summary>
+    /// <summary>The books whose history can follow a rename: those with a first file remembered.</summary>
     public List<(Guid Book, Library.FileKey? FirstFile)> KnownBooks()
     {
         lock (_lock)
         {
-            var ids = _data.Users.Values.SelectMany(u => u.Hours.Values.SelectMany(h => h.Keys).Concat(u.Finished.Keys)).ToHashSet();
-            return ids.Select(id => (id, _data.Books.TryGetValue(id, out var k) ? k.Key : null)).ToList();
+            return _data.Books.Select(b => (b.Key, b.Value.Key)).ToList();
         }
     }
 
@@ -178,7 +178,7 @@ public sealed class ListeningLog : IDisposable
                 {
                     if (books.Remove(fromBook, out var s))
                     {
-                        books[toBook] = Math.Min(3600, (books.TryGetValue(toBook, out var t) ? t : 0) + s);
+                        AddCapped(books, toBook, s);
                         moved = true;
                     }
                 }
@@ -229,10 +229,21 @@ public sealed class ListeningLog : IDisposable
         Flush();
     }
 
-    // Keys sort as their hours do, so older ones compare lower. A book with no history left forgets its first file.
+    // An hour holds at most an hour of a book.
+    private static void AddCapped(Dictionary<Guid, int> books, Guid bookId, int seconds) =>
+        books[bookId] = Math.Min(3600, books.GetValueOrDefault(bookId) + seconds);
+
+    // Keys sort as their hours do, so older ones compare lower. Hours only expire as the clock passes one, so once an
+    // hour is enough. A book with no history left forgets its first file.
     private void Prune(DateTime before)
     {
         var oldest = HourKey(before);
+        if (oldest == _prunedBefore)
+        {
+            return;
+        }
+
+        _prunedBefore = oldest;
         foreach (var u in _data.Users.Values)
         {
             foreach (var key in u.Hours.Keys.Where(k => string.CompareOrdinal(k, oldest) < 0).ToList())
@@ -250,7 +261,7 @@ public sealed class ListeningLog : IDisposable
 
     private void Remember(Guid bookId, Library.FileKey? firstFile)
     {
-        if (firstFile is not null && !(_data.Books.TryGetValue(bookId, out var k) && k.S == firstFile.Size && k.N == firstFile.Name))
+        if (firstFile is not null && !(_data.Books.TryGetValue(bookId, out var k) && k.Key == firstFile))
         {
             _data.Books[bookId] = new BookFile { S = firstFile.Size, N = firstFile.Name };
             MarkDirty();

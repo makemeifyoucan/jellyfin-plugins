@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
@@ -49,6 +50,9 @@ public sealed class NewBook
     public string? CoverUrl { get; set; }
 
     public DateTime FoundUtc { get; set; }
+
+    /// <summary>Whether it is still shown as new (found less than <see cref="NewInSeries.Shown"/> ago).</summary>
+    public bool ShownAt(DateTime nowUtc) => nowUtc - FoundUtc <= NewInSeries.Shown;
 
     public SeriesEntry ToEntry() => new(Asin, Sequence, Number, Title, Year, false, CoverUrl);
 }
@@ -97,24 +101,25 @@ public sealed class NewInSeries
             return 0;
         }
 
+        // A series counts once anyone who can see it has started it: per user, only the series not counted yet are looked at.
+        var bySeries = _books.Index.GetBooks().Where(b => !string.IsNullOrWhiteSpace(b.Series)).ToLookup(b => KeyOf(b.Series!, b.Author));
         var started = new Dictionary<string, (string Series, string? Author)>(StringComparer.Ordinal);
         foreach (var user in _users.GetUsers())
         {
-            foreach (var book in _books.GetVisibleBooks(user))
+            foreach (var series in bySeries.Where(g => !started.ContainsKey(g.Key)))
             {
-                if (!string.IsNullOrWhiteSpace(book.Series) && HasListened(book, user))
+                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanAccess(b, user)) is { } book)
                 {
-                    started.TryAdd(KeyOf(book.Series, book.Author), (book.Series, book.Author));
+                    started[series.Key] = (book.Series!, book.Author);
                 }
             }
         }
 
-        var all = _books.Index.GetBooks();
         var found = 0;
         foreach (var (key, (series, author)) in started)
         {
             ct.ThrowIfCancellationRequested();
-            var owned = all.Where(b => KeyOf(b.Series ?? string.Empty, b.Author) == key).ToList();
+            var owned = bySeries[key].ToList();
             var entries = await _series.ListingAsync(owned, series, ct).ConfigureAwait(false);
             if (entries.Count == 0)
             {
@@ -144,7 +149,7 @@ public sealed class NewInSeries
                     }
 
                     watch.Released = known.ToList();
-                    watch.New.RemoveAll(n => now - n.FoundUtc > Shown || owns(n.ToEntry()));
+                    watch.New.RemoveAll(n => !n.ShownAt(now) || owns(n.ToEntry()));
                 }
 
                 _version++;
@@ -160,8 +165,11 @@ public sealed class NewInSeries
         return found;
     }
 
-    /// <summary>The new books in the series the user has started, the newest found first.</summary>
-    public List<NewBookDto> For(User user, int limit)
+    /// <summary>
+    /// The new books in the series the user has started, the newest found first. <paramref name="mine"/>: the user's
+    /// books with their progress, when the caller has them already (the home rows).
+    /// </summary>
+    public List<NewBookDto> For(User user, int limit, IReadOnlyList<(Book Book, ResumePoint Resume)>? mine = null)
     {
         if (!Plugin.Config.ShowNewInSeriesShelf)
         {
@@ -169,25 +177,30 @@ public sealed class NewInSeries
         }
 
         var now = DateTime.UtcNow;
-        List<(SeriesWatch Watch, List<NewBook> Fresh)> watched;
+        List<(string Key, SeriesWatch Watch, List<NewBook> Fresh)> watched;
         lock (_lock)
         {
-            watched = _data.Series.Values
-                .Select(w => (w, w.New.Where(n => now - n.FoundUtc <= Shown).ToList()))
-                .Where(x => x.Item2.Count > 0)
+            watched = _data.Series
+                .Select(w => (w.Key, w.Value, w.Value.New.Where(n => n.ShownAt(now)).ToList()))
+                .Where(x => x.Item3.Count > 0)
                 .ToList();
         }
 
+        var mineBySeries = watched.Count > 0 && mine is not null
+            ? mine.Where(x => !string.IsNullOrWhiteSpace(x.Book.Series)).ToLookup(x => KeyOf(x.Book.Series!, x.Book.Author))
+            : null;
         var list = new List<NewBookDto>();
-        foreach (var (watch, fresh) in watched)
+        foreach (var (key, watch, fresh) in watched)
         {
-            var mine = _books.GetSeriesBooks(user, watch.Series, watch.Author);
-            if (!mine.Any(b => HasListened(b, user)))
+            // The series' books as the check grouped them (a book without an author is in the author-less series).
+            var books = mineBySeries?[key].ToList()
+                ?? _books.GetSeriesBooks(user, watch.Series, watch.Author ?? string.Empty).Select(b => (Book: b, Resume: _books.GetResume(b, user))).ToList();
+            if (!books.Any(x => x.Resume is { IsStarted: true } or { IsFinished: true }))
             {
                 continue; // a series this user isn't reading
             }
 
-            var owns = SeriesLookup.Owns(mine);
+            var owns = SeriesLookup.Owns(books.Select(x => x.Book).ToList());
             list.AddRange(fresh.Where(n => !owns(n.ToEntry())).Select(n => new NewBookDto
             {
                 Series = watch.Series, Author = watch.Author, Sequence = n.Sequence, Title = n.Title, Asin = n.Asin, Year = n.Year, CoverUrl = n.CoverUrl, FoundUtc = n.FoundUtc
@@ -197,15 +210,17 @@ public sealed class NewInSeries
         return list.OrderByDescending(n => n.FoundUtc).ThenBy(n => n.Series, StringComparer.OrdinalIgnoreCase).Take(limit).ToList();
     }
 
-    /// <summary>The ASINs of the series' books found new (and still shown).</summary>
+    /// <summary>The ASINs of the series' books found new (and still shown). No author: the series' under any author.</summary>
     public HashSet<string> NewAsins(string series, string? author)
     {
         var now = DateTime.UtcNow;
+        var key = KeyOf(series, author);
         lock (_lock)
         {
-            return _data.Series.TryGetValue(KeyOf(series, author), out var w)
-                ? w.New.Where(n => now - n.FoundUtc <= Shown).Select(n => n.Asin).ToHashSet(StringComparer.OrdinalIgnoreCase)
-                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            return _data.Series
+                .Where(w => author is null ? string.Equals(w.Value.Series.Trim(), series.Trim(), StringComparison.OrdinalIgnoreCase) : w.Key == key)
+                .SelectMany(w => w.Value.New.Where(n => n.ShownAt(now)).Select(n => n.Asin))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
     }
 

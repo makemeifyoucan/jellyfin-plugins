@@ -22,8 +22,13 @@ public sealed class SeriesLookup
     /// Gets or sets how long a series listing is kept. It changes when a new book is announced, so half a day is fine;
     /// the books you own are compared fresh on every request. Each listing costs Audible at least three calls.
     /// </summary>
-    public static TimeSpan ListingLifetime { get; set; } = TimeSpan.FromHours(12);
-    private readonly ConcurrentDictionary<string, (DateTime At, IReadOnlyList<SeriesEntry> Entries)> _listings = new(StringComparer.OrdinalIgnoreCase);
+    public TimeSpan ListingLifetime
+    {
+        get => _listings.Lifetime;
+        set => _listings.Lifetime = value;
+    }
+
+    private readonly Storage.ExpiringCache<string, IReadOnlyList<SeriesEntry>> _listings = new(TimeSpan.FromHours(12), 500, StringComparer.OrdinalIgnoreCase);
     private readonly AudibleSource _audible;
     private readonly BookService _books;
     private readonly ILogger<SeriesLookup> _logger;
@@ -59,9 +64,9 @@ public sealed class SeriesLookup
         }
 
         var cacheKey = Regions.Code + "|" + asin + "|" + series;
-        if (_listings.TryGetValue(cacheKey, out var hit) && DateTime.UtcNow - hit.At < ListingLifetime)
+        if (_listings.TryGet(cacheKey, out var hit))
         {
-            return hit.Entries;
+            return hit;
         }
 
         IReadOnlyList<SeriesEntry> entries;
@@ -77,12 +82,7 @@ public sealed class SeriesLookup
 
         if (entries.Count > 0)
         {
-            if (_listings.Count > 500)
-            {
-                _listings.Clear();
-            }
-
-            _listings[cacheKey] = (DateTime.UtcNow, entries);
+            _listings.Set(cacheKey, entries);
         }
 
         return entries;

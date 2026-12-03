@@ -58,29 +58,22 @@ public sealed partial class BookService
     /// </summary>
     public async Task EditAsync(Book book, EditRequest req, CancellationToken ct)
     {
-        var previous = _overrides.Get(book.Key);
+        // The fields an edit doesn't touch (cover, chapters) stay as they are.
+        var o = _overrides.Get(book.Key) ?? new BookOverride();
         var first = book.KeyAt(0);
-        var o = new BookOverride
-        {
-            Title = Changed(req.Title, book.FolderTitle),
-            Author = string.IsNullOrWhiteSpace(req.Author) ? null : req.Author.Trim(),
-            Series = req.Series is null ? null : req.Series.Trim(),
-            SeriesIndex = req.SeriesIndex,
-            Year = req.Year,
-            HasItemEdits = true,
-            Overview = string.IsNullOrWhiteSpace(req.Overview) ? null : req.Overview.Trim(),
-            Genres = (req.Genres ?? Array.Empty<string>()).Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            Narrators = SplitNames(string.Join(',', req.Narrators ?? Array.Empty<string>())).ToArray(),
-            Publisher = string.IsNullOrWhiteSpace(req.Publisher) ? null : req.Publisher.Trim(),
-            Asin = string.IsNullOrWhiteSpace(req.Asin) ? null : req.Asin.Trim().ToUpperInvariant(),
-            CoverFile = previous?.CoverFile,
-            CoverUrl = previous?.CoverUrl,
-            FirstFileSize = first?.Size,
-            FirstFileName = first?.Name,
-            ChapterFiles = previous?.ChapterFiles,
-            ChapterEdits = previous?.ChapterEdits,
-            FileTitles = previous?.FileTitles
-        };
+        o.Title = Changed(req.Title, book.FolderTitle);
+        o.Author = string.IsNullOrWhiteSpace(req.Author) ? null : req.Author.Trim();
+        o.Series = req.Series is null ? null : req.Series.Trim();
+        o.SeriesIndex = req.SeriesIndex;
+        o.Year = req.Year;
+        o.HasItemEdits = true;
+        o.Overview = string.IsNullOrWhiteSpace(req.Overview) ? null : req.Overview.Trim();
+        o.Genres = (req.Genres ?? Array.Empty<string>()).Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        o.Narrators = SplitNames(string.Join(',', req.Narrators ?? Array.Empty<string>())).ToArray();
+        o.Publisher = string.IsNullOrWhiteSpace(req.Publisher) ? null : req.Publisher.Trim();
+        o.Asin = string.IsNullOrWhiteSpace(req.Asin) ? null : req.Asin.Trim().ToUpperInvariant();
+        o.FirstFileSize = first?.Size;
+        o.FirstFileName = first?.Name;
         _overrides.Set(book.Key, o);
         await ApplyItemEditsAsync(book.Representative, req.Title, o, ct).ConfigureAwait(false);
         _index.Invalidate();
@@ -115,16 +108,12 @@ public sealed partial class BookService
 
         var current = GetChapters(book, out var embedded);
         var o = _overrides.Get(book.Key) ?? new BookOverride();
-        if (!o.ChaptersFit(book.Files.Count))
-        {
-            o.ChapterEdits = null;
-            o.FileTitles = null;
-        }
+        var edit = o.ChaptersFor(book) ?? new ChapterEdit { Files = book.Files.Count };
 
         string Title(ChapterEditDto c, int number) =>
             string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
 
-        var save = new List<(BaseItem File, List<ChapterMark> Marks)>();
+        var save = new List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)>();
         if (book.Files.Count > 1 && !embedded)
         {
             if (chapters.Count != book.Files.Count || chapters.Any(c => c.StartTicks != 0))
@@ -137,13 +126,13 @@ public sealed partial class BookService
             foreach (var c in chapters.Where(c => !string.IsNullOrWhiteSpace(c.Title)))
             {
                 var title = Title(c, 0);
-                if (o.FileTitles?.ContainsKey(c.FileIndex) == true || title != current[c.FileIndex].Title)
+                if (edit.Titles?.ContainsKey(c.FileIndex) == true || title != current[c.FileIndex].Title)
                 {
                     titles[c.FileIndex] = title;
                 }
             }
 
-            o.FileTitles = titles;
+            edit.Titles = titles;
         }
         else
         {
@@ -164,14 +153,14 @@ public sealed partial class BookService
                 var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title));
                 if (!had.SequenceEqual(marks.Select(m => (m.Start, m.Title))))
                 {
-                    (o.ChapterEdits ??= new())[g.Key] = marks;
+                    (edit.Marks ??= new())[g.Key] = marks;
                     save.Add((file, marks));
                 }
             }
         }
 
         var first = book.KeyAt(0);
-        o.ChapterFiles = book.Files.Count;
+        o.Chapters = edit;
         o.FirstFileSize ??= first?.Size;
         o.FirstFileName ??= first?.Name;
         _overrides.Set(book.Key, o);

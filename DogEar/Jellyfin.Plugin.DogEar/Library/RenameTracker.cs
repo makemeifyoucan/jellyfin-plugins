@@ -122,8 +122,7 @@ public sealed class RenameTracker : IHostedService
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(books, files, keyed);
-            moved += MoveSettings(books, files, keyed);
-            moved += MoveListening(books, files, keyed);
+            moved += MoveByFirstFile(books, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files, ct).ConfigureAwait(false);
 
             if (moved > 0)
@@ -235,40 +234,28 @@ public sealed class RenameTracker : IHostedService
         return moved;
     }
 
-    // A book's speed and voice boost follow its first file, like its bookmarks.
-    private int MoveSettings(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
+    // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
+    private int MoveByFirstFile(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
+        var entries = _store.AllSettings()
+            .Select(s => (s.Book, s.Settings.Key, Move: (Func<Book, int>)(to => _store.MoveSettings(s.User, s.Book, to.Id, to.KeyAt(0)))))
+            .Concat(_books.Listening.KnownBooks()
+                .Select(b => (b.Book, Key: b.FirstFile, Move: (Func<Book, int>)(to =>
+                {
+                    _books.Listening.MoveBook(b.Book, to.Id, to.KeyAt(0));
+                    return 1;
+                }))));
         var bookIds = books.Select(b => b.Id).ToHashSet();
         var moved = 0;
-        foreach (var (userId, bookId, settings) in _store.AllSettings())
-        {
-            if (bookIds.Contains(bookId) || settings.Key is not { } key || Find(keyed, key) is not Guid fileId || !Moved(bookId, files))
-            {
-                continue;
-            }
-
-            var target = files[fileId].Book;
-            moved += _store.MoveSettings(userId, bookId, target.Id, target.KeyAt(0));
-        }
-
-        return moved;
-    }
-
-    // A book's listening history (time listened, finishes) follows its first file too.
-    private int MoveListening(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
-    {
-        var bookIds = books.Select(b => b.Id).ToHashSet();
-        var moved = 0;
-        foreach (var (bookId, firstFile) in _books.Listening.KnownBooks())
+        foreach (var (bookId, firstFile, move) in entries)
         {
             if (bookIds.Contains(bookId) || firstFile is not { } key || Find(keyed, key) is not Guid fileId || !Moved(bookId, files))
             {
                 continue;
             }
 
-            var target = files[fileId].Book;
-            _books.Listening.MoveBook(bookId, target.Id, target.KeyAt(0));
-            moved++;
+            moved += move(files[fileId].Book);
         }
 
         return moved;

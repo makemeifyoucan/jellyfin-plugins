@@ -2,40 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Jellyfin.Plugin.DogEar.Api;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// A user's listening worked out in their own time zone: totals for today, the last 7 days, this month and this year,
-/// streaks of days in a row, the last 30 days one by one, books finished per year, and the most listened books this month.
+/// A user's listening (a <see cref="UserListening"/>) worked out in their own time zone: totals for today, the last 7 days,
+/// this month and this year, streaks of days in a row, the last 30 days one by one, books finished per year, and the most
+/// listened books this month. Pure, for tests.
 /// </summary>
-public sealed class ListeningSummary
-{
-    public long TodaySeconds { get; set; }
-
-    public long WeekSeconds { get; set; }
-
-    public long MonthSeconds { get; set; }
-
-    public long YearSeconds { get; set; }
-
-    public long TotalSeconds { get; set; }
-
-    public int CurrentStreakDays { get; set; }
-
-    public int LongestStreakDays { get; set; }
-
-    /// <summary>Gets the last 30 days, oldest first.</summary>
-    public List<(DateOnly Day, long Seconds)> Days { get; } = new();
-
-    /// <summary>Gets the books finished per year, newest year first.</summary>
-    public List<(int Year, int Count)> FinishedPerYear { get; } = new();
-
-    /// <summary>Gets this month's most listened books, most first.</summary>
-    public List<(Guid Book, long Seconds)> TopBooksThisMonth { get; } = new();
-}
-
-/// <summary>Works out <see cref="ListeningSummary"/> from a <see cref="UserListening"/>. Pure, for tests.</summary>
 public static class ListeningStats
 {
     /// <summary>A day counts towards a streak with at least this much listening.</summary>
@@ -43,12 +18,15 @@ public static class ListeningStats
 
     public const int ShownDays = 30;
 
-    public static ListeningSummary Compute(UserListening log, TimeZoneInfo zone, DateTime nowUtc, int topBooks = 6)
+    public const int TopBooks = 6;
+
+    /// <summary>The stats, all but the top books' cards: those come as ids, most listened first, for the caller to show.</summary>
+    public static (ListeningStatsDto Stats, List<(Guid Book, long Seconds)> TopBooks) Compute(UserListening log, TimeZoneInfo zone, DateTime nowUtc)
     {
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone));
         var perDay = new Dictionary<DateOnly, long>();
         var monthBooks = new Dictionary<Guid, long>();
-        var s = new ListeningSummary();
+        var s = new ListeningStatsDto();
         foreach (var (key, books) in log.Hours)
         {
             // Zones off whole hours (India, Nepal, parts of Australia): the hour counts on the day it starts.
@@ -68,23 +46,17 @@ public static class ListeningStats
                     }
                 }
             }
-
-            if (day == today)
-            {
-                s.TodaySeconds += seconds;
-            }
-
-            if (day > today.AddDays(-7) && day <= today)
-            {
-                s.WeekSeconds += seconds;
-            }
         }
 
         for (var i = ShownDays - 1; i >= 0; i--)
         {
             var day = today.AddDays(-i);
-            s.Days.Add((day, perDay.TryGetValue(day, out var v) ? v : 0));
+            var seconds = perDay.GetValueOrDefault(day);
+            s.Days.Add(new ListeningDayDto { Date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Seconds = seconds });
+            s.WeekSeconds += i < 7 ? seconds : 0;
         }
+
+        s.TodaySeconds = perDay.GetValueOrDefault(today);
 
         // Today still to come doesn't break a streak: it runs to yesterday until today ends.
         bool Counts(DateOnly d) => perDay.TryGetValue(d, out var v) && v >= StreakDaySeconds;
@@ -108,9 +80,8 @@ public static class ListeningStats
             .SelectMany(list => list)
             .GroupBy(at => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(at, DateTimeKind.Utc), zone).Year)
             .OrderByDescending(g => g.Key)
-            .Select(g => (g.Key, g.Count())));
-        s.TopBooksThisMonth.AddRange(monthBooks.OrderByDescending(b => b.Value).Take(topBooks).Select(b => (b.Key, b.Value)));
-        return s;
+            .Select(g => new FinishedYearDto { Year = g.Key, Count = g.Count() }));
+        return (s, monthBooks.OrderByDescending(b => b.Value).Take(TopBooks).Select(b => (b.Key, b.Value)).ToList());
     }
 
     /// <summary>

@@ -50,17 +50,11 @@ public sealed class BookOverride
 
     public FileKey? FirstFile => FirstFileSize is > 0 && FirstFileName is not null ? new FileKey(FirstFileSize.Value, FirstFileName) : null;
 
-    /// <summary>Gets or sets how many files the book had when its chapters were edited: with another count they no longer fit.</summary>
-    public int? ChapterFiles { get; set; }
+    /// <summary>Gets or sets the chapters an admin edited.</summary>
+    public ChapterEdit? Chapters { get; set; }
 
-    /// <summary>Gets or sets chapters an admin edited, by file index: the file's markers, in order.</summary>
-    public Dictionary<int, List<ChapterMark>>? ChapterEdits { get; set; }
-
-    /// <summary>Gets or sets titles an admin gave the files of a book whose chapters are its files, by file index.</summary>
-    public Dictionary<int, string>? FileTitles { get; set; }
-
-    /// <summary>Whether the chapter edits fit a book with this many files (a file added or removed since: they don't).</summary>
-    public bool ChaptersFit(int fileCount) => ChapterFiles == fileCount;
+    /// <summary>The admin's chapters while they fit the book: a file added or removed since, they don't.</summary>
+    public ChapterEdit? ChaptersFor(Book book) => Chapters is { } c && c.Files == book.Files.Count ? c : null;
 
     /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
     public BookOverride Copy()
@@ -68,18 +62,39 @@ public sealed class BookOverride
         var c = (BookOverride)MemberwiseClone();
         c.Genres = Genres?.ToArray();
         c.Narrators = Narrators?.ToArray();
-        c.ChapterEdits = ChapterEdits?.ToDictionary(e => e.Key, e => e.Value.Select(m => new ChapterMark { Start = m.Start, Title = m.Title }).ToList());
-        c.FileTitles = FileTitles is null ? null : new Dictionary<int, string>(FileTitles);
+        c.Chapters = Chapters?.Copy();
         return c;
     }
+}
+
+/// <summary>An admin's chapters for a book, by file index.</summary>
+public sealed class ChapterEdit
+{
+    /// <summary>Gets or sets how many files the book had when its chapters were edited: with another count they no longer fit.</summary>
+    public int Files { get; set; }
+
+    /// <summary>Gets or sets the edited files' markers, in order. A file's list is replaced, never changed.</summary>
+    public Dictionary<int, IReadOnlyList<ChapterMark>>? Marks { get; set; }
+
+    /// <summary>Gets or sets titles for the files of a book whose chapters are its files.</summary>
+    public Dictionary<int, string>? Titles { get; set; }
+
+    public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
+
+    public ChapterEdit Copy() => new()
+    {
+        Files = Files,
+        Marks = Marks is null ? null : new(Marks),
+        Titles = Titles is null ? null : new(Titles)
+    };
 }
 
 /// <summary>A chapter marker an admin set: where it starts in its file, and its title.</summary>
 public sealed class ChapterMark
 {
-    public long Start { get; set; }
+    public long Start { get; init; }
 
-    public string Title { get; set; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
 
     public ChapterInfo ToInfo() => new() { StartPositionTicks = Start, Name = Title };
 }
@@ -116,7 +131,7 @@ public sealed class BookOverrides
         {
             var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
                 && !value.HasItemEdits && value.CoverFile is null && value.CoverUrl is null
-                && value.ChapterEdits is not { Count: > 0 } && value.FileTitles is not { Count: > 0 };
+                && value.Chapters is not { IsEmpty: false };
             if (empty)
             {
                 _items.Remove(key);

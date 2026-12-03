@@ -97,13 +97,7 @@ public sealed class PlaybackMonitor : IHostedService
                 _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
             }
 
-            var turnsFinished = finished && existing is not { F: true } && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not null;
-            var wasFinished = turnsFinished && _books.GetResume(book!, user).IsFinished;
-            _store.Set(user.Id, e.Item.Id, pos, finished, _books.Index.KeyOf(e.Item.Id));
-            if (turnsFinished)
-            {
-                _books.NoteFinished(book!, user, wasFinished);
-            }
+            SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
     }
 
@@ -149,13 +143,7 @@ public sealed class PlaybackMonitor : IHostedService
                 _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
             }
 
-            var turnsFinished = finished && prior is not { F: true } && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is not null;
-            var wasFinished = turnsFinished && _books.GetResume(book!, user).IsFinished;
-            _store.Set(user.Id, e.Item.Id, finished ? runtime : pos, finished, _books.Index.KeyOf(e.Item.Id));
-            if (turnsFinished)
-            {
-                _books.NoteFinished(book!, user, wasFinished);
-            }
+            SetProgress(user, e.Item.Id, ref book, finished ? runtime : pos, finished);
         }
 
         _store.Flush();
@@ -269,7 +257,18 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var previous = book.Files[at - 1];
-        _store.Set(user.Id, previous.Id, previous.RunTimeTicks ?? 0, true, book.KeyAt(at - 1));
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, book.KeyAt(at - 1));
+    }
+
+    // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
+    private void SetProgress(Jellyfin.Database.Implementations.Entities.User user, Guid itemId, ref Book? book, long ticks, bool finished)
+    {
+        if (finished)
+        {
+            book ??= _books.Index.FindByAnyId(itemId);
+        }
+
+        _books.SetFileProgress(finished ? book : null, user, itemId, ticks, finished, _books.Index.KeyOf(itemId));
     }
 
     private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)

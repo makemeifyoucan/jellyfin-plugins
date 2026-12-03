@@ -1298,20 +1298,20 @@ Heard(hist, day0.AddDays(-20).AddHours(9), bookB, 50);   // last month
 Heard(hist, new DateTime(2025, 12, 31, 12, 0, 0, DateTimeKind.Utc), bookA, 3600); // last year
 hist.Finished[bookA] = new() { new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc) };
 hist.Finished[bookB] = new() { new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) };
-var st = ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddHours(15));
+var (st, topBooks) = ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddHours(15));
 Check("stats: today, the last 7 days, this month, this year, everything",
     st is { TodaySeconds: 1200, WeekSeconds: 2130, MonthSeconds: 2130, YearSeconds: 2180, TotalSeconds: 5780 },
     $"{st.TodaySeconds} {st.WeekSeconds} {st.MonthSeconds} {st.YearSeconds} {st.TotalSeconds}");
 Check("stats: streaks need a minute a day", st is { CurrentStreakDays: 2, LongestStreakDays: 3 }, $"{st.CurrentStreakDays} {st.LongestStreakDays}");
-Check("stats: the last 30 days, oldest first", st.Days.Count == 30 && st.Days[^1] == (new DateOnly(2026, 3, 15), 1200L) && st.Days[0].Day == new DateOnly(2026, 2, 14) && st.Days[^3].Seconds == 30);
-Check("stats: finished per year, newest first", st.FinishedPerYear.SequenceEqual(new[] { (2026, 2), (2025, 1) }), string.Join(",", st.FinishedPerYear));
-Check("stats: this month's books, most first", st.TopBooksThisMonth.SequenceEqual(new[] { (bookA, 1530L), (bookB, 600L) }), string.Join(",", st.TopBooksThisMonth));
-Check("stats: before listening today, the streak runs to yesterday", ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddDays(1).AddHours(8)).CurrentStreakDays == 2
-    && ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddDays(2).AddHours(8)).CurrentStreakDays == 0);
+Check("stats: the last 30 days, oldest first", st.Days.Count == 30 && st.Days[^1] is { Date: "2026-03-15", Seconds: 1200 } && st.Days[0].Date == "2026-02-14" && st.Days[^3].Seconds == 30);
+Check("stats: finished per year, newest first", st.FinishedPerYear.Select(y => (y.Year, y.Count)).SequenceEqual(new[] { (2026, 2), (2025, 1) }), string.Join(",", st.FinishedPerYear.Select(y => (y.Year, y.Count))));
+Check("stats: this month's books, most first", topBooks.SequenceEqual(new[] { (bookA, 1530L), (bookB, 600L) }), string.Join(",", topBooks));
+Check("stats: before listening today, the streak runs to yesterday", ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddDays(1).AddHours(8)).Stats.CurrentStreakDays == 2
+    && ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddDays(2).AddHours(8)).Stats.CurrentStreakDays == 0);
 var lateNight = new UserListening();
 Heard(lateNight, day0.AddHours(-1), bookA, 300); // 23:00 UTC the day before: 01:00 at UTC+2
-Check("stats: days in the listener's time zone", ListeningStats.Compute(lateNight, ListeningStats.Zone(null, 120), day0.AddHours(15)).TodaySeconds == 300
-    && ListeningStats.Compute(lateNight, TimeZoneInfo.Utc, day0.AddHours(15)).TodaySeconds == 0);
+Check("stats: days in the listener's time zone", ListeningStats.Compute(lateNight, ListeningStats.Zone(null, 120), day0.AddHours(15)).Stats.TodaySeconds == 300
+    && ListeningStats.Compute(lateNight, TimeZoneInfo.Utc, day0.AddHours(15)).Stats.TodaySeconds == 0);
 Check("stats: the zone by name, else by offset, else UTC",
     ListeningStats.Zone("Europe/Berlin", 0).Id == "Europe/Berlin" && ListeningStats.Zone(null, 330).BaseUtcOffset == TimeSpan.FromMinutes(330)
     && ListeningStats.Zone("Nowhere/Atlantis", -300).BaseUtcOffset == TimeSpan.FromHours(-5) && ListeningStats.Zone(null, null) == TimeZoneInfo.Utc && ListeningStats.Zone(" ", 5000) == TimeZoneInfo.Utc);
@@ -1410,7 +1410,7 @@ void Listing(params (string Asin, string Seq, string Sku, string Title, string D
     newsRoutes["/1.0/catalog/products"] = "{\"products\":[" + string.Join(",", books.Select(b => Product(b.Asin, b.Title, b.Date))) + "]}";
     ResponseCache.Clear();
 }
-SeriesLookup.ListingLifetime = TimeSpan.Zero; // each check below is another day
+newsLookup.ListingLifetime = TimeSpan.Zero; // each check below is another day
 Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
     ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
 var ctListing = await newsLookup.ListingAsync(new[] { ctBook }, "Children of Time", default);
@@ -1434,10 +1434,20 @@ Check("new in series: an announced book is new once it's out, the newest found f
     string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
 var homeNews = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
 Check("new in series: on the home request", homeNews?.NewInSeries.Count == 2);
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowHomeShelf = false;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowRecentlyAddedShelf = false;
+var homeNewsOnly = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowHomeShelf = true;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowRecentlyAddedShelf = true;
+Check("home rows: only the rows that are on are built (New in Your Series alone)",
+    homeNewsOnly is { ContinueListening.Count: 0, RecentlyAdded.Count: 0, NewInSeries.Count: 2 } && homeNews!.ContinueListening.Count + homeNews.RecentlyAdded.Count > 0);
 var tools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
 var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+var missingAnyAuthor = (await tools.GetMissing("Children of Time", null, default)).Value!;
+Check("new in series: marked New on the series page opened without an author too",
+    string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
 var ctMemory = Ab($"{Root}/Adrian Tchaikovsky/Children of Time/3 - Children of Memory/Children of Memory.m4b", 300, mixed: false, name: "Children of Memory"); ctMemory.Size = 55_000_003;
 allItems.Add(ctMemory);
 index.Invalidate();
@@ -1448,7 +1458,7 @@ Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n =>
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = false;
 Check("new in series: off: no row, no check", news.For(user, 10).Count == 0 && await news.CheckAsync(default) == 0);
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = true;
-SeriesLookup.ListingLifetime = TimeSpan.FromHours(12);
+newsLookup.ListingLifetime = TimeSpan.FromHours(12);
 
 // ---------- the chapter editor (admins): into Jellyfin and the book's override, which wins over what is read later
 var edFile = Ab($"{Root}/Octavia E. Butler/Kindred/Kindred.m4b", 200, mixed: false, name: "Kindred"); edFile.Size = 88_000_001;
@@ -1478,8 +1488,8 @@ index.Invalidate();
 edBook = index.FindByAnyId(edFile.Id)!;
 Check("chapter editor: a metadata edit keeps the chapters", Chs(edBook) == edExpected, Chs(edBook));
 var edCopy = overrides.Get(edBook.Key)!;
-edCopy.ChapterEdits![0][0].Title = "Changed, not saved";
-Check("chapter editor: the store hands out copies of the chapters too", overrides.Get(edBook.Key)!.ChapterEdits![0][0].Title == "Part One");
+edCopy.Chapters!.Marks![0] = new[] { new ChapterMark { Title = "Changed, not saved" } };
+Check("chapter editor: the store hands out copies of the chapters too", overrides.Get(edBook.Key)!.Chapters!.Marks![0][0].Title == "Part One");
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",

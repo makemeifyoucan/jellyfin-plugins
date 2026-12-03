@@ -140,8 +140,12 @@ public sealed class BooksController : AudiobooksControllerBase
         }
 
         var rows = Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100);
-        var home = Books.GetHome(user, rows, Plugin.Config.ShowNextInSeries, Plugin.Config.ShowListenAgainShelf);
-        home.NewInSeries = _newInSeries.For(user, rows);
+        // Only the rows that are on; the user's books and progress once, for all of them.
+        var config = Plugin.Config;
+        var shelves = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
+        var mine = shelves.ContinueListening || shelves.RecentlyAdded || shelves.ListenAgain ? Books.BooksWithProgress(user) : null;
+        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, rows, shelves);
+        home.NewInSeries = _newInSeries.For(user, rows, mine);
         try
         {
             home.Sections = HomeLayout.Read(_displayPreferences, user.Id);
@@ -169,22 +173,10 @@ public sealed class BooksController : AudiobooksControllerBase
             return Unauthorized();
         }
 
-        var s = Playback.ListeningStats.Compute(Books.Listening.Snapshot(user.Id), Playback.ListeningStats.Zone(timeZone, offset), DateTime.UtcNow);
-        var dto = new ListeningStatsDto
-        {
-            TodaySeconds = s.TodaySeconds,
-            WeekSeconds = s.WeekSeconds,
-            MonthSeconds = s.MonthSeconds,
-            YearSeconds = s.YearSeconds,
-            TotalSeconds = s.TotalSeconds,
-            CurrentStreakDays = s.CurrentStreakDays,
-            LongestStreakDays = s.LongestStreakDays,
-            Days = s.Days.Select(d => new ListeningDayDto { Date = d.Day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), Seconds = d.Seconds }).ToList(),
-            FinishedPerYear = s.FinishedPerYear.Select(y => new FinishedYearDto { Year = y.Year, Count = y.Count }).ToList()
-        };
+        var (dto, topBooks) = Playback.ListeningStats.Compute(Books.Listening.Snapshot(user.Id), Playback.ListeningStats.Zone(timeZone, offset), DateTime.UtcNow);
 
         // Books renamed away or removed since are left out (a rename moves their history to the new id).
-        foreach (var (bookId, seconds) in s.TopBooksThisMonth)
+        foreach (var (bookId, seconds) in topBooks)
         {
             if (Books.Index.GetBook(bookId) is { } book && Books.CanAccess(book, user))
             {

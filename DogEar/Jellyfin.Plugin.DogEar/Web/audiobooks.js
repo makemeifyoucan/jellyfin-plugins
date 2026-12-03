@@ -427,11 +427,14 @@
             if (state.playing || state.itemId) {
                 state.goneAt = state.goneAt || Date.now();
                 var asked = state.stopAsked && Date.now() - state.stopAsked < 15000; // a Stop pressed here: no need to wait
-                if (Date.now() - state.goneAt < GAP_MS && !asked) {
+                // Jellyfin named what plays next (or playBook did): wait for it, however long it takes to start.
+                var coming = state.switching && notYet(state.switching.at + 20000);
+                if (!asked && (coming || notYet(state.goneAt + GAP_MS))) {
                     return;
                 }
                 state.goneAt = 0;
                 state.stopAsked = 0;
+                state.switching = null;
                 state.playing = false;
                 state.paused = true;
                 onStopped();
@@ -451,7 +454,8 @@
             state.itemId = id;
             if (fileIndexOf(id) < 0) {
                 // A different book (or not a book at all) started. Jellyfin reuses one audio element, so the last
-                // book's speed and voice boost would carry over: back to its own until this turns out to be a book.
+                // book's voice boost would carry over (its speed doesn't: a new file starts at the element's default):
+                // back to plain until this turns out to be a book.
                 state.playing = false;
                 state.resolving = true;
                 resetElement(a);
@@ -498,7 +502,7 @@
         // undo the planned position, and acting on it (credits, the end, the sleep timer) would act on the wrong place.
         var sw = state.switching;
         if (sw) {
-            if (id !== sw.target && Date.now() - sw.at < 20000) {
+            if (id !== sw.target && notYet(sw.at + 20000)) {
                 render();
                 return;
             }
@@ -532,13 +536,23 @@
     // ------------------------------------------------------------------ when to look at the player
 
     // The player is looked at when something happens to the element (a file loaded or emptied, play, pause, a seek, a
-    // speed change, the end) or to Jellyfin's playback (a start, a stop), and at the next moment that matters, worked out
-    // after each look: the next chapter, the sleep timer's end, the up-next countdown, the end of the story. While the
-    // player is open its time is shown each second of the stream (timeupdate). A slow check stays as a safety net, for an
-    // element swapped without events.
+    // speed change, the end) or to Jellyfin's playback (a start, a stop), and at the next moment that matters: each check
+    // that waits names its moment (notYet), and nextMoment adds the timer's and the book's (the next chapter, the sleep
+    // timer's end, the up-next countdown, the end of the story). While the player is open its time is shown each second of
+    // the stream (timeupdate). A slow check stays as a safety net, for an element swapped without events.
     var SAFETY_MS = 10000;
+    var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
-    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1;
+    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
+
+    // Whether a moment hasn't come yet. One that hasn't is a moment to look again (the soonest is woken for).
+    function notYet(t) {
+        if (Date.now() < t) {
+            wakeTimes.push(t);
+            return true;
+        }
+        return false;
+    }
 
     function tickSoon() {
         if (!tickQueued) {
@@ -572,8 +586,8 @@
     });
 
     // Jellyfin's own word on playback. A stop with nothing to play next (its Stop, the end of the queue, an error) is a
-    // stop at once, not after GAP_MS: between two files, and when a new item replaces the playing one, it names the next
-    // item (playbackmanager.js, onPlaybackStopped and onPlaybackChanging).
+    // stop at once, not after GAP_MS. Between two files, and when a new item replaces the playing one, it names the next
+    // item (playbackmanager.js, onPlaybackStopped and onPlaybackChanging): that is a switch, waited for (see look).
     function hookPlaybackEvents() {
         var pm = localPlayer();
         if (!pm || !window.Events || pm.__abpEvents) {
@@ -582,7 +596,10 @@
         pm.__abpEvents = true;
         window.Events.on(pm, 'playbackstart', tickSoon);
         window.Events.on(pm, 'playbackstop', function (e, info) {
-            if (!(info && info.nextItem) && !audioEl()) {
+            var next = info && info.nextItem;
+            if (next && next.Id) {
+                state.switching = state.switching || { at: Date.now(), target: normId(next.Id) };
+            } else if (!audioEl()) {
                 state.stopAsked = Date.now();
             }
             tickSoon();
@@ -602,22 +619,12 @@
         }, ms);
     }
 
-    // How long until the next moment that matters, in ms (-1: none): a missing source becoming a stop, a planned file
-    // switch giving up, the stream's timeline decided, the end of the wait after a seek, the sleep timer (its fade, its
-    // end, its label's seconds on the open player), and while playing the next chapter, the up-next countdown and the end
-    // of the story (positions, at the element's speed).
+    // How long until the next moment that matters, in ms (-1: none): those the checks named (notYet), the sleep timer
+    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter,
+    // the up-next countdown and the end of the story (positions, at the element's speed).
     function nextMoment() {
-        var now = Date.now(), at = [];
-        if (state.goneAt) {
-            at.push(state.goneAt + GAP_MS);
-        }
-        if (state.switching) {
-            at.push(state.switching.at + 20000);
-        }
-        if (state.src && !state.offsetKnown) {
-            at.push(state.srcSeenAt + 5000);
-        }
-        at.push((state.lastSeekAt || 0) + 2500, state.creditsAllowed ? state.creditsAllowed.at + 3000 : 0);
+        var now = Date.now(), at = wakeTimes;
+        wakeTimes = [];
         if (sleep && sleep.mode === 'time' && sleep.pausedAt) {
             at.push(sleep.pausedAt + SLEEP_BREAK_MS);
         } else if (sleep && sleep.mode === 'time') {
@@ -630,7 +637,13 @@
         var d = state.detail;
         if (d && state.playing && !state.paused && state.offsetKnown) {
             var pos = bookPos(), r = rate(), end = storyEnd(), marks = [end - TICKS / 2];
-            chapters().forEach(function (c) { marks.push(c.BookStartTicks); });
+            var list = chapters();
+            for (var i = 0; i < list.length; i++) {
+                if (list[i].BookStartTicks > pos) {
+                    marks.push(list[i].BookStartTicks); // the next chapter (they are in book order)
+                    break;
+                }
+            }
             if (sleep && sleep.mode === 'chapter' && sleep.end) {
                 marks.push(sleep.end - TICKS / 2);
             }
@@ -641,26 +654,19 @@
                     at.push(now + 1000);
                 }
             }
-            var soonest = Infinity;
             marks.forEach(function (m) {
-                if (m > pos && m < soonest) {
-                    soonest = m;
+                if (m > pos) {
+                    at.push(now + (m - pos) / r / (TICKS / 1000) + 20);
                 }
             });
-            if (soonest < Infinity) {
-                at.push(now + (soonest - pos) / r / (TICKS / 1000) + 20);
-            }
-            if (state.urlStart) {
-                at.push(state.lastServerSync + 10000);
-            }
         }
-        var next = Infinity;
+        var soonest = Infinity;
         at.forEach(function (t) {
-            if (t > now && t < next) {
-                next = t;
+            if (t > now && t < soonest) {
+                soonest = t;
             }
         });
-        return next === Infinity ? -1 : Math.max(20, Math.ceil(next - now));
+        return soonest === Infinity ? -1 : Math.max(20, Math.ceil(soonest - now));
     }
 
     // ------------------------------------------------------------------ smart rewind, credits, up next
@@ -681,7 +687,7 @@
         }
         var away = Date.now() - state.pausedAt, sameStream = state.pausedSrc === a.src;
         state.pausedAt = 0;
-        if (!sameStream || Date.now() - (state.lastSeekAt || 0) < 2500) {
+        if (!sameStream || Date.now() - (state.lastSeekAt || 0) < SEEK_SETTLE_MS) {
             return;
         }
         var secs = rewindSeconds(away);
@@ -701,12 +707,12 @@
 
     function checkCreditsAndEnd() {
         var d = state.detail;
-        if (!d || state.paused || Date.now() - (state.lastSeekAt || 0) < 2500) {
+        if (!d || state.paused || notYet((state.lastSeekAt || 0) + SEEK_SETTLE_MS)) {
             return; // right after a seek the position can still be the old one
         }
         var c = currentChapter(), pos = bookPos(), end = storyEnd();
         var allowed = state.creditsAllowed;
-        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && Date.now() - allowed.at > 3000))) {
+        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !notYet(allowed.at + 3000)))) {
             state.creditsAllowed = allowed = null;
         }
         if (pos < end - (Math.max(cfg.AutoPlayCountdownSeconds || 0, 0) + 15) * TICKS) {
@@ -774,7 +780,7 @@
     // wrong for some setups and made the position read double. Decide per stream from its first readings.
     function trackStream(a) {
         if (a.src === state.src) {
-            if (!state.offsetKnown && (a.currentTime > 0.3 || (a.readyState >= 1 && Date.now() - state.srcSeenAt > 5000))) {
+            if (!state.offsetKnown && (a.currentTime > 0.3 || (a.readyState >= 1 && !notYet(state.srcSeenAt + 5000)))) {
                 var local = a.currentTime * TICKS;
                 state.offsetTicks = Math.abs(local - state.urlStart) < Math.abs(local) ? 0 : state.urlStart;
                 state.offsetKnown = true;
@@ -808,7 +814,7 @@
     // For transcoded streams only: confirm the choice against the position Jellyfin's player reports to the server.
     // Only ever picks between the two plausible timelines, and never right after a seek (the server lags behind).
     function validateOffset(a) {
-        if (!state.urlStart || Date.now() - state.lastServerSync < 10000 || Date.now() - (state.lastSeekAt || 0) < 15000) {
+        if (!state.urlStart || notYet(state.lastServerSync + 10000) || notYet((state.lastSeekAt || 0) + 15000)) {
             return;
         }
         state.lastServerSync = Date.now();
@@ -1357,12 +1363,12 @@
         g.on = on;
     }
 
-    // The element back to Jellyfin's own speed and sound (another item plays on it, or nothing).
+    // The element back to Jellyfin's own sound (another item plays on it, or nothing). Its speed needs nothing: only
+    // playbackRate is set, and loading the next file puts it back to the element's default.
     function resetElement(a) {
         if (!a) {
             return;
         }
-        writeRate(a, 1);
         var g = graphs && graphs.get(a);
         if (g && !g.plain && g.on) {
             routeBoost(g, false);
@@ -1481,7 +1487,7 @@
         }
     }, true);
     // ratechange arrives after the change (a queued event), when settingRate is false again: only a rate on one of the
-    // loaded book's files is the book's, not resetElement's 1 for the next item while that book is still loaded.
+    // loaded book's files is the book's, not the default a new item starts at while that book is still loaded.
     document.addEventListener('ratechange', function (e) {
         var a = e.target;
         if (!settingRate && a && a.classList && a.classList.contains('mediaPlayerAudio') && state.detail && !state.resolving && a.playbackRate > 0 && a.readyState > 0
@@ -1493,16 +1499,21 @@
 
     // ------------------------------------------------------------------ sleep timer
 
-    // Ends the timer, putting back the volume its fade-out turned down: Jellyfin saves the element's volume as the
-    // listener's own, so a fade cut short (stop, a new timer, off) would otherwise stay. The element itself, as
-    // audioEl() has none once playback stopped.
-    function clearSleep() {
-        if (sleep && sleep.vol != null) {
-            var a = document.querySelector('audio.mediaPlayerAudio');
-            if (a) {
-                a.volume = sleep.vol;
-            }
+    // Puts back the volume the timer's fade-out turned down: Jellyfin saves the element's volume as the listener's own,
+    // so a fade cut short (stop, pause, +5, a new timer, off) would otherwise stay; the fade picks up again from there.
+    // The element itself, as audioEl() has none once playback stopped.
+    function restoreSleepVolume() {
+        var a = document.querySelector('audio.mediaPlayerAudio');
+        if (sleep && sleep.vol != null && a) {
+            a.volume = sleep.vol;
         }
+        if (sleep) {
+            sleep.vol = null;
+        }
+    }
+
+    function clearSleep() {
+        restoreSleepVolume();
         sleep = null;
     }
 
@@ -1544,24 +1555,18 @@
             toast((bedtime ? 'Bedtime: p' : 'P') + 'ausing in ' + option + ' minutes');
         }
         if (option !== 'off' && !bedtime && state.detail) {
-            sleepPrefsFrom(state.detail).timer = String(option);
-            saveSettings(state.detail, { SleepTimer: String(option) });
+            sleepPrefsFrom(state.detail).timer = option;
+            saveSettings(state.detail, { SleepTimer: option });
         }
         render();
     }
 
-    // Paused during the fade-out, the volume goes back meanwhile (Jellyfin keeps the element's volume as the
-    // listener's); the fade picks up again from there.
+    // A paused timer keeps the time it had left (pausedAt set), with the volume back meanwhile.
     function pauseSleep() {
-        if (sleep && sleep.mode === 'time' && sleep.endAt) {
+        if (sleep && sleep.mode === 'time' && !sleep.pausedAt) {
             sleep.left = Math.max(0, sleep.endAt - Date.now());
             sleep.pausedAt = Date.now();
-            sleep.endAt = 0;
-            var a = document.querySelector('audio.mediaPlayerAudio');
-            if (sleep.vol != null && a) {
-                a.volume = sleep.vol;
-            }
-            sleep.vol = null;
+            restoreSleepVolume();
         }
     }
 
@@ -1578,7 +1583,7 @@
 
     // Time left on a timer, running or paused.
     function sleepLeft() {
-        return sleep.endAt ? sleep.endAt - Date.now() : sleep.left;
+        return sleep.pausedAt ? sleep.left : sleep.endAt - Date.now();
     }
 
     // "+5 min", in the timer's last minute (a button on the player, or a shake of the phone): from now if it ran out,
@@ -1587,15 +1592,11 @@
         if (!sleep || sleep.mode !== 'time') {
             return;
         }
-        var a = document.querySelector('audio.mediaPlayerAudio');
-        if (sleep.vol != null && a) {
-            a.volume = sleep.vol;
-        }
-        sleep.vol = null;
-        if (sleep.endAt) {
-            sleep.endAt = Math.max(sleep.endAt, Date.now()) + 5 * 60000;
-        } else {
+        restoreSleepVolume();
+        if (sleep.pausedAt) {
             sleep.left += 5 * 60000;
+        } else {
+            sleep.endAt = Math.max(sleep.endAt, Date.now()) + 5 * 60000;
         }
         toast('Sleep timer: 5 more minutes');
         if (navigator.vibrate) {
@@ -1607,7 +1608,7 @@
     }
 
     function sleepEndsSoon() {
-        return !!(sleep && sleep.mode === 'time' && sleep.endAt && sleepLeft() <= 60000);
+        return !!(sleep && sleep.mode === 'time' && !sleep.pausedAt && sleepLeft() <= 60000);
     }
 
     // A shake (three jolts within 1.5 s) in the timer's last minute extends it, where the browser passes on the phone's
@@ -1647,15 +1648,15 @@
 
     // Bedtime: from the user's hour until 6:00, a book starting (or going on after a pause) with no timer set starts
     // their last one.
-    function inBedtime(hour, now) {
-        var h = (now || new Date()).getHours();
+    function inBedtime(hour) {
+        var h = new Date().getHours();
         return hour >= 6 ? h >= hour || h < 6 : h >= hour && h < 6;
     }
 
     function bedtimeSleep() {
         var prefs = sleepPrefsFrom(state.detail);
         if (!sleep && prefs.bedtime != null && prefs.timer && state.detail && inBedtime(prefs.bedtime)) {
-            setSleep(prefs.timer === 'chapter' ? 'chapter' : parseInt(prefs.timer, 10), 'bedtime');
+            setSleep(prefs.timer, 'bedtime');
         }
     }
 
@@ -1710,7 +1711,7 @@
             due = left <= 0;
         } else if (sleep.mode === 'chapter') {
             if ((state.lastSeekAt || 0) > sleep.at) {
-                if (Date.now() - state.lastSeekAt < 2500) {
+                if (notYet(state.lastSeekAt + SEEK_SETTLE_MS)) {
                     return; // right after a seek the position can still be the old one
                 }
                 sleep.at = Date.now();
@@ -2436,13 +2437,21 @@
     // lets clicks through to it), or a plain box in the TV layout, where the card itself takes focus. Inside, an
     // <img loading="lazy"> rather than a background image, so a big library only fetches the covers in view; the media
     // icon when there's no cover.
+    // A card's cover: the picture, or Jellyfin's coloured placeholder (by title) with headphones.
+    function coverClass(url, title) {
+        return url ? '' : ' defaultCardBackground defaultCardBackground' + (1 + (title || '').length % 5);
+    }
+
+    function coverInner(url) {
+        return url ? '<img class="abp-img" loading="lazy" alt="" src="' + esc(url) + '">' : icon('headphones', 'cardImageIcon');
+    }
+
     function cardImageHtml(b, size, extra, label) {
         var url = imageUrl(b, size);
         var tag = isTvLayout() ? 'div' : 'a';
         return '<' + tag + (tag === 'a' ? ' href="#/details?id=' + esc(b.Id) + '&serverId=' + esc(serverId()) + '"' : '') +
-            ' class="cardImageContainer coveredImage cardContent itemAction' + (url ? '' : ' defaultCardBackground defaultCardBackground' + (1 + (b.Title || '').length % 5)) + ' abp-card-image" data-card-act="info" role="img" aria-label="' + esc(label || b.Title) + '">' +
-            (url ? '<img class="abp-img" loading="lazy" alt="" src="' + esc(url) + '">' : icon('headphones', 'cardImageIcon')) +
-            (extra || '') + '</' + tag + '>';
+            ' class="cardImageContainer coveredImage cardContent itemAction' + coverClass(url, b.Title) + ' abp-card-image" data-card-act="info" role="img" aria-label="' + esc(label || b.Title) + '">' +
+            coverInner(url) + (extra || '') + '</' + tag + '>';
     }
 
     function progressBarHtml(b, containerClass) {
@@ -2796,8 +2805,8 @@
         return '<button type="button" class="card overflowSquareCard card-hoverable abp-card abp-new-card itemAction" data-series="' + esc(n.Series) + '" data-author="' + esc(n.Author || '') + '">' +
             '<div class="cardBox cardBox-bottompadded"><div class="cardScalable">' +
                 '<div class="cardPadder cardPadder-overflowSquare lazy-hidden-children">' + icon('headphones', 'cardImageIcon') + '</div>' +
-                '<div class="cardImageContainer coveredImage cardContent' + (n.CoverUrl ? '' : ' defaultCardBackground defaultCardBackground' + (1 + n.Title.length % 5)) + '" role="img" aria-label="' + esc(n.Title + ', new in ' + n.Series) + '">' +
-                    (n.CoverUrl ? '<img class="abp-img" loading="lazy" alt="" src="' + esc(n.CoverUrl) + '">' : icon('headphones', 'cardImageIcon')) + '</div>' +
+                '<div class="cardImageContainer coveredImage cardContent' + coverClass(n.CoverUrl, n.Title) + '" role="img" aria-label="' + esc(n.Title + ', new in ' + n.Series) + '">' +
+                    coverInner(n.CoverUrl) + '</div>' +
             '</div>' +
             '<div class="cardText cardTextCentered cardText-first"><bdi>' + esc(n.Title) + '</bdi></div>' +
             '<div class="cardText cardTextCentered cardText-secondary"><bdi>' + esc(seriesLine({ Series: n.Series, SeriesIndex: n.Sequence })) + '</bdi></div>' +
@@ -3390,18 +3399,24 @@
         return api.post('Books/' + id + '/Chapters', null, { Chapters: list }).then(function () {
             toast(done);
             delete detailCache[id];
-            if (state.detail && state.detail.Book.Id === id) {
-                loadDetail(id, true).then(function (fresh) {
-                    if (state.detail && state.detail.Book.Id === id) {
-                        state.detail = fresh;
-                        render();
-                    }
-                }, function () {});
-            }
-            refreshAll();
+            reloadAfterEdit(id);
         }, function (err) {
             toast(err && err.status === 400 ? 'These chapters can\'t be saved' : 'Could not save the chapters');
         });
+    }
+
+    // After an admin's edit of a book (cached copies dropped by the caller): the player's copy if it is that book, and
+    // every page showing books.
+    function reloadAfterEdit(id) {
+        if (state.detail && state.detail.Book.Id === id) {
+            loadDetail(id, true).then(function (fresh) {
+                if (state.detail && state.detail.Book.Id === id) {
+                    state.detail = fresh;
+                    render();
+                }
+            }, function () {});
+        }
+        refreshAll();
     }
 
     // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
@@ -4196,9 +4211,6 @@
     function sleepMenu(anchor) {
         var prefs = sleepPrefsFrom(state.detail), last = prefs.timer;
         var choices = ['5', '10', '15', '30', '45', '60', '90', 'chapter'];
-        if (last && choices.indexOf(last) < 0) {
-            choices.push(last);
-        }
         // The last choice first.
         var items = choices.filter(function (c) { return c !== last; }).map(function (c) { return { id: c, name: sleepChoiceName(c) }; });
         if (last) {
@@ -4213,7 +4225,7 @@
                 return bedtimeMenu(anchor);
             }
             if (v) {
-                setSleep(v === 'off' || v === 'chapter' ? v : parseInt(v, 10));
+                setSleep(v);
             }
             return null;
         });
@@ -4398,15 +4410,9 @@
                     return api.post('Books/' + book.Id + '/Edit', null, body);
                 }).then(function () {
                     toast('Saved');
-                    detailCache = {};
+                    detailCache = {}; // its title, series and author show on other books' pages too
                     closeDialog(d);
-                    if (state.detail && state.detail.Book.Id === book.Id) {
-                        loadDetail(book.Id, true).then(function (fresh) {
-                            state.detail = fresh;
-                            render();
-                        });
-                    }
-                    refreshAll();
+                    reloadAfterEdit(book.Id);
                 }, function () {
                     saveBtn.disabled = false;
                     toast('Could not save changes');

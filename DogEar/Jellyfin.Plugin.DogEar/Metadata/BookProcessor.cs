@@ -101,7 +101,7 @@ public sealed class BookProcessor
         // in-memory "already looked" check comes before the database query for embedded chapters.
         var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
         book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
-        var edits = _overrides.Get(book.Key) is { } o && o.ChaptersFit(book.Files.Count) ? o.ChapterEdits : null;
+        var edits = _overrides.Get(book.Key)?.ChaptersFor(book)?.Marks;
         if (edits is not { Count: > 0 } && !Plugin.Config.ReadSidecarChapters && !Plugin.Config.UseAudibleChapters)
         {
             return;
@@ -124,7 +124,7 @@ public sealed class BookProcessor
 
             try
             {
-                List<ChapterMark>? marks = null;
+                IReadOnlyList<ChapterMark>? marks = null;
                 if (edits?.TryGetValue(fi, out marks) == true)
                 {
                     KeepEditedChapters(file, marks!);
@@ -146,7 +146,7 @@ public sealed class BookProcessor
 
     // An admin edited the file's chapters: no side-car or Audible read replaces them, and when Jellyfin has read the
     // file's own again (the file changed, or the book was renamed into new items) the edit goes back in.
-    private void KeepEditedChapters(BaseItem file, List<ChapterMark> marks)
+    private void KeepEditedChapters(BaseItem file, IReadOnlyList<ChapterMark> marks)
     {
         var stored = _chapters.GetChapters(file.Id);
         if (!stored.Select(c => (c.StartPositionTicks, c.Name)).SequenceEqual(marks.Select(m => (m.Start, (string?)m.Title))))

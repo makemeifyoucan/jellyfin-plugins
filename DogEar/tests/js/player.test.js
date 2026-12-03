@@ -1892,8 +1892,8 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('events: the book plays', bar() === 'Open the audiobook player', bar());
         a.setAttribute('src', '');
         w.Events.trigger(pm, 'playbackstop', [{ nextItem: { Id: 'next' } }]); // between two files
-        await wait(400);
-        check('events: a stop that names a next item waits for it', bar() === 'Open the audiobook player', bar());
+        await wait(5600);
+        check('events: a stop that names a next item waits for it, past the 5 s gap', bar() === 'Open the audiobook player', bar());
         a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.m4b?Static=true');
         await wait(300);
         a.setAttribute('src', '');
