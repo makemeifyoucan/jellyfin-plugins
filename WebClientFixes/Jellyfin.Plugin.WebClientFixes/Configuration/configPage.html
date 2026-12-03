@@ -368,6 +368,11 @@
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
+            // Each checkbox's id is its setting's name; every one is on unless the stored settings say false.
+            var SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap',
+                'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder',
+                'FixAppLinks', 'FixStreamPosition', 'AutoRetire'];
+
             // Save writes every switch, so it waits until they show the stored settings: unloaded, they'd all read as off.
             var loaded = false;
 
@@ -375,21 +380,7 @@
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    q('FixStalePlayer').checked = c.FixStalePlayer !== false;
-                    q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
-                    q('WakeAudio').checked = c.WakeAudio !== false;
-                    q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
-                    q('FixPauseKey').checked = c.FixPauseKey !== false;
-                    q('FixBitrateCap').checked = c.FixBitrateCap !== false;
-                    q('FixSubtitleOffset').checked = c.FixSubtitleOffset !== false;
-                    q('FixDashboardPages').checked = c.FixDashboardPages !== false;
-                    q('FixHomeRefresh').checked = c.FixHomeRefresh !== false;
-                    q('FixAppFullscreen').checked = c.FixAppFullscreen !== false;
-                    q('FixHomeRows').checked = c.FixHomeRows !== false;
-                    q('FixShuffleOrder').checked = c.FixShuffleOrder !== false;
-                    q('FixAppLinks').checked = c.FixAppLinks !== false;
-                    q('FixStreamPosition').checked = c.FixStreamPosition !== false;
-                    q('AutoRetire').checked = c.AutoRetire !== false;
+                    SWITCHES.forEach(function (id) { q(id).checked = c[id] !== false; });
                     loaded = true;
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
@@ -403,21 +394,7 @@
                 }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    c.FixStalePlayer = q('FixStalePlayer').checked;
-                    c.FixNowPlayingStop = q('FixNowPlayingStop').checked;
-                    c.WakeAudio = q('WakeAudio').checked;
-                    c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
-                    c.FixPauseKey = q('FixPauseKey').checked;
-                    c.FixBitrateCap = q('FixBitrateCap').checked;
-                    c.FixSubtitleOffset = q('FixSubtitleOffset').checked;
-                    c.FixDashboardPages = q('FixDashboardPages').checked;
-                    c.FixHomeRefresh = q('FixHomeRefresh').checked;
-                    c.FixAppFullscreen = q('FixAppFullscreen').checked;
-                    c.FixHomeRows = q('FixHomeRows').checked;
-                    c.FixShuffleOrder = q('FixShuffleOrder').checked;
-                    c.FixAppLinks = q('FixAppLinks').checked;
-                    c.FixStreamPosition = q('FixStreamPosition').checked;
-                    c.AutoRetire = q('AutoRetire').checked;
+                    SWITCHES.forEach(function (id) { c[id] = q(id).checked; });
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);

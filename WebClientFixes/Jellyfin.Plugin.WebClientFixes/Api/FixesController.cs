@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
@@ -27,7 +28,8 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes (the fixes it runs come in the
-    /// script tag's data attributes, not the URL). Read and gzipped once; sent gzipped where the device accepts it.
+    /// script tag's data attributes, not the URL). Read once, without its whole-line comments, and compressed once; sent
+    /// Brotli-compressed where the device takes br, else gzipped where it takes gzip.
     /// </summary>
     [HttpGet("fixes.js")]
     [AllowAnonymous]
@@ -41,7 +43,14 @@ public sealed class FixesController : ControllerBase
 
         Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
         Response.Headers.Vary = "Accept-Encoding";
-        if (AcceptsGzip(Request.Headers.AcceptEncoding.ToString()))
+        var acceptEncoding = Request.Headers.AcceptEncoding.ToString();
+        if (AcceptsBrotli(acceptEncoding))
+        {
+            Response.Headers.ContentEncoding = "br";
+            return File(script.Brotli, "application/javascript; charset=utf-8");
+        }
+
+        if (AcceptsGzip(acceptEncoding))
         {
             Response.Headers.ContentEncoding = "gzip";
             return File(script.Gzipped, "application/javascript; charset=utf-8");
@@ -50,14 +59,40 @@ public sealed class FixesController : ControllerBase
         return File(script.Plain, "application/javascript; charset=utf-8");
     }
 
-    /// <summary>Whether an Accept-Encoding header takes gzip (and doesn't refuse it with q=0). Pure, for tests.</summary>
-    public static bool AcceptsGzip(string acceptEncoding)
+    /// <summary>Whether an Accept-Encoding header takes gzip, by name or "*" (and doesn't refuse it with q=0). Pure, for tests.</summary>
+    public static bool AcceptsGzip(string acceptEncoding) => Accepts(acceptEncoding, "gzip", true);
+
+    /// <summary>Whether an Accept-Encoding header takes Brotli by name (not refused with q=0); "*" is left to gzip, which every device decodes. Pure, for tests.</summary>
+    public static bool AcceptsBrotli(string acceptEncoding) => Accepts(acceptEncoding, "br", false);
+
+    /// <summary>
+    /// The script as sent: without its whole-line comments (lines whose first non-blank characters are //) and the
+    /// /* ... */ block it opens with; every other line exactly as it is. fixes.js is ES5 with no line continuations, so no
+    /// such line is inside a string. Pure, for tests.
+    /// </summary>
+    public static string StripComments(string script)
+    {
+        var lines = script.Split('\n');
+        var from = 0;
+        if (lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
+        {
+            var close = Array.FindIndex(lines, l => l.Contains("*/", StringComparison.Ordinal));
+            if (close >= 0 && lines[close].TrimEnd().EndsWith("*/", StringComparison.Ordinal))
+            {
+                from = close + 1; // nothing after the block on its last line
+            }
+        }
+
+        return string.Join('\n', lines.Skip(from).Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+    }
+
+    private static bool Accepts(string acceptEncoding, string coding, bool star)
     {
         foreach (var part in acceptEncoding.Split(','))
         {
             var bits = part.Split(';');
             var name = bits[0].Trim();
-            if (!name.Equals("gzip", StringComparison.OrdinalIgnoreCase) && name != "*")
+            if (!name.Equals(coding, StringComparison.OrdinalIgnoreCase) && !(star && name == "*"))
             {
                 continue;
             }
@@ -77,18 +112,26 @@ public sealed class FixesController : ControllerBase
             return null;
         }
 
-        using var plain = new MemoryStream();
-        stream.CopyTo(plain);
-        using var gzipped = new MemoryStream();
-        using (var gzip = new GZipStream(gzipped, CompressionLevel.SmallestSize, true))
-        {
-            gzip.Write(plain.GetBuffer(), 0, (int)plain.Length);
-        }
-
-        return new ScriptBytes(plain.ToArray(), gzipped.ToArray());
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var plain = Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
+        return new ScriptBytes(
+            plain,
+            Compress(plain, s => new GZipStream(s, CompressionLevel.SmallestSize, true)),
+            Compress(plain, s => new BrotliStream(s, CompressionLevel.SmallestSize, true)));
     });
 
-    private sealed record ScriptBytes(byte[] Plain, byte[] Gzipped);
+    private static byte[] Compress(byte[] data, Func<Stream, Stream> compressor)
+    {
+        using var output = new MemoryStream();
+        using (var compressing = compressor(output))
+        {
+            compressing.Write(data, 0, data.Length);
+        }
+
+        return output.ToArray();
+    }
+
+    private sealed record ScriptBytes(byte[] Plain, byte[] Gzipped, byte[] Brotli);
 
     /// <summary>A device reports that a fix stepped in.</summary>
     [HttpPost("Applied")]

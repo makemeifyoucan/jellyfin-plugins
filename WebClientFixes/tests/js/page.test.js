@@ -64,6 +64,8 @@ async function open(status, config) {
         s.q('FixPauseKey').checked = false;
         await s.save();
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true);
+        const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
+        check('page: every checkbox on the page is saved, under its id', boxes.length === 15 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
         s.q('wcfStatus').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());

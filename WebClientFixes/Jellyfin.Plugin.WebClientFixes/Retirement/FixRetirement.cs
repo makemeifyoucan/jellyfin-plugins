@@ -104,7 +104,7 @@ public sealed class FixRetirement
                 foreach (var info in _catalog)
                 {
                     var s = State(info.Id);
-                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && SwitchOf(config, info.Id) && info.Checks != FixCatalog.None)
+                    if (s.Mode is FixMode.Active or FixMode.Checking && config.AutoRetire && info.IsOn(config) && info.Checks != FixCatalog.None)
                     {
                         SetMode(info, s, FixMode.Checking, now, now + CheckFor, $"Jellyfin was upgraded from {Display(last)} to {shown}: checking whether it still needs this fix, until {(now + CheckFor):yyyy-MM-dd} at the latest");
                     }
@@ -305,8 +305,6 @@ public sealed class FixRetirement
 
     private static Version? ParseVersion(string? s) => Version.TryParse(s, out var v) ? Normalize(v) : null;
 
-    private static bool SwitchOf(PluginConfiguration config, string id) => config.EnabledFixes().Contains(id);
-
     private static string Where(string? deviceName, string? detail)
     {
         var device = FixLog.Clean(deviceName, 60);
@@ -371,7 +369,7 @@ public sealed class FixRetirement
         var changed = false;
         foreach (var info in _catalog)
         {
-            var on = SwitchOf(config, info.Id);
+            var on = info.IsOn(config);
             var known = _data.Switches.TryGetValue(info.Id, out var was);
             if (known && !was && on)
             {

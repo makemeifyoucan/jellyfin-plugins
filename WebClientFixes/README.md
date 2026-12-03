@@ -32,7 +32,7 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 | `pause-key` | LG webOS TVs (webOS 6 and others that send the key the same way): pressing Pause on the remote does nothing since Jellyfin 12.0; Play and the on-screen pause button still work | The remote sends key code 19 with an empty `code`. `keyboardNavigation.js` `getKeyName` names a key by its key code first, then by its `code`, and 12.0 dropped `19: 'Pause'` from its table, so the key has no name. Reported as [jellyfin-web #8484](https://github.com/jellyfin/jellyfin-web/issues/8484) (and jellyfin-webos #360) | When Jellyfin leaves a key code 19 press unhandled (it marks every key it acts on), whatever `code` came with it (empty, or another name) but `"Pause"`, passes it on as the key newer firmware sends (`code: "Pause"`). Samsung's Tizen app bundles its own jellyfin-web, which no server plugin reaches |
 | `native-subtitles` | Chrome, Edge, Brave and other Chromium browsers on a computer: in fullscreen, subtitles vanish once the controls fade out, mostly on 1440p and 4K screens, and come back while the mouse moves | Subtitle styling "Auto" (the default) uses Jellyfin's own subtitle element for Firefox, Safari and others, but leaves Chromium on the browser's text track renderer, whose subtitles vanish there. Reported as [jellyfin-web #6728](https://github.com/jellyfin/jellyfin-web/issues/6728) and [#8621](https://github.com/jellyfin/jellyfin-web/issues/8621) (also #5665, #8622) | While a video plays, "Auto" means Jellyfin's subtitle element on desktop Chromium too. "Native" or "Custom" chosen in Settings › Subtitles is left alone, and no setting is changed |
 | `subtitle-offset` | Every web player (browsers, the Android app, TVs): a subtitle offset typed into the box beyond 30 s either way is cut back to 30 when you press Enter | `subtitlesync.js` hands the typed number to the slider beside the box (`subtitleSyncSlider.updateOffset`), a range input limited to `min="-30" max="30"`, which clamps it; the offset applied and the box then show 30. Reported as [jellyfin-web #3783](https://github.com/jellyfin/jellyfin-web/issues/3783) (confirmed) | After Jellyfin has handled Enter, a typed value outside the slider's range that came back clamped is set again through the slider's own `updateOffset`, with the slider's range widened to hold it |
-| `dashboard-pages` | Dashboard: "Unexpected Application Error! r.map is not a function", often behind a reverse proxy, and it stays broken until the browser's stored data is cleared | The dashboard menu lists plugin pages from `GET /web/ConfigurationPages` (`PluginDrawerSection.tsx`: `pagesInfo?.map`). An answer that isn't JSON (an empty body, or `index.html` from a proxy serving `/web/` itself) comes back from axios as text (`silentJSONParsing`), and `.map` on text throws. react-query keeps it in IndexedDB (`jellyfin-query-cache`, up to a day) and the dashboard crashes on it before fetching again. Reported as [jellyfin-web #8190](https://github.com/jellyfin/jellyfin-web/issues/8190) | Such an answer reads as an empty list (`XMLHttpRequest` `responseText` for that request only), and at start-up a saved non-list for `ConfigurationPages` is dropped from idb-keyval's store before jellyfin-web restores it |
+| `dashboard-pages` | Dashboard: "Unexpected Application Error! r.map is not a function", often behind a reverse proxy, and it stays broken until the browser's stored data is cleared | The dashboard menu lists plugin pages from `GET /web/ConfigurationPages` (`PluginDrawerSection.tsx`: `pagesInfo?.map`). An answer that isn't JSON (an empty body, or `index.html` from a proxy serving `/web/` itself) comes back from axios as text (`silentJSONParsing`), and `.map` on text throws. react-query keeps it in IndexedDB (`jellyfin-query-cache`, up to a day) and the dashboard crashes on it before fetching again. Reported as [jellyfin-web #8190](https://github.com/jellyfin/jellyfin-web/issues/8190) | Such an answer reads as an empty list (`XMLHttpRequest` `responseText` for that request only), and a saved non-list for `ConfigurationPages` is dropped from idb-keyval's store at start-up, before jellyfin-web restores it: the store is looked through once a week while the fix is on (no such answer gets saved then), and at the first page load after it was off |
 | `home-rows` | Every web client on 12.x: after watching something or marking it played, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh | 12.x loads those rows through its query cache (`queryClient.fetchQuery`, keys `['User', id, 'ResumeItems' / 'NextUp' / 'LatestMedia', ...]`), which counts an answer fresh for a minute and saves it to IndexedDB across reloads. A watch-status change (`UserDataChanged`, `QueryClientEventHandler.tsx`) marks only `['User', id, 'Items']` stale, which doesn't cover those keys. Reported as [jellyfin-web #8498](https://github.com/jellyfin/jellyfin-web/issues/8498) (reproducible on the demo server) and [#8543](https://github.com/jellyfin/jellyfin-web/issues/8543) | When Jellyfin marks `['User', id, 'Items']` stale, that user's cached home rows are marked stale with it, so the home screen fetches them anew; and each row's first fetch after the page loads is fresh (an answer saved before a reload may predate a change). Otherwise they keep Jellyfin's cache. The query client is the `client` prop of the provider at the top of jellyfin-web's React tree, found from `#reactRoot` as soon as React first renders |
 | `shuffle-order` | Every web client: with a filter on (only unplayed movies, favourite songs), Shuffle plays the items in the order shown | The library's Shuffle button (`ShuffleButton.tsx`), with filters on, calls `playbackManager.play({ items, queryOptions: { SortBy: ['Random'] } })` without `shuffle: true`; for movies, episodes and songs `play()` takes `items` as they come, and the random sort only applies when a folder's contents are fetched. Reported as [jellyfin-web #8617](https://github.com/jellyfin/jellyfin-web/issues/8617) (confirmed) | Such a queue is shuffled before it plays. Series and albums are left as they are |
 | `stream-position` | Every web player: changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00 | `playbackManager` reloads at `getCurrentTicks(player)`: `player.currentTime()` plus the stream's transcoding offset. Until the new stream starts it still holds the old stream's offset while the video element is already at 0, so a second change reads the old offset (often 0). Reported as [jellyfin-web #8725](https://github.com/jellyfin/jellyfin-web/issues/8725) | The position before the first change is kept; while the reload runs (the video element's `loadstart` to `playing`), a further change finds the player's time answered from it, so the reload starts there |
@@ -54,7 +54,7 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
 Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
-(a check keeps track of 32 devices at most), and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
+(and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
 ends after 30 days and the fix stays on.
 Changes reach a device at its next page load, like a change of switches.
 
@@ -120,11 +120,15 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts:
 `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>" data-c="<being checked>" data-w="<being watched>">`
 (`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
-cached copy of the script per version, whatever the switches; the server reads it once and sends it gzipped (about 23 KB)
-to devices that accept that. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or retired,
-nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can happen
-(the subtitle fix's on desktop Chromium, the home screen fix's touch listener while a video is out in the app's player);
-nothing in it runs on a timer.
+cached copy of the script per version, whatever the switches. The server reads it once, without its whole-line comments
+(61 KB of `fixes.js`'s 90), compresses it once and sends it Brotli-compressed (about 13 KB) to devices that accept `br`,
+which every current browser and WebView does, else gzipped (about 15 KB). Nothing on disk changes, so it survives
+Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the hooks of the fixes that
+are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the Android app's waits for its
+`NavigationHelper` and `ExoPlayer` only in the app, the home screen fix's touch listener while a video is out in the
+app's player). Nothing in it polls between events: its timers are single looks a moment after one (the stale player 3 s
+after playback stops, say). The one exception is the subtitle check: while it is checking, it looks four times a second
+for at most 10 s after a video reads the subtitle setting, three times a page at most.
 
 Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
 times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
@@ -137,16 +141,21 @@ The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it
 fixed it), in the settings page's order (Android, phones, TVs, computers, every device); the switches, the server log,
 the settings page and retirement all read it. `Web/fixes.js` has shared helpers (modes and the console, telling the
 server, the page, jellyfin-web's objects), then one section per fix in the same order, each ending with
-`FIXES['<id>']`, the function that installs its hooks. `Retirement/` holds
-the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
+`FIXES['<id>']`, the function that installs its hooks. `evidence` sends what a check saw: a clean pass at most once
+an hour per fix (the server counts no more), anything else once a page; any result but a clean pass also brings a
+watched fix back on this device (`comeBack`), so its hooks repair from then on. Comments are for people: the server
+drops whole-line ones before sending the script, so they cost devices nothing. `Retirement/` holds the checks after
+upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
 
 Two shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from the
-Android app's `NavigationHelper`, or in browsers from the first `Events.on(playbackManager, ...)` jellyfin-web makes once
-the page shows (`Events.on` is wrapped only until then); `onPlaybackEvent` subscribes to its events. `withQueryClient`
-finds jellyfin-web's query cache in React's tree: `#reactRoot` keeps the root fiber React made it with, and the tree on
-screen hangs off that fiber's `stateNode.current`, where the provider is the second fiber, so it is found as React's
-first render fills `#reactRoot` (an observer on `#reactRoot` until then, giving up after a while). The Android app's
-fixes install only where its `NativeInterface` bridge is, which the app puts in place before the page loads.
+Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
+`Events.on(playbackManager, ...)` jellyfin-web makes once the page shows (`Events.on` is wrapped only until then);
+`onPlaybackEvent` subscribes to its events. `withQueryClient` finds jellyfin-web's query cache in React's tree:
+`#reactRoot` keeps the root fiber React made it with, and the tree on screen hangs off that fiber's `stateNode.current`,
+where the provider is the second fiber, so it is found as React's first render fills `#reactRoot` (an observer on
+`#reactRoot` until then, giving up after a while). The Android app's fixes install only where its `NativeInterface`
+bridge is, which the app puts in place before the page loads; so do the other fixes' waits for the app's own globals
+(`NavigationHelper`, `ExoPlayer`).
 
 ## Adding a fix for a new Jellyfin bug
 
@@ -161,18 +170,18 @@ fixes install only where its `NativeInterface` bridge is, which the app puts in 
    - checks for after an upgrade: `evidence('<id>', 'clean', detail)` when the situation behind the bug came up and
      Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
      `evidence('<id>', 'bug', detail)` when it happened; in watch mode (`watching('<id>')`) let Jellyfin's own code run,
-     and on the bug call `comeBack('<id>')` before repairing; a fix that can't be checked without letting the bug
-     happen isn't checked (`FixCatalog.None`)
+     and on the bug call `evidence` before repairing (it brings the fix back on, so `repairing('<id>')` is true from
+     then on); a fix that can't be checked without letting the bug happen isn't checked (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
-   - `configPage.html`: a checkbox under its device's heading, loaded and saved with the others. The label is the
-     symptom, then the scope in parentheses; below it one or two sentences on what the user sees, and under
-     *Details* the cause, what the fix does, who it affects and the Jellyfin issue. Colours come only from Jellyfin's
-     classes and theme variables, so every Jellyfin theme applies
+   - `configPage.html`: a checkbox under its device's heading, its id the setting's name, and that name in `SWITCHES`
+     (which loads and saves them all). The label is the symptom, then the scope in parentheses; below it one or two
+     sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
+     Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,

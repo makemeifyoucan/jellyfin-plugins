@@ -83,14 +83,9 @@
         return c;
     }
 
-    // Ticks (1/10,000,000 s) as m:ss.
-    function clock(ticks) {
-        var s = Math.max(0, Math.round((ticks || 0) / 10000000));
-        return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
-    }
-
     // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
+    var CLEAN_EVERY = 3600000; // the server counts one clean pass an hour per device and fix (CleanSpacing)
     var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {};
 
     // A fix stepped in. The server hears of it at most once a minute per fix, with how many times it stepped in since
@@ -126,23 +121,24 @@
         unreported[fix] = 0;
     }
 
-    // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most every 10 minutes) or "bug",
-    // "native", "jellyfin-own" (once a page). Nothing is sent for fixes that are simply on.
+    // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
+    // counts no more) or "bug", "native", "jellyfin-own" (once a page). Nothing is sent for fixes that are simply on.
+    // Anything but a clean pass, seen while watching, also brings the fix back on (comeBack).
     function evidence(fix, result, detail) {
-        if (!checking(fix) && !(watching(fix) && result !== 'clean')) {
-            return;
-        }
         var key = fix + '|' + result, now = Date.now();
-        if (lastEvidence[key] && (result !== 'clean' || now - lastEvidence[key] < 600000)) {
-            return;
+        var told = checking(fix) || (watching(fix) && result !== 'clean');
+        if (told && !(lastEvidence[key] && (result !== 'clean' || now - lastEvidence[key] < CLEAN_EVERY))) {
+            lastEvidence[key] = now;
+            W.checks.push({ at: new Date(now).toISOString(), fix: fix, result: result, detail: detail || '' });
+            if (W.checks.length > 50) {
+                W.checks.shift();
+            }
+            say('check ' + fix + ': ' + result + (detail ? ' (' + detail + ')' : ''));
+            post('WebClientFixes/Checked', { Fix: fix, Result: result, Detail: detail || null }, 0);
         }
-        lastEvidence[key] = now;
-        W.checks.push({ at: new Date(now).toISOString(), fix: fix, result: result, detail: detail || '' });
-        if (W.checks.length > 50) {
-            W.checks.shift();
+        if (result !== 'clean') {
+            comeBack(fix);
         }
-        say('check ' + fix + ': ' + result + (detail ? ' (' + detail + ')' : ''));
-        post('WebClientFixes/Checked', { Fix: fix, Result: result, Detail: detail || null }, 0);
     }
 
     // Watching, the bug showed up: the fix is back on here from now on (the server switches it on for every device).
@@ -214,6 +210,12 @@
     // NativeShell, has none).
     function androidApp() {
         return !!window.NativeInterface;
+    }
+
+    // That bridge, where it opens URLs in the phone's browser.
+    function appBridge() {
+        var ni = window.NativeInterface;
+        return ni && typeof ni.openUrl === 'function' ? ni : null;
     }
 
     // ================================================================== shared: jellyfin-web's objects
@@ -289,9 +291,11 @@
             });
         };
         // The app's NavigationPlugin sets window.NavigationHelper, then its playbackManager: looked at right after.
-        whenSet('NavigationHelper', function () {
-            setTimeout(function () { found(window.NavigationHelper && window.NavigationHelper.playbackManager); }, 0);
-        });
+        if (androidApp()) {
+            whenSet('NavigationHelper', function () {
+                setTimeout(function () { found(window.NavigationHelper && window.NavigationHelper.playbackManager); }, 0);
+            });
+        }
         whenSet('Events', function (ev) {
             if (foundPm || typeof ev.on !== 'function') {
                 return;
@@ -415,14 +419,13 @@
         }
     }
 
-    function repair(pm, why) {
+    function clearLeftover(pm, why) {
         if (!isStale(pm)) {
             return false;
         }
         var cur = pm._currentPlayer;
         var what = why + ' (' + (cur.name || cur.id || 'player') + ')';
         evidence('stale-player', 'bug', what);
-        comeBack('stale-player');
         pm._currentPlayer = null;
         staleRepairs++;
         applied('stale-player', what);
@@ -458,7 +461,7 @@
             return; // the leftover was seen (and reported)
         }
         if (c.pm._currentPlayer === c.player && isStale(c.pm)) {
-            repair(c.pm, 'after a video');
+            clearLeftover(c.pm, 'after a video');
         } else if (c.video && (!c.pm._currentPlayer || c.pm._currentPlayer === window.ExoPlayer)) {
             // Let go with nothing local current: the app's own player took the video, as in the bug's situation. The web
             // or an external player becoming current (the app's other video player choices) tells nothing either way.
@@ -466,14 +469,14 @@
         }
     }
 
-    function hookPlaybackManager(pm) {
+    function hookStalePlayer(pm) {
         hookedPm = pm;
         var play = pm.play;
         pm.play = function (options) {
             if (checking('stale-player')) {
                 noteInterruption(pm, options);
             }
-            repair(pm, 'before play');
+            clearLeftover(pm, 'before play');
             return play.apply(this, arguments);
         };
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
@@ -510,7 +513,7 @@
             lookTimer = setTimeout(idleLook, 3000);
         } else if (Date.now() - staleSince >= 3000) {
             staleSince = 0;
-            repair(pm, 'idle');
+            clearLeftover(pm, 'idle');
         } else {
             lookTimer = setTimeout(idleLook, 3000 - (Date.now() - staleSince));
         }
@@ -519,7 +522,7 @@
     FIXES['stale-player'] = function () {
         // The Android app only: browsers don't have this bug (their video player becomes current and is removed normally).
         if (androidApp()) {
-            withPlaybackManager(hookPlaybackManager);
+            withPlaybackManager(hookStalePlayer);
             onVisible(lookForLeftover); // back from the app's own video player
         }
     };
@@ -609,7 +612,6 @@
                 return;
             }
             evidence('wake-audio', 'bug', 'the audio output was still ' + W.contextStates() + ' 1.5 s after ' + reason);
-            comeBack('wake-audio');
             wake(reason);
         }, 1500);
     }
@@ -710,11 +712,15 @@
         return String(Math.round(bps / 10000) / 100);
     }
 
+    // Whether downlinkMax is read through this fix (false where it isn't reported).
     function hookDownlinkMax() {
         var NI = window.NetworkInformation;
         var desc = NI && NI.prototype && Object.getOwnPropertyDescriptor(NI.prototype, 'downlinkMax');
-        if (!desc || typeof desc.get !== 'function' || desc.get.__wcfBitrate) {
-            return; // not reported here (desktop browsers): Jellyfin sets no cap, nothing to fix
+        if (!desc || typeof desc.get !== 'function') {
+            return false; // not reported here (desktop browsers): Jellyfin sets no cap, nothing to fix
+        }
+        if (desc.get.__wcfBitrate) {
+            return true;
         }
         var get = desc.get;
         var wrapped = function () {
@@ -731,6 +737,7 @@
         };
         wrapped.__wcfBitrate = true;
         Object.defineProperty(NI.prototype, 'downlinkMax', { get: wrapped, configurable: true, enumerable: desc.enumerable });
+        return true;
     }
 
     // A detection away from home was saved: what did the cap do? Each detection once (a cached one saved again isn't).
@@ -762,7 +769,6 @@
             }
         } else if (watching('bitrate-cap') && Math.abs(saved - buggy) <= 2) {
             evidence('bitrate-cap', 'bug', what + ': capped at ' + megabits(buggy) + ' Mbps');
-            comeBack('bitrate-cap');
         }
     }
 
@@ -786,8 +792,11 @@
     }
 
     FIXES['bitrate-cap'] = function () {
-        hookDownlinkMax(); // before jellyfin-web's first bitrate detection
-        hookBitrateSaves();
+        // Before jellyfin-web's first bitrate detection. Saves are looked at only where downlinkMax is reported (Android
+        // Chrome and WebView): elsewhere no read ever comes before one.
+        if (hookDownlinkMax()) {
+            hookBitrateSaves();
+        }
     };
 
     // ================================================================== fix: home-refresh: jellyfin-android #822
@@ -862,7 +871,6 @@
             return;
         }
         evidence('home-refresh', 'bug', 'the end of a video in the app\'s player went unannounced');
-        comeBack('home-refresh');
         var pm = w.player.playbackManager, ev = window.Events;
         if (!repairing('home-refresh') || !pm || !ev || typeof ev.trigger !== 'function') {
             return;
@@ -877,7 +885,9 @@
     }
 
     FIXES['home-refresh'] = function () {
-        whenSet('ExoPlayer', hookAppPlayer); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+        if (androidApp()) {
+            whenSet('ExoPlayer', hookAppPlayer); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+        }
     };
 
     // ================================================================== fix: app-fullscreen: jellyfin-android #1133, #1850
@@ -919,7 +929,7 @@
         });
     }
 
-    function heardPlayerChanges(pm) {
+    function hookPlayerChanges(pm) {
         onPlaybackEvent(pm, 'playerchange', function (e, player) {
             if (appFullscreen && player && !player.isLocalPlayer) {
                 stillFullscreen('playback moved to ' + String(player.name || 'another device').slice(0, 40));
@@ -942,7 +952,6 @@
                 return; // asked for again meanwhile (another video's page): that says nothing either way
             }
             evidence('app-fullscreen', 'bug', 'the app stayed fullscreen after ' + why);
-            comeBack('app-fullscreen');
             if (repairing('app-fullscreen') && window.NativeShell) {
                 window.NativeShell.disableFullscreen();
                 applied('app-fullscreen', 'left fullscreen (and the landscape lock): ' + why);
@@ -954,7 +963,7 @@
         // The Android app only: LG's webOS app has a NativeShell with the same two functions, without this bug.
         if (androidApp()) {
             whenSet('NativeShell', hookAppShell); // the app's native shell (nativeshell.js)
-            withPlaybackManager(heardPlayerChanges);
+            withPlaybackManager(hookPlayerChanges);
         }
     };
 
@@ -967,11 +976,6 @@
     // NativeShell.openUrl. Such a click goes to the phone's browser the same way. Only in the Android app, whose
     // NativeInterface bridge is in place before the page loads. Not checked after upgrades: checking would mean letting
     // a link trap the app.
-    function appBridge() {
-        var ni = window.NativeInterface;
-        return ni && typeof ni.openUrl === 'function' ? ni : null;
-    }
-
     function externalLink(e) {
         if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
             return null;
@@ -1031,6 +1035,8 @@
     // Checking: a player's stop with nothing next while Now Playing is open in the phone layout is the situation behind
     // the bug; every listener getting through it is a clean pass. Watching (off): Jellyfin's own trigger runs the event
     // as it is, and a listener failing is reported (and the error goes on as before).
+    var stopPm = null; // playbackManager, once found: whether a video plays
+
     function mobileLayout() {
         return document.documentElement.classList.contains('layout-mobile');
     }
@@ -1059,14 +1065,13 @@
             // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
             // can't throw there, so it says nothing either way.
             var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
-                (foundPm && typeof foundPm.isPlayingVideo === 'function' && foundPm.isPlayingVideo());
+                (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
             var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && mobileLayout() && nowPlayingOpen();
             if (watching('nowplaying-stop')) {
                 try {
                     return original.apply(this, arguments);
                 } catch (e) {
                     evidence('nowplaying-stop', 'bug', message(e));
-                    comeBack('nowplaying-stop');
                     throw e;
                 }
             }
@@ -1118,6 +1123,7 @@
 
     FIXES['nowplaying-stop'] = function () {
         whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
+        withPlaybackManager(function (pm) { stopPm = pm; });
     };
 
     // ################################################################## fixes for TVs
@@ -1168,7 +1174,6 @@
                 return;
             }
             evidence('pause-key', 'bug', 'the remote\'s Pause key (' + name + ') went unhandled');
-            comeBack('pause-key');
             if (repairing('pause-key')) {
                 passPauseOn(target, name);
             }
@@ -1218,7 +1223,11 @@
             && (key === SUBTITLE_KEY || key.slice(-(SUBTITLE_KEY.length + 1)) === '-' + SUBTITLE_KEY);
     }
 
+    // A read of the styling, on desktop Chromium (the only place the hook is installed).
     function subtitleStylingRead(value) {
+        if (!repairing('native-subtitles')) {
+            return value; // Jellyfin picks its own subtitle element by itself (a check saw it): as stored
+        }
         var settings;
         try {
             settings = JSON.parse(value || '{}');
@@ -1231,13 +1240,10 @@
         if (settings.subtitleStyling && settings.subtitleStyling !== 'Auto') {
             return value; // Native or Custom chosen
         }
-        var video = desktopChromium() && document.querySelector('.videoPlayerContainer video');
-        if (video && checking('native-subtitles') && probing(video)) {
+        var video = document.querySelector('.videoPlayerContainer video');
+        if (video && checking('native-subtitles') && probeFor(video)) {
             settings.subtitleStyling = 'Auto';
             return JSON.stringify(settings);
-        }
-        if (!repairing('native-subtitles')) {
-            return value; // Jellyfin picks its own subtitle element by itself
         }
         settings.subtitleStyling = video ? 'Custom' : 'Auto';
         if (video && video !== subtitleSwitchVideo) {
@@ -1257,8 +1263,10 @@
         return shown;
     }
 
-    // Whether this video is the one Jellyfin's own choice is being seen on (starting that if none was yet).
-    function probing(video) {
+    // Whether this video is the one Jellyfin's own choice is being seen on (starting that if none was yet). The look
+    // polls the page four times a second, for 10 s at most: the one timer of its kind in this script, and only while
+    // checking.
+    function probeFor(video) {
         if (probe) {
             return probe.video === video;
         }
@@ -1370,7 +1378,6 @@
                 return;
             }
             evidence('subtitle-offset', 'bug', 'a subtitle offset of ' + typed + ' s came back as ' + typedOffset(box.textContent) + ' s');
-            comeBack('subtitle-offset');
             if (!repairing('subtitle-offset')) {
                 return;
             }
@@ -1394,9 +1401,13 @@
     // (jellyfin-query-cache, up to a day), and the dashboard crashes on it before fetching again: broken until the cache
     // is cleared. Here such an answer reads as an empty list (no plugin pages in the menu instead of a crash), and at
     // start-up a saved non-list for ConfigurationPages is dropped from the cache before jellyfin-web restores it.
+    // While this fix is on, no such answer reaches the cache, so the cache is looked through once a week (and at the
+    // first page load after the fix was off, when answers went in as they came).
     // No checks: an answer like that shows only that the situation came up, not what Jellyfin would do with it, and
     // finding out would mean letting the dashboard crash. A plugin update retires it once Jellyfin has fixed it.
     var PAGES_URL = /\/web\/ConfigurationPages(\?|$)/i;
+    var PAGES_SCAN_KEY = 'wcf-pages-scan', PAGES_SCAN_EVERY = 7 * 24 * 3600000; // localStorage: when the cache was looked through
+    var pagesGuarded = false; // whether the plugin page list's answers are read through this fix on this page
 
     function jsonList(text) {
         try {
@@ -1413,11 +1424,15 @@
         return /^\s*</.test(text) ? 'a web page (a reverse proxy serving /web/ itself?)' : 'an answer that isn\'t JSON';
     }
 
+    // Whether the plugin page list's answers are read through this fix from now on.
     function hookPagesRequests() {
         var X = window.XMLHttpRequest, proto = X && X.prototype;
         var desc = proto && Object.getOwnPropertyDescriptor(proto, 'responseText');
-        if (!desc || typeof desc.get !== 'function' || desc.get.__wcfPages || typeof proto.open !== 'function') {
-            return;
+        if (!desc || typeof desc.get !== 'function' || typeof proto.open !== 'function') {
+            return false;
+        }
+        if (desc.get.__wcfPages) {
+            return true;
         }
         var open = proto.open;
         proto.open = function (method, url) {
@@ -1438,6 +1453,29 @@
         };
         wrapped.__wcfPages = true;
         Object.defineProperty(proto, 'responseText', { get: wrapped, configurable: true, enumerable: desc.enumerable });
+        return true;
+    }
+
+    // Whether the saved cache is due a look: not looked through on this device since the fix was last off, or a week
+    // ago. Without storage, every page load (the look itself is harmless).
+    function pagesScanDue() {
+        try {
+            var last = Number(window.localStorage.getItem(PAGES_SCAN_KEY)), now = Date.now();
+            return !(last > 0 && now >= last && now - last < PAGES_SCAN_EVERY);
+        } catch (e) {
+            return true;
+        }
+    }
+
+    // at: when the cache was looked through; null: answers go into it unguarded, so it is due a look.
+    function notePagesScan(at) {
+        try {
+            if (at) {
+                window.localStorage.setItem(PAGES_SCAN_KEY, String(at));
+            } else {
+                window.localStorage.removeItem(PAGES_SCAN_KEY);
+            }
+        } catch (e) { /* no storage: looked through at every page load */ }
     }
 
     // idb-keyval's default store, as jellyfin-web's query persister uses it (utils/query/queryClient.ts).
@@ -1468,6 +1506,9 @@
             var store = tx.objectStore('keyval'), read = store.get('jellyfin-query-cache');
             read.onsuccess = function () {
                 var saved = read.result, queries = saved && saved.clientState && saved.clientState.queries;
+                if (pagesGuarded) {
+                    notePagesScan(Date.now()); // nothing unguarded goes in from now on: good for the week
+                }
                 if (!Array.isArray(queries)) {
                     return;
                 }
@@ -1486,8 +1527,10 @@
 
     FIXES['dashboard-pages'] = function () {
         if (repairing('dashboard-pages')) {
-            hookPagesRequests();
-            dropSavedBadPages(); // before jellyfin-web restores its cache
+            pagesGuarded = hookPagesRequests();
+            if (!pagesGuarded || pagesScanDue()) {
+                dropSavedBadPages(); // before jellyfin-web restores its cache
+            }
         }
     };
 
@@ -1536,20 +1579,35 @@
         return rows.length ? rows.filter(function (q) { return !q.state.isInvalidated || q.__wcfShowed !== undefined; }) : null;
     }
 
-    // Marks rows stale (Jellyfin's own invalidateQueries), noting what each showed for the fetch that follows.
-    function staleHomeRows(client, invalidate, rows) {
-        rows.forEach(function (q) {
-            if (q.__wcfShowed !== undefined) {
-                return; // marked already, not fetched since
-            }
-            q.__wcfShowed = rowSignature(q.state.data);
-            try {
-                var p = invalidate.call(client, { queryKey: q.queryKey, exact: true });
-                if (p && typeof p.catch === 'function') {
-                    p.catch(function () { /* a refetch Jellyfin shows its own error for */ });
-                }
-            } catch (e) { /* that row keeps its answer */ }
+    // Marks rows stale (Jellyfin's own invalidateQueries), noting what each showed for the fetch that follows. One call
+    // for them all, under the user's key and picking exactly those rows: the query cache is gone through once to mark
+    // them and once to refetch, not twice per row.
+    function staleHomeRows(client, invalidate, userId, rows) {
+        var marking = rows.filter(function (q) {
+            return q.__wcfShowed === undefined; // the others: marked already, not fetched since
         });
+        if (!marking.length) {
+            return;
+        }
+        marking.forEach(function (q) {
+            q.__wcfShowed = rowSignature(q.state.data);
+        });
+        try {
+            var p = invalidate.call(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } });
+            if (p && typeof p.catch === 'function') {
+                p.catch(function () { /* a refetch Jellyfin shows its own error for */ });
+            }
+        } catch (e) { /* the rows keep their answers */ }
+    }
+
+    // A row's query as fetchQuery finds it: by its hash (queryCache.get), or where the client can't say what the hash
+    // is, by going through the cache.
+    function cachedRow(client, queryKey) {
+        var cache = client.getQueryCache();
+        if (typeof client.defaultQueryOptions === 'function' && typeof cache.get === 'function') {
+            return cache.get(client.defaultQueryOptions({ queryKey: queryKey }).queryHash);
+        }
+        return cache.find({ queryKey: queryKey, exact: true });
     }
 
     // Checking or watching, after a watch-status change: did Jellyfin leave the rows' answers valid?
@@ -1563,9 +1621,8 @@
             return;
         }
         evidence('home-rows', 'bug', 'a watch-status change left ' + kept.map(function (q) { return HOME_ROWS[q.queryKey[2]]; }).join(', ') + ' cached');
-        comeBack('home-rows');
         if (repairing('home-rows')) {
-            staleHomeRows(client, invalidate, kept);
+            staleHomeRows(client, invalidate, userId, kept);
         }
     }
 
@@ -1590,7 +1647,7 @@
             }
             var showed, args = arguments;
             try {
-                var q = client.getQueryCache().find({ queryKey: options.queryKey, exact: true });
+                var q = cachedRow(client, options.queryKey);
                 if (q && q.__wcfShowed !== undefined) {
                     showed = q.state.isInvalidated ? q.__wcfShowed : undefined; // marked stale here: Jellyfin fetches it anew
                     delete q.__wcfShowed;
@@ -1622,7 +1679,7 @@
                 if (mode['home-rows'] === 'fix') {
                     var rows = validHomeRows(client, key[1]);
                     if (rows) {
-                        staleHomeRows(client, invalidateQueries, rows);
+                        staleHomeRows(client, invalidateQueries, key[1], rows);
                     }
                 } else {
                     // After any invalidation of Jellyfin's own that follows.
@@ -1670,7 +1727,6 @@
                 } else if (!viewOrder(options.queryOptions) && items.every(function (i) { return i && !i.IsFolder; })) {
                     var what = items.length + ' items';
                     evidence('shuffle-order', 'bug', what + ' to play in view order');
-                    comeBack('shuffle-order');
                     if (repairing('shuffle-order')) {
                         var queue = items.slice();
                         for (var i = queue.length - 1; i > 0; i--) {
@@ -1713,6 +1769,12 @@
     var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'];
     var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
     var reloadPending = null; // { player, item, ticks, reloading, since, answerMs }
+
+    // Ticks (1/10,000,000 s) as m:ss.
+    function clock(ticks) {
+        var s = Math.max(0, Math.round((ticks || 0) / 10000000));
+        return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+    }
 
     // Where playbackManager reads the player to be, and in which item.
     function readPosition(pm, player) {
@@ -1789,7 +1851,6 @@
             return;
         }
         evidence('stream-position', 'bug', name + ' during a reload: Jellyfin read ' + clock(now.ticks) + ' instead of ' + clock(p.ticks));
-        comeBack('stream-position');
         if (repairing('stream-position') && answerPosition(player, p, now.ticks)) {
             applied('stream-position', name + ': kept ' + clock(p.ticks) + ' (Jellyfin read ' + clock(now.ticks) + ')');
         }
@@ -1853,4 +1914,7 @@
             }
         }
     });
+    if (!pagesGuarded) {
+        notePagesScan(null); // dashboard-pages off: the plugin page list goes into the cache as it comes, so it's due a look
+    }
 })();

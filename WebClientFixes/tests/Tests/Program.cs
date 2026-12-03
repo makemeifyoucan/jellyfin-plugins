@@ -138,6 +138,22 @@ Check("log: long details trimmed", log.Status().Single(s => s.Id == "wake-audio"
 log.Record("wake-audio", "phone\nINFO forged", "app", "line one\r\nline two", t0.AddHours(1));
 var cleaned = log.Status().Single(s => s.Id == "wake-audio");
 Check("1.0.1: device text can't start new log lines", cleaned.LastDetail == "line one  line two" && cleaned.LastDevice == "phone INFO forged" && logger.Lines.All(l => !l.Contains('\n')), cleaned.LastDetail);
+// 0.15: reports of one fix from one device arriving at the same moment log one line (the spacing is checked and set
+// under one lock), and all count.
+var raceLogger = new CountingLogger();
+var raceLog = new FixLog(raceLogger, null, () => null);
+var raceCounts = 0;
+const int raceRounds = 200;
+for (var round = 0; round < raceRounds; round++)
+{
+    var start = new ManualResetEventSlim();
+    var reporters = Enumerable.Range(0, 8).Select(_ => Task.Run(() => { start.Wait(); raceLog.Record("wake-audio", "phone " + round, "app", null, t0); })).ToArray();
+    start.Set();
+    Task.WaitAll(reporters);
+    raceCounts += 8;
+}
+
+Check("0.15 log: reports arriving at once log one line per device, and all count", raceLogger.Count == raceRounds && raceLog.Status().Single(x => x.Id == "wake-audio").Count == raceCounts, $"{raceLogger.Count} lines for {raceRounds} devices");
 
 // ---------------- Retirement (0.10): checks after a Jellyfin upgrade, with a clock of its own
 var dir = Directory.CreateTempSubdirectory().FullName;
@@ -434,7 +450,7 @@ var text = script is null ? string.Empty : Encoding.UTF8.GetString(script.FileCo
 Check("api: fixes.js served, immutable when versioned", script is not null && text.Contains("__webClientFixes", StringComparison.Ordinal) && sc.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal) && string.IsNullOrEmpty(sc.Response.Headers.ContentEncoding));
 var gz = Controller(log2);
 gz.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
-gz.HttpContext.Request.Headers.AcceptEncoding = "br, gzip;q=0.8";
+gz.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate";
 var gzScript = gz.GetScript() as FileContentResult;
 string Gunzip(byte[] b)
 {
@@ -446,6 +462,79 @@ string Gunzip(byte[] b)
 
 Check("0.14 api: gzipped when the device takes gzip, and the same script inside", gzScript is not null && gz.Response.Headers.ContentEncoding == "gzip" && gz.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Gunzip(gzScript.FileContents) == text && gzScript.FileContents.Length * 2 < script!.FileContents.Length, $"{gzScript?.FileContents.Length} vs {script?.FileContents.Length}");
 Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
+// 0.15: Brotli where the device takes it (every current browser and WebView says br), and the script without its
+// whole-line comments, which were 40% of what was sent.
+var br = Controller(log2);
+br.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
+br.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate, br, zstd";
+var brScript = br.GetScript() as FileContentResult;
+string Unbrotli(byte[] b)
+{
+    using var input = new MemoryStream(b);
+    using var unzip = new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress);
+    using var reader = new StreamReader(unzip);
+    return reader.ReadToEnd();
+}
+
+Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
+Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
+string source;
+using (var res = typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.WebClientFixes.Web.fixes.js")!)
+using (var reader = new StreamReader(res))
+{
+    source = reader.ReadToEnd();
+}
+
+var sourceLines = source.Split('\n');
+var sentLines = text.Split('\n');
+var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
+bool IsComment(string l) => l.TrimStart().StartsWith("//", StringComparison.Ordinal);
+// Every line sent is a line of the source, in order, and every line left out is a whole-line comment or the header.
+var at = 0;
+var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1;
+var onlyComments = true;
+foreach (var line in sentLines)
+{
+    while (at < sourceLines.Length && sourceLines[at] != line)
+    {
+        onlyComments &= at < headerLines || IsComment(sourceLines[at]);
+        at++;
+    }
+
+    inOrder &= at < sourceLines.Length;
+    at++;
+}
+
+for (; at < sourceLines.Length; at++)
+{
+    onlyComments &= IsComment(sourceLines[at]);
+}
+
+var commentLines = sourceLines.Skip(headerLines).Count(IsComment);
+Check("0.15 api: the script is sent as fixes.js less its header and whole-line comments", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - commentLines && !sentLines.Any(IsComment) && text.Length * 4 < source.Length * 3, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
+Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';\n" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
+// ...and it still parses: node --check, where node is installed (the jsdom tests run on node).
+var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
+File.WriteAllText(sentFile, text);
+var nodeCheck = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
+nodeCheck.ArgumentList.Add("--check");
+nodeCheck.ArgumentList.Add(sentFile);
+System.Diagnostics.Process? node = null;
+try
+{
+    node = System.Diagnostics.Process.Start(nodeCheck);
+}
+catch (System.ComponentModel.Win32Exception)
+{
+    Console.WriteLine("SKIP 0.15 api: the script as sent parses (node isn't installed)");
+}
+
+if (node is not null)
+{
+    var nodeErrors = node.StandardError.ReadToEnd();
+    node.WaitForExit();
+    Check("0.15 api: the script as sent parses (node --check)", node.ExitCode == 0, nodeErrors);
+}
 Check("0.14 api: status names each fix from the catalogue", status.Single(x => x.Id == "bitrate-cap").Name == "Auto quality capped far too low (Android, away from home)" && status.All(x => !string.IsNullOrEmpty(x.Name)));
 Check("0.14: the catalogue, the switches and the log list the same fixes", FixCatalog.All.Count == new PluginConfiguration().EnabledFixes().Count && FixCatalog.All.All(f => new FixLog(NullLogger<FixLog>.Instance).Record(f.Id, "d", "c", null, t0)) && FixCatalog.All.Select(f => f.Id).Distinct().Count() == FixCatalog.All.Count);
 
@@ -528,6 +617,19 @@ await app.StopAsync();
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
+
+sealed class CountingLogger : ILogger
+{
+    private int _count;
+
+    public int Count => _count;
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Interlocked.Increment(ref _count);
+}
 
 sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>
 {
