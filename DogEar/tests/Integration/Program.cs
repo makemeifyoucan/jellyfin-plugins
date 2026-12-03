@@ -101,7 +101,13 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
     return Common(m, a);
 });
 var chapterReads = 0;
-var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" ? (++chapterReads > 0 && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>()) : Common(m, a));
+var failChapterSaves = 0;
+var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name switch
+{
+    "GetChapters" => ++chapterReads > 0 && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>(),
+    "SaveChapters" => failChapterSaves > 0 && failChapterSaves-- > 0 ? throw new InvalidOperationException("database busy") : chapters[((BaseItem)a![0]!).Id] = ((IReadOnlyList<ChapterInfo>)a[1]!).ToList(),
+    _ => Common(m, a)
+});
 ISessionManager sessions = null!;
 var sessionList = new List<SessionInfo>();
 sessions = Fake<ISessionManager>.Create((m, a) => m.Name switch
@@ -126,7 +132,8 @@ var savedImages = new List<string>();
 var providers = Fake<IProviderManager>.Create((m, a) => { if (m.Name == "SaveImage") { savedImages.Add(a![1]?.ToString() ?? "stream"); return Task.CompletedTask; } return Common(m, a); });
 Jellyfin.Plugin.DogEar.Plugin.Config.SmartRewind = false; // the fixed-rewind checks below; smart rewind has its own
 var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
-var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, overrides, watch, NullLogger<BookService>.Instance);
+var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
+var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var monitor = new PlaybackMonitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : Common(m, a));
 var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
@@ -459,7 +466,14 @@ var displayPrefsMgr = Fake<MediaBrowser.Controller.IDisplayPreferencesManager>.C
     prefsAsked.Add(((Guid)a![0]!, (Guid)a[1]!, (string)a[2]!));
     return prefsFail ? throw new InvalidOperationException("database busy") : displayPrefs;
 });
-var controller = new BooksController(svc, users, library, displayPrefsMgr, NullLogger<BooksController>.Instance)
+// New in your series: canned Audible listings, changed between the checks below
+var newsRoutes = new Dictionary<string, string>();
+var newsHttp = new RouteHandler(newsRoutes);
+var newsLookup = new SeriesLookup(new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(newsHttp)), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
+var stranger = new User("stranger", "Default", "Default");
+var everyone = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user, stranger } : m.Name == "GetUserById" ? user : Common(m, a));
+var news = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
+var controller = new BooksController(svc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance)
 {
     ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
     {
@@ -573,7 +587,7 @@ cfg16.SmartRewind = false;
 var narratorCalls = 0;
 var peopleLib = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetPeople" && a!.Length == 1 && a[0] is BaseItem ? (narratorCalls++ >= 0 ? new List<PersonInfo> { new() { Name = "Nigel Planer", Type = PersonKind.Narrator }, new() { Name = "Someone", Type = PersonKind.Author } } : null)
     : m.Name == "GetPeople" ? new List<PersonInfo>() : null);
-var svcPeople = new BookService(index, store, userDataMgr, chapterMgr, sessions, peopleLib, images, providers, overrides, watch, NullLogger<BookService>.Instance);
+var svcPeople = new BookService(index, store, userDataMgr, chapterMgr, sessions, peopleLib, images, providers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var n1 = svcPeople.NarratorsOf(credBook);
 var n2 = svcPeople.NarratorsOf(credBook);
 Check("narrators from people", n1.Length == 1 && n1[0] == "Nigel Planer");
@@ -691,6 +705,8 @@ store.Set(user.Id, combItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 var bookPosBefore = svc.GetResume(combBook, user).BookPositionTicks;
 store.AddBookmark(user.Id, combBook.Id, 2, TimeSpan.FromSeconds(1).Ticks, "near the end");
 store.SaveSettings(user.Id, combBook.Id, 1.3, null, true, null);
+listening.Add(user.Id, combBook.Id, DateTime.UtcNow.AddMinutes(-30), DateTime.UtcNow.AddMinutes(-20));
+listening.Finish(user.Id, combBook.Id, DateTime.UtcNow.AddDays(-3));
 var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : Common(m, a));
 var reported = new List<string>();
 var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { reported.Add((string)a![0]!); } return Common(m, a); });
@@ -717,6 +733,8 @@ Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] 
 Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
 var movedBm = store.GetBookmarks(user.Id, newItem.Id);
 Check("combine: speed and voice boost moved", svc.ToDetail(newBook, user).Settings is { Speed: 1.3, Boost: true } && store.GetSettings(user.Id, combBook.Id).Book.Speed is null);
+Check("combine: listening history moved", listening.TimesFinished(user.Id, newItem.Id) == 1 && listening.TimesFinished(user.Id, combBook.Id) == 0
+    && listening.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(newItem.Id)) == 600);
 Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
 Check("combine: delete originals", combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
@@ -1048,6 +1066,23 @@ ResponseCache.Set("https://example.org/a", "{}");
 await Task.Delay(100);
 Check("response cache: an expired answer is dropped where it's found", ResponseCache.TryGet("https://example.org/a") is null && ResponseCache.Count == 0);
 ResponseCache.Lifetime = TimeSpan.FromMinutes(30);
+
+// ---------- "not found" is remembered (an ASIN Audnexus doesn't know), a server error isn't
+ResponseCache.Clear();
+var audnexus = new StatusHandler(u => u.Host == "api.audnex.us"
+    ? (u.AbsolutePath.Contains("B0DOWN", StringComparison.Ordinal) ? System.Net.HttpStatusCode.ServiceUnavailable : System.Net.HttpStatusCode.NotFound)
+    : System.Net.HttpStatusCode.OK, """{"product":{"asin":"B0UNKNOWN1","title":"From the Catalog"}}""");
+var missAudible = new AudibleSource(Http(audnexus), NullLogger<AudibleSource>.Instance);
+var fromCatalog = await missAudible.GetAsync("B0UNKNOWN1", default);
+await missAudible.GetAsync("B0UNKNOWN1", default);
+Check("not found: Audible's catalog answers, and Audnexus is asked once, not on every refresh",
+    fromCatalog?.Title == "From the Catalog" && audnexus.Calls("api.audnex.us") == 1, audnexus.Calls("api.audnex.us").ToString());
+await missAudible.GetAsync("B0DOWN0000", default);
+await missAudible.GetAsync("B0DOWN0000", default);
+Check("a server error isn't remembered: Audnexus is asked again once it's back", audnexus.Calls("api.audnex.us") == 3, audnexus.Calls("api.audnex.us").ToString());
+ResponseCache.Clear();
+await missAudible.GetAsync("B0UNKNOWN1", default);
+Check("not found: forgotten with the cache", audnexus.Calls("api.audnex.us") == 4);
 var swept = new Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, string>(TimeSpan.FromMilliseconds(50), 10);
 swept.Set("a", "x");
 await Task.Delay(400);
@@ -1122,6 +1157,12 @@ Check("settings: per user", store.GetSettings(other.Id, setBook.Id) is ({ Speed:
 store.Flush();
 var storeAgain = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("settings: saved with progress", storeAgain.GetSettings(user.Id, setBook.Id) is ({ Speed: 1.25, Boost: true }, 1.25));
+store.SaveSleep(user.Id, "30", 22);
+store.SaveSleep(user.Id, "chapter", null);
+Check("sleep timer: the last choice and the bedtime hour, the user's for every book", svc.ToDetail(index.FindByAnyId(hp[1].Id)!, user).Settings is { SleepTimer: "chapter", BedtimeHour: 22 }
+    && store.GetSleep(other.Id) == (null, null));
+store.SaveSleep(user.Id, null, -1);
+Check("sleep timer: bedtime off, the choice kept", store.GetSleep(user.Id) == ("chapter", null));
 
 // ---------- bookmarks: capped per user and book
 var capBook = Guid.NewGuid();
@@ -1202,6 +1243,356 @@ Check("0.5: the old fetcher renamed in place, in every list, and only that libra
     string.Join(",", ta.MetadataFetchers));
 Check("0.5: run again, nothing to do", new NameMigration(renameLibrary, NullLogger<NameMigration>.Instance).Run((id, o) => savedLibraries.Add(id)) == 0 && savedLibraries.Count == 1);
 
+// ---------- listening history: time listened, finishes, stats
+var t0 = new DateTime(2026, 3, 15, 12, 0, 0, DateTimeKind.Utc);
+long Sec(double seconds) => TimeSpan.FromSeconds(seconds).Ticks;
+Check("listened: the time between two playing reports", ListeningCounter.Listened(t0, Sec(60), false, t0.AddSeconds(10), Sec(70)) == TimeSpan.FromSeconds(10));
+Check("listened: at 2x, still the clock's time", ListeningCounter.Listened(t0, 0, false, t0.AddSeconds(10), Sec(20)) == TimeSpan.FromSeconds(10));
+Check("listened: nothing after a paused report", ListeningCounter.Listened(t0, 0, true, t0.AddSeconds(10), Sec(10)) == TimeSpan.Zero);
+Check("listened: nothing over a long silence", ListeningCounter.Listened(t0, 0, false, t0.AddMinutes(6), Sec(360)) == TimeSpan.Zero);
+Check("listened: nothing for a seek, forward or back", ListeningCounter.Listened(t0, 0, false, t0.AddSeconds(10), Sec(300)) == TimeSpan.Zero && ListeningCounter.Listened(t0, Sec(300), false, t0.AddSeconds(10), Sec(240)) == TimeSpan.Zero);
+Check("listened: buffering counts only what played", ListeningCounter.Listened(t0, 0, false, t0.AddSeconds(10), Sec(1)) == TimeSpan.FromSeconds(4));
+
+var logDir = Directory.CreateTempSubdirectory().FullName;
+var logPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? logDir : Common(m, a));
+var log = new ListeningLog(logPaths, NullLogger<ListeningLog>.Instance);
+var (bookA, bookB, bookC) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+var keyA = new FileKey(123_456, "a.m4b");
+var nowUtc = DateTime.UtcNow;
+var lastHour = new DateTime(nowUtc.Year, nowUtc.Month, nowUtc.Day, nowUtc.Hour, 0, 0, DateTimeKind.Utc).AddHours(-1);
+string HourOf(int plus) => ListeningLog.HourKey(lastHour.AddHours(plus));
+log.Add(user.Id, bookA, lastHour.AddMinutes(50), lastHour.AddMinutes(70), keyA);
+var snap = log.Snapshot(user.Id);
+Check("log: time split over the hours it spans", snap.Hours[HourOf(0)][bookA] == 600 && snap.Hours[HourOf(1)][bookA] == 600, string.Join(",", snap.Hours.Select(h => h.Key + "=" + h.Value[bookA])));
+log.Add(user.Id, bookA, lastHour, lastHour.AddMinutes(59));
+Check("log: an hour holds at most an hour", log.Snapshot(user.Id).Hours[HourOf(0)][bookA] == 3600);
+snap.Hours.Clear();
+Check("log: a snapshot is a copy", log.Snapshot(user.Id).Hours.Count == 2);
+for (var i = 0; i < 10; i++)
+{
+    log.Add(user.Id, bookB, lastHour.AddMinutes(30).AddMilliseconds(250 * i), lastHour.AddMinutes(30).AddMilliseconds(250 * (i + 1))); // a fading sleep timer's reports
+}
+
+var bookU = Guid.NewGuid();
+log.Finish(user.Id, bookU, nowUtc.AddDays(-30));
+log.Add(user.Id, bookU, lastHour.AddMinutes(40), lastHour.AddMinutes(41), heard: TimeSpan.FromSeconds(150));
+Check("log: what is heard of a finished book counts in book time", log.ListenedSinceFinished(user.Id, bookU) == 150);
+log.Finish(user.Id, bookU, nowUtc, undoable: true);
+Check("log: a finish undone soon after: gone, and what was heard before it counts again",
+    log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 1 && log.ListenedSinceFinished(user.Id, bookU) == 150
+    && !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)));
+log.Finish(user.Id, bookU, nowUtc.AddMinutes(-11), undoable: true);
+Check("log: ...not one marked longer ago", !log.UndoFinish(user.Id, bookU, TimeSpan.FromMinutes(10)) && log.TimesFinished(user.Id, bookU) == 2);
+Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
+log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
+log.Finish(user.Id, bookA, nowUtc.AddDays(-60));
+Check("log: finishes counted, oldest first", log.TimesFinished(user.Id, bookA) == 2 && log.Snapshot(user.Id).Finished[bookA] is [var f1, var f2] && f1 < f2);
+log.Add(user.Id, bookB, lastHour.AddMinutes(10), lastHour.AddMinutes(20));
+log.Finish(user.Id, bookB, nowUtc);
+log.MoveBook(bookA, bookB, keyA);
+var merged = log.Snapshot(user.Id);
+Check("log: moving a book merges its time and finishes into the new id",
+    log.TimesFinished(user.Id, bookA) == 0 && log.TimesFinished(user.Id, bookB) == 3 && merged.Hours[HourOf(0)][bookB] == 3600 && merged.Hours[HourOf(1)][bookB] == 600
+    && !merged.Hours.Values.Any(h => h.ContainsKey(bookA)) && log.KnownBooks().SequenceEqual(new[] { (bookB, (FileKey?)keyA) }),
+    string.Join(",", log.KnownBooks()));
+log.Add(user.Id, bookC, nowUtc - ListeningLog.Kept - TimeSpan.FromDays(1), nowUtc - ListeningLog.Kept - TimeSpan.FromDays(1) + TimeSpan.FromMinutes(10), new FileKey(9, "c.mp3"));
+log.Flush();
+var logAgain = new ListeningLog(logPaths, NullLogger<ListeningLog>.Instance);
+Check("log: saved, hours past a year dropped, and a book with nothing left forgotten",
+    logAgain.TimesFinished(user.Id, bookB) == 3 && logAgain.Snapshot(user.Id).Hours.Count == 2 && logAgain.KnownBooks().SequenceEqual(new[] { (bookB, (FileKey?)keyA) }),
+    string.Join(",", logAgain.KnownBooks()));
+log.Dispose();
+logAgain.Dispose();
+
+var day0 = new DateTime(2026, 3, 15, 0, 0, 0, DateTimeKind.Utc);
+var hist = new UserListening();
+void Heard(UserListening h, DateTime at, Guid book, int seconds) { var k = ListeningLog.HourKey(at); if (!h.Hours.TryGetValue(k, out var d)) { h.Hours[k] = d = new(); } d[book] = seconds; }
+Heard(hist, day0.AddHours(10), bookA, 1200);             // today
+Heard(hist, day0.AddDays(-1).AddHours(20), bookB, 600);  // yesterday
+Heard(hist, day0.AddDays(-2).AddHours(9), bookA, 30);    // too little for a streak day
+for (var d = 3; d <= 5; d++) { Heard(hist, day0.AddDays(-d).AddHours(9), bookA, 100); }
+Heard(hist, day0.AddDays(-20).AddHours(9), bookB, 50);   // last month
+Heard(hist, new DateTime(2025, 12, 31, 12, 0, 0, DateTimeKind.Utc), bookA, 3600); // last year
+hist.Finished[bookA] = new() { new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc) };
+hist.Finished[bookB] = new() { new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc) };
+var (st, topBooks) = ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddHours(15));
+Check("stats: today, the last 7 days, this month, this year, everything",
+    st is { TodaySeconds: 1200, WeekSeconds: 2130, MonthSeconds: 2130, YearSeconds: 2180, TotalSeconds: 5780 },
+    $"{st.TodaySeconds} {st.WeekSeconds} {st.MonthSeconds} {st.YearSeconds} {st.TotalSeconds}");
+Check("stats: streaks need a minute a day", st is { CurrentStreakDays: 2, LongestStreakDays: 3 }, $"{st.CurrentStreakDays} {st.LongestStreakDays}");
+Check("stats: the last 30 days, oldest first", st.Days.Count == 30 && st.Days[^1] is { Date: "2026-03-15", Seconds: 1200 } && st.Days[0].Date == "2026-02-14" && st.Days[^3].Seconds == 30);
+Check("stats: finished per year, newest first", st.FinishedPerYear.Select(y => (y.Year, y.Count)).SequenceEqual(new[] { (2026, 2), (2025, 1) }), string.Join(",", st.FinishedPerYear.Select(y => (y.Year, y.Count))));
+Check("stats: this month's books, most first", topBooks.SequenceEqual(new[] { (bookA, 1530L), (bookB, 600L) }), string.Join(",", topBooks));
+Check("stats: before listening today, the streak runs to yesterday", ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddDays(1).AddHours(8)).Stats.CurrentStreakDays == 2
+    && ListeningStats.Compute(hist, TimeZoneInfo.Utc, day0.AddDays(2).AddHours(8)).Stats.CurrentStreakDays == 0);
+var lateNight = new UserListening();
+Heard(lateNight, day0.AddHours(-1), bookA, 300); // 23:00 UTC the day before: 01:00 at UTC+2
+Check("stats: days in the listener's time zone", ListeningStats.Compute(lateNight, ListeningStats.Zone(null, 120), day0.AddHours(15)).Stats.TodaySeconds == 300
+    && ListeningStats.Compute(lateNight, TimeZoneInfo.Utc, day0.AddHours(15)).Stats.TodaySeconds == 0);
+Check("stats: the zone by name, else by offset, else UTC",
+    ListeningStats.Zone("Europe/Berlin", 0).Id == "Europe/Berlin" && ListeningStats.Zone(null, 330).BaseUtcOffset == TimeSpan.FromMinutes(330)
+    && ListeningStats.Zone("Nowhere/Atlantis", -300).BaseUtcOffset == TimeSpan.FromHours(-5) && ListeningStats.Zone(null, null) == TimeZoneInfo.Utc && ListeningStats.Zone(" ", 5000) == TimeZoneInfo.Utc);
+
+// The monitor counts the time between a play session's reports (real time: about a second each)
+var tallyFile = Ab($"{Root}/Martha Wells/All Systems Red/All Systems Red.m4b", 600, mixed: false, name: "All Systems Red"); tallyFile.Size = 99_000_001;
+allItems.Add(tallyFile);
+index.Invalidate();
+var tally = index.FindByAnyId(tallyFile.Id)!;
+long HeardOf(Guid book) => listening.Snapshot(user.Id).Hours.Values.Sum(h => (long)h.GetValueOrDefault(book));
+PlaybackProgressEventArgs Report(double seconds, bool paused = false) => new() { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(seconds), IsPaused = paused, PlaySessionId = "play1", Session = session };
+Raise("PlaybackProgress", Report(600));
+await Task.Delay(1100);
+Raise("PlaybackProgress", Report(601.1));
+var heard = HeardOf(tally.Id);
+Check("monitor: the time between two playing reports is listened", heard is >= 1 and <= 2, heard.ToString());
+Raise("PlaybackProgress", Report(601.1, paused: true));
+await Task.Delay(1100);
+Raise("PlaybackProgress", Report(601.1));
+Check("monitor: paused time isn't", HeardOf(tally.Id) == heard, HeardOf(tally.Id).ToString());
+await Task.Delay(1100);
+Raise("PlaybackProgress", Report(1200));
+Check("monitor: a seek isn't", HeardOf(tally.Id) == heard, HeardOf(tally.Id).ToString());
+await Task.Delay(1100);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(1201.1), PlaySessionId = "play1", Session = session });
+Check("monitor: a stop counts the time since the last report", HeardOf(tally.Id) is var afterStop && afterStop > heard && afterStop <= heard + 2, HeardOf(tally.Id).ToString());
+
+// Finishes: each time the book turns finished, however it gets there
+ResumePoint ResumeOf(Book b) => svc.GetResume(b, user);
+Raise("PlaybackStopped", Stop(tallyFile, 600, completed: true));
+Check("finishes: playing to the end counts one", svc.ToDetail(tally, user).Book.TimesFinished == 1 && listening.TimesFinished(user.Id, tally.Id) == 1);
+svc.MarkFinished(tally, user);
+Check("finishes: marking a finished book played again doesn't count", listening.TimesFinished(user.Id, tally.Id) == 1);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(tallyFile, 12));
+Check("finishes: listening again, the last finish still counts", !ResumeOf(tally).IsFinished && svc.TimesFinished(tally, user, ResumeOf(tally)) == 1);
+svc.SetPosition(tally, user, tally.DurationTicks);
+Check("finishes: back at the end after a few minutes of it doesn't count again", listening.TimesFinished(user.Id, tally.Id) == 1, listening.TimesFinished(user.Id, tally.Id).ToString());
+svc.ResetProgress(tally, user);
+svc.MarkFinished(tally, user);
+Check("finishes: ...nor Mark unplayed, then played", listening.TimesFinished(user.Id, tally.Id) == 1);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(tallyFile, 12));
+listening.Add(user.Id, tally.Id, DateTime.UtcNow.AddMinutes(-121), DateTime.UtcNow, heard: TimeSpan.FromMinutes(302)); // half the 600 minutes again, at 2.5×
+svc.SetPosition(tally, user, tally.DurationTicks);
+Check("finishes: \"listened up to here\" at the end, after half the book heard again (at any speed), counts", svc.ToDetail(tally, user).Book.TimesFinished == 2, svc.ToDetail(tally, user).Book.TimesFinished.ToString());
+var olderFile = Ab($"{Root}/Martha Wells/Artificial Condition/Artificial Condition.m4b", 400, mixed: false, name: "Artificial Condition"); olderFile.Size = 99_000_002;
+allItems.Add(olderFile);
+index.Invalidate();
+var older = index.FindByAnyId(olderFile.Id)!;
+await Task.Delay(20);
+store.Set(user.Id, olderFile.Id, olderFile.RunTimeTicks!.Value, true, older.KeyAt(0)); // finished before finishes were recorded
+Check("finishes: a book finished before they were recorded counts once", listening.TimesFinished(user.Id, older.Id) == 0 && svc.ToDetail(older, user).Book.TimesFinished == 1);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(olderFile, 5));
+Check("finishes: ...still once while listening to it again (a one-file book)", !ResumeOf(older).IsFinished && svc.TimesFinished(older, user, ResumeOf(older)) == 1);
+listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-201), DateTime.UtcNow); // more than half of its 400 minutes
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(olderFile, 400, completed: true));
+Check("finishes: ...and twice at the end, after listening to it again", svc.ToDetail(older, user).Book.TimesFinished == 2);
+var slipFile = Ab($"{Root}/Martha Wells/Rogue Protocol/Rogue Protocol.m4b", 300, mixed: false, name: "Rogue Protocol"); slipFile.Size = 99_000_003;
+allItems.Add(slipFile);
+index.Invalidate();
+var slip = index.FindByAnyId(slipFile.Id)!;
+svc.MarkFinished(slip, user);
+svc.MarkUnplayed(slip, user);
+Check("finishes: Mark played undone by Mark unplayed counts none", listening.TimesFinished(user.Id, slip.Id) == 0 && svc.ToDetail(slip, user).Book.TimesFinished == 0);
+svc.MarkFinished(slip, user);
+listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow);
+svc.MarkUnplayed(slip, user);
+Check("finishes: ...a finish some of it was heard after stays", listening.TimesFinished(user.Id, slip.Id) == 1 && svc.ToDetail(slip, user).Book.TimesFinished == 1);
+svc.MarkUnplayed(older, user);
+Check("finishes: ...as does one that was played to", listening.TimesFinished(user.Id, older.Id) == 2);
+svc.MarkFinished(older, user);
+Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && svc.GetHome(user, 50, true).ContinueListening.All(b => b.TimesFinished == 0));
+
+var againRow = svc.GetHome(user, 50, true, includeListenAgain: true).ListenAgain;
+Check("listen again: finished books, the last finished first", againRow.Count >= 2 && againRow[0].Id == older.Id && againRow.Any(b => b.Id == tally.Id) && againRow.All(b => b.Progress?.IsFinished == true),
+    string.Join(",", againRow.Select(b => b.Title)));
+Check("listen again: only when asked for", svc.GetHome(user, 50, true).ListenAgain.Count == 0);
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowListenAgainShelf = true;
+var homeAgain = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowListenAgainShelf = false;
+Check("listen again: the setting turns the row on", homeAgain?.ListenAgain.FirstOrDefault()?.Id == older.Id && ((controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto)?.ListenAgain.Count == 0);
+
+// The Stats endpoint: books gone from the library are left out of the most listened
+var goneBook = Guid.NewGuid();
+listening.Add(user.Id, goneBook, DateTime.UtcNow.AddMinutes(-3), DateTime.UtcNow.AddMinutes(-1));
+var goneMost = Enumerable.Range(0, ListeningStats.TopBooks).Select(_ => Guid.NewGuid()).ToList(); // listened most, then removed
+goneMost.ForEach(g => listening.Add(user.Id, g, DateTime.UtcNow.AddMinutes(-400), DateTime.UtcNow));
+var statsDto = (controller.GetStats("Etc/UTC", null).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as ListeningStatsDto;
+Check("stats endpoint: totals, days and finishes", statsDto is { Days.Count: 30 } && statsDto.TodaySeconds >= 120 + afterStop && statsDto.Days[^1].Date == DateTime.UtcNow.ToString("yyyy-MM-dd") && statsDto.FinishedPerYear.Sum(y => y.Count) >= 4,
+    $"{statsDto?.TodaySeconds} {statsDto?.Days.LastOrDefault()?.Date} {statsDto?.FinishedPerYear.Sum(y => y.Count)}");
+Check("stats endpoint: most listened books still in the library, the next ones moving up past removed ones",
+    statsDto?.TopBooks.Any(b => b.Book.Id == tally.Id && b.Book.Title == "All Systems Red") == true && statsDto.TopBooks.Count >= 2
+    && statsDto.TopBooks.All(b => b.Book.Id != goneBook && !goneMost.Contains(b.Book.Id)), string.Join(",", statsDto?.TopBooks.Select(b => b.Book.Title) ?? Array.Empty<string>()));
+
+// A rename carries the history to the book's new id
+listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-10), DateTime.UtcNow.AddMinutes(-5));
+var olderHeard = HeardOf(older.Id);
+var olderRenamed = Ab($"{Root}/Martha Wells/Murderbot 2 - Artificial Condition/Artificial Condition.m4b", 400, mixed: false, name: "Artificial Condition"); olderRenamed.Size = olderFile.Size;
+allItems.Remove(olderFile); allItems.Add(olderRenamed);
+index.Invalidate();
+await renames.MigrateAsync();
+var olderNow = index.FindByAnyId(olderRenamed.Id)!;
+Check("rename: listening history follows", olderNow.Id != older.Id && listening.TimesFinished(user.Id, olderNow.Id) == 2 && listening.TimesFinished(user.Id, older.Id) == 0 && HeardOf(olderNow.Id) == olderHeard && HeardOf(older.Id) == 0,
+    $"{listening.TimesFinished(user.Id, olderNow.Id)} {HeardOf(olderNow.Id)}/{olderHeard}");
+
+// ---------- New in your series: a book released since the series was first looked at, once, for those reading it
+var ctFile = Ab($"{Root}/Adrian Tchaikovsky/Children of Time/1 - Children of Time/Children of Time.m4b", 300, mixed: false, name: "Children of Time"); ctFile.Size = 55_000_001;
+ctFile.SetProviderId("Audible", "B0CTIME001");
+allItems.Add(ctFile);
+index.Invalidate();
+var ctBook = index.FindByAnyId(ctFile.Id)!;
+Check("new in series: the test book is in a series", ctBook.Series == "Children of Time" && ctBook.SeriesIndex == 1, $"{ctBook.Series} {ctBook.SeriesIndex}");
+string Child(string asin, string seq, string sku, int sort) => $$"""{"asin":"{{asin}}","relationship_to_product":"child","relationship_type":"series","sequence":"{{seq}}","sku":"{{sku}}","sort":"{{sort}}"}""";
+string Product(string asin, string title, string date) => $$$"""{"asin":"{{{asin}}}","title":"{{{title}}}","release_date":"{{{date}}}","product_images":{"500":"https://m.media-amazon.com/images/I/{{{asin}}}._SL500_.jpg"}}""";
+var tomorrow = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd");
+void Listing(params (string Asin, string Seq, string Sku, string Title, string Date)[] books)
+{
+    newsRoutes["/1.0/catalog/products/B0CTIME001"] = """{"product":{"asin":"B0CTIME001","series":[{"asin":"B0CTSERIES","sequence":"1","title":"Children of Time"}]}}""";
+    newsRoutes["/1.0/catalog/products/B0CTSERIES"] = "{\"product\":{\"relationships\":[" + string.Join(",", books.Select((b, i) => Child(b.Asin, b.Seq, b.Sku, i + 1))) + "]}}";
+    newsRoutes["/1.0/catalog/products"] = "{\"products\":[" + string.Join(",", books.Select(b => Product(b.Asin, b.Title, b.Date))) + "]}";
+    ResponseCache.Clear();
+}
+newsLookup.ListingLifetime = TimeSpan.Zero; // each check below is another day
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
+    ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
+var ctListing = await newsLookup.ListingAsync(new[] { ctBook }, "Children of Time", default);
+Check("series listing: a book out tomorrow is upcoming (the day counts, not the year); covers come with it",
+    ctListing.Single(e => e.Sequence == "5").Upcoming && !ctListing.Single(e => e.Sequence == "2").Upcoming && ctListing[1].CoverUrl == "https://m.media-amazon.com/images/I/B0CRUIN002._SL500_.jpg");
+Check("new in series: nobody has started the series: nothing looked at", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 0);
+Raise("PlaybackProgress", Prog(ctFile, 10));
+Check("new in series: the first look only records what is there", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 0);
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
+Check("new in series: a book released since is new", await news.CheckAsync(default) == 1);
+var freshNews = news.For(user, 10);
+Check("new in series: shown to the listener, with its place and cover",
+    freshNews is [{ Title: "Children of Memory", Sequence: "3", Series: "Children of Time", Asin: "B0CMEM0003", Year: 2023 } nb] && nb.CoverUrl!.Contains("B0CMEM0003"), string.Join(",", freshNews.Select(n => n.Title)));
+Check("new in series: not to someone who hasn't started the series", svc.GetSeriesBooks(stranger, "Children of Time", ctBook.Author).Count == 1 && news.For(stranger, 10).Count == 0);
+Check("new in series: once (the next day's check finds nothing more)", await news.CheckAsync(default) == 0 && news.For(user, 10).Count == 1);
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CPLACE04", "4", "PL_X", "Book 4", "2030-01-01"), ("B0CREAL004", "4", "BK_A", "Children of Strife", "2025-03-01"),
+    ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow));
+Check("new in series: an announced book is new once it's out, the newest found first", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4", "3" }),
+    string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
+var homeNews = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
+Check("new in series: on the home request", homeNews?.NewInSeries.Count == 2);
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowHomeShelf = false;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowRecentlyAddedShelf = false;
+var homeNewsOnly = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowHomeShelf = true;
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowRecentlyAddedShelf = true;
+Check("home rows: only the rows that are on are built (New in Your Series alone)",
+    homeNewsOnly is { ContinueListening.Count: 0, RecentlyAdded.Count: 0, NewInSeries.Count: 2 } && homeNews!.ContinueListening.Count + homeNews.RecentlyAdded.Count > 0);
+var tools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
+var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
+Check("new in series: marked New among the series page's missing books",
+    string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+var missingAnyAuthor = (await tools.GetMissing("Children of Time", null, default)).Value!;
+Check("new in series: marked New on the series page opened without an author too",
+    string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingAnyAuthor.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
+var ctMemory = Ab($"{Root}/Adrian Tchaikovsky/Children of Time/3 - Children of Memory/Children of Memory.m4b", 300, mixed: false, name: "Children of Memory"); ctMemory.Size = 55_000_003;
+allItems.Add(ctMemory);
+index.Invalidate();
+Check("new in series: in the library, it isn't new any more", news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
+await news.CheckAsync(default);
+var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
+Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = false;
+Check("new in series: off: no row, no check, nothing marked New on a series page", news.For(user, 10).Count == 0 && await news.CheckAsync(default) == 0
+    && news.NewAsins("Children of Time", ctBook.Author).Count == 0);
+Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = true;
+newsLookup.ListingLifetime = TimeSpan.FromHours(12);
+
+// ---------- the chapter editor (admins): into Jellyfin and the book's override, which wins over what is read later
+var edFile = Ab($"{Root}/Octavia E. Butler/Kindred/Kindred.m4b", 200, mixed: false, name: "Kindred"); edFile.Size = 88_000_001;
+allItems.Add(edFile);
+index.Invalidate();
+var edBook = index.FindByAnyId(edFile.Id)!;
+long Min(double m) => TimeSpan.FromMinutes(m).Ticks;
+ChapterEditDto Ce(int file, double minutes, string? title) => new() { FileIndex = file, StartTicks = Min(minutes), Title = title };
+string Chs(Book b) => string.Join("|", svc.GetChapters(b, out _).Select(c => c.FileIndex + ":" + c.StartTicks / Min(1) + ":" + c.Title));
+Check("chapter editor: a book without chapters is one chapter", Chs(edBook) == "0:0:Kindred", Chs(edBook));
+Check("chapter editor: refused: no chapters", svc.EditChapters(edBook, new List<ChapterEditDto>()) is not null);
+Check("chapter editor: refused: a start past the end", svc.EditChapters(edBook, new[] { Ce(0, 0, "A"), Ce(0, 200, "B") }) is not null);
+Check("chapter editor: refused: a file the book doesn't have", svc.EditChapters(edBook, new[] { Ce(0, 0, "A"), Ce(1, 0, "B") }) is not null);
+Check("chapter editor: a refused edit saves nothing", Chs(edBook) == "0:0:Kindred" && overrides.Get(edBook.Key) is null && !chapters.ContainsKey(edFile.Id));
+Check("chapter editor: refused: two chapters starting at the same time (one added where one starts)",
+    svc.EditChapters(edBook, new[] { Ce(0, 0, "A"), Ce(0, 95, "B"), Ce(0, 95, "again") }) is not null && overrides.Get(edBook.Key) is null);
+var edError = svc.EditChapters(edBook, new[] { Ce(0, 95, "  Part Two  "), Ce(0, 5, "Part One"), Ce(0, 150, "") });
+Check("chapter editor: in time order, the first at the start, an untitled one numbered",
+    edError is null && Chs(edBook) == "0:0:Part One|0:95:Part Two|0:150:Chapter 3", edError + " " + Chs(edBook));
+Check("chapter editor: saved into Jellyfin too", chapters.TryGetValue(edFile.Id, out var inJellyfin) && inJellyfin.Count == 3 && inJellyfin[1].Name == "Part Two");
+var edExpected = Chs(edBook);
+chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" }, new ChapterInfo { StartPositionTicks = Min(50), Name = "Track 2" } };
+BookService.ChaptersChanged(); // Jellyfin read the file's own again
+Check("chapter editor: the edit wins over what Jellyfin read since", Chs(edBook) == edExpected, Chs(edBook));
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: the next scan puts the edit back into Jellyfin, no side-car or Audible read", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Part Two", "Chapter 3" }));
+chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: ...on every scan, the file unchanged (Jellyfin read its chapters again)", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Part Two", "Chapter 3" }));
+failChapterSaves = 1;
+var edRenamed = svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title == "Part Two" ? "Part Two, saved later" : c.Title)).ToList();
+Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditChapters(edBook, edRenamed) is null && failChapterSaves == 0
+    && Chs(edBook).Contains("Part Two, saved later", StringComparison.Ordinal) && chapters[edFile.Id][1].Name == "Part Two", Chs(edBook));
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: ...and the next scan saves it into Jellyfin", chapters[edFile.Id][1].Name == "Part Two, saved later", chapters[edFile.Id][1].Name);
+edExpected = Chs(edBook);
+await svc.EditAsync(edBook, new EditRequest { Title = "Kindred", Author = "Octavia E. Butler", Series = "Standalones", SeriesIndex = 1 }, default);
+index.Invalidate();
+edBook = index.FindByAnyId(edFile.Id)!;
+Check("chapter editor: a metadata edit keeps the chapters", Chs(edBook) == edExpected, Chs(edBook));
+var edCopy = overrides.Get(edBook.Key)!;
+edCopy.Chapters!.Marks![0] = new[] { new ChapterMark { Title = "Changed, not saved" } };
+Check("chapter editor: the store hands out copies of the chapters too", overrides.Get(edBook.Key)!.Chapters!.Marks![0][0].Title == "Part One");
+var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
+Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
+Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",
+    controller.SaveSettings(edBook.Id, new BookSettingsRequest { SleepTimer = "soon" }) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult
+    && controller.SaveSettings(edBook.Id, new BookSettingsRequest { BedtimeHour = 24 }) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult
+    && controller.SaveSettings(edBook.Id, new BookSettingsRequest { SleepTimer = "45", BedtimeHour = 21 }) is Microsoft.AspNetCore.Mvc.NoContentResult
+    && store.GetSleep(user.Id) == ("45", 21));
+Check("chapter editor: the endpoint saves a good one (a chapter deleted, one renamed)",
+    edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } }) is Microsoft.AspNetCore.Mvc.NoContentResult
+    && Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+var edFileRenamed = Ab($"{Root}/Octavia E. Butler/Kindred/01 - Kindred.m4b", 200, mixed: false, name: "Kindred"); edFileRenamed.Size = edFile.Size;
+allItems.Remove(edFile); allItems.Add(edFileRenamed); // the file renamed: Jellyfin makes a new item, reading the file's own chapters
+chapters[edFileRenamed.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };
+index.Invalidate();
+await renames.MigrateAsync();
+edFile = edFileRenamed;
+edBook = index.FindByAnyId(edFile.Id)!;
+Check("chapter editor: a renamed file keeps the edit", Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: ...and the next scan puts it into Jellyfin's new item", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Finale" }));
+edFile.Size = 61_000_009; // replaced by another encode: the markers were set on the old one
+index.Invalidate();
+edBook = index.FindByAnyId(edFile.Id)!;
+chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Opening" }, new ChapterInfo { StartPositionTicks = Min(100), Name = "Closing" } }; // Jellyfin reads the new file
+Check("chapter editor: a file replaced since: the edit no longer fits it, the new file's chapters show",
+    Chs(edBook) == "0:0:Opening|0:100:Closing" && overrides.Get(edBook.Key)!.ChaptersFor(edBook) is null, Chs(edBook));
+
+var mbFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Arkady Martine/A Memory Called Empire", Name = "A Memory Called Empire" };
+var mbFiles = new[] { Ab($"{mbFolder.Path}/Part 1.mp3", 60), Ab($"{mbFolder.Path}/Part 2.mp3", 60) };
+mbFiles[0].Size = 78_000_001; mbFiles[1].Size = 78_000_002;
+folders.Add(mbFolder);
+allItems.AddRange(mbFiles);
+index.Invalidate();
+var mbBook = index.FindByAnyId(mbFiles[0].Id)!;
+Check("chapter editor: a book whose chapters are its files", Chs(mbBook) == "0:0:Part 1|1:0:Part 2", Chs(mbBook));
+Check("chapter editor: refused: each file keeps a chapter", svc.EditChapters(mbBook, new[] { Ce(0, 0, "A") }) is not null);
+Check("chapter editor: refused: files as chapters can only be renamed", svc.EditChapters(mbBook, new[] { Ce(0, 0, "A"), Ce(0, 10, "B"), Ce(1, 0, "C") }) is not null);
+Check("chapter editor: files as chapters renamed, an emptied title back to the file's",
+    svc.EditChapters(mbBook, new[] { Ce(0, 0, "The Radch"), Ce(1, 0, " ") }) is null && Chs(mbBook) == "0:0:The Radch|1:0:Part 2"
+    && !chapters.ContainsKey(mbFiles[0].Id), Chs(mbBook));
+var mbMore = Ab($"{mbFolder.Path}/Part 3.mp3", 60); mbMore.Size = 78_000_003;
+allItems.Add(mbMore);
+index.Invalidate();
+mbBook = index.FindByAnyId(mbFiles[0].Id)!;
+Check("chapter editor: a file added since: the edit no longer fits the book", Chs(mbBook) == "0:0:Part 1|1:0:Part 2|2:0:Part 3", Chs(mbBook));
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
@@ -1238,6 +1629,22 @@ public class RouteHandler : System.Net.Http.HttpMessageHandler
         return Task.FromResult(_routes.TryGetValue(request.RequestUri!.AbsolutePath, out var body)
             ? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(body) }
             : new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
+// Answers each address with a status chosen from it (a body for 200s), counting the calls per host.
+public class StatusHandler : System.Net.Http.HttpMessageHandler
+{
+    private readonly Func<Uri, System.Net.HttpStatusCode> _status;
+    private readonly string _body;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _calls = new();
+    public StatusHandler(Func<Uri, System.Net.HttpStatusCode> status, string body) { _status = status; _body = body; }
+    public int Calls(string host) => _calls.TryGetValue(host, out var n) ? n : 0;
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        _calls.AddOrUpdate(request.RequestUri!.Host, 1, (_, n) => n + 1);
+        var code = _status(request.RequestUri!);
+        return Task.FromResult(new System.Net.Http.HttpResponseMessage(code) { Content = new System.Net.Http.StringContent(code == System.Net.HttpStatusCode.OK ? _body : string.Empty) });
     }
 }
 

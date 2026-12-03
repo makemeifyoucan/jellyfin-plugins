@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Library;
@@ -49,14 +50,58 @@ public sealed class BookOverride
 
     public FileKey? FirstFile => FirstFileSize is > 0 && FirstFileName is not null ? new FileKey(FirstFileSize.Value, FirstFileName) : null;
 
+    /// <summary>Gets or sets the chapters an admin edited.</summary>
+    public ChapterEdit? Chapters { get; set; }
+
+    /// <summary>
+    /// The admin's chapters while they fit the book: its files are the ones they were set on, in the same order, by size
+    /// (as a rename is followed: a renamed file still fits). A file added, removed or replaced since: they don't (markers
+    /// kept by file number would land on another file).
+    /// </summary>
+    public ChapterEdit? ChaptersFor(Book book) =>
+        Chapters is { } c && c.Files.Count == book.Files.Count && c.Files.Select((k, i) => k?.Size == book.KeyAt(i)?.Size).All(same => same) ? c : null;
+
     /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
     public BookOverride Copy()
     {
         var c = (BookOverride)MemberwiseClone();
         c.Genres = Genres?.ToArray();
         c.Narrators = Narrators?.ToArray();
+        c.Chapters = Chapters?.Copy();
         return c;
     }
+}
+
+/// <summary>An admin's chapters for a book, by file index.</summary>
+public sealed class ChapterEdit
+{
+    /// <summary>Gets or sets the book's files (size and name) when its chapters were edited, in order; matched by size.</summary>
+    public List<FileKey?> Files { get; set; } = new();
+
+    /// <summary>Gets or sets the edited files' markers, in order. A file's list is replaced, never changed.</summary>
+    public Dictionary<int, IReadOnlyList<ChapterMark>>? Marks { get; set; }
+
+    /// <summary>Gets or sets titles for the files of a book whose chapters are its files.</summary>
+    public Dictionary<int, string>? Titles { get; set; }
+
+    public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
+
+    public ChapterEdit Copy() => new()
+    {
+        Files = Files.ToList(),
+        Marks = Marks is null ? null : new(Marks),
+        Titles = Titles is null ? null : new(Titles)
+    };
+}
+
+/// <summary>A chapter marker an admin set: where it starts in its file, and its title.</summary>
+public sealed class ChapterMark
+{
+    public long Start { get; init; }
+
+    public string Title { get; init; } = string.Empty;
+
+    public ChapterInfo ToInfo() => new() { StartPositionTicks = Start, Name = Title };
 }
 
 /// <summary>
@@ -90,7 +135,8 @@ public sealed class BookOverrides
         lock (_lock)
         {
             var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
-                && !value.HasItemEdits && value.CoverFile is null && value.CoverUrl is null;
+                && !value.HasItemEdits && value.CoverFile is null && value.CoverUrl is null
+                && value.Chapters is not { IsEmpty: false };
             if (empty)
             {
                 _items.Remove(key);

@@ -133,6 +133,19 @@ button.abp-card {
     margin: 0;
 }
 
+/* A book of the series out since it was first looked at (New in Your Series). */
+.abp-new-badge {
+    display: inline-block;
+    margin-inline-start: 0.6em;
+    padding: 0.1em 0.45em;
+    border-radius: 4px;
+    background: var(--abp-accent);
+    color: var(--jf-palette-primary-contrastText, #fff);
+    font-size: 0.75em;
+    font-weight: 600;
+    vertical-align: middle;
+}
+
 /* ---- library page: the toolbar is laid out like Jellyfin's (MUI) library toolbar */
 
 .abp-toolbar {
@@ -250,6 +263,96 @@ button.abp-card {
     display: none;
 }
 
+/* ---- listening stats: tiles, then the last 30 days as columns (single series, the accent; 2px gaps, 4px round tops) */
+
+.abp-stat-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9em, 1fr));
+    gap: 1.2em 1.5em;
+    margin: 1em 0 2em;
+}
+
+.abp-stat-value {
+    font-size: 1.6em;
+    font-weight: 600;
+    margin-top: 0.15em;
+}
+
+.abp-chart {
+    position: relative;
+    max-width: 50em;
+}
+
+.abp-chart-max,
+.abp-chart-axis {
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+}
+
+.abp-chart-max {
+    text-align: right;
+    min-height: 1.3em;
+}
+
+.abp-days {
+    display: flex;
+    gap: 2px;
+    height: 9em;
+    border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, 0.12));
+    border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, 0.12));
+}
+
+.abp-day {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+}
+
+.abp-day-bar {
+    width: 100%;
+    max-width: 24px;
+    border-radius: 4px 4px 0 0;
+    background: var(--abp-accent);
+}
+
+.abp-day:hover .abp-day-bar,
+.abp-day:focus .abp-day-bar {
+    filter: brightness(1.3);
+}
+
+.abp-chart-axis {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 0.3em;
+}
+
+.abp-tip {
+    position: absolute;
+    top: 0;
+    transform: translate(-50%, -100%);
+    padding: 0.4em 0.7em;
+    border-radius: 4px;
+    background: var(--jf-palette-background-paper, #202020);
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.abp-tip-value {
+    font-weight: 600;
+}
+
+.abp-stats-body .listItem-button {
+    width: 100%;
+    text-align: left;
+}
+
 /* ---- player: Jellyfin's Now Playing page */
 
 /* Jellyfin's slider look for the chapter position: thin track, played part and knob in the accent colour. */
@@ -331,6 +434,15 @@ button.abp-card {
 .abp-sleep-label:not(:empty) {
     margin-left: 0.25em;
     font-size: 0.8em;
+    font-variant-numeric: tabular-nums;
+}
+
+/* "+5": the sleep timer's last minute, next to its button. */
+.abp-sleep-more-label {
+    display: inline-block;
+    min-width: 1.6em;
+    font-size: 0.95em;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
 }
 

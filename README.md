@@ -117,6 +117,19 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
   column names beside the values (Home Load Probe's `table()` helper).
 
+What a plugin adds to jellyfin-web follows the same rules, built from Jellyfin's own parts (cards, list items, action
+sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, first used by DogEar's *Listening stats*:
+
+- **Stat tiles:** a `secondaryText` label over a 1.6em semibold value, in a grid of tiles at least 9em wide. Values are
+  words with their unit ("2h 5m", "3 days", "None"); less than the smallest unit says so ("Under 1m") instead of
+  rounding up.
+- **Charts:** one series in the accent (`--jf-palette-primary-main`), thin columns from one baseline with 2px gaps and
+  4px rounded tops, Jellyfin dividers top and bottom, and the largest value named at the top instead of an axis. Each
+  column is a button that shows its value and day in a tip (`--jf-palette-background-paper`) on hover and focus, and
+  says them to screen readers. No second axis, no legend for a single series.
+- **Badges:** a short word ("New") in the accent with `--jf-palette-primary-contrastText`, 0.75em semibold, 4px
+  radius, after the title it marks.
+
 ## Licence
 
 GPL-3.0, see [LICENSE](LICENSE). DogEar's `jellyfin-fallback.css` is compiled from the stylesheets of

@@ -55,6 +55,15 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Continue Listening also offers the next book of series you are part-way through.</summary>
     public bool ShowNextInSeries { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether home has a Listen again row: finished books, the most recently finished first.</summary>
+    public bool ShowListenAgainShelf { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether new books in the series people are listening to are looked for once a day
+    /// (Audible) and shown: a New in Your Series home row, and New on the series page.
+    /// </summary>
+    public bool ShowNewInSeriesShelf { get; set; } = true;
+
     // ---- Audiobook libraries (Jellyfin has no Audiobooks content type, so the selected Books libraries get these behaviours)
     /// <summary>Gets or sets a value indicating whether Jellyfin's own Continue Listening row is hidden (ours replaces it).</summary>
     public bool HideNativeContinueListening { get; set; } = true;

@@ -35,6 +35,10 @@ public sealed class PlaybackMonitor : IHostedService
     // OnPlaybackStopped and FinishPrevious).
     private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
 
+    // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
+    // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
+    private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
+
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
     private readonly ProgressStore _store;
@@ -62,6 +66,7 @@ public sealed class PlaybackMonitor : IHostedService
         _sessions.PlaybackProgress -= OnPlaybackProgress;
         _sessions.PlaybackStopped -= OnPlaybackStopped;
         _store.Flush();
+        _books.Listening.Flush();
         return Task.CompletedTask;
     }
 
@@ -79,6 +84,7 @@ public sealed class PlaybackMonitor : IHostedService
             // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
             // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
             // listener really restarted, the position passes 10 s soon and is recorded from then on.
+            CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
             var existing = _store.Get(user.Id, e.Item.Id);
             if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
             {
@@ -91,7 +97,7 @@ public sealed class PlaybackMonitor : IHostedService
                 _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
             }
 
-            _store.Set(user.Id, e.Item.Id, pos, finished, _books.Index.KeyOf(e.Item.Id));
+            SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
     }
 
@@ -106,6 +112,11 @@ public sealed class PlaybackMonitor : IHostedService
         Book? book = null;
         foreach (var user in e.Users)
         {
+            if (e.PlaybackPositionTicks is long stoppedAt)
+            {
+                CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
+            }
+
             var prior = _store.Get(user.Id, e.Item.Id);
             var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
 
@@ -132,7 +143,7 @@ public sealed class PlaybackMonitor : IHostedService
                 _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
             }
 
-            _store.Set(user.Id, e.Item.Id, finished ? runtime : pos, finished, _books.Index.KeyOf(e.Item.Id));
+            SetProgress(user, e.Item.Id, ref book, finished ? runtime : pos, finished);
         }
 
         _store.Flush();
@@ -156,6 +167,7 @@ public sealed class PlaybackMonitor : IHostedService
         {
             _books.StartedPlaying(book, u);
             FinishPrevious(book, u, item.Id);
+            _reports.Set((u.Id, SessionOf(e), item.Id), new Report(DateTime.UtcNow, e.PlaybackPositionTicks ?? 0, false));
         }
 
         var user = e.Users[0];
@@ -205,6 +217,35 @@ public sealed class PlaybackMonitor : IHostedService
 
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
+    private static string SessionOf(PlaybackProgressEventArgs e) => e.PlaySessionId ?? e.Session?.Id ?? e.DeviceId ?? string.Empty;
+
+    // The time since the session's last report counts as listened when the position moved on with the clock; a stop
+    // ends the session's reports.
+    private void CountListening(PlaybackProgressEventArgs e, Jellyfin.Database.Implementations.Entities.User user, ref Book? book, long ticks, bool paused, bool stopped)
+    {
+        var key = (user.Id, SessionOf(e), e.Item.Id);
+        var now = DateTime.UtcNow;
+        if (_reports.TryGet(key, out var last))
+        {
+            var listened = ListeningCounter.Listened(last.At, last.Ticks, last.Paused, now, ticks);
+            if (listened > TimeSpan.Zero && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } b)
+            {
+                _books.Listening.Add(user.Id, b.Id, now - listened, now, b.KeyAt(0), TimeSpan.FromTicks(ticks - last.Ticks));
+            }
+        }
+
+        if (stopped)
+        {
+            _reports.TryTake(key);
+        }
+        else
+        {
+            _reports.Set(key, new Report(now, ticks, paused));
+        }
+    }
+
+    private readonly record struct Report(DateTime At, long Ticks, bool Paused);
+
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
     // (short of the length Jellyfin measured for it).
     private void FinishPrevious(Book book, Jellyfin.Database.Implementations.Entities.User user, Guid startedId)
@@ -216,7 +257,18 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var previous = book.Files[at - 1];
-        _store.Set(user.Id, previous.Id, previous.RunTimeTicks ?? 0, true, book.KeyAt(at - 1));
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, book.KeyAt(at - 1));
+    }
+
+    // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
+    private void SetProgress(Jellyfin.Database.Implementations.Entities.User user, Guid itemId, ref Book? book, long ticks, bool finished)
+    {
+        if (finished)
+        {
+            book ??= _books.Index.FindByAnyId(itemId);
+        }
+
+        _books.SetFileProgress(finished ? book : null, user, itemId, ticks, finished, _books.Index.KeyOf(itemId));
     }
 
     private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)

@@ -62,6 +62,9 @@ public sealed class BookSummaryDto
     /// <summary>Gets or sets a value indicating whether the user marked the book a favourite (Jellyfin's own flag on <see cref="Id"/>).</summary>
     public bool IsFavorite { get; set; }
 
+    /// <summary>Gets or sets how many times the user finished the book (the book's page only; 0 elsewhere).</summary>
+    public int TimesFinished { get; set; }
+
     public ProgressDto? Progress { get; set; }
 }
 
@@ -71,8 +74,65 @@ public sealed class HomeDto
 
     public List<BookSummaryDto> RecentlyAdded { get; set; } = new();
 
+    /// <summary>Gets or sets finished books, the most recently finished first (empty unless the row is on).</summary>
+    public List<BookSummaryDto> ListenAgain { get; set; } = new();
+
+    /// <summary>Gets or sets new books in the series the user has started, not in the library (see <see cref="Metadata.NewInSeries"/>).</summary>
+    public List<NewBookDto> NewInSeries { get; set; } = new();
+
     /// <summary>The user's Jellyfin home section types in slot order (see <see cref="Library.HomeLayout"/>); null if unknown.</summary>
     public IReadOnlyList<string>? Sections { get; set; }
+}
+
+/// <summary>A user's listening, worked out in their time zone (see <see cref="Playback.ListeningStats"/>).</summary>
+public sealed class ListeningStatsDto
+{
+    public long TodaySeconds { get; set; }
+
+    /// <summary>Gets or sets the last 7 days', today included.</summary>
+    public long WeekSeconds { get; set; }
+
+    public long MonthSeconds { get; set; }
+
+    public long YearSeconds { get; set; }
+
+    /// <summary>Gets or sets everything kept (about a year).</summary>
+    public long TotalSeconds { get; set; }
+
+    public int CurrentStreakDays { get; set; }
+
+    public int LongestStreakDays { get; set; }
+
+    /// <summary>Gets or sets the last 30 days, oldest first.</summary>
+    public List<ListeningDayDto> Days { get; set; } = new();
+
+    /// <summary>Gets or sets the books finished per year, newest year first.</summary>
+    public List<FinishedYearDto> FinishedPerYear { get; set; } = new();
+
+    /// <summary>Gets or sets this month's most listened books (still in the library), most first.</summary>
+    public List<BookTimeDto> TopBooks { get; set; } = new();
+}
+
+public sealed class ListeningDayDto
+{
+    /// <summary>Gets or sets the day, yyyy-MM-dd.</summary>
+    public string Date { get; set; } = string.Empty;
+
+    public long Seconds { get; set; }
+}
+
+public sealed class FinishedYearDto
+{
+    public int Year { get; set; }
+
+    public int Count { get; set; }
+}
+
+public sealed class BookTimeDto
+{
+    public BookSummaryDto Book { get; set; } = new();
+
+    public long Seconds { get; set; }
 }
 
 public sealed class FileDto
@@ -178,6 +238,12 @@ public sealed class BookSettingsDto
     public double? DefaultSpeed { get; set; }
 
     public bool? Boost { get; set; }
+
+    /// <summary>Gets or sets the user's last sleep timer (any book): minutes, or "chapter".</summary>
+    public string? SleepTimer { get; set; }
+
+    /// <summary>Gets or sets the hour from which starting a book also starts that timer, until 6:00 (null: off).</summary>
+    public int? BedtimeHour { get; set; }
 }
 
 public sealed class NextBookDto
@@ -200,6 +266,46 @@ public sealed class MissingBookDto
     public int? Year { get; set; }
 
     public bool Upcoming { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the book came out since the series was first looked at (see <see cref="Metadata.NewInSeries"/>).</summary>
+    public bool IsNew { get; set; }
+}
+
+/// <summary>A new book of a series the user is listening to, from Audible; not in the library.</summary>
+public sealed class NewBookDto
+{
+    public string Series { get; set; } = string.Empty;
+
+    public string? Author { get; set; }
+
+    public string Sequence { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    public string Asin { get; set; } = string.Empty;
+
+    public int? Year { get; set; }
+
+    /// <summary>Gets or sets Audible's cover.</summary>
+    public string? CoverUrl { get; set; }
+
+    public DateTime FoundUtc { get; set; }
+}
+
+/// <summary>One chapter of an admin's edit: its file, where it starts in the file, and its title.</summary>
+public sealed class ChapterEditDto
+{
+    public int FileIndex { get; set; }
+
+    public long StartTicks { get; set; }
+
+    public string? Title { get; set; }
+}
+
+/// <summary>The book's whole chapter list after an edit (see <see cref="Library.BookService.EditChapters"/>).</summary>
+public sealed class ChaptersEditRequest
+{
+    public List<ChapterEditDto> Chapters { get; set; } = new();
 }
 
 public sealed class HealthIssueDto
@@ -311,6 +417,10 @@ public sealed class ClientConfigDto
 
     public bool ShowNextInSeries { get; set; }
 
+    public bool ShowListenAgainShelf { get; set; }
+
+    public bool ShowNewInSeriesShelf { get; set; }
+
     public bool SmartRewind { get; set; }
 
     public bool SkipCredits { get; set; }
@@ -348,6 +458,12 @@ public sealed class BookSettingsRequest
     public double? DefaultSpeed { get; set; }
 
     public bool? Boost { get; set; }
+
+    /// <summary>Gets or sets the sleep timer picked (the user's, for every book): minutes, or "chapter".</summary>
+    public string? SleepTimer { get; set; }
+
+    /// <summary>Gets or sets the bedtime hour (0 to 23), or -1 to turn bedtime off.</summary>
+    public int? BedtimeHour { get; set; }
 }
 
 public sealed class BookmarkRequest

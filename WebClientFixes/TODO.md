@@ -3,6 +3,13 @@
 Ideas, not promises. Keep this list current: change, merge or replace an item when a better idea comes up, and remove
 it once it ships (its changelog line is then the record). Rough effort: S (an afternoon), M (a few days), L (more).
 
+## Waiting for the next release
+
+- **Weak ETag for the edited page** (done, not released): commit `e8de701` on `claude/gracious-bohr-d3ivra` makes the
+  edited `index.html`'s ETag weak (`W/"wcf-…"`), as DogEar's is, since Jellyfin's compression sends its Brotli, gzip
+  and plain copies under the same tag. It isn't on `main`: merge that branch, or cherry-pick the commit, into the next
+  release's branch, then remove this item.
+
 ## Waiting on a device
 
 The six fixes added on 2026-12-03 were checked in a real Jellyfin 12.4 with Chromium emulating the devices. Three of

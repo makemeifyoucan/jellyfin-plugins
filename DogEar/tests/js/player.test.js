@@ -186,9 +186,28 @@ function tapBar(doc) { nativeBarOpens(doc); doc.querySelector('.nowPlayingBarTex
 // Jellyfin's now-playing bar opens its Now Playing route; the plugin's player stands in there while a book plays.
 async function openQueue(w) { w.location.hash = '#/queue'; await wait(150); }
 // An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
-async function pick(doc, id) { doc.querySelector('.abp-menu [data-id="' + id + '"]').click(); await wait(80); }
+// From the menu opened last (one closed a moment ago can still be on the page).
+async function pick(doc, id) { [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="' + id + '"]').click(); await wait(80); }
 // The open player's sleep timer: '30' (minutes) or 'chapter'.
 async function setSleep(doc, id) { doc.querySelector('.abp-player [data-act="sleep"]').click(); await wait(20); await pick(doc, id); }
+
+// A new source on the element sends what a browser's does (queued): emptied, then loadstart and loadedmetadata.
+// Returns a function that sends one event.
+function loadEvents(w, a) {
+    const fire = name => setTimeout(() => a.dispatchEvent(new w.Event(name)), 0);
+    const setAttr = a.setAttribute.bind(a);
+    a.setAttribute = (name, value) => {
+        setAttr(name, value);
+        if (name === 'src') {
+            fire('emptied');
+            if (value) {
+                fire('loadstart');
+                fire('loadedmetadata');
+            }
+        }
+    };
+    return fire;
+}
 
 function addAudio(w, itemId, seconds, opts = {}) {
     const a = w.document.createElement('audio');
@@ -196,14 +215,30 @@ function addAudio(w, itemId, seconds, opts = {}) {
     a.setAttribute('src', opts.src || (`http://srv/Audio/${itemId}/stream.m4b?Static=true&DeviceId=x` + (opts.extra || '')));
     let t = seconds, paused = !!opts.paused, rate = 1;
     a.__pauses = 0;
-    Object.defineProperty(a, 'currentTime', { get: () => t, set: v => { t = v; } });
+    // The events a browser's element sends (queued, as browsers do): a time set (playing on, or a seek) updates the time,
+    // a new source loads, an emptied one empties.
+    const fire = loadEvents(w, a);
+    Object.defineProperty(a, 'currentTime', { get: () => t, set: v => { t = v; fire('timeupdate'); } });
     Object.defineProperty(a, 'paused', { get: () => paused });
     // opts.rateEvents: ratechange as browsers send it, a queued event after the change (not while it is made).
     Object.defineProperty(a, 'playbackRate', { get: () => rate, set: v => { rate = v; if (opts.rateEvents) { queueMicrotask(() => a.dispatchEvent(new w.Event('ratechange'))); } } });
+    // Loading a new source puts the rate back to the element's default (the HTML load algorithm), as browsers do.
+    const setSrc = a.setAttribute.bind(a);
+    a.setAttribute = (name, value) => {
+        if (name === 'src' && rate !== a.defaultPlaybackRate) {
+            a.playbackRate = a.defaultPlaybackRate;
+        }
+        setSrc(name, value);
+    };
     Object.defineProperty(a, 'readyState', { get: () => 4 });
-    a.play = () => { paused = false; return Promise.resolve(); };
-    a.pause = () => { paused = true; a.__pauses++; };
+    a.play = () => { paused = false; fire('play'); fire('playing'); return Promise.resolve(); };
+    a.pause = () => { paused = true; a.__pauses++; fire('pause'); };
     w.document.body.appendChild(a);
+    fire('loadstart');
+    fire('loadedmetadata');
+    if (!paused) {
+        fire('playing');
+    }
     return a;
 }
 
@@ -471,9 +506,9 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const stop = calls.find(c => c.path === 'Audiobooks/Control' && c.body.Command === 'Stop');
         check('stop sends Stop', !!stop);
 
-        // player cleared -> stopped state. Leaving Now Playing is Jellyfin's job (Web Client Fixes does it on phones,
-        // where Jellyfin's own back step fails): no back step of the plugin's own.
-        a.remove();
+        // player cleared (Jellyfin empties the element) -> stopped state. Leaving Now Playing is Jellyfin's job (Web
+        // Client Fixes does it on phones, where Jellyfin's own back step fails): no back step of the plugin's own.
+        a.setAttribute('src', '');
         await wait(1700);
         check('after the stop: no back step of its own', w.location.hash.startsWith('#/queue'), w.location.hash);
         w.history.back();
@@ -591,6 +626,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const { w, doc } = await setup('#/home');
         const a = w.document.createElement('audio');
         a.className = 'mediaPlayerAudio';
+        loadEvents(w, a);
         a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.mp3?StartTimeTicks=' + (12 * MIN) + '&AudioCodec=mp3');
         let t = 12 * 60 + 30;
         Object.defineProperty(a, 'currentTime', { get: () => t, set: v => { t = v; } });
@@ -923,6 +959,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await wait(200);
         const rows = [...doc.querySelectorAll('.abp-series .abp-missing-row')].map(r => r.textContent);
         check('missing books listed', rows.length === 2 && rows[0].includes('The Well of Ascension') && /coming/i.test(rows[1]), rows.join(' | '));
+        check('no New badge on a book that isn\'t new', !doc.querySelector('.abp-series .abp-new-badge'));
         w.close();
     }
 
@@ -1315,6 +1352,139 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('no latest: continue listening above its slot, recently added right under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
         w.close();
     }
+    // ================================================================ listening history: Listen Again, times finished, stats
+    const finishedBook = Object.assign({}, multi.Book, { Id: 'book8', Title: 'The Hero of Ages', Progress: { IsStarted: true, IsFinished: true, Percent: 100 } });
+    const AGAIN = { 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], ListenAgain: [finishedBook], Sections: DEFAULT_SECTIONS }, __cfg: { ShowListenAgainShelf: true } };
+    {
+        const { w, doc } = await setup('#/home', AGAIN);
+        await wait(900);
+        const container = doc.querySelector('.homeSectionsContainer');
+        const ra = container.querySelector('.abp-shelf-ra'), la = container.querySelector('.abp-shelf-la');
+        check('listen again: right after Recently Added, both above Jellyfin\'s Recently Added', la && ra.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section6'),
+            la && la.nextElementSibling && la.nextElementSibling.className);
+        check('listen again: its title and finished books', la && /Listen Again/.test(la.textContent) && !!la.querySelector('.abp-card[data-book="book8"]'));
+        container.appendChild(doc.createElement('div')); // a DOM change: the rows are checked again
+        await wait(1500);
+        check('listen again: the rows stay put', ra.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section6') && container.querySelectorAll('.abp-shelf-la').length === 1);
+        la.querySelector('[data-act="browse"]').click();
+        await wait(150);
+        check('listen again: its title opens the library at finished books', !!doc.querySelector('.abp-browser') && doc.querySelectorAll('.abp-browser .abp-card').length === 0);
+        w.close();
+    }
+    {
+        // Recently Added Media set to None: Continue Listening above its slot, then Recently Added, then Listen Again
+        const order = ['smalllibrarytiles', 'resume', 'resumeaudio', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
+        const { w, doc } = await setup('#/home', Object.assign({}, AGAIN, { 'Audiobooks/Home': Object.assign({}, AGAIN['Audiobooks/Home'], { Sections: order }) }));
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = homeSlots(order);
+        await wait(900);
+        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra'), la = container.querySelector('.abp-shelf-la');
+        check('no latest + listen again: the three rows together above Continue Listening\'s slot', cl.nextElementSibling === ra && ra.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section2'));
+        const moves = [];
+        new w.MutationObserver(m => moves.push(m.length)).observe(container, { childList: true });
+        await wait(1500);
+        check('no latest: the rows settle (no moving back and forth)', moves.length === 0 && cl.nextElementSibling === ra, moves.length);
+        w.close();
+    }
+    {
+        const NEWS = [{ Series: 'Mistborn', Author: 'Brandon Sanderson', Sequence: '4', Title: 'The Alloy of Law', Asin: 'B0ALLOY004', Year: 2011, CoverUrl: 'https://m.media-amazon.com/images/I/alloy.jpg', FoundUtc: '2026-12-01T00:00:00Z' }];
+        const { w, doc } = await setup('#/home', {
+            'Audiobooks/Home': Object.assign({}, AGAIN['Audiobooks/Home'], { NewInSeries: NEWS }),
+            'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }, { Sequence: '4', Title: 'The Alloy of Law', Asin: 'B0ALLOY004', Year: 2011, IsNew: true }],
+            'Audiobooks/Books': [multi.Book],
+            __cfg: { ShowListenAgainShelf: true, ShowNewInSeriesShelf: true }
+        });
+        await wait(900);
+        const container = doc.querySelector('.homeSectionsContainer');
+        const ra = container.querySelector('.abp-shelf-ra'), ns = container.querySelector('.abp-shelf-ns'), la = container.querySelector('.abp-shelf-la');
+        check('new in series: after Recently Added, before Listen Again', ns && ra.nextElementSibling === ns && ns.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section6'));
+        const card = ns && ns.querySelector('.abp-new-card');
+        check('new in series: a plain title (no library link), the card with Audible\'s cover and its place in the series',
+            ns && /New in Your Series/.test(ns.querySelector('.sectionTitle').textContent) && !ns.querySelector('[data-act="browse"]') && card &&
+            card.querySelector('img').getAttribute('src') === NEWS[0].CoverUrl && /The Alloy of Law/.test(card.textContent) && /Mistborn #4/.test(card.textContent));
+        card.click();
+        await wait(250);
+        check('new in series: the card opens the series page', !!doc.querySelector('.abp-series'));
+        const badge = [...doc.querySelectorAll('.abp-series .abp-missing-row')].filter(r => r.querySelector('.abp-new-badge')).map(r => r.textContent);
+        check('new in series: the book marked New on the series page, only that one', badge.length === 1 && /The Alloy of Law/.test(badge[0]), badge.join(' | '));
+        w.close();
+    }
+    {
+        const { w, doc } = await setup('#/home', Object.assign({}, AGAIN, { __cfg: { ShowListenAgainShelf: false } }));
+        await wait(900);
+        const la = doc.querySelector('.abp-shelf-la');
+        check('listen again off: no row', !la || la.style.display === 'none');
+        w.close();
+    }
+    {
+        const twice = JSON.parse(JSON.stringify(single));
+        twice.Book.TimesFinished = 2;
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': twice });
+        await wait(600);
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer').click();
+        await wait(200);
+        const info = [...doc.querySelectorAll('.abp-book .mediaInfoItem')].map(m => m.textContent);
+        check('times finished: "Finished twice" on the book page', info.includes('Finished twice'), info.join('|'));
+        w.close();
+    }
+    {
+        const today = new Date();
+        const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        const days = Array.from({ length: 30 }, (_, i) => ({ Date: iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29 + i)), Seconds: i === 29 ? 5400 : i === 10 ? 2700 : i === 20 ? 47 : i === 21 ? 60 : 0 }));
+        const STATS = { TodaySeconds: 5400, WeekSeconds: 9000, MonthSeconds: 20000, YearSeconds: 360000, TotalSeconds: 400000, CurrentStreakDays: 1, LongestStreakDays: 12, Days: days,
+            FinishedPerYear: [{ Year: 2026, Count: 7 }, { Year: 2025, Count: 1 }], TopBooks: [{ Book: single.Book, Seconds: 7200 }, { Book: multi.Book, Seconds: 47 }] };
+        const { w, doc, calls } = await setup('#/home', { 'Audiobooks/Stats': STATS });
+        await wait(600);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-act="stats"]').click();
+        await wait(150);
+        const page = doc.querySelector('.abp-stats');
+        const asked = calls.find(c => c.path === 'Audiobooks/Stats');
+        check('stats: from the library page\'s toolbar, asked in the device\'s time zone', !!page && asked && asked.query.offset === String(-today.getTimezoneOffset()) && !!asked.query.timeZone, JSON.stringify(asked && asked.query));
+        const tiles = [...page.querySelectorAll('.abp-stat')].map(t => t.textContent);
+        check('stats: the tiles in words', tiles.join('|') === 'Today1h 30m|Last 7 days2h 30m|This month5h 33m|This year100h 0m|Current streak1 day|Longest streak12 days', tiles.join('|'));
+        const cols = page.querySelectorAll('.abp-day');
+        check('stats: 30 columns, the busiest day full height, a day without listening none', cols.length === 30 && cols[29].querySelector('.abp-day-bar').style.height === '100%' &&
+            cols[10].querySelector('.abp-day-bar').style.height === '50%' && !cols[0].querySelector('.abp-day-bar'));
+        check('stats: each column says its day and time to screen readers', /: 1h 30m$/.test(cols[29].getAttribute('aria-label')) && /: None$/.test(cols[0].getAttribute('aria-label')), cols[29].getAttribute('aria-label'));
+        check('stats: under a minute says so, not rounded up to the minute a streak needs', /: Under 1m$/.test(cols[20].getAttribute('aria-label')) && /: 1m$/.test(cols[21].getAttribute('aria-label')), cols[20].getAttribute('aria-label') + ' / ' + cols[21].getAttribute('aria-label'));
+        check('stats: the top line names the busiest day\'s time, the axis ends at today', page.querySelector('.abp-chart-max').textContent === '1h 30m' && /Today$/.test(page.querySelector('.abp-chart-axis').textContent));
+        cols[10].focus();
+        const tip = page.querySelector('.abp-tip');
+        check('stats: focus shows the column\'s time, then its day', !tip.classList.contains('hide') && tip.querySelector('.abp-tip-value').textContent === '45m' && tip.querySelector('.abp-tip-day').textContent === cols[10].getAttribute('data-day'));
+        cols[10].blur();
+        check('stats: and hides it again', tip.classList.contains('hide'));
+        check('stats: books finished per year', /2026\s*7 books/.test(page.querySelector('.abp-finished-years').textContent) && /2025\s*1 book\b/.test(page.querySelector('.abp-finished-years').textContent), page.querySelector('.abp-finished-years').textContent);
+        const top = page.querySelectorAll('.abp-top-books [data-open-book]');
+        check('stats: this month\'s most listened, with their time', top.length === 2 && /Project Hail Mary/.test(top[0].textContent) && /2h 0m/.test(top[0].textContent) && top[1].querySelector('.mediaInfoItem').textContent === 'Under 1m', top[1].textContent);
+        top[0].click();
+        await wait(200);
+        check('stats: a book opens its page', !!doc.querySelector('.abp-book:not(.hide)'));
+        w.close();
+    }
+    {
+        const empty = { TodaySeconds: 0, WeekSeconds: 0, MonthSeconds: 0, YearSeconds: 0, TotalSeconds: 0, CurrentStreakDays: 0, LongestStreakDays: 0, Days: [], FinishedPerYear: [], TopBooks: [] };
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Stats': empty });
+        await wait(600);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-act="stats"]').click();
+        await wait(150);
+        const page = doc.querySelector('.abp-stats');
+        check('stats: nothing yet says so, in words', /shows here from now on/.test(page.textContent) && /TodayNone/.test(page.textContent) && /None yet/.test(page.querySelector('.abp-finished-years').textContent) && !page.querySelector('.abp-top-books'));
+        w.close();
+    }
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(600);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-act="stats"]').click();
+        await wait(150);
+        check('stats: a failed request says so', /Could not load your listening stats/.test(doc.querySelector('.abp-stats').textContent));
+        w.close();
+    }
     {
         // TV layout without a library section: Jellyfin puts library tiles in front, one slot more
         const order = ['resumeaudio', 'latestmedia', 'none', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
@@ -1337,7 +1507,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
     }
 
     // ---------------- sleep timer: a fade cut short gives the volume back (Jellyfin saves the element's volume as the
-    // listener's own), and a timer that ran out while paused doesn't pause the next play
+    // listener's own); the timer waits while the book is paused, and is over after a long pause
     {
         const { w, doc } = await setup('#/home');
         const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
@@ -1360,13 +1530,28 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await wait(1100);
         check('fading out again', vol < 0.9, String(vol));
         a.pause(); // the listener pauses during the fade
-        shift += 60000; // and the timer runs out while paused
+        await wait(100);
+        shift += 60000;
         await wait(1100);
-        check('a timer that ran out while paused is over, volume back', vol === 1 && !player.querySelector('.abp-sleep-label').textContent, String(vol) + ' ' + player.querySelector('.abp-sleep-label').textContent);
+        const frozen = player.querySelector('.abp-sleep-label').textContent;
+        check('paused during the fade: the timer waits with the book, the volume back meanwhile', vol === 1 && /^0:0\d$/.test(frozen), String(vol) + ' ' + frozen);
+        shift += 16 * 60000; // paused past a break
+        await wait(1100);
+        check('paused past a break: the timer is over', !player.querySelector('.abp-sleep-label').textContent, player.querySelector('.abp-sleep-label').textContent);
         const pauses = a.__pauses;
         a.play();
         await wait(1100);
         check('the next play isn\'t paused by it', !a.paused && a.__pauses === pauses);
+        await setTimer(10);
+        a.pause(); // paused, and the chapter menu (which reads the position) opened before the player was looked at
+        player.querySelector('.abp-chapter-list [data-chapter-menu="1"]').click();
+        await wait(100);
+        w.history.back();
+        await wait(250);
+        shift += 2 * 60000;
+        await wait(1100);
+        const held = player.querySelector('.abp-sleep-label').textContent;
+        check('a pause the chapter menu read first still holds the timer', /^(10:00|9:5\d)$/.test(held), held);
         w.close();
     }
 
@@ -1638,6 +1823,194 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await wait(1300);
         check('a timer found 2 minutes overdue while playing: pauses', a.__pauses >= 1 && a.paused, String(a.__pauses));
         w.close();
+    }
+
+    // ---------------- the chapter editor (admins): rename, move a start, delete, add a chapter where the book plays
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const saved = () => calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Chapters').map(c => c.body.Chapters);
+        const ids = () => [...[...doc.querySelectorAll('.abp-menu')].pop().querySelectorAll('[data-id]')].map(b => b.getAttribute('data-id'));
+        const submit = async text => {
+            const form = doc.querySelector('.abp-prompt form');
+            form.querySelector('input').value = text;
+            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(150);
+        };
+        const menuOf = async index => { player.querySelector('.abp-chapter-list [data-chapter-menu="' + index + '"]').click(); await wait(50); };
+        await menuOf(1);
+        check('chapter editor: chapter 2 playing at 12:00: rename, move its start here, delete', ['rename', 'move', 'delete'].every(id => ids().includes(id)), ids().join(','));
+        await pick(doc, 'rename');
+        check('chapter editor: rename asks with the title filled in', doc.querySelector('.abp-prompt input').value === 'Chapter 2');
+        await submit('  The Petrova Line ');
+        const renamed = saved()[0];
+        check('chapter editor: rename sends the whole list, that title changed', renamed && renamed.length === 3 && renamed[1].Title === 'The Petrova Line'
+            && renamed[0].Title === 'Chapter 1' && renamed[2].StartTicks === 20 * MIN && renamed.every(c => c.FileIndex === 0), JSON.stringify(renamed));
+        check('chapter editor: the book is loaded again', calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length >= 2);
+        await menuOf(1);
+        a.currentTime = 13 * 60; // played on while the menu was open
+        await wait(50);
+        await pick(doc, 'move');
+        const moved = saved()[1];
+        check('chapter editor: move sends the position the menu was opened at as the start', moved && moved[1].StartTicks === 12 * MIN, JSON.stringify(moved && moved[1]));
+        a.currentTime = 12 * 60;
+        await wait(1100);
+        await menuOf(0);
+        check('chapter editor: the first chapter\'s start can\'t move', !ids().includes('move') && ids().includes('delete'), ids().join(','));
+        await pick(doc, 'delete');
+        const firstText = doc.querySelector('.abp-confirm').textContent;
+        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
+        await wait(150);
+        check('chapter editor: deleting a file\'s first chapter: its time joins the one after', /joins the chapter after it/.test(firstText) && saved().length === 2, firstText);
+        a.currentTime = 5 * 60;
+        await wait(1100);
+        await menuOf(2);
+        check('chapter editor: not to a place outside the chapters around it', !ids().includes('move'), ids().join(','));
+        await pick(doc, 'delete');
+        const lastText = doc.querySelector('.abp-confirm').textContent;
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(150);
+        check('chapter editor: deleting a later chapter: its time joins the one before', /joins the chapter before it/.test(lastText), lastText);
+        const deleted = saved()[2];
+        check('chapter editor: delete sends the list without it', deleted && deleted.length === 2 && deleted.every(c => c.Title !== 'Chapter 3'), JSON.stringify(deleted));
+        a.currentTime = 25 * 60;
+        await wait(1100);
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        check('chapter editor: add chapter here says where', /Starts at 25:00/.test(doc.querySelector('.abp-prompt').textContent), doc.querySelector('.abp-prompt').textContent);
+        a.currentTime = 26 * 60; // played on while the title was typed
+        await submit('Epilogue');
+        const added = saved()[3];
+        check('chapter editor: added where it was asked for', added && added.length === 4 && added[3].StartTicks === 25 * MIN && added[3].Title === 'Epilogue', JSON.stringify(added && added[3]));
+        a.currentTime = 20 * 60; // where chapter 3 starts
+        await wait(1100);
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('chapter editor: no second chapter where one starts', !doc.querySelector('.abp-prompt') && /A chapter already starts here/.test(toasts) && saved().length === 4, toasts);
+        w.close();
+    }
+
+    // ---------------- the chapter editor: a book whose chapters are its files can only rename them; not for others
+    {
+        const { w, doc } = await setup('#/home');
+        doc.querySelector('.abp-shelf .abp-card[data-book="book2"] .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-chapter-menu="1"]').click();
+        await wait(50);
+        const ids = [...doc.querySelectorAll('.abp-menu [data-id]')].map(b => b.getAttribute('data-id'));
+        check('chapter editor: files as chapters: rename only', ids.includes('rename') && !ids.includes('move') && !ids.includes('delete'), ids.join(','));
+        w.close();
+        const other = await setup('#/home', { __cfg: { IsAdmin: false } });
+        other.doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        other.doc.querySelector('.abp-book [data-chapter-menu="1"]').click();
+        await wait(50);
+        const userIds = [...other.doc.querySelectorAll('.abp-menu [data-id]')].map(b => b.getAttribute('data-id'));
+        check('chapter editor: not for users who aren\'t admins', !userIds.includes('rename') && userIds.includes('bookmark'), userIds.join(','));
+        other.w.close();
+    }
+
+    // ---------------- events, not a 1 s tick: Jellyfin's own Stop ends the book at once; between two files it doesn't
+    {
+        const { w, doc } = await setup('#/home');
+        const pm = { play() {}, nextTrack() {}, previousTrack() {} };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        check('events: the book plays', bar() === 'Open the audiobook player', bar());
+        a.setAttribute('src', '');
+        w.Events.trigger(pm, 'playbackstop', [{ nextItem: { Id: 'next' } }]); // between two files
+        await wait(5600);
+        check('events: a stop that names a next item waits for it, past the 5 s gap', bar() === 'Open the audiobook player', bar());
+        a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.m4b?Static=true');
+        await wait(300);
+        a.setAttribute('src', '');
+        w.Events.trigger(pm, 'playbackstop', [{ nextItem: null }]); // Jellyfin's Stop, the end of the queue
+        await wait(300);
+        check('events: a stop with nothing next is a stop at once', !bar(), bar());
+        w.close();
+    }
+
+    // ---------------- events: a file switch lands at once; the book's speed is the element's playbackRate only
+    {
+        const { w, calls, doc } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
+        const a = addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        check('speed: the book\'s, on its file', a.playbackRate === 1.5, String(a.playbackRate));
+        check('speed: not the element\'s default (it would carry into what plays next)', a.defaultPlaybackRate === 1, String(a.defaultPlaybackRate));
+        await openQueue(w);
+        a.setAttribute('src', `http://srv/Audio/${multiFiles[1].ItemId}/stream.m4b?Static=true`);
+        await wait(150);
+        const player = doc.querySelector('.abp-player');
+        check('events: the next file shows at once (loadedmetadata)', player.querySelector('.abp-chapter-name').textContent.includes('Part 2'), player.querySelector('.abp-chapter-name').textContent);
+        check('speed: set again on the next file', a.playbackRate === 1.5, String(a.playbackRate));
+        check('events: no settings saved by it', !calls.some(c => c.path === 'Audiobooks/Books/book2/Settings'));
+        w.close();
+    }
+
+    // ---------------- sleep timer: the last choice offered first and kept on the server; +5 min; a shake; bedtime
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const label = () => player.querySelector('.abp-sleep-label').textContent;
+        await setSleep(doc, '45');
+        const saved = calls.filter(c => c.path === 'Audiobooks/Books/book1/Settings').map(c => c.body);
+        check('sleep timer: the choice kept on the server', saved.some(b => b.SleepTimer === '45'), JSON.stringify(saved));
+        player.querySelector('[data-act="sleep"]').click();
+        await wait(50);
+        const items = [...[...doc.querySelectorAll('.abp-menu')].pop().querySelectorAll('[data-id]')];
+        check('sleep timer: the last choice first (after Off)', items[0].getAttribute('data-id') === 'off' && items[1].getAttribute('data-id') === '45'
+            && /Last used/.test(items[1].textContent) && items.filter(b => b.getAttribute('data-id') === '45').length === 1, items.map(b => b.getAttribute('data-id')).join(','));
+        await pick(doc, '5');
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const more = player.querySelector('[data-act="sleepmore"]');
+        check('sleep timer: no +5 before the last minute', more.classList.contains('hide'));
+        shift = 4 * 60000 + 30000;
+        a.currentTime = 12 * 60 + 1;
+        await wait(1100);
+        check('sleep timer: +5 in the last minute', !more.classList.contains('hide'), label());
+        more.click();
+        await wait(50);
+        check('sleep timer: +5 adds five minutes', /^5:[23]\d$/.test(label()), label());
+        shift += 5 * 60000;
+        a.currentTime = 12 * 60 + 2;
+        await wait(1100);
+        w.ondevicemotion = null; // a browser that passes on the phone's motion
+        a.currentTime = 12 * 60 + 3;
+        await wait(1100);
+        for (let i = 0; i < 3; i++) {
+            w.dispatchEvent(Object.assign(new w.Event('devicemotion'), { acceleration: { x: 18, y: 2, z: 1 } }));
+            await wait(200);
+        }
+        check('sleep timer: a shake in the last minute adds five minutes too', /^5:\d\d$/.test(label()), label());
+        w.Date.now = realNow;
+        player.querySelector('[data-act="sleep"]').click();
+        await wait(50);
+        await pick(doc, 'bedtime');
+        await pick(doc, '22');
+        check('sleep timer: the bedtime hour kept on the server', calls.some(c => c.path === 'Audiobooks/Books/book1/Settings' && c.body.BedtimeHour === 22));
+        w.close();
+
+        const hour = new Date().getHours(); // bedtime from now on
+        const bed = await setup('#/home', { 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { SleepTimer: '30', BedtimeHour: hour } }) });
+        addAudio(bed.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(bed.w);
+        const bedLabel = bed.doc.querySelector('.abp-player .abp-sleep-label').textContent;
+        check('bedtime: starting a book starts the last timer', /^(30:00|29:5\d)$/.test(bedLabel), bedLabel);
+        bed.w.close();
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);

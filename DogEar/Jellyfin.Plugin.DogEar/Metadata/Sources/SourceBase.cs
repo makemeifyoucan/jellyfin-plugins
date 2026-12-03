@@ -37,12 +37,19 @@ public abstract class SourceBase : IBookMetadataSource
     /// <summary>
     /// Fetches and parses JSON. Answers are kept for a while: one refresh asks for the same search from the metadata
     /// and the image provider, and a match is looked up again for its detail, so this halves the calls to free services.
+    /// A "not found" is kept longer (an ASIN Audnexus doesn't know stays unknown for a while); a timeout or a server
+    /// error isn't kept at all, so a service that was down is asked again.
     /// </summary>
     protected async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken ct)
     {
         if (ResponseCache.TryGet(url) is { } cached)
         {
             return JsonDocument.Parse(cached);
+        }
+
+        if (ResponseCache.IsMissing(url))
+        {
+            return null;
         }
 
         try
@@ -52,6 +59,11 @@ public abstract class SourceBase : IBookMetadataSource
             if (!resp.IsSuccessStatusCode)
             {
                 Logger.LogDebug("{Source} returned {Status} for {Url}", Name, (int)resp.StatusCode, url);
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    ResponseCache.SetMissing(url);
+                }
+
                 return null;
             }
 
@@ -76,12 +88,15 @@ public abstract class SourceBase : IBookMetadataSource
 }
 
 /// <summary>
-/// Small time-limited cache of raw API answers, shared by all sources.
+/// Small time-limited cache of raw API answers, shared by all sources, and of the addresses that answered "not found".
 /// </summary>
 public static class ResponseCache
 {
     // At most ~300 answers of up to 256 KB (searches are typically 10-60 KB) for half an hour.
     private static readonly Storage.ExpiringCache<string, string> Entries = new(TimeSpan.FromMinutes(30), 300, StringComparer.Ordinal);
+
+    // Addresses only, so many can be kept: a day covers the refreshes, daily scans and Identify of one book in a row.
+    private static readonly Storage.ExpiringCache<string, bool> Missing = new(TimeSpan.FromDays(1), 5000, StringComparer.Ordinal);
 
     /// <summary>Gets or sets how long an answer is kept.</summary>
     public static TimeSpan Lifetime
@@ -103,5 +118,14 @@ public static class ResponseCache
         }
     }
 
-    public static void Clear() => Entries.Clear();
+    /// <summary>Whether the address answered "not found" within the last day.</summary>
+    public static bool IsMissing(string url) => Missing.TryGet(url, out _);
+
+    public static void SetMissing(string url) => Missing.Set(url, true);
+
+    public static void Clear()
+    {
+        Entries.Clear();
+        Missing.Clear();
+    }
 }
