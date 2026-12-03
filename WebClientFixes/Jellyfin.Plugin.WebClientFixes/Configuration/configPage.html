@@ -186,6 +186,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8484" target="_blank" rel="noopener">jellyfin-web #8484</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixTvHeader"><span>Header disappears after saving Display settings (TVs)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you press Save in Settings › Display, the header with Home, Favourites, search and your user button disappears from every page until the app is restarted.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>With the display mode on Auto (the default; LG's app doesn't show the setting), Save works out the TV layout again, then marks it as Jellyfin's newer layout, and the TV layout's header is hidden for that one. The fix keeps the TV layout marked as it was. LG's Jellyfin app, Xbox, PlayStation and TV browsers; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8868" target="_blank" rel="noopener">jellyfin-web #8868</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">

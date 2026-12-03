@@ -397,6 +397,33 @@
         });
     }
 
+    // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
+    // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
+    // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
+    // that type, dispatch() being Jellyfin's own trigger for that very call, and every other event goes to Jellyfin's
+    // trigger unchanged. ev is window.Events (from whenSet). The wrapper, or null where Events has no trigger.
+    var triggerHandlers = null, triggerWrapper = null;
+
+    function onTrigger(ev, type, handler) {
+        if (!ev || typeof ev.trigger !== 'function') {
+            return null;
+        }
+        if (!triggerHandlers) {
+            var handlers = triggerHandlers = {}, original = ev.trigger;
+            triggerWrapper = function (obj, eventType) {
+                var handle = Object.prototype.hasOwnProperty.call(handlers, eventType) ? handlers[eventType] : null;
+                if (!handle) {
+                    return original.apply(this, arguments);
+                }
+                var self = this, call = arguments;
+                return handle(obj, call[2], function () { return original.apply(self, call); });
+            };
+            ev.trigger = triggerWrapper;
+        }
+        triggerHandlers[type] = handler;
+        return triggerWrapper;
+    }
+
     // jellyfin-web's query cache (TanStack Query, 12.x). Not a global: it is the `client` prop of the provider at the top
     // of the React tree rendered into #reactRoot. The container keeps the root fiber React made it with; the tree on
     // screen hangs off that fiber's FiberRoot (stateNode.current, which every render swaps), so the provider is found
@@ -1451,83 +1478,81 @@
         return /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
     }
 
-    function guardStopEvents() {
-        var ev = window.Events;
-        if (!ev || typeof ev.trigger !== 'function') {
+    // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is Jellyfin's own trigger.
+    function onStopEvent(obj, args, dispatch) {
+        var type = 'playbackstop';
+        var list = obj && obj._callbacks && obj._callbacks[type];
+        if (!Array.isArray(list)) {
+            return dispatch();
+        }
+        var state = (args && args[0]) || {};
+        // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
+        // NowPlayingItem.Type, in the phone layout.
+        // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
+        // can't throw there, so it says nothing either way.
+        var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
+            (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
+        var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && mobileLayout() && nowPlayingOpen();
+        if (watching('nowplaying-stop')) {
+            try {
+                return dispatch();
+            } catch (e) {
+                if (nowPlayingFailure(e, situation)) {
+                    evidence('nowplaying-stop', 'bug', message(e));
+                }
+                throw e;
+            }
+        }
+        var eventArgs = [{ type: type }].concat(args || []);
+        var router = window.Emby && window.Emby.Page;
+        var back = router && typeof router.back === 'function' ? router.back : null;
+        var askedBack = false, failed = null;
+        if (back) {
+            router.back = function () {
+                askedBack = true;
+                return back.apply(this, arguments);
+            };
+        }
+        try {
+            list.slice(0).forEach(function (fn) {
+                try {
+                    fn.apply(obj, eventArgs);
+                } catch (e) {
+                    failed = e;
+                    try {
+                        console.error('[Web Client Fixes] a playbackstop listener failed (Jellyfin bug, contained):', e);
+                    } catch (x) { /* no console */ }
+                }
+            });
+        } finally {
+            if (back) {
+                router.back = back;
+            }
+        }
+        if (failed) {
+            var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
+            var leave = !askedBack && !next && back && nowPlayingOpen();
+            if (nowPlayingFailure(failed, situation)) {
+                evidence('nowplaying-stop', 'bug', message(failed));
+            }
+            applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
+            if (leave) {
+                try {
+                    back.call(router);
+                } catch (e) { /* stay */ }
+            }
+        } else if (situation) {
+            evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
+        }
+    }
+
+    function guardStopEvents(ev) {
+        var wrapper = onTrigger(ev, 'playbackstop', onStopEvent);
+        if (!wrapper) {
             return false;
         }
-        if (ev.trigger.__wcfGuarded) {
-            return true;
-        }
-        var original = ev.trigger;
-        var guarded = function (obj, type, args) {
-            var list = type === 'playbackstop' && obj && obj._callbacks && obj._callbacks[type];
-            if (!Array.isArray(list)) {
-                return original.apply(this, arguments);
-            }
-            var state = (args && args[0]) || {};
-            // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
-            // NowPlayingItem.Type, in the phone layout.
-            // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
-            // can't throw there, so it says nothing either way.
-            var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
-                (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
-            var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && mobileLayout() && nowPlayingOpen();
-            if (watching('nowplaying-stop')) {
-                try {
-                    return original.apply(this, arguments);
-                } catch (e) {
-                    if (nowPlayingFailure(e, situation)) {
-                        evidence('nowplaying-stop', 'bug', message(e));
-                    }
-                    throw e;
-                }
-            }
-            var eventArgs = [{ type: type }].concat(args || []);
-            var router = window.Emby && window.Emby.Page;
-            var back = router && typeof router.back === 'function' ? router.back : null;
-            var askedBack = false, failed = null;
-            if (back) {
-                router.back = function () {
-                    askedBack = true;
-                    return back.apply(this, arguments);
-                };
-            }
-            try {
-                list.slice(0).forEach(function (fn) {
-                    try {
-                        fn.apply(obj, eventArgs);
-                    } catch (e) {
-                        failed = e;
-                        try {
-                            console.error('[Web Client Fixes] a playbackstop listener failed (Jellyfin bug, contained):', e);
-                        } catch (x) { /* no console */ }
-                    }
-                });
-            } finally {
-                if (back) {
-                    router.back = back;
-                }
-            }
-            if (failed) {
-                var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
-                var leave = !askedBack && !next && back && nowPlayingOpen();
-                if (nowPlayingFailure(failed, situation)) {
-                    evidence('nowplaying-stop', 'bug', message(failed));
-                }
-                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
-                if (leave) {
-                    try {
-                        back.call(router);
-                    } catch (e) { /* stay */ }
-                }
-            } else if (situation) {
-                evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
-            }
-        };
-        guarded.__wcfGuarded = true;
-        guarded.__abpGuarded = true; // DogEar before 1.8 carried its own copy of this guard: it sees this one and stands down
-        ev.trigger = guarded;
+        wrapper.__wcfGuarded = true;
+        wrapper.__abpGuarded = true; // DogEar before 1.8 carried its own copy of this guard: it sees this one and stands down
         return true;
     }
 
@@ -1677,6 +1702,113 @@
 
     FIXES['pause-key'] = function () {
         window.addEventListener('keydown', onPauseKey, true);
+    };
+
+    // ================================================================== fix: tv-header: jellyfin-web #8868
+    //
+    // TVs that load the server's web client (LG's webOS app, Xbox, PlayStation, TV browsers; not Samsung's Tizen app,
+    // which bundles its own copy): with the display mode on Auto (the default; LG's app doesn't show the setting),
+    // pressing Save in Settings › Display hides the header (logo, Home and Favourites, search, the user button, the
+    // menu) from the next page on, until the app restarts. Save calls layoutManager.setLayout('') every time, the field
+    // shown or not (displaySettings.js saveUser; useDisplaySettings.ts too). For Auto, setLayout (layoutManager.js) runs
+    // autoLayout(), which lays out for the TV with setLayout('tv', false) and announces it ('modechange') with `modern`
+    // false, the TV being a legacy layout (LegacyLayoutModes); back in the outer call, `this.modern = !isLegacyLayout`
+    // with '' (not in that set) turns it true, and announces again. The legacy app hides its header while `modern` is
+    // true (RootAppRouter.tsx: <AppHeader isHidden={layoutManager.modern || ...}>, drawn again at each navigation), and
+    // appRouter.js sends book libraries to a page only the modern app has. At start-up init() calls autoLayout()
+    // directly, so a restart puts it right.
+    // Here, at that second announcement (in Events.trigger, before any listener), with Auto saved: when the one just
+    // before it, in the same script step, was the TV's layout with `modern` false, and this one is the same layout with
+    // only `modern` turned true, `modern` goes back to false. A Jellyfin that keeps autoLayout's choice never turns it,
+    // and a TV layout of the modern app, should one come, would be announced modern by autoLayout itself: neither is
+    // touched. Installed where Jellyfin laid the page out for a TV as it started (layoutManager does so as its module
+    // loads, before jellyfin-web sets window.Events), or where a layout other than Auto is saved, from which a switch to
+    // Auto can bring the TV's.
+    // Checking: once the step with the announcements is over (a microtask later), the TV's layout with Auto saved is
+    // the situation; `modern` turned true by the outer call is the bug (repaired at once, as always), left false a
+    // clean pass. Watching (off): Jellyfin's code runs as it is; the turn is reported at the end of the step, and
+    // `modern` put back then, before the next page is drawn.
+    var layoutStep = null; // this step's layout announcements: { lm, last (what the latest said), turned }
+
+    function isLayoutManager(o) {
+        return !!o && typeof o.setLayout === 'function' && typeof o.autoLayout === 'function' && typeof o.getSavedLayout === 'function';
+    }
+
+    // The display mode on Auto, as Jellyfin reads it: Save stores '' for it.
+    function autoLayoutSaved(lm) {
+        try {
+            var saved = lm.getSavedLayout();
+            return !saved || saved === 'auto';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function tvLayout(lm) {
+        return lm.tv === true && document.documentElement.classList.contains('layout-tv');
+    }
+
+    function layoutFlags(lm) {
+        return { tv: lm.tv === true, mobile: lm.mobile === true, desktop: lm.desktop === true, modern: lm.modern === true };
+    }
+
+    // A layout other than Auto saved on this device (appSettings keeps it in localStorage as 'layout').
+    function layoutChosen() {
+        try {
+            var saved = window.localStorage.getItem('layout');
+            return !!saved && saved !== 'auto';
+        } catch (e) {
+            return true; // can't tell: hooked
+        }
+    }
+
+    function onLayoutChange(lm, args, dispatch) {
+        if (!isLayoutManager(lm)) {
+            return dispatch();
+        }
+        var step = layoutStep;
+        if (!step || step.lm !== lm) {
+            step = layoutStep = { lm: lm, last: null, turned: false };
+            Promise.resolve().then(function () { endLayoutStep(step); });
+        }
+        var last = step.last, now = layoutFlags(lm);
+        if (last && last.tv && !last.modern && now.modern && now.mobile === last.mobile && now.desktop === last.desktop &&
+            tvLayout(lm) && autoLayoutSaved(lm)) {
+            step.turned = true;
+            if (repairing('tv-header')) {
+                lm.modern = false;
+                applied('tv-header', 'kept the TV layout\'s header after Settings › Display was saved on Auto');
+            }
+        }
+        step.last = layoutFlags(lm);
+        return dispatch();
+    }
+
+    function endLayoutStep(step) {
+        if (layoutStep === step) {
+            layoutStep = null;
+        }
+        var lm = step.lm;
+        if (!tvLayout(lm) || !autoLayoutSaved(lm)) {
+            return; // not the TV's layout on Auto: the bug can't happen
+        }
+        if (step.turned) {
+            evidence('tv-header', 'bug', 'Settings › Display saved on Auto: Jellyfin marked the TV layout as the modern one');
+            if (lm.modern === true && repairing('tv-header')) { // was watching: put back before the next page is drawn
+                lm.modern = false;
+                applied('tv-header', 'kept the TV layout\'s header after Settings › Display was saved on Auto');
+            }
+        } else if (lm.modern === false) {
+            evidence('tv-header', 'clean', 'Jellyfin kept the TV layout after Settings › Display was saved on Auto');
+        }
+    }
+
+    FIXES['tv-header'] = function () {
+        whenSet('Events', function (ev) {
+            if (document.documentElement.classList.contains('layout-tv') || layoutChosen()) {
+                onTrigger(ev, 'modechange', onLayoutChange);
+            }
+        });
     };
 
     // ################################################################## fixes for computers
