@@ -89,7 +89,20 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
 
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        var modes = IsIndex(context.Request) ? CurrentModes() : null;
+        ScriptModes? modes = null;
+        if (IsIndex(context.Request))
+        {
+            try
+            {
+                modes = CurrentModes();
+            }
+            catch (Exception ex)
+            {
+                // The page loads as Jellyfin serves it rather than failing.
+                _logger.LogError(ex, "Web Client Fixes: could not work out which fixes to add to {Path}", context.Request.Path);
+            }
+        }
+
         if (modes is null || !modes.Any)
         {
             await next().ConfigureAwait(false);

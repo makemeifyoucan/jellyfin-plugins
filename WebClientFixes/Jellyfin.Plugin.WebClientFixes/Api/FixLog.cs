@@ -27,6 +27,9 @@ public sealed class FixLog : IDisposable
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>Above this many device and fix pairs remembered for the log's spacing, the stale ones are dropped.</summary>
+    public const int MaxLogged = 500;
+
     /// <summary>The most one report counts for: a device reports a fix at most once a minute, with its count since.</summary>
     public const int MaxCount = 1000;
 
@@ -109,6 +112,15 @@ public sealed class FixLog : IDisposable
         var last = _logged.GetValueOrDefault(key);
         if (at - last >= LogEvery)
         {
+            if (_logged.Count > MaxLogged)
+            {
+                // Device names come from the device: old entries go, so this can't grow without end.
+                foreach (var old in _logged.Where(p => at - p.Value >= LogEvery).Select(p => p.Key).ToList())
+                {
+                    _logged.TryRemove(old, out _);
+                }
+            }
+
             _logged[key] = at;
             _logger.LogInformation("Web Client Fixes {What} on {Device} ({Client}){Detail}", what, device ?? "a device", client ?? "?", string.IsNullOrEmpty(detail) ? string.Empty : ": " + detail);
         }
@@ -229,7 +241,10 @@ public sealed class FixLog : IDisposable
         {
             if (_path is not null && File.Exists(_path))
             {
-                return JsonSerializer.Deserialize<AppliedData>(File.ReadAllText(_path), JsonOptions) ?? new AppliedData();
+                var data = JsonSerializer.Deserialize<AppliedData>(File.ReadAllText(_path), JsonOptions) ?? new AppliedData();
+                // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
+                data.Fixes = (data.Fixes ?? new()).Where(p => p.Value is not null).ToDictionary(p => p.Key, p => p.Value);
+                return data;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)

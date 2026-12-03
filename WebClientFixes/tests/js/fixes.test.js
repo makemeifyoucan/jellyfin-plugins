@@ -463,7 +463,11 @@ function fakePm(extra = {}) {
                 this.plays.push(o);
                 const next = (o.items && o.items[0]) || { Id: o.ids[0], MediaType: o.kind };
                 if (next.MediaType !== 'Video') { this._currentPlayer = audioPlayer; this.item = next; return Promise.resolve(); }
-                if (fixed) {
+                if (fixed === 'webplayer') {
+                    // the app set to Jellyfin's web player (or an external one): that player becomes current
+                    this._currentPlayer = { name: 'Html Video Player', id: 'htmlvideoplayer', isLocalPlayer: true };
+                    this.currentItem = p => (p === this._currentPlayer ? next : null);
+                } else if (fixed) {
                     // the audio player stops normally and lets go; playbackManager says what plays next
                     this._currentPlayer = null;
                     this.item = null;
@@ -494,9 +498,11 @@ function fakePm(extra = {}) {
             staleRun('f=&c=stale-player', false, { items: [{ Id: 'film', MediaType: 'Video' }] }),
             staleRun('f=&w=stale-player', false, { items: [{ Id: 'film', MediaType: 'Video' }] }),
             staleRun('f=&w=stale-player', true, { items: [{ Id: 'film', MediaType: 'Video' }] }),
-            staleRun('f=stale-player', true, { items: [{ Id: 'film', MediaType: 'Video' }] })
+            staleRun('f=stale-player', true, { items: [{ Id: 'film', MediaType: 'Video' }] }),
+            staleRun('f=&c=stale-player', 'webplayer', { items: [{ Id: 'film', MediaType: 'Video' }] })
         ]);
-        const [byItem, byId, byIdNoEvent, audioToAudio, buggy, watchBuggy, watchFixed, plain] = runs;
+        const [byItem, byId, byIdNoEvent, audioToAudio, buggy, watchBuggy, watchFixed, plain, webPlayer] = runs;
+        check('0.15 stale check: the app\'s web or external player becoming current tells nothing (review)', checks(webPlayer.posts).length === 0, checks(webPlayer.posts).join());
         check('stale check: a video took over and the audio player let go: clean', checks(byItem.posts).join() === 'stale-player:clean' && /let go/.test(byItem.posts.find(p => p.body.Result).body.Detail), checks(byItem.posts).join());
         check('stale check: played by id, playbackManager\'s stop event tells it was a video: clean', checks(byId.posts).join() === 'stale-player:clean', checks(byId.posts).join());
         check('stale check: played by id with nothing saying it was a video: nothing told', checks(byIdNoEvent.posts).length === 0);
@@ -529,6 +535,17 @@ function fakePm(extra = {}) {
         await wait(30);
         check('stop check: Now Playing got through a stop with nothing next: clean', checks(s.posts).join() === 'nowplaying-stop:clean' && s.backs() === 0, checks(s.posts).join());
         s.events.trigger({ player }, 'playbackstop', [{ player, state: {} }]);
+        s.w.close();
+    }
+    {
+        // A cast video's stop with Now Playing open: remotecontrol.js reads item.Type only when no video plays, so the
+        // stop gets through whatever Jellyfin's state; it says nothing either way (review).
+        const s = await npRun('f=&c=nowplaying-stop');
+        const player = {};
+        nowPlaying(s.events, player, false);
+        s.events.trigger(player, 'playbackstop', [{ NextMediaType: null, NowPlayingItem: { Id: 'film', MediaType: 'Video' } }]);
+        await wait(30);
+        check('0.15 stop check: a video\'s stop isn\'t counted as a clean pass', checks(s.posts).length === 0, checks(s.posts).join());
         s.w.close();
     }
     {
@@ -938,6 +955,28 @@ function fakePm(extra = {}) {
         s.w.close();
     }
     {
+        // At home a detection reads downlinkMax and is saved as -true; within the hour, away from home, Jellyfin saves its
+        // cached 140 Mbps as -false without reading downlinkMax again: that tells nothing (review).
+        const s = await bitrateSetup('f=&c=bitrate-cap');
+        s.link(72);
+        s.detect(200e6, true);
+        s.w.localStorage.setItem('maxbitrate-Video-false', '140000000');
+        await wait(30);
+        check('0.15 bitrate check: a home read doesn\'t count for a later save away from home', checks(s.posts).length === 0, checks(s.posts).join());
+        s.w.close();
+    }
+    {
+        // A read for a detection Jellyfin keeps without saving (the one at sign-in), then a save minutes later: tells nothing.
+        const s = await bitrateSetup('f=&c=bitrate-cap');
+        const realNow = s.w.Date.now();
+        void s.w.navigator.connection.downlinkMax;
+        s.w.Date.now = () => realNow + 6000;
+        s.w.localStorage.setItem('maxbitrate-Video-false', '70000000');
+        await wait(30);
+        check('0.15 bitrate check: a read seconds older than the save doesn\'t count', checks(s.posts).length === 0, checks(s.posts).join());
+        s.w.close();
+    }
+    {
         const s = await bitrateSetup('f=&c=bitrate-cap', { fixed: true });
         s.detect(150e6);
         await wait(30);
@@ -1241,8 +1280,11 @@ function fakePm(extra = {}) {
             before: win => {
                 win.Events = jellyfinEvents();
                 win.NavigationHelper = { playbackManager: pm };
-                if (!opts.shellLater) {
+                if (opts.shellLater && !opts.webos) { win.NativeInterface = { disableFullscreen() {} }; }
+                if (opts.webos) {
                     win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+                } else if (!opts.shellLater) {
+                    win.NativeInterface = { disableFullscreen() {} }; win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
                 }
             }
         });
@@ -1255,6 +1297,15 @@ function fakePm(extra = {}) {
         s.openVideo = async () => { await s.go('#/video'); s.w.NativeShell.enableFullscreen(); };
         return s;
     };
+    {
+        // LG's webOS app has a NativeShell with the same two functions and no NativeInterface: left alone (review).
+        const s = await shellSetup('f=&w=app-fullscreen', { webos: true });
+        await s.openVideo();
+        await s.go('#/home');
+        await wait(1200);
+        check('0.15 fullscreen: LG\'s webOS shell isn\'t hooked: nothing reported, nothing done', s.calls.join() === 'on' && !checks(s.posts).length && !s.w.NativeShell.__wcfFullscreen, s.calls.join() + ' ' + checks(s.posts).join());
+        s.w.close();
+    }
     {
         const s = await shellSetup(['app-fullscreen']);
         await s.openVideo();
@@ -1293,7 +1344,7 @@ function fakePm(extra = {}) {
             hash: '#/video',
             before: win => {
                 win.Events = jellyfinEvents();
-                win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+                win.NativeInterface = { disableFullscreen() {} }; win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
             }
         });
         const helper = {};
@@ -1394,7 +1445,7 @@ function fakePm(extra = {}) {
             before: win => {
                 win.Events = jellyfinEvents();
                 win.NavigationHelper = { playbackManager: pm };
-                win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+                win.NativeInterface = { disableFullscreen() {} }; win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
             }
         });
         s.w.NativeShell.enableFullscreen();
@@ -1458,7 +1509,7 @@ function fakePm(extra = {}) {
             hash: '#/video',
             before: win => {
                 win.Events = jellyfinEvents();
-                win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
+                win.NativeInterface = { disableFullscreen() {} }; win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
             }
         });
         s.w.NativeShell.enableFullscreen();

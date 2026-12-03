@@ -338,6 +338,44 @@ var pagesRetire = new FixRetirement(Path.Combine(dir, "pages", "retirement.json"
 pagesRetire.OnStartup(new Version(12, 9, 0), pconf);
 Check("0.13 retire: a plugin update naming the Jellyfin that fixed it retires it", S(pagesRetire, "dashboard-pages").Mode == FixMode.Retired);
 
+// 0.15 (review): a FixedIn retires its fix once, so an admin turning it back on keeps it on through restarts
+pagesRetire.Restore("dashboard-pages");
+var pagesAgain = new FixRetirement(Path.Combine(dir, "pages", "retirement.json"), rlog, () => now, knownPages);
+pagesAgain.OnStartup(new Version(12, 9, 0), pconf);
+Check("0.15 retire: turned back on after a FixedIn retirement: stays on through a restart", S(pagesAgain, "dashboard-pages").Mode == FixMode.Active, S(pagesAgain, "dashboard-pages").Reason);
+var pagesDown = new FixRetirement(Path.Combine(dir, "pages2", "retirement.json"), rlog, () => now, knownPages);
+pagesDown.OnStartup(new Version(12, 9, 0), pconf);
+pagesDown.OnStartup(new Version(12, 8, 0), pconf);
+Check("0.15 retire: going back below the Jellyfin that fixed it switches it back on", S(pagesDown, "dashboard-pages").Mode == FixMode.Active);
+pagesDown.OnStartup(new Version(12, 9, 1), pconf);
+Check("0.15 retire: ...and up past it again retires it again", S(pagesDown, "dashboard-pages").Mode == FixMode.Retired, S(pagesDown, "dashboard-pages").Reason);
+var pagesOff = new FixRetirement(Path.Combine(dir, "pagesoff", "retirement.json"), rlog, () => now, knownPages);
+pagesOff.OnStartup(new Version(12, 9, 0), new PluginConfiguration { AutoRetire = false });
+Check("0.15 retire: with AutoRetire off a FixedIn retires nothing", S(pagesOff, "dashboard-pages").Mode == FixMode.Active);
+
+// 0.15 (review): device ids come from the device, so a check keeps track of a bounded number of them
+var cap = new FixRetirement(Path.Combine(dir, "cap", "retirement.json"), rlog, () => now);
+cap.OnStartup(new Version(12, 5, 0), pconf);
+cap.OnStartup(new Version(12, 6, 0), pconf);
+for (var i = 0; i < 100; i++)
+{
+    cap.Record("wake-audio", "clean", "device-" + i, "Device " + i, null);
+}
+Check("0.15 retire: clean passes from 100 device ids: at most MaxDevicesTracked kept", S(cap, "wake-audio").LastCleanByDevice.Count == FixRetirement.MaxDevicesTracked, S(cap, "wake-audio").LastCleanByDevice.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+// 0.15 (review): nulls in the saved files read as empty, instead of failing every page load
+var nullDir = Path.Combine(dir, "nulls");
+Directory.CreateDirectory(nullDir);
+File.WriteAllText(Path.Combine(nullDir, "retirement.json"), "{\"LastJellyfinVersion\":\"12.5.0\",\"Fixes\":{\"stale-player\":null,\"wake-audio\":{\"Mode\":\"Active\",\"CleanDays\":null,\"LastCleanByDevice\":null}},\"Switches\":null}");
+var nulls = new FixRetirement(Path.Combine(nullDir, "retirement.json"), rlog, () => now);
+nulls.OnStartup(new Version(12, 6, 0), pconf);
+Check("0.15 retire: nulls in retirement.json read as empty", nulls.Modes(pconf).Check.Contains("wake-audio") && S(nulls, "stale-player").Mode == FixMode.Checking);
+File.WriteAllText(Path.Combine(nullDir, "applied.json"), "{\"Fixes\":{\"wake-audio\":null}}");
+var nullLog = new FixLog(NullLogger.Instance, Path.Combine(nullDir, "applied.json"), () => "12.6.0");
+Check("0.15 log: a null in applied.json reads as empty", nullLog.Status().Count == FixCatalog.All.Count && nullLog.Record("wake-audio", "d", "c", null));
+File.WriteAllText(Path.Combine(nullDir, "applied2.json"), "{\"Fixes\":null}");
+Check("0.15 log: \"Fixes\": null in applied.json reads as empty", new FixLog(NullLogger.Instance, Path.Combine(nullDir, "applied2.json"), () => "12.6.0").Status().Count == FixCatalog.All.Count);
+
 // 0.11: one device alone can't retire a fix for everyone
 var soloFile = Path.Combine(dir, "solo", "retirement.json");
 var solo = new FixRetirement(soloFile, rlog, () => now);

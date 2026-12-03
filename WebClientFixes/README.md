@@ -54,17 +54,20 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
-Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most,
-and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
+Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
+(a check keeps track of 32 devices at most), and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
 ends after 30 days and the fix stays on.
 Changes reach a device at its next page load, like a change of switches.
 
 What counts, for each fix:
 
 - `stale-player`: a video started in the Android app while audio played. Six seconds later the audio player having let
-  go is a clean pass; still current with nothing loaded is the bug (and it is cleared, as the fix always does).
+  go, with no other local player current (the app's own player took the video), is a clean pass; still current with
+  nothing loaded is the bug (and it is cleared, as the fix always does). The app's web or external video player
+  becoming current tells nothing either way.
 - `nowplaying-stop`: playback stopping with nothing next while Now Playing is open in the phone layout. Every listener
-  getting through is a clean pass; one failing is the bug. Watching, Jellyfin's own event dispatch runs untouched.
+  getting through is a clean pass; one failing is the bug. A video's stop (a cast's, say) tells nothing: Now Playing only
+  fails on audio. Watching, Jellyfin's own event dispatch runs untouched.
 - `wake-audio`: media starting while the audio output sleeps. While checking or watching, Jellyfin gets 1.5 s to wake it
   by itself: awake by then is a clean pass (counted on Android only, where the bug is), still asleep is the bug, and it
   is woken. While checking, a wake another plugin asks for (DogEar's) is done at once, and that play isn't counted.
@@ -78,7 +81,8 @@ What counts, for each fix:
 - `bitrate-cap`: an Auto bitrate detection away from home, as Jellyfin saves it (`maxbitrate-Video-false`). While checking
   the fix still corrects the link speed, so the result shows which formula Jellyfin used: exactly at the cap its division
   by 8 gives is the bug; above it is a clean pass. A result below either cap says nothing, so with typical mobile speeds
-  checks are often inconclusive and simply end with the fix on. Watching (off), a result exactly at the 8-times-too-low
+  checks are often inconclusive and simply end with the fix on. Only a link speed read for that very detection counts
+  (one read at home, or for a detection Jellyfin keeps without saving, doesn't carry over). Watching (off), a result exactly at the 8-times-too-low
   cap is the bug, and the fix is on again from the next detection (Jellyfin keeps a detection for up to an hour).
 - `subtitle-offset`: a subtitle offset typed outside the slider's range. Jellyfin keeping it (the box shows the typed value
   after Enter) is a clean pass; cutting it back is the bug (and it is set again, as the fix always does).
@@ -88,8 +92,8 @@ What counts, for each fix:
 - `home-refresh`: coming back from the app's player after a video. Jellyfin announcing the end by itself (playbackManager's
   `playbackstop` for that video) before you're back is a clean pass; no announcement is the bug (and it is announced, as
   the fix always does).
-- `app-fullscreen`: leaving the page that asked for fullscreen, or playback moving to another device, while the app is
-  fullscreen. Jellyfin giving fullscreen back within a second is a clean pass; staying fullscreen is the bug (and it's
+- `app-fullscreen`: in the Android app only (LG's webOS app has the same shell functions, not the bug), leaving the page
+  that asked for fullscreen, or playback moving to another device, while the app is fullscreen. Jellyfin giving fullscreen back within a second is a clean pass; staying fullscreen is the bug (and it's
   given back, as the fix always does). A page that gives it back before it is left tells nothing either way.
 - `home-rows`: a watch-status change (Jellyfin marking `['User', id, 'Items']` stale). Jellyfin leaving the home rows'
   cached answers valid is the bug; marking them stale itself, or fetching them with a `staleTime` of its own, is a clean
@@ -104,8 +108,9 @@ What counts, for each fix:
 - `media-position`: 10 s of playback with Jellyfin's title in the media session and no position from Jellyfin is the
   bug; Jellyfin setting the position itself is a clean pass (and the fix stands down).
 
-Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in
-`Retirement/FixRetirement.cs`): on that Jellyfin or later the fix is retired at start-up without checks.
+Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in `Fixes.cs`): on that
+Jellyfin or later the fix is retired at start-up without checks, once: an admin who turns it back on keeps it on through
+restarts, and going back below that Jellyfin switches it on again until the next upgrade past it.
 
 *Turn off fixes Jellyfin no longer needs* on the settings page switches all of this off: every fix then simply follows
 its switch. The state is kept in `plugins/configurations/WebClientFixes/retirement.json` (device ids only as short

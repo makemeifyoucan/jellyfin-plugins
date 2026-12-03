@@ -444,7 +444,9 @@
         }
         if (c.pm._currentPlayer === c.player && isStale(c.pm)) {
             repair(c.pm, 'after a video');
-        } else if (c.video && c.pm._currentPlayer !== c.player) {
+        } else if (c.video && (!c.pm._currentPlayer || c.pm._currentPlayer === window.ExoPlayer)) {
+            // Let go with nothing local current: the app's own player took the video, as in the bug's situation. The web
+            // or an external player becoming current (the app's other video player choices) tells nothing either way.
             evidence('stale-player', 'clean', 'the audio player let go when a video started');
         }
     }
@@ -546,7 +548,11 @@
             var state = (args && args[0]) || {};
             // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
             // NowPlayingItem.Type, in the phone layout.
-            var situation = !state.player && !state.NextMediaType && list.length > 0 && mobileLayout() && nowPlayingOpen();
+            // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
+            // can't throw there, so it says nothing either way.
+            var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
+                (foundPm && typeof foundPm.isPlayingVideo === 'function' && foundPm.isPlayingVideo());
+            var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && mobileLayout() && nowPlayingOpen();
             if (watching('nowplaying-stop')) {
                 try {
                     return original.apply(this, arguments);
@@ -976,7 +982,8 @@
     // nothing is told. Watching (off): a result exactly at the 8-times-too-low cap is the bug, and the fix is back on
     // from the next detection on (Jellyfin keeps a detection for up to an hour).
     var BITRATE_KEY = /^maxbitrate-(Video|Audio)-false$/;
-    var linkMbps = null, linkRead = false;
+    var ANY_BITRATE_KEY = /^maxbitrate-(Video|Audio)-(true|false)$/;
+    var linkMbps = null, linkRead = false, linkReadAt = 0;
 
     // Jellyfin's own arithmetic, step by step, so the numbers match its to the last bit.
     function jellyfinCap(mbps) {
@@ -1003,6 +1010,7 @@
             if (typeof v === 'number' && v > 0 && v < Infinity) {
                 linkMbps = v;
                 linkRead = true;
+                linkReadAt = Date.now();
                 if (repairing('bitrate-cap')) {
                     return v * 8;
                 }
@@ -1015,12 +1023,18 @@
 
     // A detection away from home was saved: what did the cap do? Each detection once (a cached one saved again isn't).
     function bitrateSaved(key, value) {
-        var m = typeof key === 'string' && BITRATE_KEY.exec(key);
-        var saved = m && linkRead ? parseFloat(value) : NaN;
+        if (typeof key !== 'string' || !ANY_BITRATE_KEY.test(key)) {
+            return;
+        }
+        // Any saved quality settles the read before it (one at home, or a sign-in's detection that is never saved would
+        // otherwise be taken for the next save away from home): only a read seconds old belongs to this save.
+        var fresh = linkRead && Date.now() - linkReadAt < 5000;
+        linkRead = false;
+        var m = BITRATE_KEY.exec(key);
+        var saved = m && fresh ? parseFloat(value) : NaN;
         if (!(saved > 0)) {
             return;
         }
-        linkRead = false;
         var link = linkMbps, buggy = jellyfinCap(link), meant = jellyfinCap(link * 8);
         var what = 'Auto ' + m[1].toLowerCase() + ' quality on a ' + link + ' Mbps link';
         if (repairing('bitrate-cap')) {
@@ -1339,6 +1353,12 @@
 
     function hookAppShell(shell) {
         if (!shell || shell.__wcfFullscreen || typeof shell.enableFullscreen !== 'function' || typeof shell.disableFullscreen !== 'function') {
+            return;
+        }
+        // The Android app only: LG's webOS app has a NativeShell with the same two functions, without this bug. The
+        // Android app's NativeInterface bridge is there before the page loads.
+        var ni = window.NativeInterface;
+        if (!ni || typeof ni.disableFullscreen !== 'function') {
             return;
         }
         shell.__wcfFullscreen = true;

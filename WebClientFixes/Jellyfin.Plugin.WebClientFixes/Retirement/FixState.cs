@@ -36,6 +36,9 @@ public sealed class FixState
     /// <summary>Gets or sets the first Jellyfin version found to handle the bug by itself (while watching or retired).</summary>
     public string? FixedOn { get; set; }
 
+    /// <summary>Gets or sets the plugin's FixedIn version already applied to this fix: it retires the fix once, so an admin who turns it back on keeps it on through restarts.</summary>
+    public string? FixedInApplied { get; set; }
+
     public int Clean { get; set; }
 
     /// <summary>Gets or sets the days (UTC, yyyy-MM-dd) with clean passes during the current check.</summary>
@@ -54,6 +57,7 @@ public sealed class FixState
         Until = Until,
         JellyfinVersion = JellyfinVersion,
         FixedOn = FixedOn,
+        FixedInApplied = FixedInApplied,
         Clean = Clean,
         CleanDays = new List<string>(CleanDays),
         LastCleanByDevice = new Dictionary<string, DateTime>(LastCleanByDevice),
