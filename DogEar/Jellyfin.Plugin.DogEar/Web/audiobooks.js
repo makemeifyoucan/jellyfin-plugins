@@ -3784,8 +3784,9 @@
 
     // ------------------------------------------------------------------ listening stats (from the library page's toolbar)
 
+    // Less than a minute says so instead of rounding up to "1m": a day needs a whole minute to count towards a streak.
     function listenedText(seconds) {
-        return seconds > 0 ? human(seconds * TICKS) : 'None';
+        return seconds >= 60 ? human(seconds * TICKS) : seconds > 0 ? 'Under 1m' : 'None';
     }
 
     function dayLabel(iso) { // "yyyy-MM-dd", a day in the device's time zone

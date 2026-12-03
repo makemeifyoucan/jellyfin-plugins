@@ -1430,9 +1430,9 @@ function addAudio(w, itemId, seconds, opts = {}) {
     {
         const today = new Date();
         const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-        const days = Array.from({ length: 30 }, (_, i) => ({ Date: iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29 + i)), Seconds: i === 29 ? 5400 : i === 10 ? 2700 : 0 }));
+        const days = Array.from({ length: 30 }, (_, i) => ({ Date: iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29 + i)), Seconds: i === 29 ? 5400 : i === 10 ? 2700 : i === 20 ? 47 : i === 21 ? 60 : 0 }));
         const STATS = { TodaySeconds: 5400, WeekSeconds: 9000, MonthSeconds: 20000, YearSeconds: 360000, TotalSeconds: 400000, CurrentStreakDays: 1, LongestStreakDays: 12, Days: days,
-            FinishedPerYear: [{ Year: 2026, Count: 7 }, { Year: 2025, Count: 1 }], TopBooks: [{ Book: single.Book, Seconds: 7200 }, { Book: multi.Book, Seconds: 60 }] };
+            FinishedPerYear: [{ Year: 2026, Count: 7 }, { Year: 2025, Count: 1 }], TopBooks: [{ Book: single.Book, Seconds: 7200 }, { Book: multi.Book, Seconds: 47 }] };
         const { w, doc, calls } = await setup('#/home', { 'Audiobooks/Stats': STATS });
         await wait(600);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
@@ -1448,6 +1448,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('stats: 30 columns, the busiest day full height, a day without listening none', cols.length === 30 && cols[29].querySelector('.abp-day-bar').style.height === '100%' &&
             cols[10].querySelector('.abp-day-bar').style.height === '50%' && !cols[0].querySelector('.abp-day-bar'));
         check('stats: each column says its day and time to screen readers', /: 1h 30m$/.test(cols[29].getAttribute('aria-label')) && /: None$/.test(cols[0].getAttribute('aria-label')), cols[29].getAttribute('aria-label'));
+        check('stats: under a minute says so, not rounded up to the minute a streak needs', /: Under 1m$/.test(cols[20].getAttribute('aria-label')) && /: 1m$/.test(cols[21].getAttribute('aria-label')), cols[20].getAttribute('aria-label') + ' / ' + cols[21].getAttribute('aria-label'));
         check('stats: the top line names the busiest day\'s time, the axis ends at today', page.querySelector('.abp-chart-max').textContent === '1h 30m' && /Today$/.test(page.querySelector('.abp-chart-axis').textContent));
         cols[10].focus();
         const tip = page.querySelector('.abp-tip');
@@ -1456,7 +1457,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('stats: and hides it again', tip.classList.contains('hide'));
         check('stats: books finished per year', /2026\s*7 books/.test(page.querySelector('.abp-finished-years').textContent) && /2025\s*1 book\b/.test(page.querySelector('.abp-finished-years').textContent), page.querySelector('.abp-finished-years').textContent);
         const top = page.querySelectorAll('.abp-top-books [data-open-book]');
-        check('stats: this month\'s most listened, with their time', top.length === 2 && /Project Hail Mary/.test(top[0].textContent) && /2h 0m/.test(top[0].textContent) && /1m/.test(top[1].textContent));
+        check('stats: this month\'s most listened, with their time', top.length === 2 && /Project Hail Mary/.test(top[0].textContent) && /2h 0m/.test(top[0].textContent) && top[1].querySelector('.mediaInfoItem').textContent === 'Under 1m', top[1].textContent);
         top[0].click();
         await wait(200);
         check('stats: a book opens its page', !!doc.querySelector('.abp-book:not(.hide)'));

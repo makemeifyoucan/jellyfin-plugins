@@ -121,7 +121,8 @@ What a plugin adds to jellyfin-web follows the same rules, built from Jellyfin's
 sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, first used by DogEar's *Listening stats*:
 
 - **Stat tiles:** a `secondaryText` label over a 1.6em semibold value, in a grid of tiles at least 9em wide. Values are
-  words with their unit ("2h 5m", "3 days", "None").
+  words with their unit ("2h 5m", "3 days", "None"); less than the smallest unit says so ("Under 1m") instead of
+  rounding up.
 - **Charts:** one series in the accent (`--jf-palette-primary-main`), thin columns from one baseline with 2px gaps and
   4px rounded tops, Jellyfin dividers top and bottom, and the largest value named at the top instead of an axis. Each
   column is a button that shows its value and day in a tip (`--jf-palette-background-paper`) on hover and focus, and
