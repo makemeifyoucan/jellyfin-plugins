@@ -137,8 +137,14 @@ jellyfin-web's own scripts:
 (`data-c` and `data-w` only when there are any). The URL carries only the plugin version, so each device keeps one
 cached copy of the script per version, whatever the switches. The server reads it once, without its whole-line comments
 (61 KB of `fixes.js`'s 90), compresses it once and sends it Brotli-compressed (about 13 KB) to devices that accept `br`,
-which every current browser and WebView does, else gzipped (about 15 KB). Nothing on disk changes, so it survives
-Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the hooks of the fixes that
+which every current browser and WebView does, else gzipped (about 15 KB). The edited page goes out as Jellyfin sends it
+without the plugin: compressed as the device's `Accept-Encoding` asks (q-values honoured; about 1.2 KB with Brotli,
+1.5 KB gzipped, instead of 5.7 KB), each copy compressed once per page, and with an ETag made from the edited page and
+Jellyfin's `Cache-Control: no-cache`, so a device loading it again gets a 304 with no body until the page changes (a
+switch, a check starting, an update). DogEar and Home Load Probe add their scripts to the same page the same way, each
+wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads them) decides how the
+page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk changes, so it
+survives Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the hooks of the fixes that
 are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the Android app's waits for its
 `NavigationHelper` and `ExoPlayer` only in the app, the home screen fix's touch listener while a video is out in the
 app's player). Nothing in it polls between events: its timers are single looks a moment after one (the stale player 3 s

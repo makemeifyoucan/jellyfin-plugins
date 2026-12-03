@@ -577,12 +577,15 @@ app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationExce
 await app.StartAsync();
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, string Body)> Get(string path)
+    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Get(string path)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18098" + path);
         req.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
         var resp = await http.SendAsync(req);
-        return (resp, await resp.Content.ReadAsStringAsync());
+        // 0.15: compressed when Web Client Fixes is the outermost of the plugins (alone here); plain inside DogEar's.
+        var raw = await resp.Content.ReadAsByteArrayAsync();
+        var coding = string.Join(",", resp.Content.Headers.ContentEncoding);
+        return (resp, coding == "br" ? Unbrotli(raw) : coding == "gzip" ? Gunzip(raw) : Encoding.UTF8.GetString(raw), raw);
     }
 
     cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = false;
@@ -594,7 +597,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-    Check("live: length right", Encoding.UTF8.GetByteCount(on.Body) == (on.Resp.Content.Headers.ContentLength ?? -1));
+    Check("live: length right", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? -1));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
@@ -614,6 +617,103 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
 }
 
 await app.StopAsync();
+
+// ---------------- 0.15 live: the edited page compressed as the device asks, with an ETag, and 304s
+// Web Client Fixes alone, outermost, with Jellyfin's response compression inside it and Jellyfin's Cache-Control on
+// index.html. A request marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for DogEar or Home Load Probe
+// wrapping Web Client Fixes: they take off Accept-Encoding and If-None-Match before it sees them.
+var someTag = FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
+Check("0.15 page: the ETag is strong, \"wcf-\" and 16 hex digits of the page's SHA-256, and another page has another", System.Text.RegularExpressions.Regex.IsMatch(someTag, "^\"wcf-[0-9a-f]{16}\"$") && someTag == FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
+Check("0.15 page: If-None-Match parsed with care: tabs and a comma inside a tag are read right; junk, an unclosed quote or a bare tag match nothing (the page goes out in full)", FixesInjectionStartupFilter.NoneMatchHas("\t\"a,b\" ,\t" + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"a," + someTag.Trim('"') + "\"", someTag) && !FixesInjectionStartupFilter.NoneMatchHas("junk, " + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"open", someTag) && !FixesInjectionStartupFilter.NoneMatchHas(someTag.Trim('"'), someTag) && !FixesInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && FixesInjectionStartupFilter.NoneMatchHas(" W/" + someTag, someTag));
+Check("0.15 page: Accept-Encoding edge cases: x-gzip, q=0.000, spaces around q, junk q-values count as 1", FixesInjectionStartupFilter.ContentCoding("x-gzip") == "gzip" && FixesInjectionStartupFilter.ContentCoding("br;q=0.000, gzip;q=0.000") is null && FixesInjectionStartupFilter.ContentCoding("gzip ; q = 0.9 , br ; q = 0.3") == "gzip" && FixesInjectionStartupFilter.ContentCoding("br;q=junk") == "br" && FixesInjectionStartupFilter.ContentCoding("deflate, zstd") is null && FixesInjectionStartupFilter.ContentCoding(string.Empty) is null);
+var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
+var pageRoot = Directory.CreateTempSubdirectory().FullName;
+File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
+var pageBuilder = WebApplication.CreateBuilder();
+pageBuilder.Logging.ClearProviders();
+pageBuilder.WebHost.UseUrls("http://127.0.0.1:18099");
+pageBuilder.Services.AddResponseCompression(o => o.EnableForHttps = true);
+pageBuilder.Services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
+pageBuilder.Services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
+pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+var pageApp = pageBuilder.Build();
+pageApp.UseResponseCompression();
+pageApp.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
+pageApp.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
+await pageApp.StartAsync();
+using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
+{
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18099/web/");
+        if (acceptEncoding.Length > 0)
+        {
+            req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
+        }
+
+        if (ifNoneMatch is not null)
+        {
+            req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+        }
+
+        if (outer)
+        {
+            req.Headers.Add("X-Outer", "1");
+        }
+
+        var resp = await pageHttp.SendAsync(req);
+        return (resp, await resp.Content.ReadAsByteArrayAsync());
+    }
+
+    string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
+    string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
+    bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
+    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.ContentLength == raw.Length;
+    var pageVersion = typeof(Plugin).Assembly.GetName().Version!.ToString();
+    string Edited() => FixesInjectionStartupFilter.Inject(bigPage, pageVersion, FixesInjectionStartupFilter.CurrentModes());
+    var edited = Edited();
+
+    var brPage = await Load("gzip, deflate, br, zstd");
+    var etag = TagOf(brPage.Resp);
+    var hasTag = brPage.Resp.Headers.ETag is { IsWeak: false } && etag.Length > 2;
+    Check("0.15 page: Brotli where the device takes br, compressed once (Jellyfin's compression inside doesn't again), the edited page inside, a strong ETag, Vary", brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(FixesInjectionStartupFilter.ScriptPath, StringComparison.Ordinal) && hasTag && Varies(brPage.Resp) && Sized(brPage.Resp, brPage.Raw) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
+    var gzPage = await Load("gzip, deflate");
+    Check("0.15 page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp) && Sized(gzPage.Resp, gzPage.Raw), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
+    var plainPage = await Load("deflate");
+    var nonePage = await Load(string.Empty);
+    Check("0.15 page: plain where the device takes neither (or says nothing), the same page and ETag, Vary", new[] { plainPage, nonePage }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == string.Empty && Encoding.UTF8.GetString(p.Raw) == edited && Sized(p.Resp, p.Raw) && Varies(p.Resp) && TagOf(p.Resp) == etag) && hasTag, $"{CodingOf(plainPage.Resp)} {TagOf(plainPage.Resp)} {TagOf(nonePage.Resp)}");
+    var qCases = new[] { ("br;q=0, gzip", "gzip"), ("gzip;q=0, br;q=0", string.Empty), ("gzip;q=1.0, br;q=0.5", "gzip"), ("gzip;q=0.5, br;q=0.8", "br"), ("BR;Q=0.1", "br"), ("*", "gzip"), ("*;q=0", string.Empty), ("gzip;q=0, *", string.Empty), ("identity;q=1, gzip;q=0.5", string.Empty) };
+    var qGot = new List<string>();
+    var qTagged = true;
+    foreach (var (accept, _) in qCases)
+    {
+        var p = await Load(accept);
+        qGot.Add(CodingOf(p.Resp));
+        qTagged &= TagOf(p.Resp) == etag && Varies(p.Resp);
+    }
+
+    Check("0.15 page: q-values honoured: q=0 refuses a coding, the higher q wins (br on a tie), \"*\" stands for gzip", qGot.SequenceEqual(qCases.Select(c => c.Item2)) && qTagged && hasTag, string.Join(" | ", qCases.Select((c, i) => $"{c.Item1} -> {qGot[i]}")));
+    Check("0.15 page: the ETag stays while the page does", TagOf((await Load("br")).Resp) == etag && hasTag);
+    cfg.FixPauseKey = false;
+    var fewer = await Load("br");
+    Check("0.15 page: a switch changing the page changes its ETag", hasTag && fewer.Resp.Headers.ETag is not null && TagOf(fewer.Resp) != etag && Unbrotli(fewer.Raw) == Edited() && Edited() != edited, TagOf(fewer.Resp));
+    var stale = await Load("br", TagOf(fewer.Resp));
+    cfg.FixPauseKey = true;
+    var restored = await Load("br", TagOf(fewer.Resp));
+    Check("0.15 page: ...and back: the page's first ETag again, and the other one no longer answers 304", stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && Unbrotli(restored.Raw) == edited && hasTag, $"{stale.Resp.StatusCode} {restored.Resp.StatusCode}");
+    var reload = await Load("gzip, deflate, br, zstd", etag);
+    Check("0.15 page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp) && reload.Resp.Headers.CacheControl?.NoCache == true && hasTag, $"{reload.Resp.StatusCode} {reload.Raw.Length} B {reload.Resp.Headers.CacheControl}");
+    var listed = await Load("br", "\"older\", " + etag);
+    var weak = await Load("br", "W/" + etag);
+    var any = await Load(string.Empty, "*");
+    Check("0.15 page: If-None-Match read as a list, weakly, and \"*\"", new[] { listed, weak, any }.All(p => p.Resp.StatusCode == HttpStatusCode.NotModified && p.Raw.Length == 0) && hasTag, $"{listed.Resp.StatusCode} {weak.Resp.StatusCode} {any.Resp.StatusCode}");
+    var other = await Load("br", "\"wcf-0000000000000000\", W/\"x\"");
+    Check("0.15 page: another ETag: the page in full", other.Resp.StatusCode == HttpStatusCode.OK && CodingOf(other.Resp) == "br" && Unbrotli(other.Raw) == edited && TagOf(other.Resp) == etag && hasTag, other.Resp.StatusCode.ToString());
+    var wrapped = await Load("gzip, deflate, br", etag, outer: true);
+    Check("0.15 page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides what the device gets)", wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag, $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
+}
+
+await pageApp.StopAsync();
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
@@ -640,4 +740,25 @@ sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>
     public bool IsEnabled(LogLevel logLevel) => true;
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
+}
+
+// 0.15: stands for a plugin wrapping index.html the way Web Client Fixes does (DogEar, Home Load Probe), outside it: on a
+// request marked X-Outer it takes off what the device asked for, so Web Client Fixes sees none of it.
+sealed class StripsLikeAnOuterPlugin : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, inner) =>
+        {
+            if (context.Request.Headers.ContainsKey("X-Outer"))
+            {
+                context.Request.Headers.Remove("Accept-Encoding");
+                context.Request.Headers.Remove("If-None-Match");
+                context.Request.Headers.Remove("If-Modified-Since");
+            }
+
+            await inner();
+        });
+        next(app);
+    };
 }
