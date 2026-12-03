@@ -59,10 +59,11 @@ async function open(status, config) {
         check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows.length === 3 && rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
         check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
         check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
-        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
+        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixMediaPosition', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
+        check('0.15 page: the five new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixMediaPosition'].every(id => s.q(id).checked));
         s.q('FixPauseKey').checked = false;
         await s.save();
-        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept');
+        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixMediaPosition === true);
         s.q('wcfStatus').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());

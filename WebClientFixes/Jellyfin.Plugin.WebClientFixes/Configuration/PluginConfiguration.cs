@@ -36,6 +36,21 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the Android app leaves fullscreen and landscape after a web-player video ends or moves to another device (jellyfin-android #1133, #1850).</summary>
     public bool FixAppFullscreen { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the home screen's Continue Watching, Next Up and Recently Added rows are fetched fresh, which jellyfin-web 12.x keeps cached for a minute (and across reloads) after a watch-status change (jellyfin-web #8498, #8543).</summary>
+    public bool FixHomeRows { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
+    public bool FixShuffleOrder { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, in the Android app, a link to another site opens in the phone's browser instead of inside the app with no way back (jellyfin-web #8394).</summary>
+    public bool FixAppLinks { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether changing quality, audio or subtitles while the video is still loading from a change keeps the position instead of starting at 0:00 (jellyfin-web #8725).</summary>
+    public bool FixStreamPosition { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the browser is told the playback position, so lock screens and media widgets can show the timeline (jellyfin-web #8384, #5208).</summary>
+    public bool FixMediaPosition { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).

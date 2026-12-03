@@ -118,6 +118,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1850" target="_blank" rel="noopener">#1850</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppLinks"><span>Links open inside the app with no way back (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">A link to another site, such as a plugin's changelog, opens inside the app, which has no back button for it: the app has to be closed and opened again.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The app sends links that open a new window to the phone's browser, but not links that open in the same window, as plugin changelogs and other formatted text do. The fix sends those to the phone's browser too. Android app only. This fix isn't checked after upgrades, because checking would mean letting a link trap the app. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8394" target="_blank" rel="noopener">jellyfin-web #8394</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -193,6 +202,44 @@
                                 missing from its menu until the proxy answers properly). This fix isn't checked after upgrades, because checking
                                 would mean letting the dashboard crash; a plugin update turns it off once Jellyfin has fixed the bug. Jellyfin issue:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeRows"><span>Home rows not updated after watching or marking played</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin 12 keeps these rows' answers for a minute, and saves them across reloads, but doesn't mark them out of date when an item's watch status changes. The fix fetches these rows fresh each time the home screen loads or refreshes, as before 12.0. Every browser and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8498" target="_blank" rel="noopener">jellyfin-web #8498</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8543" target="_blank" rel="noopener">#8543</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixShuffleOrder"><span>Shuffle plays in order when the view is filtered</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With a filter on, such as only unplayed movies or favourite songs, Shuffle plays the items in the order shown.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The Shuffle button asks for a random order, but for movies, episodes and songs Jellyfin plays the items it is handed as they come. The fix shuffles them before they play. Series and albums are left as Jellyfin plays them. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8617" target="_blank" rel="noopener">jellyfin-web #8617</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixStreamPosition"><span>Video starts over after a quick quality, audio or subtitle change</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8725" target="_blank" rel="noopener">jellyfin-web #8725</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixMediaPosition"><span>No timeline on the lock screen or in media widgets</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">While music or an audiobook plays, the lock screen (iPhone) and system media widgets (such as KDE Plasma's) show the title but no timeline to follow or drag.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin gives the browser the title and artwork but never the playback position. The fix passes on the position, length, speed and play or pause as playback runs, and stands down if Jellyfin does it itself. Next and Previous greyed out in the same places may have another cause, which this doesn't cover. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8384" target="_blank" rel="noopener">jellyfin-web #8384</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5208" target="_blank" rel="noopener">#5208</a>.</div>
                         </details>
                     </div>
                 </div>
@@ -348,6 +395,11 @@
                     q('FixDashboardPages').checked = c.FixDashboardPages !== false;
                     q('FixHomeRefresh').checked = c.FixHomeRefresh !== false;
                     q('FixAppFullscreen').checked = c.FixAppFullscreen !== false;
+                    q('FixHomeRows').checked = c.FixHomeRows !== false;
+                    q('FixShuffleOrder').checked = c.FixShuffleOrder !== false;
+                    q('FixAppLinks').checked = c.FixAppLinks !== false;
+                    q('FixStreamPosition').checked = c.FixStreamPosition !== false;
+                    q('FixMediaPosition').checked = c.FixMediaPosition !== false;
                     q('AutoRetire').checked = c.AutoRetire !== false;
                     loaded = true;
                     Dashboard.hideLoadingMsg();
@@ -372,6 +424,11 @@
                     c.FixDashboardPages = q('FixDashboardPages').checked;
                     c.FixHomeRefresh = q('FixHomeRefresh').checked;
                     c.FixAppFullscreen = q('FixAppFullscreen').checked;
+                    c.FixHomeRows = q('FixHomeRows').checked;
+                    c.FixShuffleOrder = q('FixShuffleOrder').checked;
+                    c.FixAppLinks = q('FixAppLinks').checked;
+                    c.FixStreamPosition = q('FixStreamPosition').checked;
+                    c.FixMediaPosition = q('FixMediaPosition').checked;
                     c.AutoRetire = q('AutoRetire').checked;
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {

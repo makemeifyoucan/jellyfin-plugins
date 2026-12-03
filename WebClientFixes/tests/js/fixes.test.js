@@ -92,6 +92,46 @@ function buggyPm() {
     };
 }
 
+// TanStack Query's QueryClient as jellyfin-web 12.x uses it: fetchQuery serves a cached answer younger than its
+// staleTime (60 s by default) that nothing marked stale; invalidateQueries marks every query under a key prefix stale.
+function fakeQueryClient(now) {
+    const queries = new Map();
+    const fetched = [];
+    const prefix = (key, of) => of.every((k, i) => JSON.stringify(key[i]) === JSON.stringify(k));
+    const cache = {
+        find: ({ queryKey }) => queries.get(JSON.stringify(queryKey)) || null,
+        findAll: ({ queryKey }) => [...queries.values()].filter(q => prefix(q.queryKey, queryKey))
+    };
+    return {
+        fetched,
+        getQueryCache: () => cache,
+        async fetchQuery(o) {
+            const k = JSON.stringify(o.queryKey);
+            const q = queries.get(k);
+            const staleTime = o.staleTime === undefined ? 60000 : o.staleTime;
+            if (q && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < staleTime) { return q.state.data; }
+            const data = await o.queryFn();
+            fetched.push(o.queryKey[2]);
+            queries.set(k, { queryKey: o.queryKey, state: { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false } });
+            return data;
+        },
+        invalidateQueries({ queryKey }) { cache.findAll({ queryKey }).forEach(q => { q.state.isInvalidated = true; }); return Promise.resolve(); }
+    };
+}
+
+// React 18's createRoot: the container gets __reactContainer$<random> pointing at the root fiber; the provider at the
+// top of jellyfin-web's tree has the query client as its `client` prop. Rendering also changes the DOM.
+function renderReact(w, client) {
+    const root = w.document.getElementById('reactRoot');
+    root['__reactContainer$' + 'k3x9'] = { memoizedProps: null, child: { memoizedProps: { children: {} }, child: { memoizedProps: { client, persistOptions: {} }, child: null } } };
+    root.appendChild(w.document.createElement('div'));
+}
+
+// A playbackManager for the hooks that need one (browsers hand it out only through Events.on(playbackManager, ...)).
+function fakePm(extra = {}) {
+    return Object.assign({ plays: [], play(o) { this.plays.push(o); return Promise.resolve(); }, getCurrentPlayer() { return null; }, getPlayerState() { return {}; } }, extra);
+}
+
 (async () => {
     // ================================================================ nothing switched on: nothing touched
     {
@@ -1428,6 +1468,346 @@ function buggyPm() {
         await wait(1000);
         check('bug hunt: app-fullscreen asked again within the second: no clean pass told', !checks(s.posts).includes('app-fullscreen:clean'), checks(s.posts).join());
         s.w.close();
+    }
+
+    // ================================================================ 0.15: home-rows (#8498, #8543)
+    // The home screen's rows through jellyfin-web 12.x's query cache: Continue Watching fetched, the episode finished
+    // (the server's answer changes), Jellyfin's UserDataChanged handler marks only ['User', id, 'Items'] stale, then
+    // the home screen refreshes within the minute.
+    async function homeRows(fixes, opts = {}) {
+        const server = { resume: [{ Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } }] };
+        let clock = 1000000;
+        const s = await setup(fixes, { before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; win.Date.now = () => clock; } });
+        const client = fakeQueryClient(() => clock);
+        if (opts.renderLater) { await wait(50); }
+        renderReact(s.w, client);
+        await wait(20);
+        const resumeOptions = (extra = {}) => Object.assign({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: server.resume.slice() }) }, extra);
+        const row = async (extra) => (await client.fetchQuery(resumeOptions(extra))).Items.map(i => i.Id).join(',');
+        return { s, client, server, row, tick: ms => { clock += ms; }, statusChanged: () => client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }) };
+    }
+    {
+        const h = await homeRows(['home-rows']);
+        check('0.15 home-rows: the query cache is found from the React root once React renders', h.client.fetchQuery.__wcfHomeRows === true);
+        check('0.15 home-rows: first load fetched', await h.row() === 'e1' && h.client.fetched.length === 1);
+        h.server.resume = []; // the episode was finished
+        await h.statusChanged();
+        h.tick(10000); // the refresh 10 s later, inside the minute
+        check('0.15 home-rows: refreshed within the minute: fetched fresh, the finished episode gone', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
+        await wait(20);
+        check('0.15 home-rows: counted as stepping in (the cached row was out of date)', h.s.w.__webClientFixes.applied['home-rows'] === 1 && /Continue Watching/.test(h.s.w.__webClientFixes.log[0].detail));
+        await h.row();
+        await wait(20);
+        check('0.15 home-rows: a fresh fetch that changes nothing isn\'t counted', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        const other = { queryKey: ['User', 'u1', 'Items', 'x'], queryFn: () => Promise.resolve({ Items: [] }) };
+        await h.client.fetchQuery(other);
+        await h.client.fetchQuery(other);
+        check('0.15 home-rows: other queries keep Jellyfin\'s cache', h.client.fetched.filter(k => k === 'Items').length === 1);
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows(['home-rows'], { renderLater: true });
+        check('0.15 home-rows: React rendering after the script starts: found then', h.client.fetchQuery.__wcfHomeRows === true);
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows([]);
+        await h.row();
+        h.server.resume = [];
+        await h.statusChanged();
+        h.tick(10000);
+        check('0.15 home-rows: off: Jellyfin\'s cache shows the finished episode (the bug the fix is for)', await h.row() === 'e1' && !h.client.fetchQuery.__wcfHomeRows);
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows('f=&c=home-rows');
+        await h.row();
+        await h.statusChanged();
+        await wait(20);
+        check('0.15 home-rows check: a watch-status change that leaves the rows cached is the bug', checks(h.s.posts).includes('home-rows:bug'), checks(h.s.posts).join());
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows('f=&c=home-rows');
+        await h.row();
+        await h.statusChanged();
+        await h.client.invalidateQueries({ queryKey: ['User', 'u1', 'ResumeItems'] }); // a Jellyfin that marks the rows stale itself
+        await wait(20);
+        check('0.15 home-rows check: Jellyfin marking the rows stale itself is a clean pass', checks(h.s.posts).includes('home-rows:clean') && !checks(h.s.posts).includes('home-rows:bug'), checks(h.s.posts).join());
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows('f=&c=home-rows');
+        await h.row({ staleTime: 0 });
+        await wait(20);
+        check('0.15 home-rows check: Jellyfin setting the rows\' staleTime itself is a clean pass', checks(h.s.posts).includes('home-rows:clean'), checks(h.s.posts).join());
+        h.s.w.close();
+    }
+    {
+        const h = await homeRows('f=&w=home-rows');
+        await h.row();
+        h.server.resume = [];
+        h.tick(5000);
+        check('0.15 home-rows watch: off until the bug shows: Jellyfin\'s cache is used', await h.row() === 'e1');
+        await h.statusChanged();
+        await wait(20);
+        h.tick(5000);
+        check('0.15 home-rows watch: the bug seen (reported), the fix is back: fetched fresh', checks(h.s.posts).includes('home-rows:bug') && h.s.w.__webClientFixes.modes['home-rows'] === 'fix' && await h.row() === '', checks(h.s.posts).join());
+        h.s.w.close();
+    }
+
+    // ================================================================ 0.15: shuffle-order (#8617)
+    // The library Shuffle button with a filter on: play({ items: <the view, in order>, autoplay, queryOptions: { SortBy:
+    // ['Random'] } }), no shuffle: true. playbackManager is found when jellyfin-web subscribes to its events.
+    const viewItems = n => Array.from({ length: n }, (_, i) => ({ Id: 'm' + i, Type: 'Movie', IsFolder: false }));
+    const filteredShuffle = (items, extra = {}) => Object.assign({ items, autoplay: true, queryOptions: { ParentId: 'lib', Filters: 'IsUnplayed', SortBy: ['Random'] } }, extra);
+    {
+        const ev = jellyfinEvents(), origOn = ev.on;
+        const { w, posts } = await setup(['shuffle-order'], { before: win => { win.Events = ev; } });
+        const pm = fakePm();
+        w.Events.on(pm, 'playbackstart', () => {}); // a library page or the header subscribing
+        check('0.15 shuffle: playbackManager found through Events.on, and Events.on given back', pm.play.__wcfShuffle === true && w.Events.on === origOn);
+        const items = viewItems(20);
+        pm.play(filteredShuffle(items));
+        const played = pm.plays[0];
+        check('0.15 shuffle: a filtered view\'s queue is shuffled: same items, another order, from the first', played.items.length === 20 && played.items.map(i => i.Id).sort().join() === items.map(i => i.Id).sort().join() && played.items.map(i => i.Id).join() !== items.map(i => i.Id).join() && played.startIndex === 0);
+        check('0.15 shuffle: the view\'s own array is left as it was', items.map(i => i.Id).join() === viewItems(20).map(i => i.Id).join());
+        check('0.15 shuffle: counted', w.__webClientFixes.applied['shuffle-order'] === 1 && /shuffled 20 items/.test(w.__webClientFixes.log[0].detail));
+        pm.play(filteredShuffle(items, { shuffle: true }));
+        pm.play({ items, autoplay: true });
+        pm.play(filteredShuffle(viewItems(5).map(i => Object.assign(i, { Type: 'Series', IsFolder: true }))));
+        check('0.15 shuffle: left alone: already shuffling, no random sort, folders', pm.plays[1].items === items && pm.plays[2].items === items && pm.plays[3].items[0].Id === 'm0' && w.__webClientFixes.applied['shuffle-order'] === 1);
+        await wait(20);
+        check('0.15 shuffle: nothing told the server beyond the count while simply on', !checks(posts).length);
+        w.close();
+    }
+    {
+        const pm = fakePm();
+        const { w } = await setup(['shuffle-order'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
+        await wait(20);
+        check('0.15 shuffle: the Android app\'s playbackManager is used too', pm.play.__wcfShuffle === true);
+        w.close();
+    }
+    {
+        const ev = jellyfinEvents();
+        const { w, posts } = await setup('f=&c=shuffle-order', { before: win => { win.Events = ev; } });
+        const pm = fakePm();
+        w.Events.on(pm, 'playbackstart', () => {});
+        pm.play(filteredShuffle(viewItems(10)));
+        pm.play(filteredShuffle(viewItems(10), { shuffle: true }));
+        await wait(20);
+        check('0.15 shuffle check: the view-order call is the bug, a random-sorted queue asking for shuffle a clean pass', checks(posts).includes('shuffle-order:bug') && checks(posts).includes('shuffle-order:clean'), checks(posts).join());
+        w.close();
+    }
+    {
+        const ev = jellyfinEvents();
+        const { w } = await setup([], { before: win => { win.Events = ev; } });
+        const pm = fakePm();
+        w.Events.on(pm, 'playbackstart', () => {});
+        const items = viewItems(10);
+        pm.play(filteredShuffle(items));
+        check('0.15 shuffle: off: the view order goes through (the bug the fix is for)', pm.plays[0].items === items && !pm.play.__wcfShuffle);
+        w.close();
+    }
+
+    // ================================================================ 0.15: app-links (#8394)
+    // Android app: a Markdown link (plain <a href>) to another site; the app's NativeInterface bridge opens URLs in the
+    // phone's browser, as NativeShell.openUrl does for jellyfin-web's own link buttons.
+    async function appLinks(fixes, opts = {}) {
+        const opened = [];
+        const s = await setup(fixes, {
+            before: win => {
+                if (opts.app !== false) { win.NativeInterface = { openUrl(u) { opened.push('bridge ' + u); return true; } }; }
+                if (opts.shell) { win.NativeShell = { openUrl(u, t) { opened.push('shell ' + u + ' ' + t); } }; }
+                win.document.body.innerHTML = '<div class="markdown"><a id="ext" href="https://github.com/owner/plugin/releases">changelog</a>' +
+                    '<a id="int" href="#/details?id=1">an item</a><a id="blank" href="https://example.org/" target="_blank">new window</a>' +
+                    '<a id="handled" href="https://example.org/x">handled</a><span id="inner"><a id="nested" href="https://example.org/y"><b id="bold">bold</b></a></span></div>';
+                win.document.getElementById('handled').addEventListener('click', e => e.preventDefault()); // jellyfin-web's own handler
+            }
+        });
+        const click = id => { const e = new s.w.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }); s.doc.getElementById(id).dispatchEvent(e); return e.defaultPrevented; };
+        return { s, opened, click };
+    }
+    {
+        const a = await appLinks(['app-links']);
+        check('0.15 app-links: a link to another site goes to the phone\'s browser', a.click('ext') === true && a.opened.join() === 'bridge https://github.com/owner/plugin/releases', a.opened.join());
+        check('0.15 app-links: counted, with the site', a.s.w.__webClientFixes.applied['app-links'] === 1 && a.s.w.__webClientFixes.log[0].detail === 'github.com');
+        check('0.15 app-links: a click on something inside the link counts too', a.click('bold') === true && a.opened.length === 2 && /example\.org\/y/.test(a.opened[1]));
+        a.click('int');
+        check('0.15 app-links: Jellyfin\'s own pages left alone', a.opened.length === 2);
+        a.s.w.close();
+    }
+    {
+        const a = await appLinks(['app-links'], { shell: true });
+        a.click('ext');
+        check('0.15 app-links: through NativeShell.openUrl when the shell has it', a.opened.join() === 'shell https://github.com/owner/plugin/releases _blank', a.opened.join());
+        a.click('handled');
+        check('0.15 app-links: a click jellyfin-web handled itself is left alone', a.opened.length === 1);
+        a.s.w.close();
+    }
+    {
+        const a = await appLinks(['app-links'], { app: false });
+        a.click('handled');
+        check('0.15 app-links: not in the Android app: nothing installed', !a.opened.length && !a.s.w.__webClientFixes.applied['app-links']);
+        a.s.w.close();
+    }
+
+    // ================================================================ 0.15: stream-position (#8725)
+    // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset, and
+    // keeps the old stream's offset until the new stream starts, while the video element is already at 0 for it.
+    async function streamChanges(fixes, startOffset = 0) {
+        const player = { isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } };
+        const pm = fakePm({
+            offset: startOffset, reads: [],
+            getCurrentPlayer: () => player,
+            getPlayerState(p) { return { PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + this.offset } }; },
+            changeStream(p) { this.reads.push(this.getPlayerState(p).PlayState.PositionTicks); }, // changeStream(player, getCurrentTicks(player), ...)
+            setMaxStreamingBitrate(o, p) { this.changeStream(p || player); },
+            setAudioStreamIndex(i, p) { this.changeStream(p || player); },
+            setSubtitleStreamIndex(i, p) { this.changeStream(p || player); }
+        });
+        const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="htmlvideoplayer"></video>'; } });
+        s.w.Events.on(pm, 'playerchange', () => {});
+        const video = s.doc.querySelector('video');
+        const media = type => video.dispatchEvent(new s.w.Event(type));
+        const reload = () => { media('loadstart'); player.ms = 0; }; // the new stream loading: the element back at 0
+        return { s, pm, player, media, reload };
+    }
+    {
+        const t = await streamChanges(['stream-position']);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        check('0.15 stream-position: a second change while the new stream loads reloads at 8:26, not 0:00', t.pm.reads.length === 2 && t.pm.reads[0] === 5060000000 && t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        check('0.15 stream-position: counted, with what Jellyfin read', t.s.w.__webClientFixes.applied['stream-position'] === 1 && /kept 8:26 \(Jellyfin read 0:00\)/.test(t.s.w.__webClientFixes.log[0].detail), t.s.w.__webClientFixes.log.map(l => l.detail).join());
+        t.reload();
+        t.pm.setSubtitleStreamIndex(1);
+        check('0.15 stream-position: and a third', t.pm.reads[2] === 5060000000, t.pm.reads.join());
+        t.pm.offset = 5060000000; // the new stream started at the kept position
+        t.media('playing');
+        check('0.15 stream-position: once it plays, the player\'s own time again', t.player.currentTime() === 0 && !t.player.__wcfCurrentTime && t.pm.getPlayerState(t.player).PlayState.PositionTicks === 5060000000);
+        t.s.w.close();
+    }
+    {
+        const t = await streamChanges(['stream-position'], 3000000000); // the current stream itself started at 5:00
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
+        check('0.15 stream-position: with an old offset of 5:00 Jellyfin would read 5:00; it reads 8:26', t.pm.reads[1] === 5060000000, t.pm.reads.join());
+        t.s.w.close();
+    }
+    {
+        const t = await streamChanges(['stream-position']);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.pm.setAudioStreamIndex(2); // before the reload began: Jellyfin's position is still right
+        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.pm.reads[1] === 5060000000 && !t.s.w.__webClientFixes.applied['stream-position']);
+        t.s.w.close();
+    }
+    {
+        const t = await streamChanges([]);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.pm.reads[1] === 0, t.pm.reads.join());
+        t.s.w.close();
+    }
+    {
+        const t = await streamChanges('f=&c=stream-position');
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        await wait(20);
+        check('0.15 stream-position check: Jellyfin reading 0:00 during the reload is the bug (and repaired)', checks(t.s.posts).includes('stream-position:bug') && t.pm.reads[1] === 5060000000, checks(t.s.posts).join());
+        t.s.w.close();
+    }
+    {
+        const t = await streamChanges('f=&c=stream-position');
+        t.pm.getPlayerState = function () { return { PlayState: { PositionTicks: 5060000000 } }; }; // a Jellyfin that keeps the position itself
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        await wait(20);
+        check('0.15 stream-position check: Jellyfin keeping the position itself is a clean pass', checks(t.s.posts).includes('stream-position:clean') && !checks(t.s.posts).includes('stream-position:bug'), checks(t.s.posts).join());
+        t.s.w.close();
+    }
+
+    // ================================================================ 0.15: media-position (#8384, #5208)
+    // jellyfin-web sets navigator.mediaSession.metadata for audio but never setPositionState or playbackState.
+    async function mediaPosition(fixes) {
+        const calls = [];
+        let clock = 5000000;
+        const state = { NowPlayingItem: { Id: 's1', Name: 'Song', RunTimeTicks: 2000000000 }, PlayState: { PositionTicks: 500000000, PlaybackRate: 1, IsPaused: false } };
+        const player = { isLocalPlayer: true };
+        const pm = fakePm({ getCurrentPlayer: () => player, getPlayerState: () => state });
+        const s = await setup(fixes, {
+            before: win => {
+                win.Date.now = () => clock;
+                win.Events = jellyfinEvents();
+                Object.defineProperty(win.navigator, 'mediaSession', { configurable: true, value: { metadata: null, playbackState: 'none', setPositionState(st) { calls.push(st === undefined ? null : st); } } });
+                win.document.body.innerHTML = '<audio></audio>';
+            }
+        });
+        s.w.Events.on(pm, 'playbackstart', () => {});
+        const ms = s.w.navigator.mediaSession;
+        const audio = s.doc.querySelector('audio');
+        const media = type => audio.dispatchEvent(new s.w.Event(type));
+        return { s, ms, calls, state, media, tick: n => { clock += n; } };
+    }
+    {
+        const m = await mediaPosition(['media-position']);
+        m.media('play');
+        check('0.15 media-position: no title from Jellyfin, nothing passed on', !m.calls.length);
+        m.ms.metadata = { title: 'Song' };
+        m.media('play');
+        check('0.15 media-position: with Jellyfin\'s title, the position, duration and speed go to the media session', m.calls.length === 1 && m.calls[0].duration === 200 && m.calls[0].position === 50 && m.calls[0].playbackRate === 1 && m.ms.playbackState === 'playing', JSON.stringify(m.calls));
+        check('0.15 media-position: counted once for the item', m.s.w.__webClientFixes.applied['media-position'] === 1);
+        m.tick(400);
+        m.media('timeupdate');
+        check('0.15 media-position: at most once a second while it plays', m.calls.length === 1);
+        m.tick(700);
+        m.state.PlayState.PositionTicks = 510000000;
+        m.media('timeupdate');
+        check('0.15 media-position: ...then again', m.calls.length === 2 && m.calls[1].position === 51 && m.s.w.__webClientFixes.applied['media-position'] === 1);
+        m.state.PlayState.IsPaused = true;
+        m.media('pause');
+        check('0.15 media-position: a pause goes at once', m.calls.length === 3 && m.ms.playbackState === 'paused');
+        m.ms.metadata = null;
+        m.media('emptied');
+        check('0.15 media-position: the title gone (playback stopped): cleared', m.calls.length === 4 && m.calls[3] === null && m.ms.playbackState === 'none', JSON.stringify(m.calls));
+        m.s.w.close();
+    }
+    {
+        const m = await mediaPosition(['media-position']);
+        m.ms.metadata = { title: 'Song' };
+        m.ms.setPositionState({ duration: 200, position: 10, playbackRate: 1 }); // a Jellyfin that sets the position itself
+        m.media('play');
+        check('0.15 media-position: Jellyfin setting the position itself: this stands down', m.calls.length === 1 && m.calls[0].position === 10);
+        m.s.w.close();
+    }
+    {
+        const m = await mediaPosition('f=&c=media-position');
+        m.ms.metadata = { title: 'Song' };
+        m.media('play');
+        m.tick(11000);
+        m.media('timeupdate');
+        await wait(20);
+        check('0.15 media-position check: 10 s of playback with no position from Jellyfin is the bug (and repaired)', checks(m.s.posts).includes('media-position:bug') && m.calls.length === 2, checks(m.s.posts).join());
+        m.s.w.close();
+    }
+    {
+        const m = await mediaPosition('f=&c=media-position');
+        m.ms.metadata = { title: 'Song' };
+        m.ms.setPositionState({ duration: 200, position: 10, playbackRate: 1 });
+        await wait(20);
+        check('0.15 media-position check: Jellyfin setting it itself is a clean pass', checks(m.s.posts).includes('media-position:clean'), checks(m.s.posts).join());
+        m.s.w.close();
+    }
+    {
+        const m = await mediaPosition([]);
+        m.ms.metadata = { title: 'Song' };
+        m.media('play');
+        check('0.15 media-position: off: nothing passed on (the bug the fix is for)', !m.calls.length);
+        m.s.w.close();
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);
