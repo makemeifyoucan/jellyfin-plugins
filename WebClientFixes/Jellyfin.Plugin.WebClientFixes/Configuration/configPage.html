@@ -118,6 +118,33 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1850" target="_blank" rel="noopener">#1850</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppLinks"><span>Links open inside the app with no way back (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">A link to another site, such as a plugin's changelog, opens inside the app, which has no back button for it: the app has to be closed and opened again.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The app sends links that open a new window to the phone's browser, but not links that open in the same window, as plugin changelogs and other formatted text do. The fix sends those to the phone's browser too. Android app only. This fix isn't checked after upgrades, because checking would mean letting a link trap the app. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8394" target="_blank" rel="noopener">jellyfin-web #8394</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppAutoplay"><span>Video stays black when started without a tap (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">A video started from another device (SyncPlay, or "Play on" this phone), or one slow to start, stays black at 0:00 with no controls, and tapping it does nothing.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The app lets a video start only right after a tap, and Jellyfin doesn't notice when it refuses. The fix starts the video at your next tap or key press. With Jellyfin's web player in the app; audio held back the same way starts at the next tap too. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2259" target="_blank" rel="noopener">jellyfin-android #2259</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppBitrate"><span>Auto quality held to 1.5 Mbps in the app's video player (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With quality on Auto, the app's own video player (the default) can get only 1.5 Mbps, so videos are converted down and look poor.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin saves the bitrate Auto measured only for the network it thinks the phone is on (home, say, after you left with the app open), and hands the app's player 1.5 Mbps for the other. For that other network the fix hands it what the app's player used for Auto before it read this setting: up to 120 Mbps, within the server's own limits. A quality you chose in the settings is left alone. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2227" target="_blank" rel="noopener">jellyfin-android #2227</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -131,6 +158,16 @@
                             <div>In the phone layout, Now Playing fails when playback stops while it is open, and that failure also stops
                                 Jellyfin's own clean-up. The fix lets the clean-up finish, then closes Now Playing as Jellyfin meant to. This
                                 affects phones and the Android app, and any browser set to the mobile layout.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixMouseCursor"><span>Mouse pointer disappears in the video player (phone layout with a mouse)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With a mouse, as on Samsung DeX or a Chromebook, the pointer disappears over the video once the controls fade out, and doesn't come back when you move it.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin hides the pointer with the controls, but in the phone layout it never listens for the mouse to show it again. The fix shows it when the mouse moves, and hides it with the controls, as Jellyfin does on computers. Touch is left alone. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8716" target="_blank" rel="noopener">jellyfin-web #8716</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2231" target="_blank" rel="noopener">jellyfin-android #2231</a>.</div>
                         </details>
                     </div>
                 </div>
@@ -166,6 +203,24 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8621" target="_blank" rel="noopener">#8621</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixLetterBar"><span>Letter bar cut off beside the library on short screens (laptops and phones)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">On screens about 610 to 775 pixels tall, such as 1366×768 laptops, the letter bar beside a library runs off both ends: # and A sit under the top bar and can't be clicked, and Y and Z are below the window. On phones about 575 to 715 pixels tall, Y and Z are below the screen.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin centres the letters in the space beside the library but doesn't keep them to its height. The fix keeps them inside it, scrolling when they don't fit. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8562" target="_blank" rel="noopener">jellyfin-web #8562</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixCardOverlay"><span>Picture stays dark after clicking a button on it (computers)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you click Mark played, Favourite or the ⋮ menu on an item's picture, the picture stays darkened with its buttons showing when the mouse moves away.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin keeps the buttons showing while one of them has the focus, which is meant for the keyboard, but a click gives the button the focus too. The fix lets them fade once the mouse leaves, and keeps them for focus from the keyboard. Current browsers; older ones keep Jellyfin's behaviour. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8542" target="_blank" rel="noopener">jellyfin-web #8542</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -193,6 +248,44 @@
                                 missing from its menu until the proxy answers properly). This fix isn't checked after upgrades, because checking
                                 would mean letting the dashboard crash; a plugin update turns it off once Jellyfin has fixed the bug. Jellyfin issue:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeRows"><span>Home rows not updated after watching or marking played</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin 12 keeps these rows' answers for a minute, and saves them across reloads, but doesn't mark them out of date when an item's watch status changes. The fix marks them out of date along with the item, so the home screen fetches them again, and doesn't trust answers saved before a reload. Every browser and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8498" target="_blank" rel="noopener">jellyfin-web #8498</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8543" target="_blank" rel="noopener">#8543</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixShuffleOrder"><span>Shuffle plays in order when the view is filtered</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With a filter on, such as only unplayed movies or favourite songs, Shuffle plays the items in the order shown.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The Shuffle button asks for a random order, but for movies, episodes and songs Jellyfin plays the items it is handed as they come. The fix shuffles them before they play. Series and albums are left as Jellyfin plays them. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8617" target="_blank" rel="noopener">jellyfin-web #8617</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixStreamPosition"><span>Video starts over after a quick quality, audio or subtitle change</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8725" target="_blank" rel="noopener">jellyfin-web #8725</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixPlayingFavorite"><span>Favourite undone when set while playing</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Marking the song or video that's playing as a favourite, or taking it off the favourites, is undone a few seconds later, or when it stops.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Each time the player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix looks at the item once it has stopped and sets your choice again if it was undone; nothing writes over it after that. Every browser and app that uses Jellyfin's web player. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
                         </details>
                     </div>
                 </div>
@@ -331,6 +424,10 @@
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
+            // Each checkbox on the form is a setting, its id the setting's name; every one is on unless the stored settings
+            // say false.
+            var SWITCHES = Array.prototype.map.call(q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]'), function (box) { return box.id; });
+
             // Save writes every switch, so it waits until they show the stored settings: unloaded, they'd all read as off.
             var loaded = false;
 
@@ -338,17 +435,7 @@
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    q('FixStalePlayer').checked = c.FixStalePlayer !== false;
-                    q('FixNowPlayingStop').checked = c.FixNowPlayingStop !== false;
-                    q('WakeAudio').checked = c.WakeAudio !== false;
-                    q('FixNativeSubtitles').checked = c.FixNativeSubtitles !== false;
-                    q('FixPauseKey').checked = c.FixPauseKey !== false;
-                    q('FixBitrateCap').checked = c.FixBitrateCap !== false;
-                    q('FixSubtitleOffset').checked = c.FixSubtitleOffset !== false;
-                    q('FixDashboardPages').checked = c.FixDashboardPages !== false;
-                    q('FixHomeRefresh').checked = c.FixHomeRefresh !== false;
-                    q('FixAppFullscreen').checked = c.FixAppFullscreen !== false;
-                    q('AutoRetire').checked = c.AutoRetire !== false;
+                    SWITCHES.forEach(function (id) { q(id).checked = c[id] !== false; });
                     loaded = true;
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
@@ -362,17 +449,7 @@
                 }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    c.FixStalePlayer = q('FixStalePlayer').checked;
-                    c.FixNowPlayingStop = q('FixNowPlayingStop').checked;
-                    c.WakeAudio = q('WakeAudio').checked;
-                    c.FixNativeSubtitles = q('FixNativeSubtitles').checked;
-                    c.FixPauseKey = q('FixPauseKey').checked;
-                    c.FixBitrateCap = q('FixBitrateCap').checked;
-                    c.FixSubtitleOffset = q('FixSubtitleOffset').checked;
-                    c.FixDashboardPages = q('FixDashboardPages').checked;
-                    c.FixHomeRefresh = q('FixHomeRefresh').checked;
-                    c.FixAppFullscreen = q('FixAppFullscreen').checked;
-                    c.AutoRetire = q('AutoRetire').checked;
+                    SWITCHES.forEach(function (id) { c[id] = q(id).checked; });
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
