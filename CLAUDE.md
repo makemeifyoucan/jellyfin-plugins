@@ -7,11 +7,14 @@ differently.
 ## The cloud environment
 
 Start conversations for this repository in the **jellyfin-plugins** cloud environment (chosen when the conversation
-starts). Its setup script installs the .NET 10 SDK and the repository's npm packages, and puts shallow copies of
-`jellyfin-web` and `jellyfin-android` in `../jellyfin/`, for checking a bug against Jellyfin's code. Its network allows
-GitHub, `repo.jellyfin.org` and four of Jellyfin's download mirrors (New York, San Francisco, Toronto), so
-`tools/live-server.sh` can run a real Jellyfin. If a Jellyfin download fails on a mirror that isn't allowed, the script
-retries; adding `*.mirror.jellyfin.org` in the environment's settings ends that for good. A conversation in the Default
+starts). Its setup script installs the .NET 10 SDK and the repository's npm packages, puts shallow copies of
+`jellyfin-web` and `jellyfin-android` in `../jellyfin/`, for checking a bug against Jellyfin's code, and downloads the
+Jellyfin 12.4 server to `/tmp/jellyfin-live` (where `tools/live-server.sh` looks by default). Its network allows
+GitHub, `repo.jellyfin.org` and all twelve of Jellyfin's download mirrors, so `tools/live-server.sh` can run a real
+Jellyfin. The session's GitHub access reaches other repositories through git (clones of public ones work) but not
+their release or archive downloads: jellyfin-web's `npm ci` stops on `classlist.js`, a GitHub tarball for old browsers;
+to run jellyfin-web's own tests or build, drop that one package (Node 24 and npm 11 are expected; `npx npm@11 ci
+--engine-strict=false` works on Node 22). A conversation in the Default
 environment lacks these: say so to the user rather than working around it.
 
 Before a release that changes a settings page or a device script, run the plugins in a real Jellyfin
