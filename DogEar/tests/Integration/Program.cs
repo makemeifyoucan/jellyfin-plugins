@@ -101,10 +101,11 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
     return Common(m, a);
 });
 var chapterReads = 0;
+var failChapterSaves = 0;
 var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name switch
 {
     "GetChapters" => ++chapterReads > 0 && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>(),
-    "SaveChapters" => chapters[((BaseItem)a![0]!).Id] = ((IReadOnlyList<ChapterInfo>)a[1]!).ToList(),
+    "SaveChapters" => failChapterSaves > 0 && failChapterSaves-- > 0 ? throw new InvalidOperationException("database busy") : chapters[((BaseItem)a![0]!).Id] = ((IReadOnlyList<ChapterInfo>)a[1]!).ToList(),
     _ => Common(m, a)
 });
 ISessionManager sessions = null!;
@@ -1267,6 +1268,12 @@ log.Add(user.Id, bookA, lastHour, lastHour.AddMinutes(59));
 Check("log: an hour holds at most an hour", log.Snapshot(user.Id).Hours[HourOf(0)][bookA] == 3600);
 snap.Hours.Clear();
 Check("log: a snapshot is a copy", log.Snapshot(user.Id).Hours.Count == 2);
+for (var i = 0; i < 10; i++)
+{
+    log.Add(user.Id, bookB, lastHour.AddMinutes(30).AddMilliseconds(250 * i), lastHour.AddMinutes(30).AddMilliseconds(250 * (i + 1))); // a fading sleep timer's reports
+}
+
+Check("log: reports a fraction of a second apart add up", log.Snapshot(user.Id).Hours[HourOf(0)][bookB] == 2, log.Snapshot(user.Id).Hours[HourOf(0)][bookB].ToString());
 log.Finish(user.Id, bookA, nowUtc.AddDays(-30));
 log.Finish(user.Id, bookA, nowUtc.AddDays(-60));
 Check("log: finishes counted, oldest first", log.TimesFinished(user.Id, bookA) == 2 && log.Snapshot(user.Id).Finished[bookA] is [var f1, var f2] && f1 < f2);
@@ -1349,7 +1356,15 @@ await Task.Delay(20);
 Raise("PlaybackProgress", Prog(tallyFile, 12));
 Check("finishes: listening again, the last finish still counts", !ResumeOf(tally).IsFinished && svc.TimesFinished(tally, user, ResumeOf(tally)) == 1);
 svc.SetPosition(tally, user, tally.DurationTicks);
-Check("finishes: \"listened up to here\" at the end counts", svc.ToDetail(tally, user).Book.TimesFinished == 2, svc.ToDetail(tally, user).Book.TimesFinished.ToString());
+Check("finishes: back at the end after a few minutes of it doesn't count again", listening.TimesFinished(user.Id, tally.Id) == 1, listening.TimesFinished(user.Id, tally.Id).ToString());
+svc.ResetProgress(tally, user);
+svc.MarkFinished(tally, user);
+Check("finishes: ...nor Mark unplayed, then played", listening.TimesFinished(user.Id, tally.Id) == 1);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(tallyFile, 12));
+listening.Add(user.Id, tally.Id, DateTime.UtcNow.AddMinutes(-301), DateTime.UtcNow); // more than half of the 600 minutes heard again
+svc.SetPosition(tally, user, tally.DurationTicks);
+Check("finishes: \"listened up to here\" at the end, after half the book again, counts", svc.ToDetail(tally, user).Book.TimesFinished == 2, svc.ToDetail(tally, user).Book.TimesFinished.ToString());
 var olderFile = Ab($"{Root}/Martha Wells/Artificial Condition/Artificial Condition.m4b", 400, mixed: false, name: "Artificial Condition"); olderFile.Size = 99_000_002;
 allItems.Add(olderFile);
 index.Invalidate();
@@ -1360,9 +1375,10 @@ Check("finishes: a book finished before they were recorded counts once", listeni
 await Task.Delay(20);
 Raise("PlaybackProgress", Prog(olderFile, 5));
 Check("finishes: ...still once while listening to it again (a one-file book)", !ResumeOf(older).IsFinished && svc.TimesFinished(older, user, ResumeOf(older)) == 1);
+listening.Add(user.Id, older.Id, DateTime.UtcNow.AddMinutes(-201), DateTime.UtcNow); // more than half of its 400 minutes
 await Task.Delay(20);
 Raise("PlaybackStopped", Stop(olderFile, 400, completed: true));
-Check("finishes: ...and twice at the end", svc.ToDetail(older, user).Book.TimesFinished == 2);
+Check("finishes: ...and twice at the end, after listening to it again", svc.ToDetail(older, user).Book.TimesFinished == 2);
 Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && svc.GetHome(user, 50, true).ContinueListening.All(b => b.TimesFinished == 0));
 
 var againRow = svc.GetHome(user, 50, true, includeListenAgain: true).ListenAgain;
@@ -1456,7 +1472,8 @@ await news.CheckAsync(default);
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = false;
-Check("new in series: off: no row, no check", news.For(user, 10).Count == 0 && await news.CheckAsync(default) == 0);
+Check("new in series: off: no row, no check, nothing marked New on a series page", news.For(user, 10).Count == 0 && await news.CheckAsync(default) == 0
+    && news.NewAsins("Children of Time", ctBook.Author).Count == 0);
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = true;
 newsLookup.ListingLifetime = TimeSpan.FromHours(12);
 
@@ -1473,8 +1490,10 @@ Check("chapter editor: refused: no chapters", svc.EditChapters(edBook, new List<
 Check("chapter editor: refused: a start past the end", svc.EditChapters(edBook, new[] { Ce(0, 0, "A"), Ce(0, 200, "B") }) is not null);
 Check("chapter editor: refused: a file the book doesn't have", svc.EditChapters(edBook, new[] { Ce(0, 0, "A"), Ce(1, 0, "B") }) is not null);
 Check("chapter editor: a refused edit saves nothing", Chs(edBook) == "0:0:Kindred" && overrides.Get(edBook.Key) is null && !chapters.ContainsKey(edFile.Id));
-var edError = svc.EditChapters(edBook, new[] { Ce(0, 95, "  Part Two  "), Ce(0, 5, "Part One"), Ce(0, 95, "again"), Ce(0, 150, "") });
-Check("chapter editor: in time order, the first at the start, one per start, an untitled one numbered",
+Check("chapter editor: refused: two chapters starting at the same time (one added where one starts)",
+    svc.EditChapters(edBook, new[] { Ce(0, 0, "A"), Ce(0, 95, "B"), Ce(0, 95, "again") }) is not null && overrides.Get(edBook.Key) is null);
+var edError = svc.EditChapters(edBook, new[] { Ce(0, 95, "  Part Two  "), Ce(0, 5, "Part One"), Ce(0, 150, "") });
+Check("chapter editor: in time order, the first at the start, an untitled one numbered",
     edError is null && Chs(edBook) == "0:0:Part One|0:95:Part Two|0:150:Chapter 3", edError + " " + Chs(edBook));
 Check("chapter editor: saved into Jellyfin too", chapters.TryGetValue(edFile.Id, out var inJellyfin) && inJellyfin.Count == 3 && inJellyfin[1].Name == "Part Two");
 var edExpected = Chs(edBook);
@@ -1483,6 +1502,16 @@ BookService.ChaptersChanged(); // Jellyfin read the file's own again
 Check("chapter editor: the edit wins over what Jellyfin read since", Chs(edBook) == edExpected, Chs(edBook));
 await processor.FillChaptersAsync(edBook, default);
 Check("chapter editor: the next scan puts the edit back into Jellyfin, no side-car or Audible read", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Part Two", "Chapter 3" }));
+chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: ...on every scan, the file unchanged (Jellyfin read its chapters again)", chapters[edFile.Id].Select(c => c.Name).SequenceEqual(new[] { "Part One", "Part Two", "Chapter 3" }));
+failChapterSaves = 1;
+var edRenamed = svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title == "Part Two" ? "Part Two, saved later" : c.Title)).ToList();
+Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditChapters(edBook, edRenamed) is null && failChapterSaves == 0
+    && Chs(edBook).Contains("Part Two, saved later", StringComparison.Ordinal) && chapters[edFile.Id][1].Name == "Part Two", Chs(edBook));
+await processor.FillChaptersAsync(edBook, default);
+Check("chapter editor: ...and the next scan saves it into Jellyfin", chapters[edFile.Id][1].Name == "Part Two, saved later", chapters[edFile.Id][1].Name);
+edExpected = Chs(edBook);
 await svc.EditAsync(edBook, new EditRequest { Title = "Kindred", Author = "Octavia E. Butler", Series = "Standalones", SeriesIndex = 1 }, default);
 index.Invalidate();
 edBook = index.FindByAnyId(edFile.Id)!;
@@ -1500,6 +1529,12 @@ Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or 
 Check("chapter editor: the endpoint saves a good one (a chapter deleted, one renamed)",
     edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } }) is Microsoft.AspNetCore.Mvc.NoContentResult
     && Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+edFile.Size = 61_000_009; // replaced by another encode: the markers were set on the old one
+index.Invalidate();
+edBook = index.FindByAnyId(edFile.Id)!;
+chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Opening" }, new ChapterInfo { StartPositionTicks = Min(100), Name = "Closing" } }; // Jellyfin reads the new file
+Check("chapter editor: a file replaced since: the edit no longer fits it, the new file's chapters show",
+    Chs(edBook) == "0:0:Opening|0:100:Closing" && overrides.Get(edBook.Key)!.ChaptersFor(edBook) is null, Chs(edBook));
 
 var mbFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Arkady Martine/A Memory Called Empire", Name = "A Memory Called Empire" };
 var mbFiles = new[] { Ab($"{mbFolder.Path}/Part 1.mp3", 60), Ab($"{mbFolder.Path}/Part 2.mp3", 60) };

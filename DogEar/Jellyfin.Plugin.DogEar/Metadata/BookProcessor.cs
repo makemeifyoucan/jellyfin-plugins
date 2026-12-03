@@ -115,6 +115,23 @@ public sealed class BookProcessor
                 continue;
             }
 
+            // An edited file is compared on every scan (only edited files, and only a read unless they differ): a save
+            // into Jellyfin that failed, or Jellyfin reading the file's own chapters again, is put right.
+            IReadOnlyList<ChapterMark>? marks = null;
+            if (edits?.TryGetValue(fi, out marks) == true)
+            {
+                try
+                {
+                    KeepEditedChapters(file, marks!);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Could not keep the edited chapters of {Name}", file.Name);
+                }
+
+                continue;
+            }
+
             // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
             var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
             if (_state.ChaptersChecked(file.Id, stamp))
@@ -124,15 +141,7 @@ public sealed class BookProcessor
 
             try
             {
-                IReadOnlyList<ChapterMark>? marks = null;
-                if (edits?.TryGetValue(fi, out marks) == true)
-                {
-                    KeepEditedChapters(file, marks!);
-                }
-                else
-                {
-                    await FillFileChaptersAsync(book, file, bookAsin, ct).ConfigureAwait(false);
-                }
+                await FillFileChaptersAsync(book, file, bookAsin, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

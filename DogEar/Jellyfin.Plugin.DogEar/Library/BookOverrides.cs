@@ -53,8 +53,12 @@ public sealed class BookOverride
     /// <summary>Gets or sets the chapters an admin edited.</summary>
     public ChapterEdit? Chapters { get; set; }
 
-    /// <summary>The admin's chapters while they fit the book: a file added or removed since, they don't.</summary>
-    public ChapterEdit? ChaptersFor(Book book) => Chapters is { } c && c.Files == book.Files.Count ? c : null;
+    /// <summary>
+    /// The admin's chapters while they fit the book: its files are the ones they were set on, in the same order. A file
+    /// added, removed, replaced or renamed since: they don't (markers kept by file number would land on another file).
+    /// </summary>
+    public ChapterEdit? ChaptersFor(Book book) =>
+        Chapters is { } c && c.Files.Count == book.Files.Count && c.Files.Select((k, i) => k == book.KeyAt(i)).All(same => same) ? c : null;
 
     /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
     public BookOverride Copy()
@@ -70,8 +74,8 @@ public sealed class BookOverride
 /// <summary>An admin's chapters for a book, by file index.</summary>
 public sealed class ChapterEdit
 {
-    /// <summary>Gets or sets how many files the book had when its chapters were edited: with another count they no longer fit.</summary>
-    public int Files { get; set; }
+    /// <summary>Gets or sets the book's files (size and name) when its chapters were edited, in order.</summary>
+    public List<FileKey?> Files { get; set; } = new();
 
     /// <summary>Gets or sets the edited files' markers, in order. A file's list is replaced, never changed.</summary>
     public Dictionary<int, IReadOnlyList<ChapterMark>>? Marks { get; set; }
@@ -83,7 +87,7 @@ public sealed class ChapterEdit
 
     public ChapterEdit Copy() => new()
     {
-        Files = Files,
+        Files = Files.ToList(),
         Marks = Marks is null ? null : new(Marks),
         Titles = Titles is null ? null : new(Titles)
     };

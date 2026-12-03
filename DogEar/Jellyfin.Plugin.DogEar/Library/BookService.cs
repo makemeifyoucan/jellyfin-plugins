@@ -546,14 +546,23 @@ public sealed partial class BookService
 
     /// <summary>
     /// Records a finish when the book is finished now and wasn't before the change the caller just made (playback reaching
-    /// the end, Mark played, "listened up to here" on the last chapter).
+    /// the end, Mark played, "listened up to here" on the last chapter). A book finished before counts again only once at
+    /// least half of it was listened to since: replaying its end, or Mark unplayed and played, isn't another listen.
     /// </summary>
     public void NoteFinished(Book book, User user, bool wasFinished)
     {
-        if (!wasFinished && GetResume(book, user).IsFinished)
+        if (wasFinished || !GetResume(book, user).IsFinished)
         {
-            _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0));
+            return;
         }
+
+        if (_listening.TimesFinished(user.Id, book.Id) > 0
+            && _listening.ListenedSinceFinished(user.Id, book.Id) * TimeSpan.TicksPerSecond < book.DurationTicks / 2)
+        {
+            return;
+        }
+
+        _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0));
     }
 
     /// <summary>

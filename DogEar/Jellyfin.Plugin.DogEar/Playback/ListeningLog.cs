@@ -18,6 +18,9 @@ public sealed class UserListening
 
     /// <summary>Gets or sets when each book turned finished (UTC), oldest first.</summary>
     public Dictionary<Guid, List<DateTime>> Finished { get; set; } = new();
+
+    /// <summary>Gets or sets the seconds listened to each finished book since it last turned finished.</summary>
+    public Dictionary<Guid, long> SinceFinished { get; set; } = new();
 }
 
 /// <summary>What listening.json holds.</summary>
@@ -55,6 +58,7 @@ public sealed class ListeningLog : IDisposable
     private readonly Storage.JsonFile _file;
     private readonly Timer _saveTimer;
     private readonly ListeningData _data;
+    private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
     private string? _prunedBefore;
     private bool _dirty;
     private long _version;
@@ -83,12 +87,19 @@ public sealed class ListeningLog : IDisposable
         lock (_lock)
         {
             Remember(bookId, firstFile);
-            var hours = GetOrCreate(userId).Hours;
+            var user = GetOrCreate(userId);
+            var hours = user.Hours;
+            var carry = _carry.GetValueOrDefault((userId, bookId));
+            var added = 0L;
             for (var start = fromUtc; start < toUtc;)
             {
                 var hour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Utc);
                 var end = hour.AddHours(1) < toUtc ? hour.AddHours(1) : toUtc;
-                var seconds = (int)Math.Round((end - start).TotalSeconds);
+                // Whole seconds; the rest goes with the next piece (reports a fraction of a second apart add up).
+                var exact = (end - start).TotalSeconds + carry;
+                var seconds = (int)exact;
+                carry = exact - seconds;
+                added += seconds;
                 if (seconds > 0)
                 {
                     var key = HourKey(hour);
@@ -101,6 +112,12 @@ public sealed class ListeningLog : IDisposable
                 }
 
                 start = end;
+            }
+
+            _carry[(userId, bookId)] = carry;
+            if (user.Finished.ContainsKey(bookId))
+            {
+                user.SinceFinished[bookId] = user.SinceFinished.GetValueOrDefault(bookId) + added;
             }
 
             MarkDirty();
@@ -121,7 +138,17 @@ public sealed class ListeningLog : IDisposable
 
             list.Add(atUtc);
             list.Sort();
+            GetOrCreate(userId).SinceFinished.Remove(bookId);
             MarkDirty();
+        }
+    }
+
+    /// <summary>The seconds listened to the book since it last turned finished (0: never finished).</summary>
+    public long ListenedSinceFinished(Guid userId, Guid bookId)
+    {
+        lock (_lock)
+        {
+            return _data.Users.TryGetValue(userId, out var u) ? u.SinceFinished.GetValueOrDefault(bookId) : 0;
         }
     }
 
@@ -146,7 +173,8 @@ public sealed class ListeningLog : IDisposable
             return new UserListening
             {
                 Hours = u.Hours.ToDictionary(h => h.Key, h => new Dictionary<Guid, int>(h.Value)),
-                Finished = u.Finished.ToDictionary(f => f.Key, f => f.Value.ToList())
+                Finished = u.Finished.ToDictionary(f => f.Key, f => f.Value.ToList()),
+                SinceFinished = new Dictionary<Guid, long>(u.SinceFinished)
             };
         }
     }
@@ -187,6 +215,11 @@ public sealed class ListeningLog : IDisposable
                 {
                     u.Finished[toBook] = (u.Finished.TryGetValue(toBook, out var had) ? had.Concat(list) : list).OrderBy(d => d).ToList();
                     moved = true;
+                }
+
+                if (u.SinceFinished.Remove(fromBook, out var since))
+                {
+                    u.SinceFinished[toBook] = u.SinceFinished.GetValueOrDefault(toBook) + since;
                 }
             }
 

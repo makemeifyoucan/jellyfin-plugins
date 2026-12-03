@@ -108,7 +108,7 @@ public sealed partial class BookService
 
         var current = GetChapters(book, out var embedded);
         var o = _overrides.Get(book.Key) ?? new BookOverride();
-        var edit = o.ChaptersFor(book) ?? new ChapterEdit { Files = book.Files.Count };
+        var edit = o.ChaptersFor(book) ?? new ChapterEdit { Files = Enumerable.Range(0, book.Files.Count).Select(book.KeyAt).ToList() };
 
         string Title(ChapterEditDto c, int number) =>
             string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
@@ -146,8 +146,13 @@ public sealed partial class BookService
                     return "A chapter starts past the end of its file.";
                 }
 
-                // In time order, one per start; the file's first chapter starts at its beginning.
-                var marks = g.GroupBy(c => c.StartTicks).Select(s => s.First()).OrderBy(c => c.StartTicks)
+                if (g.GroupBy(c => c.StartTicks).Any(s => s.Count() > 1))
+                {
+                    return "Two chapters of a file can't start at the same time.";
+                }
+
+                // In time order; the file's first chapter starts at its beginning.
+                var marks = g.OrderBy(c => c.StartTicks)
                     .Select((c, i) => new ChapterMark { Start = i == 0 ? 0 : c.StartTicks, Title = Title(c, ++number) })
                     .ToList();
                 var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title));
@@ -172,7 +177,8 @@ public sealed partial class BookService
             }
             catch (Exception ex)
             {
-                // The book's override still has them: the plugin shows them, and the next scan puts them into Jellyfin.
+                // The book's override still has them: the plugin shows them, and the next scan puts them into Jellyfin
+                // (edited files are compared on every scan).
                 _logger.LogWarning(ex, "DogEar: could not save the chapters of '{Name}' in Jellyfin", file.Name);
             }
         }

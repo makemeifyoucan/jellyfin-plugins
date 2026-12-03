@@ -517,7 +517,7 @@
             pauseSleep();
         } else if (wasPaused && !a.paused) {
             resumeSleep();
-            bedtimeSleep();
+            bedtimeDue = true;
         }
 
         if (!state.offsetKnown) {
@@ -526,6 +526,10 @@
         }
         state.pos = livePos(a);
         validateOffset(a);
+        if (bedtimeDue) {
+            bedtimeDue = false;
+            bedtimeSleep(); // once the position is the book's ("end of chapter" is this chapter's end)
+        }
 
         rewindAfterPause(a, wasPaused);
         checkSleep();
@@ -543,7 +547,7 @@
     var SAFETY_MS = 10000;
     var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
-    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
+    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [], bedtimeDue = false;
 
     // Whether a moment hasn't come yet. One that hasn't is a moment to look again (the soonest is woken for).
     function notYet(t) {
@@ -629,7 +633,8 @@
             at.push(sleep.pausedAt + SLEEP_BREAK_MS);
         } else if (sleep && sleep.mode === 'time') {
             var left = sleep.endAt - now;
-            at.push(left > 10000 ? sleep.endAt - 10000 : now + 250, sleep.endAt, sleep.endAt - 60000);
+            // The fade steps once a second: each volume change is a progress report from Jellyfin's player.
+            at.push(left > 10000 ? sleep.endAt - 10000 : now + 1000, sleep.endAt, sleep.endAt - 60000);
             if (playerScreen()) {
                 at.push(now + (left > 0 ? left % 1000 || 1000 : 1000));
             }
@@ -1544,6 +1549,7 @@
         if (option === 'off') {
             toast('Sleep timer off');
         } else if (option === 'chapter') {
+            syncNow(); // the chapter playing now (away from the player, the position is only read at moments that matter)
             sleep = currentChapter() ? { mode: 'chapter', book: state.detail.Book.Id } : null;
             retargetSleep();
             toast((bedtime ? 'Bedtime: p' : 'P') + 'ausing at the end of this chapter');
@@ -3305,6 +3311,10 @@
 
     function chapterMenu(d, c, anchor) {
         var playingThis = state.playing && state.detail && state.detail.Book.Id === d.Book.Id;
+        if (playingThis) {
+            syncNow(); // away from the player the position is only read at moments that matter
+        }
+        var here = state.pos, hereInBook = playingThis ? bookPos() : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
             { id: 'mark', name: 'Mark listened up to here', icon: 'check' },
@@ -3316,9 +3326,9 @@
                 // Its start moves to where the book is playing, between the chapters around it in the same file (a file's
                 // first chapter starts the file).
                 var prev = d.Chapters[c.Index - 1], next = d.Chapters[c.Index + 1];
-                if (playingThis && state.fileIndex === c.FileIndex && prev && prev.FileIndex === c.FileIndex && state.pos > prev.StartTicks
-                    && state.pos !== c.StartTicks && (!next || next.FileIndex !== c.FileIndex || state.pos < next.StartTicks)) {
-                    items.push({ id: 'move', name: 'Move start here', asideText: fmt(bookPos()), icon: 'my_location' });
+                if (playingThis && state.fileIndex === c.FileIndex && !firstOfFile && here > prev.StartTicks
+                    && here !== c.StartTicks && (!next || next.FileIndex !== c.FileIndex || here < next.StartTicks)) {
+                    items.push({ id: 'move', name: 'Move start here', asideText: fmt(hereInBook), icon: 'my_location' });
                 }
                 if (d.Chapters.some(function (x) { return x.FileIndex === c.FileIndex && x.Index !== c.Index; })) {
                     items.push({ id: 'delete', name: 'Delete chapter', icon: 'delete' });
@@ -3336,12 +3346,13 @@
                     return null;
                 });
             } else if (id === 'move') {
-                list[c.Index].StartTicks = state.pos;
+                list[c.Index].StartTicks = here;
                 return saveChapters(d, list, 'Chapter moved');
             } else if (id === 'delete') {
                 return confirmDialog({
                     title: 'Delete chapter',
-                    text: 'Delete "' + c.Title + '"? Its time joins the chapter before it.',
+                    // A file's first chapter: the next one then starts the file.
+                    text: 'Delete "' + c.Title + '"? Its time joins the chapter ' + (firstOfFile ? 'after' : 'before') + ' it.',
                     confirmText: L('Delete', 'Delete')
                 }).then(function (ok) {
                     if (ok) {
@@ -3380,7 +3391,12 @@
 
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
+        syncNow();
         var d = state.detail, fileIndex = state.fileIndex, at = state.pos, c = currentChapter();
+        if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
+            toast('A chapter already starts here');
+            return Promise.resolve();
+        }
         return promptDialog({
             title: 'Add chapter here', label: 'Title', submitText: L('Add', 'Add'),
             description: 'Starts at ' + fmt(bookPos()) + (c ? ', in "' + c.Title + '"' : '') + '.'
@@ -4248,7 +4264,7 @@
             var hour = v === 'off' ? null : parseInt(v, 10);
             prefs.bedtime = hour;
             saveSettings(state.detail, { BedtimeHour: hour == null ? -1 : hour });
-            toast(hour == null ? 'Bedtime timer off' : 'From ' + hourText(hour) + ', starting a book starts ' + (prefs.timer ? 'the ' + sleepChoiceName(prefs.timer).toLowerCase() + ' timer' : 'your last timer'));
+            toast(hour == null ? 'Bedtime timer off' : 'From ' + hourText(hour) + ', starting a book starts ' + (prefs.timer ? 'the ' + sleepChoiceName(prefs.timer).toLowerCase() + ' timer' : 'the timer you pick next'));
         });
     }
 

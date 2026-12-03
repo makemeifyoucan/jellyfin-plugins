@@ -121,8 +121,11 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
         }
     }
 
-    /// <summary>The edited file's ETag: strong, from its bytes, so it changes exactly when the file does. Pure, for tests.</summary>
-    public static string EntityTag(byte[] file) => "\"dogear-" + Convert.ToHexStringLower(SHA256.HashData(file), 0, 8) + "\"";
+    /// <summary>
+    /// The edited file's ETag, from its bytes, so it changes exactly when the file does. Weak: Jellyfin's compression sends
+    /// the same file as Brotli, gzip or plain under it, and a strong tag would have to differ between those. Pure, for tests.
+    /// </summary>
+    public static string EntityTag(byte[] file) => "W/\"dogear-" + Convert.ToHexStringLower(SHA256.HashData(file), 0, 8) + "\"";
 
     /// <summary>
     /// Whether an If-None-Match header names the ETag: "*", or a list of tags compared weakly (a W/ prefix doesn't
@@ -131,7 +134,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
     /// </summary>
     public static bool NoneMatchHas(string ifNoneMatch, string etag)
     {
-        var file = new EntityTagHeaderValue(etag);
+        var file = EntityTagHeaderValue.Parse(etag);
         return EntityTagHeaderValue.TryParseStrictList(new[] { ifNoneMatch }, out var tags)
             && tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(file, useStrongComparison: false));
     }

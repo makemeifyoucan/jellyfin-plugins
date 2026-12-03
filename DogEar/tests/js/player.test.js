@@ -1840,20 +1840,29 @@ function addAudio(w, itemId, seconds, opts = {}) {
             && renamed[0].Title === 'Chapter 1' && renamed[2].StartTicks === 20 * MIN && renamed.every(c => c.FileIndex === 0), JSON.stringify(renamed));
         check('chapter editor: the book is loaded again', calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length >= 2);
         await menuOf(1);
+        a.currentTime = 13 * 60; // played on while the menu was open
+        await wait(50);
         await pick(doc, 'move');
         const moved = saved()[1];
-        check('chapter editor: move sends the playing position as the start', moved && moved[1].StartTicks === 12 * MIN, JSON.stringify(moved && moved[1]));
+        check('chapter editor: move sends the position the menu was opened at as the start', moved && moved[1].StartTicks === 12 * MIN, JSON.stringify(moved && moved[1]));
+        a.currentTime = 12 * 60;
+        await wait(1100);
         await menuOf(0);
         check('chapter editor: the first chapter\'s start can\'t move', !ids().includes('move') && ids().includes('delete'), ids().join(','));
-        w.history.back();
-        await wait(250);
+        await pick(doc, 'delete');
+        const firstText = doc.querySelector('.abp-confirm').textContent;
+        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
+        await wait(150);
+        check('chapter editor: deleting a file\'s first chapter: its time joins the one after', /joins the chapter after it/.test(firstText) && saved().length === 2, firstText);
         a.currentTime = 5 * 60;
         await wait(1100);
         await menuOf(2);
         check('chapter editor: not to a place outside the chapters around it', !ids().includes('move'), ids().join(','));
         await pick(doc, 'delete');
+        const lastText = doc.querySelector('.abp-confirm').textContent;
         doc.querySelector('.abp-confirm [data-id="ok"]').click();
         await wait(150);
+        check('chapter editor: deleting a later chapter: its time joins the one before', /joins the chapter before it/.test(lastText), lastText);
         const deleted = saved()[2];
         check('chapter editor: delete sends the list without it', deleted && deleted.length === 2 && deleted.every(c => c.Title !== 'Chapter 3'), JSON.stringify(deleted));
         a.currentTime = 25 * 60;
@@ -1866,6 +1875,13 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await submit('Epilogue');
         const added = saved()[3];
         check('chapter editor: added where it was asked for', added && added.length === 4 && added[3].StartTicks === 25 * MIN && added[3].Title === 'Epilogue', JSON.stringify(added && added[3]));
+        a.currentTime = 20 * 60; // where chapter 3 starts
+        await wait(1100);
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('chapter editor: no second chapter where one starts', !doc.querySelector('.abp-prompt') && /A chapter already starts here/.test(toasts) && saved().length === 4, toasts);
         w.close();
     }
 

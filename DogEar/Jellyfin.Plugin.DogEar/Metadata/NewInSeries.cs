@@ -70,6 +70,9 @@ public sealed class NewInSeries
     /// <summary>How long a new book stays on the home row.</summary>
     public static readonly TimeSpan Shown = TimeSpan.FromDays(30);
 
+    /// <summary>The pause between two series' listings in the daily check.</summary>
+    public static readonly TimeSpan SeriesPause = TimeSpan.FromMilliseconds(250);
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
 
     private readonly SeriesLookup _series;
@@ -116,8 +119,16 @@ public sealed class NewInSeries
         }
 
         var found = 0;
+        var first = true;
         foreach (var (key, (series, author)) in started)
         {
+            // A moment between series, as between metadata lookups: each listing is a few Audible calls.
+            if (!first)
+            {
+                await Task.Delay(SeriesPause, ct).ConfigureAwait(false);
+            }
+
+            first = false;
             ct.ThrowIfCancellationRequested();
             var owned = bySeries[key].ToList();
             var entries = await _series.ListingAsync(owned, series, ct).ConfigureAwait(false);
@@ -194,7 +205,10 @@ public sealed class NewInSeries
         {
             // The series' books as the check grouped them (a book without an author is in the author-less series).
             var books = mineBySeries?[key].ToList()
-                ?? _books.GetSeriesBooks(user, watch.Series, watch.Author ?? string.Empty).Select(b => (Book: b, Resume: _books.GetResume(b, user))).ToList();
+                ?? _books.Index.GetBooks()
+                    .Where(b => !string.IsNullOrWhiteSpace(b.Series) && KeyOf(b.Series, b.Author) == key && _books.CanAccess(b, user))
+                    .Select(b => (Book: b, Resume: _books.GetResume(b, user)))
+                    .ToList();
             if (!books.Any(x => x.Resume is { IsStarted: true } or { IsFinished: true }))
             {
                 continue; // a series this user isn't reading
@@ -213,6 +227,11 @@ public sealed class NewInSeries
     /// <summary>The ASINs of the series' books found new (and still shown). No author: the series' under any author.</summary>
     public HashSet<string> NewAsins(string series, string? author)
     {
+        if (!Plugin.Config.ShowNewInSeriesShelf)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase); // the setting covers the series page's marks too
+        }
+
         var now = DateTime.UtcNow;
         var key = KeyOf(series, author);
         lock (_lock)

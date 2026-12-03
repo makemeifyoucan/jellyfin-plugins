@@ -246,11 +246,11 @@ Eq("config: no plugin list left alone", "{\"themes\":[]}", WebClientInjectionSta
 
 // ---------------- the edited files' ETag
 var tagA = WebClientInjectionStartupFilter.EntityTag(System.Text.Encoding.UTF8.GetBytes("<html>a</html>"));
-Check("etag: strong, dogear-, from the bytes", System.Text.RegularExpressions.Regex.IsMatch(tagA, "^\"dogear-[0-9a-f]{16}\"$") && tagA != WebClientInjectionStartupFilter.EntityTag(System.Text.Encoding.UTF8.GetBytes("<html>b</html>")), tagA);
+Check("etag: weak (a compressed copy is byte-different), dogear-, from the bytes", System.Text.RegularExpressions.Regex.IsMatch(tagA, "^W/\"dogear-[0-9a-f]{16}\"$") && tagA != WebClientInjectionStartupFilter.EntityTag(System.Text.Encoding.UTF8.GetBytes("<html>b</html>")), tagA);
 bool NoneMatch(string header) => WebClientInjectionStartupFilter.NoneMatchHas(header, tagA);
-Check("if-none-match: lists, tabs, a comma inside a tag, W/, *; junk and bare tags match nothing",
-    NoneMatch("\t\"a,b\" ,\t" + tagA) && NoneMatch(" W/" + tagA) && NoneMatch("*")
-    && !NoneMatch("junk, " + tagA) && !NoneMatch("\"open") && !NoneMatch(tagA.Trim('"')) && !NoneMatch(string.Empty));
+Check("if-none-match: lists, tabs, a comma inside a tag, the same tag sent strong, *; junk and bare tags match nothing",
+    NoneMatch("\t\"a,b\" ,\t" + tagA) && NoneMatch(" " + tagA[2..]) && NoneMatch("*")
+    && !NoneMatch("junk, " + tagA) && !NoneMatch("\"open") && !NoneMatch(tagA[3..^1]) && !NoneMatch(string.Empty));
 
 // ---------------- 1.8.1 review: what devices send to the log
 // 0.5.0.0: a library listing both names (Audiobooks put back beside DogEar) keeps one DogEar, where it was first
@@ -342,8 +342,8 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         Eq("status " + path, HttpStatusCode.OK, resp.StatusCode);
         Check("injected " + path, body.Contains("../Audiobooks/Client/audiobooks.js") && body.Contains("<div id=\"reactRoot\">"), body.Length.ToString());
         Check("length right where one is given (a compressed page goes out chunked, as Jellyfin's own does) " + path, Sized(resp, raw), $"{resp.Content.Headers.ContentLength} {raw.Length}");
-        Check("Brotli where the device takes br (Jellyfin's compression), with a strong dogear- ETag and Vary " + path,
-            CodingOf(resp) == "br" && raw.Length * 3 < System.Text.Encoding.UTF8.GetByteCount(body) && System.Text.RegularExpressions.Regex.IsMatch(TagOf(resp), "^\"dogear-[0-9a-f]{16}\"$") && Varies(resp),
+        Check("Brotli where the device takes br (Jellyfin's compression), with a weak dogear- ETag and Vary " + path,
+            CodingOf(resp) == "br" && raw.Length * 3 < System.Text.Encoding.UTF8.GetByteCount(body) && System.Text.RegularExpressions.Regex.IsMatch(TagOf(resp), "^W/\"dogear-[0-9a-f]{16}\"$") && Varies(resp),
             $"{CodingOf(resp)} {TagOf(resp)} {raw.Length} of {body.Length}");
     }
 
@@ -358,7 +358,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         $"{CodingOf(plain.Resp)} {CodingOf(refused.Resp)}");
     var reload = await Load("/jf/web/", "gzip, br", etag);
     Check("a reload with the page's ETag gets a 304: no body, the ETag, Vary", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp), $"{reload.Resp.StatusCode} {reload.Raw.Length}");
-    var listed = await Load("/jf/web/index.html", "br", "\"older\", W/" + etag);
+    var listed = await Load("/jf/web/index.html", "br", "\"older\", " + etag);
     var any = await Load("/jf/web/", null, "*");
     Check("If-None-Match read as a list, weakly, and \"*\"", listed.Resp.StatusCode == HttpStatusCode.NotModified && any.Resp.StatusCode == HttpStatusCode.NotModified, $"{listed.Resp.StatusCode} {any.Resp.StatusCode}");
 
@@ -367,7 +367,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     Check("config.json length right where one is given", Sized(cfgFile.Resp, cfgFile.Raw));
     var cfgTag = TagOf(cfgFile.Resp);
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
-    Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
+    Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("W/\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
 
     var js = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096/jf/web/main.js");
     js.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip");
