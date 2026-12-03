@@ -75,6 +75,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a query refused while signing out (401), which jellyfin-web keeps as a fresh empty answer for a minute and across reloads, is marked stale, so the server name and the rest are fetched again at the next sign-in (jellyfin-web #8753).</summary>
     public bool FixServerName { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in Dashboard › Users, a user saved on the Access or Parental Control tab is loaded again, so saving the Profile tab afterwards doesn't put the old access and parental settings back.</summary>
+    public bool FixUserPolicy { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).

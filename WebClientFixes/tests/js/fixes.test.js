@@ -2770,6 +2770,205 @@ function fakePm(extra = {}) {
         s.w.close();
     });
 
+    // ================================================================ user-policy
+    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page loads the user once into the query cache
+    // (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
+    // (fetch, 12.4) or the SDK (XMLHttpRequest, master), and don't mark the cached user stale. Profile saves the cached
+    // user's policy through the SDK, Jellyfin's own mutations marking the user stale after each request (useUpdateUser,
+    // useUpdateUserPolicy). The page's observer fetches a user marked stale at once: here as Profile reads it.
+    // opts.fixed: a Jellyfin whose Access and Parental Control tabs mark the user stale themselves, that many ms after
+    // the server's answer.
+    async function userPage(fixes, opts = {}) {
+        const server = { policy: { EnableAllDevices: true, MaxParentalRating: null, IsAdministrator: false }, saves: 0, refuse: false };
+        const getUser = () => Promise.resolve({ Id: 'u1', Name: 'bob', Policy: JSON.parse(JSON.stringify(server.policy)) });
+        const answer = (method, url, body) => {
+            if (method === 'POST' && /\/Users\/[^/]+\/Policy$/.test(url)) {
+                if (server.refuse) { return { ok: false, status: 500 }; }
+                server.saves++;
+                if (/\/Users\/u1\//.test(url)) { server.policy = JSON.parse(body); }
+            }
+            return { ok: true, status: 204 };
+        };
+        let fetchStub = null, openStub = null;
+        const s = await setup(fixes, {
+            hash: '#/dashboard/users/u1/profile',
+            before: win => {
+                win.document.body.innerHTML = '<div id="reactRoot"></div>';
+                fetchStub = win.fetch = (url, init = {}) => Promise.resolve(answer(String(init.method || 'GET').toUpperCase(), String(url), init.body));
+                class FakeXhr {
+                    constructor() { this.listeners = {}; this.status = 0; }
+                    open(method, url) { this.method = String(method).toUpperCase(); this.url = url; }
+                    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+                    send(body) {
+                        const r = answer(this.method, this.url, body);
+                        setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
+                    }
+                }
+                openStub = FakeXhr.prototype.open;
+                win.XMLHttpRequest = FakeXhr;
+            }
+        });
+        const client = fakeQueryClient(() => Date.now());
+        const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
+        await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: the user loaded once
+        renderReact(s.w, client);
+        await wait(20);
+        const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
+        const refreshed = () => { if (opts.fixed !== undefined) { setTimeout(() => client.invalidateQueries({ queryKey: ['User', 'u1'] }), opts.fixed); } };
+        // The SDK's request (axios): its own handler (on loadend) comes after the load listeners added as it opened.
+        const sdkPost = (url, body) => new Promise(resolve => {
+            const x = new s.w.XMLHttpRequest();
+            x.open('POST', url);
+            x.addEventListener('load', () => resolve(x.status));
+            x.send(body);
+        });
+        // 12.4's Access tab: ApiClient.getUser, then ApiClient.updateUserPolicy (ajax, through fetch).
+        const accessSave = async (change, user = 'u1') => {
+            tab('access');
+            const u = await getUser();
+            change(u.Policy);
+            const r = await s.w.fetch('http://srv/Users/' + user + '/Policy', { method: 'POST', body: JSON.stringify(u.Policy), headers: { 'Content-Type': 'application/json' } });
+            if (r.ok) { refreshed(); }
+        };
+        // master's Parental Control tab: the SDK's getUserById, then its updateUserPolicy.
+        const parentalSave = async change => {
+            tab('parentalcontrol');
+            const u = await getUser();
+            change(u.Policy);
+            if (await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy)) === 204) { refreshed(); }
+        };
+        const userQuery = () => client.getQueryCache().find({ queryKey: ['User', 'u1'] });
+        // Profile: the cached user (fetched anew first if marked stale, as the page's observer does at once).
+        const profileSave = async () => {
+            tab('profile');
+            if (userQuery().state.isInvalidated) { await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); }
+            const u = userQuery().state.data;
+            await sdkPost('http://srv/Users/u1', JSON.stringify(u));
+            client.invalidateQueries({ queryKey: ['User', 'u1'] }); // useUpdateUser
+            await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy));
+            client.invalidateQueries({ queryKey: ['User', 'u1'] }); // useUpdateUserPolicy
+        };
+        // The fix's own marks: that query only (exact).
+        const marked = () => client.invalidations.filter(f => f.exact && JSON.stringify(f.queryKey) === '["User","u1"]').length;
+        const untouched = () => [client.fetchQuery, client.invalidateQueries, client.getQueryCache].every((f, i) => f === jellyfins[i]);
+        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, count: () => appliedCount(s.w, 'user-policy') });
+    }
+    const POLICY_JUDGED = 600; // judged half a second after the server's answer
+    test('user-policy', async check => {
+        const p = await userPage(['user-policy']);
+        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        check('user-policy: 12.4\'s Access tab (the API client, fetch) saved to the server', p.server.policy.EnableAllDevices === false);
+        await wait(POLICY_JUDGED);
+        check('user-policy: ...and left the user cached as before: marked stale, that query only', p.marked() === 1 && p.userQuery().state.isInvalidated, JSON.stringify(p.client.invalidations));
+        await p.profileSave();
+        check('user-policy: ...so saving Profile afterwards keeps the Access change', p.server.policy.EnableAllDevices === false && p.server.saves === 2);
+        check('user-policy: counted, naming the tab', p.count() === 1 && /^Access tab saved: /.test(p.w.__webClientFixes.log[0].detail), JSON.stringify(p.w.__webClientFixes.log));
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const p = await userPage(['user-policy']);
+        await p.parentalSave(pol => { pol.MaxParentalRating = 7; });
+        await wait(POLICY_JUDGED);
+        await p.profileSave();
+        check('user-policy: master\'s Parental Control tab (the SDK, XMLHttpRequest): saving Profile afterwards keeps the maximum rating', p.server.policy.MaxParentalRating === 7 && p.marked() === 1 && p.count() === 1 && /^Parental Control tab saved/.test(p.w.__webClientFixes.log[0].detail), JSON.stringify(p.server.policy));
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const p = await userPage([]);
+        check('user-policy: off: fetch and XMLHttpRequest left alone', p.w.fetch === p.fetchStub && p.w.XMLHttpRequest.prototype.open === p.openStub);
+        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await p.parentalSave(pol => { pol.MaxParentalRating = 7; });
+        await wait(POLICY_JUDGED);
+        await p.profileSave();
+        check('user-policy: off: saving Profile puts the old access and parental settings back (the bug the fix is for)', p.server.policy.EnableAllDevices === true && p.server.policy.MaxParentalRating === null && p.marked() === 0);
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        // A Jellyfin that marks the user stale itself after the save, a moment later (the fix waits for it).
+        const runs = await Promise.all([userPage(['user-policy'], { fixed: 0 }), userPage(['user-policy'], { fixed: 100 })]);
+        for (const p of runs) {
+            await p.accessSave(pol => { pol.EnableAllDevices = false; });
+            await wait(POLICY_JUDGED);
+            await p.profileSave();
+        }
+        check('user-policy: Jellyfin marking the user stale itself: nothing done', runs.every(p => p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === false), runs.map(p => p.marked() + '/' + p.count()).join(' '));
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        const p = await userPage(['user-policy']);
+        await p.accessSave(pol => { pol.EnableAllDevices = false; }, 'u2');
+        await wait(POLICY_JUDGED);
+        check('user-policy: another user\'s policy, not cached: nothing done', p.marked() === 0 && p.count() === 0 && p.server.saves === 1);
+        p.server.refuse = true;
+        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await wait(POLICY_JUDGED);
+        check('user-policy: a save the server refused: nothing done', p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === true);
+        p.server.refuse = false;
+        p.userQuery().state.fetchStatus = 'fetching'; // the page fetching the user anew as the answer comes
+        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        await wait(POLICY_JUDGED);
+        check('user-policy: Jellyfin fetching the user anew already: nothing done', p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === false);
+        p.userQuery().state.fetchStatus = 'idle';
+        await p.profileSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy: Profile\'s own save (Jellyfin marks the user stale before and after it): nothing done', p.marked() === 0 && p.count() === 0 && p.server.saves === 3);
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const runs = await Promise.all([userPage('f=&c=user-policy'), userPage('f=&c=user-policy', { fixed: 0 })]);
+        const [buggy, fixed] = runs;
+        await buggy.accessSave(pol => { pol.EnableAllDevices = false; });
+        await fixed.parentalSave(pol => { pol.MaxParentalRating = 7; });
+        await wait(POLICY_JUDGED);
+        check('user-policy check: the user left cached after an Access save is the bug (and repaired)', checks(buggy.posts).join() === 'user-policy:bug' && buggy.marked() === 1, checks(buggy.posts).join());
+        check('user-policy check: Jellyfin marking it stale after a Parental Control save is a clean pass, nothing done', checks(fixed.posts).join() === 'user-policy:clean' && fixed.marked() === 0, checks(fixed.posts).join());
+        await buggy.profileSave();
+        check('user-policy check: ...the repaired one keeps the Access change through a Profile save', buggy.server.policy.EnableAllDevices === false);
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        // Profile's own save isn't the situation; nor is a policy save from anywhere else, but leaving the user cached
+        // after one is still the bug.
+        const runs = await Promise.all([userPage('f=&c=user-policy'), userPage('f=&c=user-policy', { fixed: 0 }), userPage('f=&c=user-policy')]);
+        const [profile, elsewhereFixed, elsewhereBuggy] = runs;
+        await profile.profileSave();
+        for (const p of [elsewhereFixed, elsewhereBuggy]) {
+            p.w.location.hash = '#/dashboard/users';
+            const r = await p.w.fetch('http://srv/Users/u1/Policy', { method: 'POST', body: JSON.stringify(Object.assign({}, p.server.policy, { EnableAllDevices: false })) });
+            if (r.ok && p === elsewhereFixed) { p.client.invalidateQueries({ queryKey: ['User', 'u1'] }); }
+        }
+        await wait(POLICY_JUDGED);
+        check('user-policy check: Profile\'s own save: nothing told', !checks(profile.posts).length, checks(profile.posts).join());
+        check('user-policy check: a save from another page that Jellyfin followed with a refresh: no clean pass', !checks(elsewhereFixed.posts).length, checks(elsewhereFixed.posts).join());
+        check('user-policy check: ...one it didn\'t: the bug', checks(elsewhereBuggy.posts).join() === 'user-policy:bug' && elsewhereBuggy.marked() === 1, checks(elsewhereBuggy.posts).join());
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        // The page was fetching the user anew already (the window got the focus back) as the save's answer came, and
+        // that fetch lands within the half second: what it brought can't be told from Jellyfin refreshing the user
+        // after the save, so it isn't a clean pass.
+        const p = await userPage('f=&c=user-policy');
+        p.userQuery().state.fetchStatus = 'fetching';
+        await p.accessSave(pol => { pol.EnableAllDevices = false; });
+        Object.assign(p.userQuery().state, { fetchStatus: 'idle', dataUpdatedAt: Date.now() + 1 });
+        await wait(POLICY_JUDGED);
+        check('user-policy check: a fetch under way as the answer came: nothing told', !checks(p.posts).length && p.marked() === 0, checks(p.posts).join());
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const runs = await Promise.all([userPage('f=&w=user-policy'), userPage('f=&w=user-policy', { fixed: 0 })]);
+        const [buggy, fixed] = runs;
+        check('user-policy watch: saves looked at, Jellyfin\'s query cache left as it is', buggy.w.fetch !== buggy.fetchStub && buggy.untouched());
+        await fixed.accessSave(pol => { pol.EnableAllDevices = false; });
+        await buggy.accessSave(pol => { pol.EnableAllDevices = false; });
+        await wait(POLICY_JUDGED);
+        check('user-policy watch: Jellyfin refreshing the user itself: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['user-policy'] === 'watch' && fixed.marked() === 0);
+        check('user-policy watch: the bug reported, the fix back on, the user marked stale', checks(buggy.posts).join() === 'user-policy:bug' && buggy.w.__webClientFixes.modes['user-policy'] === 'fix' && buggy.marked() === 1 && buggy.count() === 1, checks(buggy.posts).join());
+        await buggy.profileSave();
+        check('user-policy watch: ...so saving Profile keeps the change', buggy.server.policy.EnableAllDevices === false);
+        runs.forEach(p => p.w.close());
+    });
+
     // ================================================================ 0.15: home-rows (#8498, #8543)
     // The home screen's rows through jellyfin-web 12.x's query cache: Continue Watching fetched, the episode finished
     // (the server's answer changes), Jellyfin's UserDataChanged handler marks only ['User', id, 'Items'] stale, then
