@@ -206,6 +206,36 @@
         visibleFns.push(fn);
     }
 
+    // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
+    // rules under a class of its own on <html>, there while it repairs, so its check can see Jellyfin's own layout by
+    // taking that class off for a moment (withoutClass).
+    var styleElement = null;
+
+    function addStyle(css) {
+        if (!styleElement) {
+            styleElement = document.createElement('style');
+            styleElement.setAttribute('data-web-client-fixes', '');
+            (document.head || document.documentElement).appendChild(styleElement);
+        }
+        styleElement.appendChild(document.createTextNode(css + '\n'));
+    }
+
+    // fn's result, worked out with the class off <html> and put back within the same script step: the page is never
+    // drawn without it.
+    function withoutClass(cls, fn) {
+        var root = document.documentElement, had = root.classList.contains(cls);
+        if (had) {
+            root.classList.remove(cls);
+        }
+        try {
+            return fn();
+        } finally {
+            if (had) {
+                root.classList.add(cls);
+            }
+        }
+    }
+
     // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which also has a
     // NativeShell, has none).
     function androidApp() {
@@ -1021,6 +1051,191 @@
         });
     };
 
+    // ================================================================== fix: app-autoplay: jellyfin-android #2259
+    //
+    // Android app, with Jellyfin's web player: a video started without a tap in the seconds before (from SyncPlay, from
+    // "Play on" this phone on another device, or a start that takes a while) stays black at 0:00 with no controls, and
+    // tapping it does nothing. The app's web view keeps mediaPlaybackRequiresUserGesture at its default, so each audio
+    // or video element's first play() needs a tap from the last few seconds. jellyfin-web swallows the refusal
+    // (htmlMediaHelper.js playWithPromise: NotAllowedError, "the user can still click the play button on the video
+    // element", which has no controls) and waits for the video to start before it opens the player page, which then
+    // never happens. Here, once play() on jellyfin-web's video element was refused for want of a tap, the next tap (not
+    // on a button or link, which do their own thing) or key press starts it, if it is still paused with something
+    // loaded, after Jellyfin's own handlers had that tap; the tap's permission lasts a few seconds. Audio refused the same
+    // way is started by a tap too, but there Jellyfin's now-playing bar shows it paused and its own play button works.
+    // Checking: an element's first play() made without a recent tap is the situation behind the bug (a later one
+    // tells nothing: a played element no longer needs a tap); the web view letting it play is a clean pass, refusing it
+    // is the bug. Watching (off): a refusal is reported, and from then on the next tap starts it.
+    var tapStarts = null; // the element the next tap starts
+
+    function jellyfinMedia(el) {
+        return !!el && typeof el.matches === 'function' && el.matches('.htmlvideoplayer, .mediaPlayerAudio');
+    }
+
+    function mediaKind(el) {
+        return el.tagName === 'VIDEO' ? 'a video' : 'audio';
+    }
+
+    function tapToStart(e) {
+        var media = tapStarts;
+        if (!media) {
+            return;
+        }
+        if (e.type === 'keydown' ? /^(Escape|Backspace|GoBack|BrowserBack)$/.test(e.key || '') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')
+            : e.target && e.target.closest && e.target.closest('button, a[href], input, select, textarea, [role="button"]')) {
+            return; // a control, or a key that goes back: Jellyfin's to handle; still waiting for a tap
+        }
+        tapStarts = null;
+        document.removeEventListener('click', tapToStart, true);
+        document.removeEventListener('keydown', tapToStart, true);
+        setTimeout(function () {
+            if (!media.isConnected || !media.paused || !(media.currentSrc || media.getAttribute('src'))) {
+                return; // gone, or started by Jellyfin's own handler for this tap
+            }
+            var p = media.play();
+            if (p && typeof p.then === 'function') {
+                p.then(function () {
+                    applied('app-autoplay', 'started ' + mediaKind(media) + ' the app held back until a tap');
+                }, function () { /* refused again: waiting for the next tap (watchPlay) */ });
+            }
+        }, 0);
+    }
+
+    function startOnTap(media) {
+        if (!tapStarts) {
+            document.addEventListener('click', tapToStart, true);
+            document.addEventListener('keydown', tapToStart, true);
+        }
+        tapStarts = media;
+    }
+
+    function watchPlay(el, result) {
+        if (!result || typeof result.then !== 'function' || !jellyfinMedia(el)) {
+            return;
+        }
+        var ua = navigator.userActivation, untapped = !el.__wcfPlayed && !!ua && ua.isActive === false;
+        el.__wcfPlayed = true;
+        result.then(function () {
+            if (untapped) {
+                evidence('app-autoplay', 'clean', 'the app played ' + mediaKind(el) + ' started without a tap');
+            }
+        }, function (e) {
+            if (!e || e.name !== 'NotAllowedError') {
+                return;
+            }
+            evidence('app-autoplay', 'bug', 'the app refused to play ' + mediaKind(el) + ' started without a tap');
+            if (repairing('app-autoplay') && el.isConnected) {
+                startOnTap(el);
+            }
+        });
+    }
+
+    function hookMediaPlay() {
+        var proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+        if (!proto || typeof proto.play !== 'function' || proto.play.__wcfAutoplay) {
+            return;
+        }
+        var play = proto.play;
+        var wrapped = function () {
+            var result = play.apply(this, arguments);
+            try {
+                watchPlay(this, result);
+            } catch (e) { /* the play goes on as Jellyfin asked */ }
+            return result; // the same promise: Jellyfin's own handling of a refusal is untouched
+        };
+        wrapped.__wcfAutoplay = true;
+        proto.play = wrapped;
+    }
+
+    FIXES['app-autoplay'] = function () {
+        // The Android app only: browsers allow a play() once the page has had any tap, and their users press play.
+        if (androidApp()) {
+            hookMediaPlay();
+        }
+    };
+
+    // ================================================================== fix: app-bitrate: jellyfin-android #2227
+    //
+    // Android app, with its own video player (the default): with quality on Auto, videos are often converted down to
+    // about 1 Mbps, or look poor, though the connection could carry far more. The app's player is handed a bitrate for
+    // each network (ExoPlayerPlugin.js play: appSettings.maxStreamingBitrate(true/false, 'Video')), and uses the one for
+    // the network the server says it is on. With Auto, jellyfin-web saves a bitrate only for the network it believes it
+    // is on, the one its bitrate detection ran for; for the other, never saved, maxStreamingBitrate falls back to
+    // 1,500,000 (appSettings.js), and the app takes that as a hard limit. jellyfin-web believes otherwise when it
+    // started at home and the phone has left since (it keeps the server's first answer), or the two reach the server by
+    // different addresses. Here, while the app's player is handed its bitrates, a network on Auto with nothing saved
+    // gets what the app's player used for Auto before it read the web client's setting (jellyfin-android 2.7.2): no
+    // limit of the web client's, which leaves the 120 Mbps of the app's own device profile (DeviceProfileBuilder.kt
+    // MAX_STREAMING_BITRATE), under the server's own limits. Not jellyfin-web's detection for the other network: that
+    // one measured another link (at home, the Wi-Fi; jellyfin-web keeps it for an hour), and at home it is lifted to at
+    // least 140 Mbps, so it says nothing about this one. A bitrate chosen in the settings, or one saved for that
+    // network, is left alone, and nothing is saved.
+    // Checking: the app's player asking for the bitrate of a network on Auto with nothing saved is the situation; the
+    // answer 1,500,000 is the bug, any other is a clean pass (Jellyfin answered something else itself). Watching (off):
+    // the 1.5 Mbps answer is reported, and from then on replaced.
+    var AUTO_FALLBACK = 1500000; // appSettings.maxStreamingBitrate's answer with nothing saved
+    var APP_AUTO = 120000000; // the app's device profile's MaxStreamingBitrate: its own Auto
+
+    // What the app's player gets for one network, Jellyfin's answer in hand.
+    function appPlayerBitrate(settings, inNetwork, answer) {
+        if (!settings.enableAutomaticBitrateDetection(inNetwork, 'Video') || parseInt(settings.get('maxbitrate-Video-' + inNetwork) || '0', 10) > 0) {
+            return answer; // a bitrate chosen in the settings, or one saved for this network
+        }
+        var what = 'Auto quality ' + (inNetwork ? 'at home' : 'away from home') + ' with nothing saved';
+        if (answer !== AUTO_FALLBACK) {
+            evidence('app-bitrate', 'clean', what + ': the app\'s player got ' + megabits(answer) + ' Mbps');
+            return answer;
+        }
+        evidence('app-bitrate', 'bug', what + ': the app\'s player got 1.5 Mbps');
+        if (!repairing('app-bitrate')) {
+            return answer;
+        }
+        applied('app-bitrate', what + ': gave the app\'s player its own Auto (120 Mbps) instead of 1.5 Mbps');
+        return APP_AUTO;
+    }
+
+    function hookAppBitrate(player) {
+        if (!player || player.__wcfBitrate || typeof player.play !== 'function') {
+            return;
+        }
+        player.__wcfBitrate = true;
+        var play = player.play;
+        player.play = function () {
+            var settings = this.appSettings;
+            if (!settings || typeof settings.maxStreamingBitrate !== 'function' || typeof settings.get !== 'function' || typeof settings.enableAutomaticBitrateDetection !== 'function') {
+                return play.apply(this, arguments);
+            }
+            // play() reads both bitrates and hands them to the app before it returns (nothing in it waits): answered
+            // through this for that long only.
+            var own = Object.prototype.hasOwnProperty.call(settings, 'maxStreamingBitrate') ? settings.maxStreamingBitrate : null;
+            var max = settings.maxStreamingBitrate;
+            settings.maxStreamingBitrate = function (inNetwork, mediaType, val) {
+                var answer = max.apply(this, arguments);
+                if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
+                    try {
+                        return appPlayerBitrate(settings, !!inNetwork, answer);
+                    } catch (e) { /* as Jellyfin answered */ }
+                }
+                return answer;
+            };
+            try {
+                return play.apply(this, arguments);
+            } finally {
+                if (own) {
+                    settings.maxStreamingBitrate = own;
+                } else {
+                    delete settings.maxStreamingBitrate;
+                }
+            }
+        };
+    }
+
+    FIXES['app-bitrate'] = function () {
+        if (androidApp()) {
+            whenSet('ExoPlayer', hookAppBitrate); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+        }
+    };
+
     // ################################################################## fixes for phones
 
     // ================================================================== fix: nowplaying-stop
@@ -1124,6 +1339,95 @@
     FIXES['nowplaying-stop'] = function () {
         whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
         withPlaybackManager(function (pm) { stopPm = pm; });
+    };
+
+    // ================================================================== fix: mouse-cursor: jellyfin-web #8716, jellyfin-android #2231
+    //
+    // Phone layout with a mouse (the Android app or Chrome on Samsung DeX, a Chromebook or a phone with a mouse, a
+    // browser set to the mobile layout): in the video player the mouse pointer disappears once the controls fade out,
+    // and never comes back, though moving it still brings the controls back. The video page's hideOsd always calls
+    // mouseManager.hideCursor() (body.mouseIdle, and over the player cursor: none), but mouseManager listens for the
+    // mouse moving, to show it again, only outside the phone layout (mouseManager.js initMouse: !layoutManager.mobile).
+    // Here, in the phone layout, a mouse move as mouseManager counts one (10 px or more) while the pointer is hidden
+    // shows it, after Jellyfin's own handlers had the move; and it is hidden again with the controls, as Jellyfin means
+    // (mouseManager, which still counts it hidden, won't hide it again by itself). Touch is left alone. The move is
+    // listened for only while the page is in the phone layout.
+    // Checking: a mouse move while the pointer is hidden, in the phone layout, is the situation; Jellyfin showing the
+    // pointer by itself is a clean pass, leaving it hidden is the bug. Watching (off): the hidden pointer is reported,
+    // and from then on shown.
+    var cursorAt = null, cursorLook = false, cursorShown = false, cursorListening = false;
+
+    function onCursorMove(e) {
+        if (e.pointerType !== 'mouse') {
+            return;
+        }
+        // mouseManager.js onPointerMove: the first move only notes where the mouse is; moves under 10 px don't count.
+        var x = e.screenX || e.clientX || 0, y = e.screenY || e.clientY || 0, last = cursorAt;
+        if (!last) {
+            cursorAt = { x: x, y: y };
+            return;
+        }
+        if (Math.abs(x - last.x) < 10 && Math.abs(y - last.y) < 10) {
+            return;
+        }
+        last.x = x;
+        last.y = y;
+        if (cursorLook || !document.body || !document.body.classList.contains('mouseIdle')) {
+            return;
+        }
+        cursorLook = true;
+        setTimeout(function () { // after Jellyfin's own handlers for the move
+            cursorLook = false;
+            var body = document.body;
+            if (!mobileLayout()) {
+                return; // the layout changed meanwhile: that says nothing
+            }
+            if (!body.classList.contains('mouseIdle')) {
+                evidence('mouse-cursor', 'clean', 'Jellyfin showed the mouse pointer again in the phone layout');
+                return;
+            }
+            evidence('mouse-cursor', 'bug', 'the mouse pointer stayed hidden after it moved, in the phone layout');
+            if (repairing('mouse-cursor')) {
+                body.classList.remove('mouseIdle');
+                body.classList.remove('mouseIdle-tv');
+                cursorShown = true;
+                applied('mouse-cursor', 'showed the mouse pointer again over the video player');
+            }
+        }, 0);
+    }
+
+    // The move is listened for while the page is in the phone layout, where mouseManager doesn't (jellyfin-web sets
+    // the layout as a class on <html>, and can change it while the page is open). Captured, so it sees the pointer as it
+    // was before any handler of Jellyfin's for the move, whichever listened first.
+    function followLayout() {
+        var mobile = mobileLayout();
+        if (mobile !== cursorListening) {
+            cursorListening = mobile;
+            cursorAt = null;
+            if (mobile) {
+                document.addEventListener('pointermove', onCursorMove, { passive: true, capture: true });
+            } else {
+                document.removeEventListener('pointermove', onCursorMove, { passive: true, capture: true });
+            }
+        }
+    }
+
+    FIXES['mouse-cursor'] = function () {
+        followLayout();
+        if (typeof MutationObserver === 'function') {
+            new MutationObserver(followLayout).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+        }
+        // The controls fading out: where Jellyfin hides the pointer (hideOsd), hidden again if this fix showed it.
+        whenSet('Events', function (ev) {
+            if (typeof ev.on === 'function') {
+                ev.on(document, 'SHOW_VIDEO_OSD', function (e, shown) {
+                    if (shown === false && cursorShown && mobileLayout() && document.body) {
+                        cursorShown = false;
+                        document.body.classList.add('mouseIdle');
+                    }
+                });
+            }
+        });
     };
 
     // ################################################################## fixes for TVs
@@ -1330,6 +1634,141 @@
         if (repairing('native-subtitles') && desktopChromium()) {
             hookSubtitleStyling(); // before jellyfin-web reads its settings
         }
+    };
+
+    // ================================================================== fix: letter-bar: jellyfin-web #8562
+    //
+    // Library pages (movies, shows, music) on windows from about 610 to 775 px tall, as on 1366×768 laptops and many
+    // phones: the letter bar beside the items runs off both ends, "#" and "A" under the top bar, where they can't be
+    // clicked, and "Y" and "Z" below the window. The bar (AlphabetPicker.tsx) centres its letters in a fixed box from
+    // under the top bar to the bottom of the window, and nothing keeps them to that box's height. Here they are kept
+    // inside it, scrolling when they don't fit: one style rule, as jellyfin-web #8598 proposes.
+    // Checking: a letter bar shown whose letters don't fit its box is the situation. Jellyfin's own layout is looked at
+    // with the rule taken off for a moment (within one script step, so nothing is drawn without it): letters running
+    // out of the box are the bug, letters kept inside it (or scrolling in it) are a clean pass. Watching (off): the bug
+    // is reported, and the rule is on from then. A bar is noticed as it is shown, through a 1 ms style animation of this
+    // script's (animationstart), and looked at that once; the rule mattering then counts as stepping in.
+    var LETTER_BAR = 'wcf-letter-bar', LETTER_BAR_SHOWN = 'wcf-letter-bar-shown';
+
+    function letterBarShown(e) {
+        var box = e.target;
+        if (e.animationName !== LETTER_BAR_SHOWN || !box || !box.querySelector) {
+            return;
+        }
+        var letters = box.querySelector('.MuiPaper-root');
+        if (!letters) {
+            return;
+        }
+        var seen = withoutClass(LETTER_BAR, function () {
+            var b = box.getBoundingClientRect(), p = letters.getBoundingClientRect();
+            return { box: b, top: p.top, bottom: p.bottom, needs: Math.max(p.height, letters.scrollHeight), scroll: getComputedStyle(letters).overflowY };
+        });
+        if (!(seen.box.height > 0) || seen.needs <= seen.box.height + 1) {
+            return; // the letters fit: nothing to tell
+        }
+        var size = Math.round(seen.needs) + ' px of letters in ' + Math.round(seen.box.height) + ' px';
+        if (seen.scroll === 'auto' || seen.scroll === 'scroll' || (seen.top >= seen.box.top - 1 && seen.bottom <= seen.box.bottom + 1)) {
+            evidence('letter-bar', 'clean', 'Jellyfin kept the letter bar inside its space (' + size + ')');
+            return;
+        }
+        evidence('letter-bar', 'bug', 'the letter bar ran off its space (' + size + ')');
+        if (repairing('letter-bar')) {
+            document.documentElement.classList.add(LETTER_BAR); // there already, unless the bug just brought the fix back
+            applied('letter-bar', 'kept the letter bar inside its space (' + size + ')');
+        }
+    }
+
+    FIXES['letter-bar'] = function () {
+        // The class on <html> beats MUI's overflow: hidden on the bar's Paper.
+        addStyle('.' + LETTER_BAR + ' .alphaPicker-fixed-right > .MuiPaper-root { max-height: 100%; overflow-y: auto; overflow-x: hidden; }\n' +
+            '@keyframes ' + LETTER_BAR_SHOWN + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
+            '.alphaPicker-fixed-right { animation: ' + LETTER_BAR_SHOWN + ' 1ms; }');
+        if (repairing('letter-bar')) {
+            document.documentElement.classList.add(LETTER_BAR);
+        }
+        // Each bar shown is looked at once: for checks, and to count the times the rule mattered.
+        document.addEventListener('animationstart', letterBarShown, true);
+    };
+
+    // ================================================================== fix: card-overlay: jellyfin-web #8542
+    //
+    // Computers (the desktop layout): after a click on a button over a card's picture (mark played, favourite, the ⋮
+    // menu), the picture stays darkened with its buttons showing once the mouse has moved away. card.scss shows that
+    // overlay for .card-hoverable:hover and :focus-within, the latter for keyboard focus, but a mouse click focuses the
+    // button too, and it keeps the focus. Here the overlay of a card the mouse has left fades out when the focus in it
+    // didn't come from the keyboard (no :focus-visible inside); keyboard focus still shows it. One style rule, only in
+    // browsers that have :has() (others would ignore it).
+    // Checking: the mouse leaving a card after a click on one of its overlay's buttons, with the focus still on it, is
+    // the situation. Jellyfin's own overlay is looked at with the rule taken off for a moment: still shown is the bug,
+    // hidden is a clean pass. Watching (off): the bug is reported, and the rule is on from then. The rule mattering
+    // counts as stepping in.
+    var CARD_OVERLAY = 'wcf-card-overlay';
+
+    // Jellyfin's own opacity for the overlay, without this fix's rule and without a transition in the way.
+    function jellyfinOverlay(overlay) {
+        var transition = overlay.style.transition;
+        overlay.style.transition = 'none';
+        try {
+            return withoutClass(CARD_OVERLAY, function () {
+                return parseFloat(getComputedStyle(overlay).opacity);
+            });
+        } finally {
+            void getComputedStyle(overlay).opacity; // settled with the rule back, before transitions return
+            overlay.style.transition = transition;
+        }
+    }
+
+    function cardLeft(card) {
+        var focused = document.activeElement, overlay = card.querySelector('.cardOverlayContainer');
+        if (!overlay || !card.isConnected || !focused || !card.contains(focused) || card.matches(':hover') || focused.matches(':focus-visible')) {
+            return; // the focus moved on, the mouse is back, or the focus is the keyboard's: Jellyfin shows it as meant
+        }
+        if (!(jellyfinOverlay(overlay) > 0.5)) {
+            evidence('card-overlay', 'clean', 'Jellyfin hid a card\'s overlay after a click and the mouse leaving');
+            return;
+        }
+        evidence('card-overlay', 'bug', 'a card\'s overlay stayed after a click and the mouse leaving');
+        if (repairing('card-overlay')) {
+            document.documentElement.classList.add(CARD_OVERLAY); // there already, unless the bug just brought the fix back
+            applied('card-overlay', 'hid a card\'s overlay a click had kept showing');
+        }
+    }
+
+    // A pointer click (not the keyboard's: detail 0) on a button over a card's picture: looked at once the mouse leaves.
+    function cardClicked(e) {
+        var button = e.detail > 0 && e.target && e.target.closest ? e.target.closest('button') : null;
+        var card = button && button.closest('.cardOverlayContainer') ? button.closest('.card-hoverable') : null;
+        if (!card || card.__wcfOverlay) {
+            return;
+        }
+        card.__wcfOverlay = true;
+        var left = function () {
+            card.removeEventListener('pointerleave', left);
+            card.__wcfOverlay = false;
+            setTimeout(function () { cardLeft(card); }, 0); // once the hover has gone
+        };
+        card.addEventListener('pointerleave', left);
+    }
+
+    function hasSelectors() {
+        try {
+            return !!(window.CSS && CSS.supports && CSS.supports('selector(:has(*))') && CSS.supports('selector(:focus-visible)'));
+        } catch (e) {
+            return false;
+        }
+    }
+
+    FIXES['card-overlay'] = function () {
+        if (!hasSelectors()) {
+            return; // without :has() the rule can't tell keyboard focus from a click: Jellyfin's behaviour stays
+        }
+        var card = '.' + CARD_OVERLAY + ' .card-hoverable:focus-within:not(:hover):not(:has(:focus-visible)) ';
+        addStyle(card + '.cardOverlayContainer, ' + card + '.cardOverlayButton-hover { opacity: 0; }');
+        if (repairing('card-overlay')) {
+            document.documentElement.classList.add(CARD_OVERLAY);
+        }
+        // Clicks on a card's buttons are looked at: for checks, and to count the times the rule mattered.
+        document.addEventListener('click', cardClicked, true);
     };
 
     // ################################################################## fixes for every device
@@ -1902,6 +2341,164 @@
 
     FIXES['stream-position'] = function () {
         withPlaybackManager(hookStreamChanges);
+    };
+
+    // ================================================================== fix: playing-favorite: jellyfin #14981, jellyfin-web #8595
+    //
+    // Every web player: marking the song or video that is playing as a favourite (or taking it off the favourites) is
+    // undone within seconds. The server's handling of the player's progress reports, and of its stop report, writes
+    // back the favourite flag the item had when it started playing (a server bug, jellyfin #14981). What the server
+    // holds once the item has stopped is what stays. Here the last choice made for the item playing is noted (a POST or
+    // DELETE to .../FavoriteItems/<id>, from jellyfin-web's API client or its newer SDK), and once the server has
+    // handled that item's stop report, the item's favourite flag is read back and, if the stop undid the choice, sent
+    // again: nothing writes over it after that. Not after progress reports: those come every 10 s while it plays, each
+    // send is a change the server tells every open client about, and the page keeps showing the choice meanwhile; only
+    // the stop's undoing lasts. Nothing else about the item (played, position) is touched. In the Android app's own
+    // video player the app reports to the server itself, so nothing is noted there.
+    // Checking: a favourite changed while its item plays is the situation; after the stop, the server holding the
+    // choice is a clean pass, holding the flag from before is the bug (and the choice is sent again, as the fix always
+    // does). Watching (off): the undoing is reported, and the choice is sent again from then on.
+    var FAVORITE_URL = /\/(?:Users\/([^/?#]+)\/FavoriteItems|UserFavoriteItems)\/([^/?#]+)(?:[?#]|$)/i;
+    var PLAYING_URL = /\/Sessions\/Playing(\/Progress|\/Stopped)?(?:[?#]|$)/i;
+    var favoritePlaying = null; // the item the server was last told plays
+    var favoriteChoice = null; // { item, user, fav, before }: a favourite changed while its item played
+
+    function itemKey(id) {
+        return String(id || '').replace(/-/g, '').toLowerCase();
+    }
+
+    // A favourite set (POST) or taken off (DELETE), and the server said yes.
+    function favoriteChanged(method, url) {
+        var m = FAVORITE_URL.exec(url), item = m && itemKey(decodeURIComponent(m[2]));
+        if (!item || item !== favoritePlaying) {
+            return; // not the item playing: nothing will write over it
+        }
+        var fav = method === 'POST', c = favoriteChoice;
+        if (c && c.item === item) {
+            c.fav = fav;
+            return;
+        }
+        var user = m[1] || (/[?&]userId=([^&#]+)/i.exec(url) || [])[1] || (window.ApiClient && window.ApiClient.getCurrentUserId && window.ApiClient.getCurrentUserId());
+        favoriteChoice = { item: item, user: user ? decodeURIComponent(user) : null, fav: fav, before: !fav };
+    }
+
+    // A playback report the server took: kind '' (started), '/Progress' or '/Stopped'.
+    function playingReported(kind, body) {
+        var item;
+        try {
+            item = itemKey(JSON.parse(body).ItemId);
+        } catch (e) {
+            return;
+        }
+        if (!item) {
+            return;
+        }
+        if (kind !== '/Stopped') {
+            favoritePlaying = item;
+            return;
+        }
+        if (favoritePlaying === item) {
+            favoritePlaying = null;
+        }
+        var c = favoriteChoice;
+        if (c && c.item === item) {
+            favoriteChoice = null;
+            if (c.fav !== c.before && c.user) {
+                favoriteAfterStop(c); // changed back meanwhile: nothing for the stop to undo
+            }
+        }
+    }
+
+    function favoriteAfterStop(c) {
+        var api = window.ApiClient;
+        if (!api || typeof api.getJSON !== 'function' || typeof api.getUrl !== 'function') {
+            return;
+        }
+        var what = c.fav ? 'a favourite set' : 'a favourite taken off';
+        api.getJSON(api.getUrl('UserItems/' + c.item + '/UserData', { userId: c.user })).then(function (data) {
+            if (!data || typeof data.IsFavorite !== 'boolean') {
+                return;
+            }
+            if (data.IsFavorite === c.fav) {
+                evidence('playing-favorite', 'clean', 'the server kept ' + what + ' while the item played');
+                return;
+            }
+            evidence('playing-favorite', 'bug', 'the server\'s stop report undid ' + what + ' while the item played');
+            if (!repairing('playing-favorite') || typeof api.updateFavoriteStatus !== 'function') {
+                return;
+            }
+            var p = api.updateFavoriteStatus(c.user, c.item, c.fav);
+            if (p && typeof p.then === 'function') {
+                p.then(function () {
+                    applied('playing-favorite', 'sent ' + what + ' again after the server\'s stop report undid it');
+                }, function () { /* the server said no: as it is */ });
+            }
+        }, function () { /* couldn't read it back: as it is */ });
+    }
+
+    // Requests from jellyfin-web's API client (fetch: favourites, playback reports) and from its SDK (XMLHttpRequest:
+    // the newer pages' favourite buttons); only those that went through are looked at.
+    function fetchSeen(input, init, result) {
+        var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+        if (method !== 'POST' && method !== 'DELETE') {
+            return;
+        }
+        var url = typeof input === 'string' ? input : String((input && input.url) || input);
+        var report = method === 'POST' && PLAYING_URL.exec(url), body = init && typeof init.body === 'string' ? init.body : null;
+        if (!(report && body) && !FAVORITE_URL.test(url)) {
+            return;
+        }
+        result.then(function (response) {
+            if (response && response.ok) {
+                if (report) {
+                    playingReported(report[1] || '', body);
+                } else {
+                    favoriteChanged(method, url);
+                }
+            }
+        }, function () { /* failed: nothing changed on the server */ });
+    }
+
+    function hookFavoriteRequests() {
+        var f = window.fetch;
+        if (typeof f === 'function' && !f.__wcfFavorite) {
+            var wrapped = function (input, init) {
+                var result = f.apply(window, arguments);
+                try {
+                    if (result && typeof result.then === 'function') {
+                        fetchSeen(input, init, result);
+                    }
+                } catch (e) { /* the request goes on as it was */ }
+                return result;
+            };
+            wrapped.__wcfFavorite = true;
+            window.fetch = wrapped;
+        }
+        var X = window.XMLHttpRequest, proto = X && X.prototype;
+        if (proto && typeof proto.open === 'function' && !proto.open.__wcfFavorite) {
+            var open = proto.open;
+            var watched = function (method, url) {
+                var change = /^(POST|DELETE)$/i.test(method) && FAVORITE_URL.test(String(url)) ? { method: String(method).toUpperCase(), url: String(url) } : null;
+                this.__wcfFavorite = change;
+                if (change && !this.__wcfFavoriteHeard) {
+                    this.__wcfFavoriteHeard = true;
+                    var xhr = this;
+                    xhr.addEventListener('load', function () {
+                        var c = xhr.__wcfFavorite;
+                        if (c && xhr.status >= 200 && xhr.status < 300) {
+                            favoriteChanged(c.method, c.url);
+                        }
+                    });
+                }
+                return open.apply(this, arguments);
+            };
+            watched.__wcfFavorite = true;
+            proto.open = watched;
+        }
+    }
+
+    FIXES['playing-favorite'] = function () {
+        hookFavoriteRequests(); // before jellyfin-web's first request
     };
 
     // ================================================================== start
