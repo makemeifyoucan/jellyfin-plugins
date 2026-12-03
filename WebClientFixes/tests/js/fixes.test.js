@@ -1902,66 +1902,91 @@ function fakePm(extra = {}) {
     }
 
     // ================================================================ 0.15: media-position (#8384, #5208)
-    // jellyfin-web sets navigator.mediaSession.metadata for audio but never setPositionState or playbackState.
+    // jellyfin-web sets navigator.mediaSession.metadata for audio but never setPositionState or playbackState. The
+    // browser moves the timeline on by itself from the position and speed it was given.
     async function mediaPosition(fixes) {
         const calls = [];
-        let clock = 5000000;
+        let clock = 5000000, asked = 0;
         const state = { NowPlayingItem: { Id: 's1', Name: 'Song', RunTimeTicks: 2000000000 }, PlayState: { PositionTicks: 500000000, PlaybackRate: 1, IsPaused: false } };
         const player = { isLocalPlayer: true };
-        const pm = fakePm({ getCurrentPlayer: () => player, getPlayerState: () => state });
+        const pm = fakePm({ getCurrentPlayer: () => player, getPlayerState: () => { asked++; return state; } });
         const s = await setup(fixes, {
             before: win => {
                 win.Date.now = () => clock;
+                const later = win.setTimeout.bind(win);
+                win.setTimeout = (fn, ms, ...rest) => later(fn, ms === 10000 ? 80 : ms, ...rest); // the check's 10 s, shortened
                 win.Events = jellyfinEvents();
-                Object.defineProperty(win.navigator, 'mediaSession', { configurable: true, value: { metadata: null, playbackState: 'none', setPositionState(st) { calls.push(st === undefined ? null : st); } } });
+                // As browsers have it: metadata an accessor on MediaSession's prototype.
+                class MediaSession {
+                    constructor() { this.m = null; this.playbackState = 'none'; }
+                    get metadata() { return this.m; }
+                    set metadata(v) { this.m = v; }
+                    setPositionState(st) { calls.push(st === undefined ? null : st); }
+                }
+                Object.defineProperty(win.navigator, 'mediaSession', { configurable: true, value: new MediaSession() });
                 win.document.body.innerHTML = '<audio></audio>';
             }
         });
         s.w.Events.on(pm, 'playbackstart', () => {});
         const ms = s.w.navigator.mediaSession;
         const audio = s.doc.querySelector('audio');
-        const media = type => audio.dispatchEvent(new s.w.Event(type));
-        return { s, ms, calls, state, pm, media, tick: n => { clock += n; } };
+        const media = async (...types) => { types.forEach(type => audio.dispatchEvent(new s.w.Event(type))); await wait(10); };
+        return { s, ms, calls, state, pm, media, settle: () => wait(10), asked: () => asked, tick: n => { clock += n; } };
     }
     {
         const m = await mediaPosition(['media-position']);
-        m.media('play');
+        await m.media('play');
         check('0.15 media-position: no title from Jellyfin, nothing passed on', !m.calls.length);
-        m.ms.metadata = { title: 'Song' };
-        m.media('play');
-        check('0.15 media-position: with Jellyfin\'s title, the position, duration and speed go to the media session', m.calls.length === 1 && m.calls[0].duration === 200 && m.calls[0].position === 50 && m.calls[0].playbackRate === 1 && m.ms.playbackState === 'playing', JSON.stringify(m.calls));
+        m.ms.metadata = { title: 'Song' }; // Jellyfin's subscriber, as playback starts
+        await m.settle();
+        check('0.15 media-position: Jellyfin setting the title: the position, duration and speed go to the media session', m.calls.length === 1 && m.calls[0].duration === 200 && m.calls[0].position === 50 && m.calls[0].playbackRate === 1 && m.ms.playbackState === 'playing', JSON.stringify(m.calls));
         check('0.15 media-position: counted once for the item', m.s.w.__webClientFixes.applied['media-position'] === 1);
-        m.tick(400);
-        m.media('timeupdate');
-        check('0.15 media-position: at most once a second while it plays', m.calls.length === 1);
-        m.tick(700);
-        m.state.PlayState.PositionTicks = 510000000;
-        m.media('timeupdate');
-        check('0.15 media-position: ...then again', m.calls.length === 2 && m.calls[1].position === 51 && m.s.w.__webClientFixes.applied['media-position'] === 1);
+        const asked = m.asked();
+        for (let i = 0; i < 8; i++) { m.tick(250); await m.media('timeupdate'); }
+        check('0.15 media-position: while it plays, nothing: no updates, Jellyfin\'s state not even asked for', m.calls.length === 1 && m.asked() === asked, m.calls.length + ' ' + (m.asked() - asked));
         m.state.PlayState.IsPaused = true;
-        m.media('pause');
-        check('0.15 media-position: a pause goes at once', m.calls.length === 3 && m.ms.playbackState === 'paused');
-        m.ms.metadata = null;
-        m.media('emptied');
-        check('0.15 media-position: the title gone (playback stopped): cleared', m.calls.length === 4 && m.calls[3] === null && m.ms.playbackState === 'none', JSON.stringify(m.calls));
+        m.state.PlayState.PositionTicks = 520000000;
+        await m.media('pause');
+        check('0.15 media-position: a pause goes, with where it paused', m.calls.length === 2 && m.calls[1].position === 52 && m.ms.playbackState === 'paused', JSON.stringify(m.calls));
+        m.state.PlayState.IsPaused = false;
+        await m.media('play', 'playing', 'durationchange');
+        check('0.15 media-position: playing again (three events at once): one update', m.calls.length === 3 && m.ms.playbackState === 'playing', JSON.stringify(m.calls));
+        m.state.PlayState.PositionTicks = 1200000000;
+        await m.media('seeked');
+        check('0.15 media-position: a seek goes', m.calls.length === 4 && m.calls[3].position === 120);
+        m.ms.metadata = null; // Jellyfin's subscriber, as playback stops
+        await m.settle();
+        check('0.15 media-position: the title gone (playback stopped): cleared', m.calls.length === 5 && m.calls[4] === null && m.ms.playbackState === 'none', JSON.stringify(m.calls));
         m.s.w.close();
     }
     {
         const m = await mediaPosition(['media-position']);
         m.ms.metadata = { title: 'Song' };
         m.ms.setPositionState({ duration: 200, position: 10, playbackRate: 1 }); // a Jellyfin that sets the position itself
-        m.media('play');
+        await m.media('play');
         check('0.15 media-position: Jellyfin setting the position itself: this stands down', m.calls.length === 1 && m.calls[0].position === 10);
         m.s.w.close();
     }
     {
         const m = await mediaPosition('f=&c=media-position');
         m.ms.metadata = { title: 'Song' };
-        m.media('play');
-        m.tick(11000);
-        m.media('timeupdate');
-        await wait(20);
-        check('0.15 media-position check: 10 s of playback with no position from Jellyfin is the bug (and repaired)', checks(m.s.posts).includes('media-position:bug') && m.calls.length === 2, checks(m.s.posts).join());
+        await m.media('play');
+        await wait(150);
+        check('0.15 media-position check: 10 s of playback with no position from Jellyfin is the bug (and repaired)', checks(m.s.posts).includes('media-position:bug') && m.calls.length === 2, checks(m.s.posts).join() + ' ' + m.calls.length);
+        m.s.w.close();
+    }
+    {
+        const m = await mediaPosition('f=&w=media-position');
+        m.ms.metadata = { title: 'Song' };
+        await m.media('play'); // the 10 s start
+        m.state.PlayState.IsPaused = true;
+        await m.media('pause'); // ...and it is paused before they are up
+        await wait(150);
+        check('0.15 media-position watch: paused when the 10 s are up: nothing told, nothing passed on', !checks(m.s.posts).length && !m.calls.length, checks(m.s.posts).join());
+        m.state.PlayState.IsPaused = false;
+        await m.media('playing');
+        await wait(150);
+        check('0.15 media-position watch: 10 s of playback: told, and the fix is on from then', checks(m.s.posts).join() === 'media-position:bug' && m.s.w.__webClientFixes.modes['media-position'] === 'fix' && m.calls.length === 1, checks(m.s.posts).join() + ' ' + m.calls.length);
         m.s.w.close();
     }
     {
@@ -1975,21 +2000,14 @@ function fakePm(extra = {}) {
     {
         const m = await mediaPosition([]);
         m.ms.metadata = { title: 'Song' };
-        m.media('play');
+        await m.media('play');
         check('0.15 media-position: off: nothing passed on (the bug the fix is for)', !m.calls.length);
         m.s.w.close();
     }
     {
-        // Jellyfin's player state is built afresh on each call: not asked for while there is no title, and at most once
-        // a second while one plays, whether or not anything is sent (watching).
         const m = await mediaPosition('f=&w=media-position');
-        let asked = 0;
-        m.pm.getPlayerState = () => { asked++; return m.state; };
-        for (let i = 0; i < 8; i++) { m.tick(250); m.media('timeupdate'); }
-        check('0.15 media-position: no title: Jellyfin\'s player state not asked for', asked === 0, String(asked));
-        m.ms.metadata = { title: 'Song' };
-        for (let i = 0; i < 8; i++) { m.tick(250); m.media('timeupdate'); }
-        check('0.15 media-position: a title, timeupdate 4 times a second: asked twice in 2 s', asked === 2, String(asked));
+        for (let i = 0; i < 4; i++) { await m.media('play', 'pause', 'seeked'); }
+        check('0.15 media-position: no title: Jellyfin\'s player state not asked for', m.asked() === 0, String(m.asked()));
         m.s.w.close();
     }
 

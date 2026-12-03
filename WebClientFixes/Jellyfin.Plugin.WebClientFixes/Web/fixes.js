@@ -1848,10 +1848,13 @@
     // While jellyfin-web runs the browser's media session (audio, here), it sets the title, artist and artwork but
     // never the position (navigator.mediaSession.setPositionState) or the playback state, so lock screens (an
     // iPhone's) and system media widgets (KDE Plasma's) have no timeline to show or drag. While Jellyfin's title is set,
-    // the position, duration, speed and play/pause state are passed on as an audio or video element plays: at most once
-    // a second, and on play, pause, speed changes and seeks; cleared when the title goes. If Jellyfin sets the position
-    // itself, this stands down. Checking: 10 s of playback with Jellyfin's title set and no position from Jellyfin is
-    // the bug; Jellyfin setting the position itself is a clean pass. Watching (off): reported only.
+    // the position, duration, speed and play/pause state are passed on. The browser moves the timeline on by itself from
+    // the position and speed it was given, so they are passed on only when playback jumps or starts and stops (play,
+    // playing again after a stall, pause, seeks, speed and length changes, the end) and when Jellyfin sets a title,
+    // once jellyfin-web has handled that event; nothing runs while it simply plays. Cleared when the title goes. If
+    // Jellyfin sets the position itself, this stands down. Checking: 10 s of playback with Jellyfin's title set and no
+    // position from Jellyfin is the bug (one timer, set as such playback starts); Jellyfin setting the position itself is
+    // a clean pass. Watching (off): reported only.
     function hookMediaPosition(pm) {
         var ms = navigator.mediaSession;
         if (!ms || typeof ms.setPositionState !== 'function' || ms.__wcfPosition) {
@@ -1859,7 +1862,7 @@
         }
         ms.__wcfPosition = true;
         var original = ms.setPositionState, ours = false, jellyfinSets = false;
-        var lastLook = 0, sent = false, titledSince = 0, bugSeen = false, countedItem = null;
+        var sent = false, pending = null, bugTimer = null, bugSeen = false, countedItem = null;
         ms.setPositionState = function () {
             if (!ours && !jellyfinSets) {
                 jellyfinSets = true;
@@ -1880,41 +1883,36 @@
                 ours = false;
             }
         };
-        var update = function (force) {
+        // What plays, while Jellyfin's title is set (the title first: it costs nothing).
+        var titled = function () {
+            if (!ms.metadata) {
+                return null;
+            }
+            try {
+                var player = pm.getCurrentPlayer();
+                var st = player ? pm.getPlayerState(player) : null;
+                var item = st && st.NowPlayingItem, play = st && st.PlayState;
+                return item && play && item.RunTimeTicks > 0 ? { item: item, play: play } : null;
+            } catch (e) {
+                return null;
+            }
+        };
+        var update = function () {
+            pending = null;
             if (jellyfinSets) {
                 return;
             }
-            // timeupdate comes about 4 times a second: looked at once a second, the title (which costs nothing) first.
-            var now = Date.now();
-            if (!force && now - lastLook < 1000) {
-                return;
-            }
-            lastLook = now;
-            var st = null;
-            if (ms.metadata) {
-                try {
-                    var player = pm.getCurrentPlayer();
-                    st = player ? pm.getPlayerState(player) : null;
-                } catch (e) {
-                    st = null;
-                }
-            }
-            var item = st && st.NowPlayingItem, play = st && st.PlayState;
-            if (!item || !play || !(item.RunTimeTicks > 0)) {
-                titledSince = 0;
+            var now = titled();
+            if (!now) {
                 if (sent) {
                     sent = false;
                     setState(null, 'none');
                 }
                 return;
             }
-            if (!titledSince) {
-                titledSince = now;
-            }
-            if (!bugSeen && !play.IsPaused && now - titledSince >= 10000) {
-                bugSeen = true;
-                evidence('media-position', 'bug', '10 s of playback with Jellyfin\'s title set and no position');
-                comeBack('media-position');
+            var item = now.item, play = now.play;
+            if (!bugSeen && !bugTimer && !play.IsPaused && (checking('media-position') || watching('media-position'))) {
+                bugTimer = setTimeout(lookForBug, 10000);
             }
             if (!repairing('media-position')) {
                 return;
@@ -1928,14 +1926,45 @@
                 applied('media-position', 'timeline for ' + (item.Name || item.Id || 'an item'));
             }
         };
-        ['timeupdate', 'play', 'pause', 'ratechange', 'seeked', 'durationchange', 'emptied', 'ended'].forEach(function (type) {
+        // Checking or watching: 10 s after titled playback started, has Jellyfin set the position by itself?
+        var lookForBug = function () {
+            bugTimer = null;
+            var now = !jellyfinSets && titled();
+            if (!now || now.play.IsPaused) {
+                return; // stood down, stopped or paused: looked at again once it plays
+            }
+            bugSeen = true;
+            evidence('media-position', 'bug', '10 s of playback with Jellyfin\'s title set and no position');
+            comeBack('media-position');
+            update(); // watching: the fix is on from now
+        };
+        // After jellyfin-web's own handling of the event (it sets the title as playback starts); one update per burst.
+        var soon = function () {
+            if (!pending) {
+                pending = setTimeout(update, 0);
+            }
+        };
+        ['play', 'playing', 'pause', 'seeked', 'ratechange', 'durationchange', 'emptied', 'ended'].forEach(function (type) {
             document.addEventListener(type, function (e) {
                 var tag = e.target && e.target.tagName;
                 if (tag === 'AUDIO' || tag === 'VIDEO') {
-                    update(type !== 'timeupdate');
+                    soon();
                 }
             }, true);
         });
+        // A new title (the next track) is set without a media event of its own at that moment.
+        var proto = Object.getPrototypeOf(ms), desc = proto && Object.getOwnPropertyDescriptor(proto, 'metadata');
+        if (desc && typeof desc.set === 'function' && desc.configurable) {
+            Object.defineProperty(proto, 'metadata', {
+                configurable: true,
+                enumerable: desc.enumerable,
+                get: desc.get,
+                set: function (value) {
+                    desc.set.call(this, value);
+                    soon();
+                }
+            });
+        }
     }
 
     FIXES['media-position'] = function () {
