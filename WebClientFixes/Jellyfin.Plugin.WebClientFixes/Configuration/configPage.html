@@ -424,11 +424,9 @@
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
-            // Each checkbox's id is its setting's name; every one is on unless the stored settings say false.
-            var SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap',
-                'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder',
-                'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay',
-                'FixPlayingFavorite', 'AutoRetire'];
+            // Each checkbox on the form is a setting, its id the setting's name; every one is on unless the stored settings
+            // say false.
+            var SWITCHES = Array.prototype.map.call(q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]'), function (box) { return box.id; });
 
             // Save writes every switch, so it waits until they show the stored settings: unloaded, they'd all read as off.
             var loaded = false;

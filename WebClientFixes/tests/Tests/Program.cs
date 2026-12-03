@@ -166,6 +166,15 @@ var now = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
 var rlog = new ListLogger();
 FixRetirement R(IReadOnlyList<FixInfo>? catalog = null) => new(file, rlog, () => now, catalog);
 FixState S(FixRetirement x, string id) => x.Snapshot()[id];
+// Sets every fix's switch (the Fix* settings and WakeAudio) but the ones named.
+void Switches(PluginConfiguration c, bool on, params string[] except)
+{
+    foreach (var prop in typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool) && (p.Name.StartsWith("Fix", StringComparison.Ordinal) || p.Name == "WakeAudio") && !except.Contains(p.Name)))
+    {
+        prop.SetValue(c, on);
+    }
+}
+
 string Modes(FixRetirement x, PluginConfiguration c)
 {
     var m = x.Modes(c);
@@ -593,24 +602,24 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         return (resp, coding == "br" ? Unbrotli(raw) : coding == "gzip" ? Gunzip(raw) : Encoding.UTF8.GetString(raw), raw);
     }
 
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = false;
+    Switches(cfg, false);
     var off = await Get("/jf/web/");
     Check("live: all fixes off -> script not added", off.Resp.StatusCode == HttpStatusCode.OK && !off.Body.Contains("WebClientFixes", StringComparison.Ordinal));
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = true;
+    Switches(cfg, true);
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-    Check("live: length right", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? -1));
+    Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
     Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,letter-bar,card-overlay,subtitle-offset,home-rows,shuffle-order,stream-position,playing-favorite\"></script>", StringComparison.Ordinal), checking.Body);
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = false;
+    Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
-    cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = true;
+    Switches(cfg, true, nameof(cfg.FixNativeSubtitles));
     var broken = await Get("/broken/web/index.html");
     Check("live: an error further down the pipeline passes through (500, not an empty 200)", broken.Resp.StatusCode == HttpStatusCode.InternalServerError, broken.Resp.StatusCode.ToString());
 #if WITH_DOGEAR
@@ -630,7 +639,6 @@ await app.StopAsync();
 var someTag = FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
 Check("0.15 page: the ETag is strong, \"wcf-\" and 16 hex digits of the page's SHA-256, and another page has another", System.Text.RegularExpressions.Regex.IsMatch(someTag, "^\"wcf-[0-9a-f]{16}\"$") && someTag == FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
 Check("0.15 page: If-None-Match parsed with care: tabs and a comma inside a tag are read right; junk, an unclosed quote or a bare tag match nothing (the page goes out in full)", FixesInjectionStartupFilter.NoneMatchHas("\t\"a,b\" ,\t" + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"a," + someTag.Trim('"') + "\"", someTag) && !FixesInjectionStartupFilter.NoneMatchHas("junk, " + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"open", someTag) && !FixesInjectionStartupFilter.NoneMatchHas(someTag.Trim('"'), someTag) && !FixesInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && FixesInjectionStartupFilter.NoneMatchHas(" W/" + someTag, someTag));
-Check("0.15 page: Accept-Encoding edge cases: x-gzip, q=0.000, spaces around q, junk q-values count as 1", FixesInjectionStartupFilter.ContentCoding("x-gzip") == "gzip" && FixesInjectionStartupFilter.ContentCoding("br;q=0.000, gzip;q=0.000") is null && FixesInjectionStartupFilter.ContentCoding("gzip ; q = 0.9 , br ; q = 0.3") == "gzip" && FixesInjectionStartupFilter.ContentCoding("br;q=junk") == "br" && FixesInjectionStartupFilter.ContentCoding("deflate, zstd") is null && FixesInjectionStartupFilter.ContentCoding(string.Empty) is null);
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
 var pageRoot = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
@@ -681,13 +689,14 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     var brPage = await Load("gzip, deflate, br, zstd");
     var etag = TagOf(brPage.Resp);
     var hasTag = brPage.Resp.Headers.ETag is { IsWeak: false } && etag.Length > 2;
-    Check("0.15 page: Brotli where the device takes br, compressed once (Jellyfin's compression inside doesn't again), the edited page inside, a strong ETag, Vary", brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(FixesInjectionStartupFilter.ScriptPath, StringComparison.Ordinal) && hasTag && Varies(brPage.Resp) && Sized(brPage.Resp, brPage.Raw) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
+    Check("0.15 page: Brotli where the device takes br, compressed once (Jellyfin's compression inside doesn't again), the edited page inside, a strong ETag, Vary", brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(FixesInjectionStartupFilter.ScriptPath, StringComparison.Ordinal) && hasTag && Varies(brPage.Resp) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
     var gzPage = await Load("gzip, deflate");
-    Check("0.15 page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp) && Sized(gzPage.Resp, gzPage.Raw), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
+    Check("0.15 page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
     var plainPage = await Load("deflate");
     var nonePage = await Load(string.Empty);
     Check("0.15 page: plain where the device takes neither (or says nothing), the same page and ETag, Vary", new[] { plainPage, nonePage }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == string.Empty && Encoding.UTF8.GetString(p.Raw) == edited && Sized(p.Resp, p.Raw) && Varies(p.Resp) && TagOf(p.Resp) == etag) && hasTag, $"{CodingOf(plainPage.Resp)} {TagOf(plainPage.Resp)} {TagOf(nonePage.Resp)}");
-    var qCases = new[] { ("br;q=0, gzip", "gzip"), ("gzip;q=0, br;q=0", string.Empty), ("gzip;q=1.0, br;q=0.5", "gzip"), ("gzip;q=0.5, br;q=0.8", "br"), ("BR;Q=0.1", "br"), ("*", "gzip"), ("*;q=0", string.Empty), ("gzip;q=0, *", string.Empty), ("identity;q=1, gzip;q=0.5", string.Empty) };
+    // The device's whole header reaches Jellyfin's compression, q-values and all (the choice itself is ASP.NET Core's).
+    var qCases = new[] { ("br;q=0, gzip", "gzip"), ("gzip;q=1.0, br;q=0.5", "gzip"), ("identity;q=1, gzip;q=0.5", string.Empty) };
     var qGot = new List<string>();
     var qTagged = true;
     foreach (var (accept, _) in qCases)
@@ -697,7 +706,7 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
         qTagged &= TagOf(p.Resp) == etag && Varies(p.Resp);
     }
 
-    Check("0.15 page: q-values honoured: q=0 refuses a coding, the higher q wins (br on a tie), \"*\" stands for gzip", qGot.SequenceEqual(qCases.Select(c => c.Item2)) && qTagged && hasTag, string.Join(" | ", qCases.Select((c, i) => $"{c.Item1} -> {qGot[i]}")));
+    Check("0.15 page: the device's q-values reach Jellyfin's compression: q=0 refuses a coding, the higher q wins, identity above both is plain", qGot.SequenceEqual(qCases.Select(c => c.Item2)) && qTagged && hasTag, string.Join(" | ", qCases.Select((c, i) => $"{c.Item1} -> {qGot[i]}")));
     Check("0.15 page: the ETag stays while the page does", TagOf((await Load("br")).Resp) == etag && hasTag);
     cfg.FixPauseKey = false;
     var fewer = await Load("br");

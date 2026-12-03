@@ -162,19 +162,20 @@ data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only 
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
 server reads it once, without its whole-line comments (92 KB of `fixes.js`'s 137), compresses it once and sends it
 Brotli-compressed (about 19 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
-(about 22 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed as the device's
-`Accept-Encoding` asks (q-values honoured; about 1.2 KB with Brotli, 1.5 KB gzipped, instead of 5.7 KB), each copy
-compressed once per page, and with an ETag made from the edited page and Jellyfin's `Cache-Control: no-cache`, so a
-device loading it again gets a 304 with no body until the page changes (a switch, a check starting, an update). DogEar
-and Home Load Probe add their scripts to the same page the same way, each wrapping the next, and the outermost (DogEar,
-then Home Load Probe, in the order Jellyfin loads them) decides how the page is sent: inside one of them this plugin
-hands the page on plain and in full. Nothing on disk changes, so it survives Jellyfin updates. With every fix off or
-retired, nothing is added. The script installs only the hooks of the fixes that are on, and only where a fix's bug can
-happen (the subtitle fix's on desktop Chromium, the Android app's waits for its `NavigationHelper` and `ExoPlayer` only
-in the app, the home screen fix's touch listener while a video is out in the app's player). Nothing in it polls between
-events: its timers are single looks a moment after one (the stale player 3 s after playback stops, say). The one
-exception is the subtitle check: while it is checking, it looks four times a second for at most 10 s after a video reads
-the subtitle setting, three times a page at most.
+(about 22 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
+compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
+back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB), and with an ETag made
+from the edited page and Jellyfin's `Cache-Control: no-cache`, so a device loading it again gets a 304 with no body
+until the page changes (a switch, a check starting, an update). DogEar and Home Load Probe add their scripts to the same
+page the same way, each wrapping the next, and the outermost (DogEar, then Home Load Probe, in the order Jellyfin loads
+them) decides how the page is sent: inside one of them this plugin hands the page on plain and in full. Nothing on disk
+changes, so it survives Jellyfin updates. With every fix off or retired, nothing is added. The script installs only the
+hooks of the fixes that are on, and only where a fix's bug can happen (the subtitle fix's on desktop Chromium, the
+Android app's waits for its `NavigationHelper` and `ExoPlayer` only in the app, the home screen fix's touch listener
+while a video is out in the app's player). Nothing in it polls between events: its timers are single looks a moment
+after one (the stale player 3 s after playback stops, say). The one exception is the subtitle check: while it is
+checking, it looks four times a second for at most 10 s after a video reads the subtitle setting, three times a page at
+most.
 
 Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
 times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
@@ -224,8 +225,8 @@ bridge is, which the app puts in place before the page loads; so do the other fi
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
-   - `configPage.html`: a checkbox under its device's heading, its id the setting's name, and that name in `SWITCHES`
-     (which loads and saves them all). The label is the symptom, then the scope in parentheses; below it one or two
+   - `configPage.html`: a checkbox under its device's heading, its id the setting's name (every checkbox on the form is
+     loaded and saved as its setting). The label is the symptom, then the scope in parentheses; below it one or two
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**

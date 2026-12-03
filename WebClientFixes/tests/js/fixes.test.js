@@ -30,6 +30,9 @@ function checker(block) {
 
 // The check results a page sent, as "<fix>:<result>".
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
+// How many times a fix stepped in on a page, and the style rules the script added to it.
+const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
+const fixStyles = doc => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
 
 const UA = {
     chrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36',
@@ -1219,7 +1222,7 @@ function fakePm(extra = {}) {
             await wait(20);
             ua.isActive = false;
         };
-        const count = () => s.w.__webClientFixes.applied['app-autoplay'] || 0;
+        const count = () => appliedCount(s.w, 'app-autoplay');
         return Object.assign(s, { ua, stub, media, video, start, tap, key, count });
     };
     test('app-autoplay', async check => {
@@ -1348,7 +1351,7 @@ function fakePm(extra = {}) {
         const s = await setup(fixes, { before: win => { if (opts.app !== false) { win.NativeInterface = {}; } if (opts.early) { win.ExoPlayer = exo; } } });
         if (!opts.early) { s.w.ExoPlayer = exo; } // the app's player plugin, made as jellyfin-web loads its plugins
         const run = async () => { await exo.play({ items: [{ Id: 'x' }] }); return exo.handed; };
-        const count = () => s.w.__webClientFixes.applied['app-bitrate'] || 0;
+        const count = () => appliedCount(s.w, 'app-bitrate');
         return Object.assign(s, { settings, exo, play, run, count });
     };
     test('app-bitrate', async check => {
@@ -1666,7 +1669,7 @@ function fakePm(extra = {}) {
         const osd = shown => events.trigger(s.doc, 'SHOW_VIDEO_OSD', [shown]);
         const hide = () => { s.doc.body.classList.add('mouseIdle'); osd(false); }; // hideOsd
         const hidden = () => s.doc.body.classList.contains('mouseIdle');
-        const count = () => s.w.__webClientFixes.applied['mouse-cursor'] || 0;
+        const count = () => appliedCount(s.w, 'mouse-cursor');
         return Object.assign(s, { events, move, osd, hide, hidden, count });
     };
     test('mouse-cursor', async check => {
@@ -1681,6 +1684,9 @@ function fakePm(extra = {}) {
         check('0.15 mouse-cursor: hidden again with the controls', c.hidden());
         await c.move();
         check('0.15 mouse-cursor: ...and shown by the next move', !c.hidden() && c.count() === 2);
+        c.doc.body.classList.add('mouseIdle'); // hidden, but not by the controls fading
+        await c.move();
+        check('0.15 mouse-cursor: not listening once it was looked at, until the controls fade again', c.hidden() && c.count() === 2);
         c.w.close();
     });
     test('mouse-cursor', async check => {
@@ -1700,12 +1706,11 @@ function fakePm(extra = {}) {
         await c.move();
         check('0.15 mouse-cursor: desktop layout (Jellyfin\'s own mouseManager there): not listening', c.hidden() && c.count() === 0);
         c.doc.documentElement.classList.replace('layout-desktop', 'layout-mobile');
-        await wait(10);
+        c.hide();
+        await c.move(); // the first move it hears only notes where the mouse is
         await c.move();
-        await c.move();
-        check('0.15 mouse-cursor: the page switched to the phone layout: listening from then', !c.hidden() && c.count() === 1);
+        check('0.15 mouse-cursor: switched to the phone layout, the controls fading: listening from then', !c.hidden() && c.count() === 1);
         c.doc.documentElement.classList.replace('layout-mobile', 'layout-desktop');
-        await wait(10);
         c.hide();
         await c.move();
         await c.move();
@@ -2064,6 +2069,7 @@ function fakePm(extra = {}) {
             return rect(top + (room - h) / 2, h);
         };
         Object.defineProperty(paper, 'scrollHeight', { get: () => need });
+        Object.defineProperty(paper, 'clientHeight', { get: () => paper.getBoundingClientRect().height });
         const show = (name = 'wcf-letter-bar-shown') => {
             if (!box.isConnected) { doc.body.appendChild(box); }
             const e = new w.Event('animationstart', { bubbles: true });
@@ -2071,14 +2077,14 @@ function fakePm(extra = {}) {
             box.dispatchEvent(e);
         };
         const inside = () => { const b = box.getBoundingClientRect(), p = paper.getBoundingClientRect(); return p.top >= b.top && p.bottom <= b.bottom; };
-        const styles = () => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
-        const count = () => w.__webClientFixes.applied['letter-bar'] || 0;
+        const styles = () => fixStyles(doc);
+        const count = () => appliedCount(w, 'letter-bar');
         return Object.assign(s, { box, paper, show, inside, styles, count });
     };
     test('letter-bar', async check => {
         const l = await letterBar(['letter-bar']);
         const st = l.styles();
-        check('0.15 letter-bar: one style element, with the rule and the bar\'s appearance animation', st.length === 1 && /\.wcf-letter-bar \.alphaPicker-fixed-right > \.MuiPaper-root \{ max-height: 100%; overflow-y: auto;/.test(st[0]) && /@keyframes wcf-letter-bar-shown/.test(st[0]) && /\.alphaPicker-fixed-right \{ animation: wcf-letter-bar-shown 1ms; \}/.test(st[0]), st.join('|'));
+        check('0.15 letter-bar: one style element, with the rule and the bar\'s appearance animation', st.length === 1 && /\.wcf-letter-bar \.alphaPicker-fixed-right > \* \{ max-height: 100%; overflow-y: auto;/.test(st[0]) && /@keyframes wcf-letter-bar-shown/.test(st[0]) && /\.alphaPicker-fixed-right \{ animation: wcf-letter-bar-shown 1ms; \}/.test(st[0]), st.join('|'));
         l.show();
         check('0.15 letter-bar: the letters kept inside their space', l.doc.documentElement.classList.contains('wcf-letter-bar') && l.inside());
         check('0.15 letter-bar: the rule reaches the bar\'s Paper', l.w.getComputedStyle(l.paper).overflowY === 'auto' && l.w.getComputedStyle(l.paper).maxHeight === '100%');
@@ -2160,8 +2166,8 @@ function fakePm(extra = {}) {
         };
         const leave = async () => { card.dispatchEvent(new w.MouseEvent('pointerleave')); await wait(10); };
         const shown = () => w.getComputedStyle(overlay).opacity === '1';
-        const styles = () => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
-        const count = () => w.__webClientFixes.applied['card-overlay'] || 0;
+        const styles = () => fixStyles(doc);
+        const count = () => appliedCount(w, 'card-overlay');
         return Object.assign(s, { card, button, icon, overlay, click, leave, shown, styles, count, setKeyboard: v => { keyboard = v; } });
     };
     test('card-overlay', async check => {
@@ -2976,7 +2982,7 @@ function fakePm(extra = {}) {
             x.send();
             await wait(10);
         };
-        const count = () => s.w.__webClientFixes.applied['playing-favorite'] || 0;
+        const count = () => appliedCount(s.w, 'playing-favorite');
         return Object.assign(s, { server, fetchStub, openStub, report, favourite, sdkFavourite, count });
     };
     test('playing-favorite', async check => {

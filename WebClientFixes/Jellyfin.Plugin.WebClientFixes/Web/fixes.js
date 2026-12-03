@@ -55,6 +55,10 @@
         return mode[fix] === 'fix' || mode[fix] === 'check';
     }
 
+    function fixing(fix) {
+        return mode[fix] === 'fix';
+    }
+
     function checking(fix) {
         return mode[fix] === 'check';
     }
@@ -220,6 +224,16 @@
         styleElement.appendChild(document.createTextNode(css + '\n'));
     }
 
+    // Puts a style fix's rules on (its class, 'wcf-' + its id, on <html>) if it repairs: at the start, and again when a
+    // watch sees the bug and brings the fix back. Whether they are on.
+    function ruleOn(fix) {
+        if (!repairing(fix)) {
+            return false;
+        }
+        document.documentElement.classList.add('wcf-' + fix);
+        return true;
+    }
+
     // fn's result, worked out with the class off <html> and put back within the same script step: the page is never
     // drawn without it.
     function withoutClass(cls, fn) {
@@ -236,6 +250,11 @@
         }
     }
 
+    // Ids as jellyfin-web and the server write them (with or without dashes); '' for none.
+    function idOf(id) {
+        return String(id || '').replace(/-/g, '').toLowerCase();
+    }
+
     // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which also has a
     // NativeShell, has none).
     function androidApp() {
@@ -249,6 +268,30 @@
     }
 
     // ================================================================== shared: jellyfin-web's objects
+    // Requests made with XMLHttpRequest (jellyfin-web's SDK, and the dashboard's own): each fn(xhr, method, url) hears
+    // of every request as it is opened, all through one wrapper of open(). Whether requests can be heard.
+    var xhrOpenFns = null;
+
+    function onXhrOpen(fn) {
+        var proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+        if (!proto || typeof proto.open !== 'function') {
+            return false;
+        }
+        if (!xhrOpenFns) {
+            var fns = xhrOpenFns = [], open = proto.open;
+            proto.open = function (method, url) {
+                for (var i = 0; i < fns.length; i++) {
+                    try {
+                        fns[i](this, String(method).toUpperCase(), String(url));
+                    } catch (e) { /* the request goes on as it was */ }
+                }
+                return open.apply(this, arguments);
+            };
+        }
+        xhrOpenFns.push(fn);
+        return true;
+    }
+
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
     // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
     var waiting = {}; // name -> callbacks waiting for it (several fixes may wait for the same global)
@@ -344,7 +387,8 @@
         });
     }
 
-    // Subscribes to one of playbackManager's events, through window.Events once jellyfin-web has set it.
+    // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the document), through window.Events
+    // once jellyfin-web has set it.
     function onPlaybackEvent(pm, type, fn) {
         whenSet('Events', function (ev) {
             if (typeof ev.on === 'function') {
@@ -1203,7 +1247,15 @@
     var tapStarts = null; // the element the next tap starts
 
     function jellyfinMedia(el) {
-        return !!el && typeof el.matches === 'function' && el.matches('.htmlvideoplayer, .mediaPlayerAudio');
+        return el.matches('.htmlvideoplayer, .mediaPlayerAudio');
+    }
+
+    // A tap on a control (a button, link or field), or a key that goes back or types: Jellyfin's to handle.
+    function leftToJellyfin(e) {
+        if (e.type === 'keydown') {
+            return /^(Escape|Backspace|GoBack|BrowserBack)$/.test(e.key || '') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
+        }
+        return !!(e.target.closest && e.target.closest('button, a[href], input, select, textarea, [role="button"]'));
     }
 
     function mediaKind(el) {
@@ -1215,9 +1267,8 @@
         if (!media) {
             return;
         }
-        if (e.type === 'keydown' ? /^(Escape|Backspace|GoBack|BrowserBack)$/.test(e.key || '') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')
-            : e.target && e.target.closest && e.target.closest('button, a[href], input, select, textarea, [role="button"]')) {
-            return; // a control, or a key that goes back: Jellyfin's to handle; still waiting for a tap
+        if (leftToJellyfin(e)) {
+            return; // still waiting for a tap
         }
         tapStarts = null;
         document.removeEventListener('click', tapToStart, true);
@@ -1341,8 +1392,7 @@
             }
             // play() reads both bitrates and hands them to the app before it returns (nothing in it waits): answered
             // through this for that long only.
-            var own = Object.prototype.hasOwnProperty.call(settings, 'maxStreamingBitrate') ? settings.maxStreamingBitrate : null;
-            var max = settings.maxStreamingBitrate;
+            var hadOwn = Object.prototype.hasOwnProperty.call(settings, 'maxStreamingBitrate'), max = settings.maxStreamingBitrate;
             settings.maxStreamingBitrate = function (inNetwork, mediaType, val) {
                 var answer = max.apply(this, arguments);
                 if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
@@ -1355,8 +1405,8 @@
             try {
                 return play.apply(this, arguments);
             } finally {
-                if (own) {
-                    settings.maxStreamingBitrate = own;
+                if (hadOwn) {
+                    settings.maxStreamingBitrate = max;
                 } else {
                     delete settings.maxStreamingBitrate;
                 }
@@ -1495,8 +1545,9 @@
     // mouse moving, to show it again, only outside the phone layout (mouseManager.js initMouse: !layoutManager.mobile).
     // Here, in the phone layout, a mouse move as mouseManager counts one (10 px or more) while the pointer is hidden
     // shows it, after Jellyfin's own handlers had the move; and it is hidden again with the controls, as Jellyfin means
-    // (mouseManager, which still counts it hidden, won't hide it again by itself). Touch is left alone. The move is
-    // listened for only while the page is in the phone layout.
+    // (mouseManager, which still counts it hidden, won't hide it again by itself). Touch is left alone. The mouse is
+    // listened for only from the controls fading out in the phone layout (the one place it hides the pointer there)
+    // until the pointer has been looked at.
     // Checking: a mouse move while the pointer is hidden, in the phone layout, is the situation; Jellyfin showing the
     // pointer by itself is a clean pass, leaving it hidden is the bug. Watching (off): the hidden pointer is reported,
     // and from then on shown.
@@ -1524,8 +1575,9 @@
         setTimeout(function () { // after Jellyfin's own handlers for the move
             cursorLook = false;
             var body = document.body;
+            listenForMouse(false); // looked (or the layout changed meanwhile, which says nothing): until the next fade
             if (!mobileLayout()) {
-                return; // the layout changed meanwhile: that says nothing
+                return;
             }
             if (!body.classList.contains('mouseIdle')) {
                 evidence('mouse-cursor', 'clean', 'Jellyfin showed the mouse pointer again in the phone layout');
@@ -1541,15 +1593,12 @@
         }, 0);
     }
 
-    // The move is listened for while the page is in the phone layout, where mouseManager doesn't (jellyfin-web sets
-    // the layout as a class on <html>, and can change it while the page is open). Captured, so it sees the pointer as it
-    // was before any handler of Jellyfin's for the move, whichever listened first.
-    function followLayout() {
-        var mobile = mobileLayout();
-        if (mobile !== cursorListening) {
-            cursorListening = mobile;
-            cursorAt = null;
-            if (mobile) {
+    // Captured, so the move is seen with the pointer as it was before any handler of Jellyfin's for it, whichever
+    // listened first. Where the mouse was is kept between times, as mouseManager and the video page keep it.
+    function listenForMouse(listen) {
+        if (listen !== cursorListening) {
+            cursorListening = listen;
+            if (listen) {
                 document.addEventListener('pointermove', onCursorMove, { passive: true, capture: true });
             } else {
                 document.removeEventListener('pointermove', onCursorMove, { passive: true, capture: true });
@@ -1558,19 +1607,16 @@
     }
 
     FIXES['mouse-cursor'] = function () {
-        followLayout();
-        if (typeof MutationObserver === 'function') {
-            new MutationObserver(followLayout).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-        }
-        // The controls fading out: where Jellyfin hides the pointer (hideOsd), hidden again if this fix showed it.
-        whenSet('Events', function (ev) {
-            if (typeof ev.on === 'function') {
-                ev.on(document, 'SHOW_VIDEO_OSD', function (e, shown) {
-                    if (shown === false && cursorShown && mobileLayout() && document.body) {
-                        cursorShown = false;
-                        document.body.classList.add('mouseIdle');
-                    }
-                });
+        // The controls fading out (hideOsd, just before it hides the pointer): the mouse is listened for, and the pointer
+        // is hidden again if this fix showed it.
+        onPlaybackEvent(document, 'SHOW_VIDEO_OSD', function (e, shown) {
+            if (shown !== false || !mobileLayout() || !document.body) {
+                return;
+            }
+            listenForMouse(true);
+            if (cursorShown) {
+                cursorShown = false;
+                document.body.classList.add('mouseIdle');
             }
         });
     };
@@ -1792,16 +1838,20 @@
     // with the rule taken off for a moment (within one script step, so nothing is drawn without it): letters running
     // out of the box are the bug, letters kept inside it (or scrolling in it) are a clean pass. Watching (off): the bug
     // is reported, and the rule is on from then. A bar is noticed as it is shown, through a 1 ms style animation of this
-    // script's (animationstart), and looked at that once; the rule mattering then counts as stepping in.
+    // script's (animationstart), and looked at that once; the rule mattering then counts as stepping in (with the fix
+    // simply on, that is the letters scrolling in their space: Jellyfin's own layout is looked at only for checks). The
+    // letters are the bar's one child (MUI's Paper), found by jellyfin-web's own class for the bar, not MUI's.
     var LETTER_BAR = 'wcf-letter-bar', LETTER_BAR_SHOWN = 'wcf-letter-bar-shown';
 
     function letterBarShown(e) {
-        var box = e.target;
-        if (e.animationName !== LETTER_BAR_SHOWN || !box || !box.querySelector) {
+        var letters = e.animationName === LETTER_BAR_SHOWN && e.target ? e.target.firstElementChild : null, box = e.target;
+        if (!letters) {
             return;
         }
-        var letters = box.querySelector('.MuiPaper-root');
-        if (!letters) {
+        if (fixing('letter-bar')) {
+            if (letters.scrollHeight > letters.clientHeight + 1) {
+                applied('letter-bar', 'kept the letter bar inside its space (' + letters.scrollHeight + ' px of letters in ' + letters.clientHeight + ' px)');
+            }
             return;
         }
         var seen = withoutClass(LETTER_BAR, function () {
@@ -1817,20 +1867,17 @@
             return;
         }
         evidence('letter-bar', 'bug', 'the letter bar ran off its space (' + size + ')');
-        if (repairing('letter-bar')) {
-            document.documentElement.classList.add(LETTER_BAR); // there already, unless the bug just brought the fix back
+        if (ruleOn('letter-bar')) {
             applied('letter-bar', 'kept the letter bar inside its space (' + size + ')');
         }
     }
 
     FIXES['letter-bar'] = function () {
         // The class on <html> beats MUI's overflow: hidden on the bar's Paper.
-        addStyle('.' + LETTER_BAR + ' .alphaPicker-fixed-right > .MuiPaper-root { max-height: 100%; overflow-y: auto; overflow-x: hidden; }\n' +
+        addStyle('.' + LETTER_BAR + ' .alphaPicker-fixed-right > * { max-height: 100%; overflow-y: auto; overflow-x: hidden; }\n' +
             '@keyframes ' + LETTER_BAR_SHOWN + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
             '.alphaPicker-fixed-right { animation: ' + LETTER_BAR_SHOWN + ' 1ms; }');
-        if (repairing('letter-bar')) {
-            document.documentElement.classList.add(LETTER_BAR);
-        }
+        ruleOn('letter-bar');
         // Each bar shown is looked at once: for checks, and to count the times the rule mattered.
         document.addEventListener('animationstart', letterBarShown, true);
     };
@@ -1846,7 +1893,7 @@
     // Checking: the mouse leaving a card after a click on one of its overlay's buttons, with the focus still on it, is
     // the situation. Jellyfin's own overlay is looked at with the rule taken off for a moment: still shown is the bug,
     // hidden is a clean pass. Watching (off): the bug is reported, and the rule is on from then. The rule mattering
-    // counts as stepping in.
+    // counts as stepping in (with the fix simply on, the situation itself: Jellyfin's overlay is looked at only for checks).
     var CARD_OVERLAY = 'wcf-card-overlay';
 
     // Jellyfin's own opacity for the overlay, without this fix's rule and without a transition in the way.
@@ -1868,13 +1915,16 @@
         if (!overlay || !card.isConnected || !focused || !card.contains(focused) || card.matches(':hover') || focused.matches(':focus-visible')) {
             return; // the focus moved on, the mouse is back, or the focus is the keyboard's: Jellyfin shows it as meant
         }
+        if (fixing('card-overlay')) {
+            applied('card-overlay', 'hid a card\'s overlay a click had kept showing'); // the rule's situation: it mattered
+            return;
+        }
         if (!(jellyfinOverlay(overlay) > 0.5)) {
             evidence('card-overlay', 'clean', 'Jellyfin hid a card\'s overlay after a click and the mouse leaving');
             return;
         }
         evidence('card-overlay', 'bug', 'a card\'s overlay stayed after a click and the mouse leaving');
-        if (repairing('card-overlay')) {
-            document.documentElement.classList.add(CARD_OVERLAY); // there already, unless the bug just brought the fix back
+        if (ruleOn('card-overlay')) {
             applied('card-overlay', 'hid a card\'s overlay a click had kept showing');
         }
     }
@@ -1887,31 +1937,28 @@
             return;
         }
         card.__wcfOverlay = true;
-        var left = function () {
-            card.removeEventListener('pointerleave', left);
+        card.addEventListener('pointerleave', function () {
             card.__wcfOverlay = false;
             setTimeout(function () { cardLeft(card); }, 0); // once the hover has gone
-        };
-        card.addEventListener('pointerleave', left);
+        }, { once: true });
     }
 
-    function hasSelectors() {
+    // :has() (every browser with it has :focus-visible too).
+    function hasSelector() {
         try {
-            return !!(window.CSS && CSS.supports && CSS.supports('selector(:has(*))') && CSS.supports('selector(:focus-visible)'));
+            return !!(window.CSS && CSS.supports && CSS.supports('selector(:has(*))'));
         } catch (e) {
             return false;
         }
     }
 
     FIXES['card-overlay'] = function () {
-        if (!hasSelectors()) {
+        if (!hasSelector()) {
             return; // without :has() the rule can't tell keyboard focus from a click: Jellyfin's behaviour stays
         }
         var card = '.' + CARD_OVERLAY + ' .card-hoverable:focus-within:not(:hover):not(:has(:focus-visible)) ';
         addStyle(card + '.cardOverlayContainer, ' + card + '.cardOverlayButton-hover { opacity: 0; }');
-        if (repairing('card-overlay')) {
-            document.documentElement.classList.add(CARD_OVERLAY);
-        }
+        ruleOn('card-overlay');
         // Clicks on a card's buttons are looked at: for checks, and to count the times the rule mattered.
         document.addEventListener('click', cardClicked, true);
     };
@@ -2018,11 +2065,9 @@
         if (desc.get.__wcfPages) {
             return true;
         }
-        var open = proto.open;
-        proto.open = function (method, url) {
-            this.__wcfPages = /^get$/i.test(method) && PAGES_URL.test(String(url));
-            return open.apply(this, arguments);
-        };
+        onXhrOpen(function (xhr, method, url) {
+            xhr.__wcfPages = method === 'GET' && PAGES_URL.test(url);
+        });
         var get = desc.get;
         var wrapped = function () {
             var text = get.call(this);
@@ -2201,11 +2246,6 @@
             return cache.get(client.defaultQueryOptions({ queryKey: queryKey }).queryHash);
         }
         return cache.find({ queryKey: queryKey, exact: true });
-    }
-
-    // Ids as jellyfin-web and the server write them (with or without dashes).
-    function idOf(id) {
-        return String(id).replace(/-/g, '').toLowerCase();
     }
 
     // Every home row with an answer cached (of one user, given their id).
@@ -2664,16 +2704,14 @@
     // does). Watching (off): the undoing is reported, and the choice is sent again from then on.
     var FAVORITE_URL = /\/(?:Users\/([^/?#]+)\/FavoriteItems|UserFavoriteItems)\/([^/?#]+)(?:[?#]|$)/i;
     var PLAYING_URL = /\/Sessions\/Playing(\/Progress|\/Stopped)?(?:[?#]|$)/i;
+    // The report's item, read without parsing the body (a start's or stop's carries the whole queue, as Id, not ItemId).
+    var REPORTED_ITEM = /"ItemId"\s*:\s*"([^"]+)"/;
     var favoritePlaying = null; // the item the server was last told plays
     var favoriteChoice = null; // { item, user, fav, before }: a favourite changed while its item played
 
-    function itemKey(id) {
-        return String(id || '').replace(/-/g, '').toLowerCase();
-    }
-
     // A favourite set (POST) or taken off (DELETE), and the server said yes.
     function favoriteChanged(method, url) {
-        var m = FAVORITE_URL.exec(url), item = m && itemKey(decodeURIComponent(m[2]));
+        var m = FAVORITE_URL.exec(url), item = m && idOf(decodeURIComponent(m[2]));
         if (!item || item !== favoritePlaying) {
             return; // not the item playing: nothing will write over it
         }
@@ -2686,18 +2724,13 @@
         favoriteChoice = { item: item, user: user ? decodeURIComponent(user) : null, fav: fav, before: !fav };
     }
 
-    // A playback report the server took: kind '' (started), '/Progress' or '/Stopped'.
-    function playingReported(kind, body) {
-        var item;
-        try {
-            item = itemKey(JSON.parse(body).ItemId);
-        } catch (e) {
-            return;
-        }
+    // A playback report the server took: a start or progress report, or (stopped) the stop report.
+    function playingReported(stopped, body) {
+        var m = REPORTED_ITEM.exec(body), item = m && idOf(m[1]);
         if (!item) {
             return;
         }
-        if (kind !== '/Stopped') {
+        if (!stopped) {
             favoritePlaying = item;
             return;
         }
@@ -2755,7 +2788,7 @@
         result.then(function (response) {
             if (response && response.ok) {
                 if (report) {
-                    playingReported(report[1] || '', body);
+                    playingReported(/stopped/i.test(report[1] || ''), body);
                 } else {
                     favoriteChanged(method, url);
                 }
@@ -2778,27 +2811,19 @@
             wrapped.__wcfFavorite = true;
             window.fetch = wrapped;
         }
-        var X = window.XMLHttpRequest, proto = X && X.prototype;
-        if (proto && typeof proto.open === 'function' && !proto.open.__wcfFavorite) {
-            var open = proto.open;
-            var watched = function (method, url) {
-                var change = /^(POST|DELETE)$/i.test(method) && FAVORITE_URL.test(String(url)) ? { method: String(method).toUpperCase(), url: String(url) } : null;
-                this.__wcfFavorite = change;
-                if (change && !this.__wcfFavoriteHeard) {
-                    this.__wcfFavoriteHeard = true;
-                    var xhr = this;
-                    xhr.addEventListener('load', function () {
-                        var c = xhr.__wcfFavorite;
-                        if (c && xhr.status >= 200 && xhr.status < 300) {
-                            favoriteChanged(c.method, c.url);
-                        }
-                    });
-                }
-                return open.apply(this, arguments);
-            };
-            watched.__wcfFavorite = true;
-            proto.open = watched;
-        }
+        onXhrOpen(function (xhr, method, url) {
+            var change = (method === 'POST' || method === 'DELETE') && FAVORITE_URL.test(url) ? { method: method, url: url } : null;
+            xhr.__wcfFavorite = change;
+            if (change && !xhr.__wcfFavoriteHeard) {
+                xhr.__wcfFavoriteHeard = true;
+                xhr.addEventListener('load', function () {
+                    var c = xhr.__wcfFavorite;
+                    if (c && xhr.status >= 200 && xhr.status < 300) {
+                        favoriteChanged(c.method, c.url);
+                    }
+                });
+            }
+        });
     }
 
     FIXES['playing-favorite'] = function () {
