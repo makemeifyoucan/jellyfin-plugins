@@ -445,12 +445,19 @@ app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationExce
 await app.StartAsync();
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, string Body)> Get(string path)
+    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Get(string path)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18098" + path);
         req.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
         var resp = await http.SendAsync(req);
-        return (resp, await resp.Content.ReadAsStringAsync());
+        // Compressed when DogEar is the outermost plugin (it answers the device's Accept-Encoding); plain otherwise.
+        var raw = await resp.Content.ReadAsByteArrayAsync();
+        var coding = string.Join(",", resp.Content.Headers.ContentEncoding);
+        using var input = new MemoryStream(raw);
+        using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
+            : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
+        using var reader = new StreamReader(decoded);
+        return (resp, reader.ReadToEnd(), raw);
     }
 
     cfg.FixStalePlayer = cfg.FixNowPlayingStop = cfg.WakeAudio = cfg.FixNativeSubtitles = cfg.FixPauseKey = cfg.FixBitrateCap = cfg.FixSubtitleOffset = cfg.FixDashboardPages = cfg.FixHomeRefresh = cfg.FixAppFullscreen = false;
@@ -462,7 +469,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,nowplaying-stop,wake-audio,native-subtitles,pause-key,bitrate-cap,subtitle-offset,dashboard-pages,home-refresh,app-fullscreen\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-    Check("live: length right", Encoding.UTF8.GetByteCount(on.Body) == (on.Resp.Content.Headers.ContentLength ?? -1));
+    Check("live: length right", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? -1));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");

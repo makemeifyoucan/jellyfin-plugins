@@ -34,6 +34,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<BookOverrides>();
         serviceCollection.AddSingleton<BookIndex>();
         serviceCollection.AddSingleton<ProgressStore>();
+        serviceCollection.AddSingleton<ListeningLog>();
         serviceCollection.AddSingleton<WatchState>();
         serviceCollection.AddSingleton<BookService>();
 
@@ -45,6 +46,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ScanState>();
         serviceCollection.AddSingleton<BookProcessor>();
         serviceCollection.AddSingleton<SeriesLookup>();
+        serviceCollection.AddSingleton<NewInSeries>();
         serviceCollection.AddSingleton<LibraryHealth>();
         serviceCollection.AddSingleton<M4bCombiner>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<M4bCombiner>());

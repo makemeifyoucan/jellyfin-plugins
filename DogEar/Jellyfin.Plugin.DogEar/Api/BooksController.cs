@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -28,13 +29,15 @@ public sealed class BooksController : AudiobooksControllerBase
 {
     private readonly ILibraryManager _library;
     private readonly IDisplayPreferencesManager _displayPreferences;
+    private readonly Metadata.NewInSeries _newInSeries;
     private readonly ILogger<BooksController> _logger;
 
-    public BooksController(BookService books, IUserManager users, ILibraryManager library, IDisplayPreferencesManager displayPreferences, ILogger<BooksController> logger)
+    public BooksController(BookService books, IUserManager users, ILibraryManager library, IDisplayPreferencesManager displayPreferences, Metadata.NewInSeries newInSeries, ILogger<BooksController> logger)
         : base(books, users)
     {
         _library = library;
         _displayPreferences = displayPreferences;
+        _newInSeries = newInSeries;
         _logger = logger;
     }
 
@@ -123,9 +126,9 @@ public sealed class BooksController : AudiobooksControllerBase
     }
 
     /// <summary>
-    /// Both home shelves in one request: Continue Listening (in progress, plus the next book of series you're
-    /// part-way through) and Recently Added (newest books you have never started), with the order of the user's
-    /// Jellyfin home sections, which places them.
+    /// The home rows in one request: Continue Listening (in progress, plus the next book of series you're part-way
+    /// through), Recently Added (newest books you have never started), and the optional Listen Again and New in Your
+    /// Series, with the order of the user's Jellyfin home sections, which places them.
     /// </summary>
     [HttpGet("Home")]
     public ActionResult<HomeDto> GetHome([FromQuery] int? limit)
@@ -136,7 +139,9 @@ public sealed class BooksController : AudiobooksControllerBase
             return Unauthorized();
         }
 
-        var home = Books.GetHome(user, Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100), Plugin.Config.ShowNextInSeries);
+        var rows = Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100);
+        var home = Books.GetHome(user, rows, Plugin.Config.ShowNextInSeries, Plugin.Config.ShowListenAgainShelf);
+        home.NewInSeries = _newInSeries.For(user, rows);
         try
         {
             home.Sections = HomeLayout.Read(_displayPreferences, user.Id);
@@ -148,6 +153,46 @@ public sealed class BooksController : AudiobooksControllerBase
         }
 
         return Ok(home);
+    }
+
+    /// <summary>
+    /// The user's listening: totals, streaks, the last 30 days, books finished per year and this month's most listened
+    /// books, counted in the time zone the device names (<paramref name="timeZone"/>, an IANA name; else its UTC offset in
+    /// minutes, east positive).
+    /// </summary>
+    [HttpGet("Stats")]
+    public ActionResult<ListeningStatsDto> GetStats([FromQuery] string? timeZone, [FromQuery] int? offset)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var s = Playback.ListeningStats.Compute(Books.Listening.Snapshot(user.Id), Playback.ListeningStats.Zone(timeZone, offset), DateTime.UtcNow);
+        var dto = new ListeningStatsDto
+        {
+            TodaySeconds = s.TodaySeconds,
+            WeekSeconds = s.WeekSeconds,
+            MonthSeconds = s.MonthSeconds,
+            YearSeconds = s.YearSeconds,
+            TotalSeconds = s.TotalSeconds,
+            CurrentStreakDays = s.CurrentStreakDays,
+            LongestStreakDays = s.LongestStreakDays,
+            Days = s.Days.Select(d => new ListeningDayDto { Date = d.Day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), Seconds = d.Seconds }).ToList(),
+            FinishedPerYear = s.FinishedPerYear.Select(y => new FinishedYearDto { Year = y.Year, Count = y.Count }).ToList()
+        };
+
+        // Books renamed away or removed since are left out (a rename moves their history to the new id).
+        foreach (var (bookId, seconds) in s.TopBooksThisMonth)
+        {
+            if (Books.Index.GetBook(bookId) is { } book && Books.CanAccess(book, user))
+            {
+                dto.TopBooks.Add(new BookTimeDto { Book = Books.ToSummary(book, user), Seconds = seconds });
+            }
+        }
+
+        return Ok(dto);
     }
 
     /// <summary>
@@ -274,7 +319,23 @@ public sealed class BooksController : AudiobooksControllerBase
             return BadRequest($"Speed must be between {MinSpeed} and {MaxSpeed}.");
         }
 
+        if (request.SleepTimer is { } timer && timer != "chapter"
+            && !(int.TryParse(timer, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) && minutes is > 0 and <= 720))
+        {
+            return BadRequest("The sleep timer is a number of minutes (up to 720), or \"chapter\".");
+        }
+
+        if (request.BedtimeHour is < -1 or > 23)
+        {
+            return BadRequest("The bedtime hour is 0 to 23, or -1 for none.");
+        }
+
         Books.Store.SaveSettings(user!.Id, book!.Id, request.Speed, request.DefaultSpeed, request.Boost, book.KeyAt(0));
+        if (request.SleepTimer is not null || request.BedtimeHour is not null)
+        {
+            Books.Store.SaveSleep(user.Id, request.SleepTimer, request.BedtimeHour);
+        }
+
         return NoContent();
     }
 

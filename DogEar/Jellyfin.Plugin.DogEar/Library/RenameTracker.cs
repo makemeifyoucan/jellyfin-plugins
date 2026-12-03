@@ -123,11 +123,13 @@ public sealed class RenameTracker : IHostedService
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(books, files, keyed);
             moved += MoveSettings(books, files, keyed);
+            moved += MoveListening(books, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files, ct).ConfigureAwait(false);
 
             if (moved > 0)
             {
                 _store.Flush();
+                _books.Listening.Flush();
                 _index.Invalidate();
                 _logger.LogInformation("DogEar: carried {Count} progress/bookmark/edit entries over to renamed or moved files", moved);
             }
@@ -247,6 +249,26 @@ public sealed class RenameTracker : IHostedService
 
             var target = files[fileId].Book;
             moved += _store.MoveSettings(userId, bookId, target.Id, target.KeyAt(0));
+        }
+
+        return moved;
+    }
+
+    // A book's listening history (time listened, finishes) follows its first file too.
+    private int MoveListening(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    {
+        var bookIds = books.Select(b => b.Id).ToHashSet();
+        var moved = 0;
+        foreach (var (bookId, firstFile) in _books.Listening.KnownBooks())
+        {
+            if (bookIds.Contains(bookId) || firstFile is not { } key || Find(keyed, key) is not Guid fileId || !Moved(bookId, files))
+            {
+                continue;
+            }
+
+            var target = files[fileId].Book;
+            _books.Listening.MoveBook(bookId, target.Id, target.KeyAt(0));
+            moved++;
         }
 
         return moved;

@@ -11,7 +11,11 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// One book of an Audible series.
 /// </summary>
-public sealed record SeriesEntry(string Asin, string Sequence, decimal? Number, string Title, int? Year, bool Upcoming);
+public sealed record SeriesEntry(string Asin, string Sequence, decimal? Number, string Title, int? Year, bool Upcoming, string? CoverUrl = null)
+{
+    /// <summary>Gets the key of the entry's place in the series: its number, else its sequence text ("1-3").</summary>
+    public string NumberKey => Number?.ToString(CultureInfo.InvariantCulture) ?? Sequence;
+}
 
 /// <summary>
 /// Series listings from Audible's public catalog: the book's series record, its child books, then their titles.
@@ -82,17 +86,22 @@ public sealed partial class AudibleSource
             return Array.Empty<SeriesEntry>();
         }
 
-        var titles = new Dictionary<string, (string Title, int? Year)>(StringComparer.OrdinalIgnoreCase);
+        var titles = new Dictionary<string, (string Title, int? Year, bool Future, string? Cover)>(StringComparer.OrdinalIgnoreCase);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         foreach (var batch in chosen.Select(c => c.Asin).Chunk(40))
         {
-            using var doc = await GetJsonAsync($"{host}?asins={string.Join(',', batch.Select(Q))}&response_groups=product_attrs", ct).ConfigureAwait(false);
+            using var doc = await GetJsonAsync($"{host}?asins={string.Join(',', batch.Select(Q))}&response_groups=product_attrs,media&image_sizes=500", ct).ConfigureAwait(false);
             foreach (var p in doc?.RootElement.Arr("products") ?? Enumerable.Empty<JsonElement>())
             {
                 if (p.Str("asin") is { } a)
                 {
                     var date = p.Str("release_date") ?? p.Str("publication_datetime");
                     int? year = date is { Length: >= 4 } && int.TryParse(date.AsSpan(0, 4), NumberStyles.Integer, CultureInfo.InvariantCulture, out var y) ? y : null;
-                    titles[a] = (p.Str("title") ?? string.Empty, year);
+                    // Released on the day, not the year: a book due in March isn't out on New Year's Day.
+                    var future = date is { Length: >= 10 } && DateOnly.TryParseExact(date.AsSpan(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+                        ? day > today
+                        : year > today.Year;
+                    titles[a] = (p.Str("title") ?? string.Empty, year, future, p.Obj("product_images") is JsonElement imgs ? imgs.Str("500") : null);
                 }
             }
         }
@@ -101,8 +110,7 @@ public sealed partial class AudibleSource
             .Select(c =>
             {
                 titles.TryGetValue(c.Asin, out var t);
-                var upcoming = c.Placeholder || (t.Year is int yr && yr > DateTime.UtcNow.Year);
-                return new SeriesEntry(c.Asin, c.Sequence, Number(c.Sequence), string.IsNullOrWhiteSpace(t.Title) ? "Book " + c.Sequence : t.Title, t.Year, upcoming);
+                return new SeriesEntry(c.Asin, c.Sequence, Number(c.Sequence), string.IsNullOrWhiteSpace(t.Title) ? "Book " + c.Sequence : t.Title, t.Year, c.Placeholder || t.Future, t.Cover);
             })
             .OrderBy(e => e.Number ?? decimal.MaxValue)
             .ToList();

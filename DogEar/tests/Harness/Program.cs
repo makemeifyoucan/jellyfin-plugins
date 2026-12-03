@@ -244,6 +244,15 @@ Eq("config: added once", cfgOut, WebClientInjectionStartupFilter.InjectConfig(cf
 Eq("config: unreadable left alone", "{not json", WebClientInjectionStartupFilter.InjectConfig("{not json"));
 Eq("config: no plugin list left alone", "{\"themes\":[]}", WebClientInjectionStartupFilter.InjectConfig("{\"themes\":[]}"));
 
+// ---------------- the edited files' ETag and coding
+var tagA = PageEncoding.EntityTag(System.Text.Encoding.UTF8.GetBytes("<html>a</html>"));
+Check("etag: strong, dogear-, from the bytes", System.Text.RegularExpressions.Regex.IsMatch(tagA, "^\"dogear-[0-9a-f]{16}\"$") && tagA != PageEncoding.EntityTag(System.Text.Encoding.UTF8.GetBytes("<html>b</html>")), tagA);
+Check("if-none-match: lists, tabs, a comma inside a tag, W/, *; junk and bare tags match nothing",
+    PageEncoding.NoneMatchHas("\t\"a,b\" ,\t" + tagA, tagA) && PageEncoding.NoneMatchHas(" W/" + tagA, tagA) && PageEncoding.NoneMatchHas("*", tagA)
+    && !PageEncoding.NoneMatchHas("junk, " + tagA, tagA) && !PageEncoding.NoneMatchHas("\"open", tagA) && !PageEncoding.NoneMatchHas(tagA.Trim('"'), tagA) && !PageEncoding.NoneMatchHas(string.Empty, tagA));
+var codings = new[] { ("gzip, deflate, br, zstd", "br"), ("gzip, deflate", "gzip"), ("x-gzip", "gzip"), ("br;q=0, gzip", "gzip"), ("gzip;q=0, br;q=0", null), ("gzip;q=1.0, br;q=0.5", "gzip"), ("gzip;q=0.5, br;q=0.8", "br"), ("*", "gzip"), ("*;q=0", null), ("identity;q=1, gzip;q=0.5", null), ("deflate, zstd", null), ("", null) };
+Check("accept-encoding: q-values honoured, br on a tie, * stands for gzip", codings.All(c => PageEncoding.ContentCoding(c.Item1) == c.Item2), string.Join(" | ", codings.Select(c => $"{c.Item1} -> {PageEncoding.ContentCoding(c.Item1)}")));
+
 // ---------------- 1.8.1 review: what devices send to the log
 // 0.5.0.0: a library listing both names (Audiobooks put back beside DogEar) keeps one DogEar, where it was first
 var bothNames = new MediaBrowser.Model.Configuration.LibraryOptions { TypeOptions = new[] { new MediaBrowser.Model.Configuration.TypeOptions { MetadataFetchers = new[] { "Audible", "DogEar", "Audiobooks" }, MetadataFetcherOrder = new[] { "Audiobooks", "Audible", "DogEar" } } } };
@@ -300,25 +309,65 @@ app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationExce
 await app.StartAsync();
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    foreach (var path in new[] { "/jf/web/", "/jf/web/index.html" })
+    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Load(string path, string? acceptEncoding, string? ifNoneMatch = null)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096" + path);
-        req.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
-        req.Headers.TryAddWithoutValidation("If-None-Match", "\"abc\"");
+        if (acceptEncoding is not null)
+        {
+            req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
+        }
+
+        if (ifNoneMatch is not null)
+        {
+            req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+        }
+
         var resp = await http.SendAsync(req);
-        var body = await resp.Content.ReadAsStringAsync();
-        Eq("status " + path, HttpStatusCode.OK, resp.StatusCode);
-        Check("injected " + path, body.Contains("../Audiobooks/Client/audiobooks.js") && body.Contains("<div id=\"reactRoot\">"), body.Length.ToString());
-        Eq("length " + path, (long)System.Text.Encoding.UTF8.GetByteCount(body), resp.Content.Headers.ContentLength ?? -1);
+        var raw = await resp.Content.ReadAsByteArrayAsync();
+        var coding = string.Join(",", resp.Content.Headers.ContentEncoding);
+        using var input = new MemoryStream(raw);
+        using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
+            : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
+        using var reader = new StreamReader(decoded);
+        return (resp, reader.ReadToEnd(), raw);
     }
 
-    var cfgReq = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096/jf/web/config.json");
-    cfgReq.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
-    cfgReq.Headers.TryAddWithoutValidation("Cache-Control", "no-store");
-    var cfgResp = await http.SendAsync(cfgReq);
-    var cfgBody = await cfgResp.Content.ReadAsStringAsync();
-    Check("config.json served with the bridge", cfgResp.StatusCode == HttpStatusCode.OK && cfgBody.Contains("\"AudiobooksBridge\"") && cfgBody.Contains("htmlAudioPlayer/plugin"), cfgBody.Length.ToString());
-    Eq("config.json length", (long)System.Text.Encoding.UTF8.GetByteCount(cfgBody), cfgResp.Content.Headers.ContentLength ?? -1);
+    string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
+    string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
+    bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
+
+    foreach (var path in new[] { "/jf/web/", "/jf/web/index.html" })
+    {
+        var (resp, body, raw) = await Load(path, "gzip, br", "\"abc\"");
+        Eq("status " + path, HttpStatusCode.OK, resp.StatusCode);
+        Check("injected " + path, body.Contains("../Audiobooks/Client/audiobooks.js") && body.Contains("<div id=\"reactRoot\">"), body.Length.ToString());
+        Eq("length " + path, (long)raw.Length, resp.Content.Headers.ContentLength ?? -1);
+        Check("Brotli where the device takes br, compressed once, with a strong dogear- ETag and Vary " + path,
+            CodingOf(resp) == "br" && raw.Length * 3 < System.Text.Encoding.UTF8.GetByteCount(body) && System.Text.RegularExpressions.Regex.IsMatch(TagOf(resp), "^\"dogear-[0-9a-f]{16}\"$") && Varies(resp),
+            $"{CodingOf(resp)} {TagOf(resp)} {raw.Length} of {body.Length}");
+    }
+
+    var page = await Load("/jf/web/", "gzip, br");
+    var etag = TagOf(page.Resp);
+    var gz = await Load("/jf/web/", "gzip, deflate");
+    Check("gzip where the device takes gzip and not br: the same page and ETag", CodingOf(gz.Resp) == "gzip" && gz.Body == page.Body && TagOf(gz.Resp) == etag && Varies(gz.Resp), CodingOf(gz.Resp));
+    var plain = await Load("/jf/web/", null);
+    var refused = await Load("/jf/web/", "identity;q=1, gzip;q=0.5");
+    Check("plain where the device takes neither (or prefers identity): the same page, ETag and length",
+        new[] { plain, refused }.All(p => CodingOf(p.Resp) == string.Empty && p.Body == page.Body && TagOf(p.Resp) == etag && p.Raw.Length == (p.Resp.Content.Headers.ContentLength ?? -1)),
+        $"{CodingOf(plain.Resp)} {CodingOf(refused.Resp)}");
+    var reload = await Load("/jf/web/", "gzip, br", etag);
+    Check("a reload with the page's ETag gets a 304: no body, the ETag, Vary", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp), $"{reload.Resp.StatusCode} {reload.Raw.Length}");
+    var listed = await Load("/jf/web/index.html", "br", "\"older\", W/" + etag);
+    var any = await Load("/jf/web/", null, "*");
+    Check("If-None-Match read as a list, weakly, and \"*\"", listed.Resp.StatusCode == HttpStatusCode.NotModified && any.Resp.StatusCode == HttpStatusCode.NotModified, $"{listed.Resp.StatusCode} {any.Resp.StatusCode}");
+
+    var cfgFile = await Load("/jf/web/config.json", "gzip, br");
+    Check("config.json served with the bridge", cfgFile.Resp.StatusCode == HttpStatusCode.OK && cfgFile.Body.Contains("\"AudiobooksBridge\"") && cfgFile.Body.Contains("htmlAudioPlayer/plugin"), cfgFile.Body.Length.ToString());
+    Eq("config.json length", (long)cfgFile.Raw.Length, cfgFile.Resp.Content.Headers.ContentLength ?? -1);
+    var cfgTag = TagOf(cfgFile.Resp);
+    var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
+    Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
 
     var js = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096/jf/web/main.js");
     js.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip");

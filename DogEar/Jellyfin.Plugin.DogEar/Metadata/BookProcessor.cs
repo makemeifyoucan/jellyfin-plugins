@@ -43,10 +43,7 @@ public sealed class BookProcessor
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (Plugin.Config.ReadSidecarChapters || Plugin.Config.UseAudibleChapters)
-            {
-                await FillChaptersAsync(book, ct).ConfigureAwait(false);
-            }
+            await FillChaptersAsync(book, ct).ConfigureAwait(false);
 
             var matched = await FillMetadataAsync(book, overwrite, ct).ConfigureAwait(false);
             if (matched)
@@ -104,8 +101,15 @@ public sealed class BookProcessor
         // in-memory "already looked" check comes before the database query for embedded chapters.
         var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
         book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
-        foreach (var file in book.Files)
+        var edits = _overrides.Get(book.Key) is { } o && o.ChaptersFit(book.Files.Count) ? o.ChapterEdits : null;
+        if (edits is not { Count: > 0 } && !Plugin.Config.ReadSidecarChapters && !Plugin.Config.UseAudibleChapters)
         {
+            return;
+        }
+
+        for (var fi = 0; fi < book.Files.Count; fi++)
+        {
+            var file = book.Files[fi];
             if (string.IsNullOrEmpty(file.Path))
             {
                 continue;
@@ -120,7 +124,15 @@ public sealed class BookProcessor
 
             try
             {
-                await FillFileChaptersAsync(book, file, bookAsin, ct).ConfigureAwait(false);
+                List<ChapterMark>? marks = null;
+                if (edits?.TryGetValue(fi, out marks) == true)
+                {
+                    KeepEditedChapters(file, marks!);
+                }
+                else
+                {
+                    await FillFileChaptersAsync(book, file, bookAsin, ct).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -129,6 +141,19 @@ public sealed class BookProcessor
 
             // Marked once the look is over (a cancelled one is retried next time, a failed one isn't repeated).
             _state.MarkChaptersChecked(file.Id, stamp);
+        }
+    }
+
+    // An admin edited the file's chapters: no side-car or Audible read replaces them, and when Jellyfin has read the
+    // file's own again (the file changed, or the book was renamed into new items) the edit goes back in.
+    private void KeepEditedChapters(BaseItem file, List<ChapterMark> marks)
+    {
+        var stored = _chapters.GetChapters(file.Id);
+        if (!stored.Select(c => (c.StartPositionTicks, c.Name)).SequenceEqual(marks.Select(m => (m.Start, (string?)m.Title))))
+        {
+            _chapters.SaveChapters(file, marks.Select(m => m.ToInfo()).ToList());
+            BookService.ChaptersChanged();
+            _logger.LogInformation("DogEar: put back the edited chapters of '{Name}'", file.Name);
         }
     }
 

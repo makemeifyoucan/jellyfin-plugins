@@ -21,6 +21,8 @@ namespace Jellyfin.Plugin.DogEar.Web;
 /// tiny bridge class like any of its own plugins and hands it its playbackManager, so the player can play, stop and
 /// seek on the device directly in a browser too, instead of through the server and back over the websocket.</item>
 /// </list>
+/// The edited files go out as Jellyfin's own would: compressed where the device takes it, with an ETag, and as a 304 to a
+/// device that has them already.
 /// </summary>
 public sealed class WebClientInjectionStartupFilter : IStartupFilter
 {
@@ -132,7 +134,11 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             return;
         }
 
-        // We need the plain, full body to edit it.
+        // The plain, full body is needed to edit it. What the device asked for is answered below, on the edited file. A
+        // plugin wrapping this one the same way has taken these off already: then the file goes to it plain and in full,
+        // and the outermost one decides what the device gets.
+        var acceptEncoding = context.Request.Headers.AcceptEncoding.ToString();
+        var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
         context.Request.Headers.Remove("Accept-Encoding");
         context.Request.Headers.Remove("If-None-Match");
         context.Request.Headers.Remove("If-Modified-Since");
@@ -157,7 +163,8 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             {
                 var contentType = context.Response.ContentType ?? string.Empty;
                 if (context.Response.StatusCode == StatusCodes.Status200OK
-                    && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase))
+                    && contentType.Contains(target == Target.Index ? "text/html" : "json", StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
                     var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
@@ -178,10 +185,33 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
                 return;
             }
 
-            context.Response.Headers.Remove("ETag");
-            context.Response.Headers.Remove("Last-Modified");
-            context.Response.ContentLength = edited.Length;
-            await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
+            // Jellyfin's Cache-Control stays: devices ask on every load, and get a 304 while the file is the one they have.
+            var headers = context.Response.Headers;
+            var etag = PageEncoding.EntityTag(edited);
+            headers.Remove("Last-Modified");
+            headers.ETag = etag;
+            if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                headers.Append("Vary", "Accept-Encoding");
+            }
+
+            if (PageEncoding.NoneMatchHas(ifNoneMatch, etag))
+            {
+                context.Response.StatusCode = StatusCodes.Status304NotModified;
+                context.Response.ContentLength = null;
+                context.Response.ContentType = null;
+                return;
+            }
+
+            var coding = PageEncoding.ContentCoding(acceptEncoding);
+            var body = coding is null ? edited : PageEncoding.Encoded(edited, etag, coding);
+            if (coding is not null)
+            {
+                headers.ContentEncoding = coding;
+            }
+
+            context.Response.ContentLength = body.Length;
+            await original.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
         }
     }
 }

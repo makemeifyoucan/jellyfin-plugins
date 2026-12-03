@@ -41,6 +41,7 @@ public sealed partial class BookService
     private readonly IProviderManager _providers;
     private readonly BookOverrides _overrides;
     private readonly WatchState _watch;
+    private readonly ListeningLog _listening;
     private readonly ILogger<BookService> _logger;
     private readonly ConcurrentDictionary<(Guid User, Guid Item), DateTime> _intents = new();
 
@@ -55,6 +56,7 @@ public sealed partial class BookService
         IProviderManager providers,
         BookOverrides overrides,
         WatchState watch,
+        ListeningLog listening,
         ILogger<BookService> logger)
     {
         _index = index;
@@ -67,12 +69,16 @@ public sealed partial class BookService
         _providers = providers;
         _overrides = overrides;
         _watch = watch;
+        _listening = listening;
         _logger = logger;
     }
 
     public BookIndex Index => _index;
 
     public ProgressStore Store => _store;
+
+    /// <summary>Gets the time listened and the books finished, per user.</summary>
+    public ListeningLog Listening => _listening;
 
     /// <summary>
     /// Whether the user may see this book (library access and parental controls).
@@ -329,7 +335,9 @@ public sealed partial class BookService
             })
             .ToList();
         var (settings, defaultSpeed) = _store.GetSettings(user.Id, book.Id);
-        detail.Settings = new BookSettingsDto { Speed = settings.Speed, DefaultSpeed = defaultSpeed, Boost = settings.Boost };
+        var (sleepTimer, bedtimeHour) = _store.GetSleep(user.Id);
+        detail.Settings = new BookSettingsDto { Speed = settings.Speed, DefaultSpeed = defaultSpeed, Boost = settings.Boost, SleepTimer = sleepTimer, BedtimeHour = bedtimeHour };
+        detail.Book.TimesFinished = TimesFinished(book, user, rp);
         return detail;
     }
 
@@ -405,26 +413,36 @@ public sealed partial class BookService
         var fileNames = book.Files.Select(f => f.Name ?? string.Empty).ToList();
         var namesAreUseless = fileNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() < fileNames.Count
             || fileNames.All(n => string.Equals(n, book.Title, StringComparison.OrdinalIgnoreCase));
+        var edits = _overrides.Get(book.Key) is { } o && o.ChaptersFit(book.Files.Count) ? o : null; // an admin's edit wins
 
         for (var fi = 0; fi < book.Files.Count; fi++)
         {
             var file = book.Files[fi];
             var runtime = file.RunTimeTicks ?? 0;
             IReadOnlyList<ChapterInfo> markers = Array.Empty<ChapterInfo>();
-            try
+            List<ChapterMark>? marks = null;
+            var edited = edits?.ChapterEdits?.TryGetValue(fi, out marks) == true;
+            if (edited)
             {
-                markers = _chapters.GetChapters(file.Id);
+                markers = marks!.Select(m => m.ToInfo()).ToList();
             }
-            catch (Exception ex)
+            else
             {
-                _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
+                try
+                {
+                    markers = _chapters.GetChapters(file.Id);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "No chapters for {Id}", file.Id);
+                }
             }
 
             var ordered = markers.Where(c => c.StartPositionTicks >= 0 && (runtime <= 0 || c.StartPositionTicks < runtime))
                 .OrderBy(c => c.StartPositionTicks)
                 .ToList();
 
-            if (ordered.Count > 1)
+            if (ordered.Count > 1 || (edited && ordered.Count == 1))
             {
                 embedded = true;
                 for (var ci = 0; ci < ordered.Count; ci++)
@@ -446,7 +464,12 @@ public sealed partial class BookService
             else
             {
                 string title;
-                if (book.Files.Count == 1)
+                string? named = null;
+                if (edits?.FileTitles?.TryGetValue(fi, out named) == true)
+                {
+                    title = named!;
+                }
+                else if (book.Files.Count == 1)
                 {
                     title = book.Title;
                 }
@@ -500,12 +523,32 @@ public sealed partial class BookService
     // ------------------------------------------------------------------ shelves
 
     /// <summary>
-    /// Both home shelves in one pass over the user's books.
+    /// How many times the user finished the book: as recorded, and at least once while it is finished (a book finished
+    /// before the record was kept).
+    /// </summary>
+    public int TimesFinished(Book book, User user, ResumePoint resume) =>
+        Math.Max(_listening.TimesFinished(user.Id, book.Id), resume.IsFinished ? 1 : 0);
+
+    /// <summary>
+    /// Records a finish when the book is finished now and wasn't before the change the caller just made (playback reaching
+    /// the end, Mark played, "listened up to here" on the last chapter).
+    /// </summary>
+    public void NoteFinished(Book book, User user, bool wasFinished)
+    {
+        if (!wasFinished && GetResume(book, user).IsFinished)
+        {
+            _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0));
+        }
+    }
+
+    /// <summary>
+    /// The home shelves in one pass over the user's books.
     /// Continue Listening: books in progress, plus the next unstarted book of any series the user is part-way
     /// through (only when nothing in that series is in progress, so there is never a second card for one series).
-    /// Recently Added: newest books the user has never started.
+    /// Recently Added: newest books the user has never started. Listen again (when asked for): finished books, the most
+    /// recently finished first.
     /// </summary>
-    public HomeDto GetHome(User user, int limit, bool includeNextInSeries)
+    public HomeDto GetHome(User user, int limit, bool includeNextInSeries, bool includeListenAgain = false)
     {
         // Progress is needed for every book to choose; the full card (cover tag etc.) only for the ones shown.
         var all = GetVisibleBooks(user).Select(b => (Book: b, Resume: GetResume(b, user))).ToList();
@@ -555,7 +598,14 @@ public sealed partial class BookService
                 .OrderByDescending(x => x.Book.DateAdded)
                 .Take(limit)
                 .Select(x => ToSummary(x.Book, user, x.Resume))
-                .ToList()
+                .ToList(),
+            ListenAgain = includeListenAgain
+                ? all.Where(x => x.Resume.IsFinished)
+                    .OrderByDescending(x => x.Resume.LastActivityUtc ?? DateTime.MinValue)
+                    .Take(limit)
+                    .Select(x => ToSummary(x.Book, user, x.Resume))
+                    .ToList()
+                : new List<BookSummaryDto>()
         };
     }
 

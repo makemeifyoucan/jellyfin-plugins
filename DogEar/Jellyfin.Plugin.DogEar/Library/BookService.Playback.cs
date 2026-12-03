@@ -226,9 +226,16 @@ public sealed partial class BookService
     public void ListeningAgain(Book? book, User user, Guid fileId)
     {
         var at = book?.IndexOf(fileId) ?? -1;
-        if (book is null || at < 0 || at == book.Files.Count - 1 || !GetResume(book, user).IsFinished)
+        if (book is null || at < 0 || GetResume(book, user) is not { IsFinished: true } resume)
         {
             return;
+        }
+
+        // Finished before finishes were recorded (a one-file book too): that listen counts, so this one makes it twice
+        // when it ends.
+        if (_listening.TimesFinished(user.Id, book.Id) == 0)
+        {
+            _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }
 
         for (var i = at + 1; i < book.Files.Count; i++)
@@ -245,6 +252,7 @@ public sealed partial class BookService
 
     public void MarkFinished(Book book, User user)
     {
+        var wasFinished = GetResume(book, user).IsFinished;
         foreach (var f in book.Files)
         {
             _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, KeyAt(book, f));
@@ -257,6 +265,8 @@ public sealed partial class BookService
                 _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
             }
         }
+
+        NoteFinished(book, user, wasFinished);
     }
 
     public void ResetProgress(Book book, User user)
@@ -282,6 +292,7 @@ public sealed partial class BookService
     /// </summary>
     public void SetPosition(Book book, User user, long bookPositionTicks)
     {
+        var wasFinished = GetResume(book, user).IsFinished;
         var total = book.DurationTicks;
         bookPositionTicks = Math.Clamp(bookPositionTicks, 0, Math.Max(0, total));
         long acc = 0;
@@ -328,5 +339,7 @@ public sealed partial class BookService
 
             acc += rt;
         }
+
+        NoteFinished(book, user, wasFinished);
     }
 }

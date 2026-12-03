@@ -13,12 +13,12 @@ function check(name, ok, detail) {
 }
 
 const BOOLS = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
-    'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons', 'AlwaysShowNativeStopButton',
+    'ShowNewInSeriesShelf', 'ShowListenAgainShelf', 'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons', 'AlwaysShowNativeStopButton',
     'FetchMetadataAfterScan', 'OverwriteExistingMetadata', 'UseOnlineTitles', 'ReadSidecarChapters', 'UseAudibleChapters', 'SmartRewind',
     'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost'];
 const CONFIG = {
     AutoResumeSingleFile: true, AutoResumeMultiFile: false, InjectWebClient: true, ShowHomeShelf: true, ShowRecentlyAddedShelf: false,
-    ShowNextInSeries: true, HideNativeContinueListening: true, HideNativeRecentlyAdded: false, OpenLibrariesInBrowser: true,
+    ShowNextInSeries: true, ShowNewInSeriesShelf: true, ShowListenAgainShelf: false, HideNativeContinueListening: true, HideNativeRecentlyAdded: false, OpenLibrariesInBrowser: true,
     ShowDetailButtons: true, AlwaysShowNativeStopButton: false, FetchMetadataAfterScan: true, OverwriteExistingMetadata: false,
     UseOnlineTitles: false, ReadSidecarChapters: true, UseAudibleChapters: false, SmartRewind: true, SkipCredits: false,
     AutoPlayNextInSeries: true, EnableVoiceBoost: true,
@@ -93,13 +93,19 @@ async function open(opts = {}) {
             (HTML.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (HTML.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
         check('page: Web Client Fixes not installed: the notice shows', !s.q('abpFixesNotice').classList.contains('hide'));
         check('page: loaded, spinner gone', s.loading === 0, s.loading);
+        const again = s.q('ShowListenAgainShelf').closest('.checkboxContainer-withDescription');
+        check('page: the Listen Again switch, with its sentence, under the home rows', again && /Listen Again/.test(again.textContent) &&
+            again.querySelector('.fieldDescription.checkboxFieldDescription') && again.closest('.abGroup').querySelector('h3').textContent === 'Web and Android app' &&
+            again.previousElementSibling.contains(s.q('ShowNewInSeriesShelf')) && again.previousElementSibling.previousElementSibling.contains(s.q('ShowNextInSeries')));
         s.q('SkipCredits').checked = true;
+        s.q('ShowListenAgainShelf').checked = true;
+        s.q('ShowNewInSeriesShelf').checked = false;
         s.q('SkipBackSeconds').value = '20';
         s.q('MetadataSources').value = ' OpenLibrary , Audible ,';
         libs.querySelector('[data-id="bbbb2222"]').checked = true;
         await s.save();
         const c = s.saved[0];
-        check('save: writes the page over the stored settings', s.saved.length === 1 && c.SkipCredits === true && c.SkipBackSeconds === 20 &&
+        check('save: writes the page over the stored settings', s.saved.length === 1 && c.SkipCredits === true && c.ShowListenAgainShelf === true && c.ShowNewInSeriesShelf === false && c.SkipBackSeconds === 20 &&
             c.MetadataSources.join() === 'OpenLibrary,Audible' && c.LibraryIds.join() === 'aaaa1111,bbbb2222' && c.Other === 'kept' && c.AudibleRegion === 'uk');
         check('save: spinner gone', s.loading === 0, s.loading);
         s.w.close();

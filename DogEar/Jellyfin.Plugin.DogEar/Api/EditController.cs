@@ -54,6 +54,20 @@ public sealed class EditController : AudiobooksControllerBase
         return NoContent();
     }
 
+    /// <summary>Saves the book's chapters as edited on its page: the whole list (renamed, added, moved, deleted).</summary>
+    [HttpPost("Books/{id}/Chapters")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult SaveChapters([FromRoute] Guid id, [FromBody] ChaptersEditRequest request)
+    {
+        var (_, book, error) = Resolve(id);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        return Books.EditChapters(book!, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : NoContent();
+    }
+
     /// <summary>Uploads a cover: send the image bytes as the body with an image/* Content-Type.</summary>
     [HttpPost("Books/{id}/Image")]
     [Authorize(Policy = Policies.RequiresElevation)]
