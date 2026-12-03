@@ -63,7 +63,8 @@ public static partial class TextMatch
     }
 
     /// <summary>
-    /// 0..1 similarity based on token overlap plus edit distance, tolerant of subtitles ("Title: A Novel").
+    /// 0..1 similarity of title <paramref name="a"/> (what we have: a folder title, a search) to title <paramref name="b"/>
+    /// (a candidate), from word overlap and edit distance, tolerant of the candidate's subtitles ("Title: A Novel").
     /// </summary>
     public static double Similarity(string? a, string? b)
     {
@@ -79,31 +80,92 @@ public static partial class TextMatch
             return 1;
         }
 
-        // A title followed by a subtitle ("Dune" vs "Dune: Book One", "Circe: A Novel") is a strong match; followed by
-        // more words of its own ("Dune" vs "Dune Messiah", the sequel) it is not, and is scored like any other title.
-        if (IsSubtitled(na, nb, b) || IsSubtitled(nb, na, a))
-        {
-            return 0.92;
-        }
-
         var ta = Tokens(na);
         var tb = Tokens(nb);
-        double jaccard = 0;
-        if (ta.Count > 0 && tb.Count > 0)
+
+        // A number in our title that the candidate lacks, or has differently, makes it another volume: "The Expanse 3"
+        // is not "The Expanse 9", "Dungeon Crawler Carl 3" is not the first book, named after the series.
+        var cap = NumbersDiffer(ta, tb) ? 0.5 : 1.0;
+
+        // The candidate is our title and a subtitle ("Dune" vs "Dune: Book One", "Circe: A Novel"): a strong match;
+        // followed by more words of its own ("Dune Messiah", the sequel) it is not. The other way round, only by its
+        // words: a dash in our title is often "Series - Title", so "Red Rising - Golden Son" isn't "Red Rising".
+        if (IsSubtitled(na, nb, b) || IsSubtitled(nb, na, null))
         {
-            var inter = ta.Count(tb.Contains);
-            jaccard = (double)inter / (ta.Count + tb.Count - inter);
+            return Math.Min(0.92, cap);
         }
 
-        // Edit distance on at most 200 characters, measured against what was compared.
-        var la = Math.Min(na.Length, MaxCompare);
-        var lb = Math.Min(nb.Length, MaxCompare);
-        var lev = 1.0 - ((double)Levenshtein(na, nb) / Math.Max(la, lb));
-        return Math.Max(jaccard, lev);
+        // Words on both sides that the other lacks ("Children of Time", "Children of Ruin"): another title, however
+        // close the spelling, so the overlap of words decides. Spelling slips are one word each and still match.
+        var (jaccard, bothHaveOwnWords) = Overlap(ta, tb);
+        return Math.Min(bothHaveOwnWords ? jaccard : Math.Max(jaccard, Spelling(na, nb)), cap);
     }
 
-    // shorter is a prefix of longer (normalised), and the rest is a subtitle: marked as one in the original text
-    // (a colon, dash or bracket right after the title) or made only of subtitle words and numbers.
+    // People's names: word overlap or spelling, whichever is closer ("Matt Dinniman", "Matthew Dinniman").
+    private static double NameSimilarity(string a, string b)
+    {
+        var na = Normalise(a);
+        var nb = Normalise(b);
+        if (na.Length == 0 || nb.Length == 0)
+        {
+            return 0;
+        }
+
+        return na == nb ? 1 : Math.Max(Overlap(Tokens(na), Tokens(nb)).Jaccard, Spelling(na, nb));
+    }
+
+    // Jaccard overlap of two word sets (a word one letter off counts), and whether each side has words the other lacks.
+    private static (double Jaccard, bool BothHaveOwnWords) Overlap(HashSet<string> ta, HashSet<string> tb)
+    {
+        if (ta.Count == 0 || tb.Count == 0)
+        {
+            return (0, false);
+        }
+
+        var inter = 0;
+        var matched = new HashSet<string>(StringComparer.Ordinal); // tb's words that match one of ta's
+        foreach (var t in ta)
+        {
+            var hit = false;
+            foreach (var u in tb)
+            {
+                if (SameWord(t, u))
+                {
+                    matched.Add(u);
+                    hit = true;
+                }
+            }
+
+            inter += hit ? 1 : 0;
+        }
+
+        return ((double)inter / (ta.Count + tb.Count - inter), inter < ta.Count && matched.Count < tb.Count);
+    }
+
+    // 1 - edit distance on at most 200 characters, measured against what was compared.
+    private static double Spelling(string na, string nb) =>
+        1.0 - ((double)Levenshtein(na, nb) / Math.Max(Math.Min(na.Length, MaxCompare), Math.Min(nb.Length, MaxCompare)));
+
+    // The same word, or one letter off in a long one (a typo in a folder name). Numbers must be equal.
+    private static bool SameWord(string x, string y) =>
+        x == y || (x.Length >= 5 && y.Length >= 5 && Math.Abs(x.Length - y.Length) <= 1 && !x.Any(char.IsDigit) && !y.Any(char.IsDigit) && Levenshtein(x, y) <= 1);
+
+    // Ours only "1" against a candidate with no number: book 1, named after its series ("Dungeon Crawler Carl 1").
+    private static bool NumbersDiffer(HashSet<string> ours, HashSet<string> theirs)
+    {
+        var mine = Numbers(ours);
+        var other = Numbers(theirs);
+        return mine.Count > 0 && !mine.SetEquals(other) && !(other.Count == 0 && mine.Count == 1 && mine.Contains("1"));
+    }
+
+    // Numbers aren't stop words, so a title's tokens hold all of them.
+    private static HashSet<string> Numbers(HashSet<string> tokens) =>
+        tokens.Where(IsNumber).Select(w => w.TrimStart('0')).ToHashSet(StringComparer.Ordinal);
+
+    private static bool IsNumber(string word) => word.All(char.IsDigit);
+
+    // shorter is a prefix of longer (normalised), and the rest is a subtitle: made only of subtitle words and numbers, or
+    // marked as one in the original text (a colon, dash or bracket right after the title).
     private static bool IsSubtitled(string shorter, string longer, string? longerRaw)
     {
         if (!longer.StartsWith(shorter + " ", StringComparison.Ordinal))
@@ -111,8 +173,7 @@ public static partial class TextMatch
             return false;
         }
 
-        var rest = longer[(shorter.Length + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (rest.All(w => SubtitleWords.Contains(w) || w.All(char.IsDigit)))
+        if (longer[(shorter.Length + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w => SubtitleWords.Contains(w) || IsNumber(w)))
         {
             return true;
         }
@@ -138,7 +199,7 @@ public static partial class TextMatch
         var wantedFlipped = Flip(wanted);
         foreach (var a in authors)
         {
-            best = Math.Max(best, Math.Max(Similarity(wanted, a), Similarity(wantedFlipped, a)));
+            best = Math.Max(best, Math.Max(NameSimilarity(wanted, a), NameSimilarity(wantedFlipped, a)));
         }
 
         return best;
@@ -149,10 +210,51 @@ public static partial class TextMatch
     /// </summary>
     public static double Score(string title, string? author, string candidateTitle, string? candidateSubtitle, IEnumerable<string> candidateAuthors)
     {
-        var t = Math.Max(Similarity(title, candidateTitle), Similarity(title, (candidateTitle + " " + candidateSubtitle).Trim()));
+        var t = TitleScore(title, candidateTitle, candidateSubtitle);
+
+        // "Series - Title", a common folder name: the part after the dash is the title too. "Title - Series 3" the other
+        // way round: when the part after the dash is a series name and a number, the part before it is the title.
+        var dash = SpacedDash(title);
+        if (dash > 0)
+        {
+            var after = title[(dash + 2)..];
+            t = Math.Max(t, TitleScore(after, candidateTitle, candidateSubtitle));
+            if (NamesSeriesAndNumber(after))
+            {
+                t = Math.Max(t, TitleScore(title[..(dash - 1)], candidateTitle, candidateSubtitle));
+            }
+        }
+
         var au = AuthorSimilarity(author, candidateAuthors);
         return (t * 0.7) + (au * 0.3);
     }
+
+    private static readonly SearchValues<char> Dashes = SearchValues.Create("-\u2013\u2014");
+
+    // The first dash with a space on each side ("Red Rising - Golden Son"), not a hyphen inside a word ("Spider-Man").
+    private static int SpacedDash(string title)
+    {
+        for (var i = 1; i + 2 < title.Length; i++)
+        {
+            if (Dashes.Contains(title[i]) && title[i - 1] == ' ' && title[i + 1] == ' ')
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // "The Expanse 1": a number and a word of a name. Not "3" or "Book 3" alone, which name no series ("Dungeon Crawler
+    // Carl - 3" is book 3, not the first book, named after the series).
+    private static bool NamesSeriesAndNumber(string part)
+    {
+        var words = Tokens(Normalise(part));
+        return words.Any(IsNumber) && words.Any(w => !IsNumber(w) && !SubtitleWords.Contains(w));
+    }
+
+    private static double TitleScore(string title, string candidateTitle, string? candidateSubtitle) =>
+        Math.Max(Similarity(title, candidateTitle), Similarity(title, (candidateTitle + " " + candidateSubtitle).Trim()));
 
     /// <summary>
     /// Converts HTML descriptions to plain text with paragraph breaks.

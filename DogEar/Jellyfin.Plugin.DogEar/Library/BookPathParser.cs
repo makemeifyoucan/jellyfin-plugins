@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.DogEar.Library;
@@ -39,12 +40,14 @@ public static partial class BookPathParser
     [GeneratedRegex(@"^(cd|dis[ck])[\s._-]*\d+\b.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiscFolderRegex();
 
-    // "Book 3 - Title", "Vol. 2 - Title", "#4 - Title", "03 - Title", "3. Title", "1.5 - Title"
-    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>\d{1,3}(?:\.\d{1,2})?)\s*(?:[-–—:._)]\s*|\s+-\s+)(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // "Book 3 - Title", "Vol. 2 - Title", "#4 - Title", "03 - Title", "3. Title", "1.5 - Title". A dot followed by digits
+    // is part of a number, not a separator: "4.50 from Paddington" is not book 4.
+    [GeneratedRegex(@"^\s*(?:(?:book|bk|vol(?:ume)?|part|no)\.?\s*|#)?(?<idx>\d{1,3}(?:\.\d{1,2})?)\s*(?:(?:[-–—:_)]|\.(?!\s*\d))\s*|\s+-\s+)(?<rest>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LeadingIndexRegex();
 
-    // "7 Harry Potter and the Deathly Hallows" - a bare number and a space. Only used inside a series folder.
-    [GeneratedRegex(@"^\s*(?<idx>\d{1,3}(?:\.\d{1,2})?)\s+(?<rest>[^\d\s].*)$", RegexOptions.CultureInvariant)]
+    // "7 Harry Potter and the Deathly Hallows" - a bare number and a space. Only used inside a series folder. A half step
+    // has one decimal ("1.5 Novella"): "4.50 from Paddington" is a title.
+    [GeneratedRegex(@"^\s*(?<idx>\d{1,3}(?:\.\d)?)\s+(?<rest>[^\d\s].*)$", RegexOptions.CultureInvariant)]
     private static partial Regex BareIndexRegex();
 
     // "Title - Book 3", "Title (Book 3)", "Title, Book 3"
@@ -55,7 +58,7 @@ public static partial class BookPathParser
     [GeneratedRegex(@"[\(\[]\s*(?<year>(?:1[5-9]|20)\d{2})\s*[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketYearRegex();
 
-    [GeneratedRegex(@"^\s*(?<year>(?:1[5-9]|20)\d{2})\s*[-–—._]\s*(?<rest>.+)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\s*(?<year>(?:1[5-9]|20)\d{2})\s*(?:[-–—_]|\.(?!\s*\d))\s*(?<rest>.+)$", RegexOptions.CultureInvariant)]
     private static partial Regex LeadingYearRegex();
 
     // Tags that release groups like to append: "(Unabridged)", "[MP3]", "{128k}"
@@ -137,7 +140,7 @@ public static partial class BookPathParser
         else
         {
             var ly = LeadingYearRegex().Match(s);
-            if (ly.Success)
+            if (ly.Success && HasLetters(ly))
             {
                 year = int.Parse(ly.Groups["year"].Value, CultureInfo.InvariantCulture);
                 s = ly.Groups["rest"].Value.Trim();
@@ -155,7 +158,7 @@ public static partial class BookPathParser
         }
 
         var lm = LeadingIndexRegex().Match(s);
-        if (lm.Success && lm.Groups["rest"].Value.Trim().Length > 0)
+        if (lm.Success && (HasLetters(lm) || lm.Groups["rest"].Value.Count(char.IsDigit) >= 3))
         {
             seriesIndex = decimal.Parse(lm.Groups["idx"].Value, CultureInfo.InvariantCulture);
             s = lm.Groups["rest"].Value.Trim();
@@ -178,6 +181,10 @@ public static partial class BookPathParser
         s = MultiSpaceRegex().Replace(s.Trim(' ', '-', '–', '—', '.', ','), " ");
         title = s.Length == 0 ? (raw ?? string.Empty).Trim() : s;
     }
+
+    // What follows a leading number is a title only if it has letters: "1984 - 2" is not a book called "2". After a book
+    // number, a title of three digits or more is one too ("Book 2 - 2010", "3 - 2061", "1 - 11.22.63").
+    private static bool HasLetters(Match m) => m.Groups["rest"].Value.Any(char.IsLetter);
 
     /// <summary>
     /// Light clean-up for author and series folder names.

@@ -64,6 +64,26 @@ public sealed class BookCandidate
     public double Score { get; set; }
 
     public string MatchId => Source + ":" + Id;
+
+    /// <summary>Fills in what this record lacks from another record of the same book (a fuller or a thinner one).</summary>
+    public BookCandidate FillFrom(BookCandidate other)
+    {
+        Title = string.IsNullOrEmpty(Title) ? other.Title : Title;
+        Subtitle ??= other.Subtitle;
+        Description ??= other.Description;
+        CoverUrl ??= other.CoverUrl;
+        Series ??= other.Series;
+        SeriesIndex ??= other.SeriesIndex;
+        Year ??= other.Year;
+        ReleaseDate ??= other.ReleaseDate;
+        Publisher ??= other.Publisher;
+        Isbn ??= other.Isbn;
+        DurationMinutes ??= other.DurationMinutes;
+        Authors = Authors.Count == 0 ? other.Authors : Authors;
+        Narrators = Narrators.Count == 0 ? other.Narrators : Narrators;
+        Genres = Genres.Count == 0 ? other.Genres : Genres;
+        return this;
+    }
 }
 
 /// <summary>

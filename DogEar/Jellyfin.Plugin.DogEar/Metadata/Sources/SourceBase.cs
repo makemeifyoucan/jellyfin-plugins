@@ -81,38 +81,26 @@ public abstract class SourceBase : IBookMetadataSource
 public static class ResponseCache
 {
     // At most ~300 answers of up to 256 KB (searches are typically 10-60 KB) for half an hour.
-    private const int MaxEntries = 300;
-    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime At, string Text)> Entries = new(StringComparer.Ordinal);
+    private static readonly Storage.ExpiringCache<string, string> Entries = new(TimeSpan.FromMinutes(30), 300, StringComparer.Ordinal);
 
-    public static string? TryGet(string url) =>
-        Entries.TryGetValue(url, out var e) && DateTime.UtcNow - e.At < Lifetime ? e.Text : null;
+    /// <summary>Gets or sets how long an answer is kept.</summary>
+    public static TimeSpan Lifetime
+    {
+        get => Entries.Lifetime;
+        set => Entries.Lifetime = value;
+    }
+
+    /// <summary>Gets the number of answers held.</summary>
+    public static int Count => Entries.Count;
+
+    public static string? TryGet(string url) => Entries.TryGet(url, out var text) ? text : null;
 
     public static void Set(string url, string text)
     {
-        if (text.Length > 256 * 1024)
+        if (text.Length <= 256 * 1024)
         {
-            return;
+            Entries.Set(url, text);
         }
-
-        if (Entries.Count >= MaxEntries)
-        {
-            var now = DateTime.UtcNow;
-            foreach (var old in Entries.Where(e => now - e.Value.At >= Lifetime).Select(e => e.Key).ToList())
-            {
-                Entries.TryRemove(old, out _);
-            }
-
-            if (Entries.Count >= MaxEntries)
-            {
-                foreach (var oldest in Entries.OrderBy(e => e.Value.At).Take(MaxEntries / 4).Select(e => e.Key).ToList())
-                {
-                    Entries.TryRemove(oldest, out _);
-                }
-            }
-        }
-
-        Entries[url] = (DateTime.UtcNow, text);
     }
 
     public static void Clear() => Entries.Clear();

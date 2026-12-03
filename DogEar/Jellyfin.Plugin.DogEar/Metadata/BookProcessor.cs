@@ -20,14 +20,16 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 public sealed class BookProcessor
 {
     private readonly BookMetadataService _metadata;
+    private readonly BookOverrides _overrides;
     private readonly IChapterManager _chapters;
     private readonly ScanState _state;
     private readonly ILogger<BookProcessor> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public BookProcessor(BookMetadataService metadata, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
+    public BookProcessor(BookMetadataService metadata, BookOverrides overrides, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
     {
         _metadata = metadata;
+        _overrides = overrides;
         _chapters = chapters;
         _state = state;
         _logger = logger;
@@ -87,7 +89,9 @@ public sealed class BookProcessor
         var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
         if (c is not null)
         {
-            await _metadata.ApplyAsync(folder, c, overwrite, ct).ConfigureAwait(false);
+            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on.
+            var ownCover = _overrides.Get(book.Key) is { } o && (o.CoverFile is not null || o.CoverUrl is not null);
+            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct, keepCover: ownCover).ConfigureAwait(false);
         }
 
         _state.MarkTried(attempt, complete: Complete(folder));
