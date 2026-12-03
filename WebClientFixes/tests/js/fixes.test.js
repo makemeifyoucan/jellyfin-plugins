@@ -2892,6 +2892,21 @@ function fakePm(extra = {}) {
         p.w.close();
     });
     test('user-policy', async check => {
+        // playing-favorite watches requests through the same hook, and registers first (user-policy waits for the
+        // query client): each save still reaches user-policy, through fetch and through XMLHttpRequest.
+        const [viaFetch, viaXhr] = await Promise.all([userPage(['playing-favorite', 'user-policy']), userPage(['playing-favorite', 'user-policy'])]);
+        await viaFetch.w.fetch('http://srv/Users/u1/FavoriteItems/item1', { method: 'POST' });
+        await viaFetch.accessSave();
+        await viaXhr.parentalSave();
+        await wait(POLICY_JUDGED);
+        await viaFetch.profileSave();
+        await viaXhr.profileSave();
+        check('user-policy: with playing-favorite on too: the Access save (fetch) is kept', viaFetch.server.policy.EnableAllDevices === false && viaFetch.marked() === 1 && viaFetch.count() === 1, JSON.stringify(viaFetch.server.policy));
+        check('user-policy: ...and the Parental Control save (XMLHttpRequest)', viaXhr.server.policy.MaxParentalRating === 7 && viaXhr.marked() === 1 && viaXhr.count() === 1, JSON.stringify(viaXhr.server.policy));
+        viaFetch.w.close();
+        viaXhr.w.close();
+    });
+    test('user-policy', async check => {
         // A Jellyfin that marks the user stale itself after the save, a moment later (the fix waits for it).
         const runs = await Promise.all([userPage(['user-policy'], { fixed: 0 }), userPage(['user-policy'], { fixed: 100 })]);
         for (const p of runs) {
@@ -3773,8 +3788,15 @@ function fakePm(extra = {}) {
         const byName = name => told[names.indexOf(name)];
         check('0.16 server-name check: 12.4\'s fresh null is the bug, and repaired', byName('12.4') === 'server-name:bug' && runs[names.indexOf('12.4')].name === 'Living Room' && appliedCount(runs[names.indexOf('12.4')].s.w, 'server-name') === 1, told.join(' / '));
         check('0.16 server-name check: a refused query Jellyfin leaves stale (failed, marked stale, stamped old) is a clean pass', ['left failed', 'null marked stale by Jellyfin', 'null stamped old'].every(name => byName(name) === 'server-name:clean'), told.join(' / '));
-        check('0.16 server-name check: one gone from the cache with no answer written, or another refusal, tells nothing', byName('removed') === '' && byName('refused with 500') === '', told.join(' / '));
+        check('0.16 server-name check: one Jellyfin\'s handler removes (the fix its comment intends) is a clean pass too', byName('removed') === 'server-name:clean', told.join(' / '));
+        check('0.16 server-name check: another refusal tells nothing', byName('refused with 500') === '', told.join(' / '));
         runs.forEach(n => n.s.w.close());
+        // A refusal heard for a query the cache no longer holds (cleared before it): nothing to tell from.
+        const gone = await signInAgain('f=&c=server-name');
+        gone.client.getQueryCache().listeners.forEach(l => l({ type: 'updated', action: { type: 'error', error: { status: 401 } }, query: { queryKey: ['Gone'], queryHash: '["Gone"]', state: { status: 'error', errorUpdatedAt: 1 } } }));
+        await wait(0);
+        check('0.16 server-name check: a query refused after leaving the cache tells nothing', checks(gone.s.posts).join() === '', checks(gone.s.posts).join());
+        gone.s.w.close();
     });
     test('server-name', async check => {
         const runs = await Promise.all([signInAgain('f=&w=server-name', { jellyfin: () => {} }), signInAgain('f=&w=server-name')]);

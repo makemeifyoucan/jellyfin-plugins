@@ -168,10 +168,11 @@ What counts, for each fix:
 - `server-name`: a query refused with HTTP 401 (`error.response.status`, `.status` or `.statusCode`, as jellyfin-web reads
   it), heard on the query cache's events and looked at once jellyfin-web's own handler has run. Left as an answer counted
   fresh (a success written since the refusal, not marked stale: jellyfin-web 12.4's `null`) is the bug (and it is marked
-  stale, as the fix always does); left stale (still failed, marked stale, or fetching again) is a clean pass. A query
-  gone from the cache with no answer written tells nothing: signing out clears the cache, so that can't be told apart
-  from a fix that removes the query. Such refusals come mostly while signing out, and when a sign-in is ended from
-  another device.
+  stale, as the fix always does); left stale (still failed, marked stale, or fetching again) is a clean pass, and so is
+  removed by jellyfin-web's handler (in the cache when refused, gone once the handler has run), the fix its own comment
+  intends. Signing out's `clear()` can't be mistaken for that: it cancels queries silently, so no refusal is heard, and a
+  query not in the cache when refused tells nothing. Such refusals come mostly while signing out, and when a sign-in is
+  ended from another device.
 
 Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in `Fixes.cs`): on that
 Jellyfin or later the fix is retired at start-up without checks, once: an admin who turns it back on keeps it on through

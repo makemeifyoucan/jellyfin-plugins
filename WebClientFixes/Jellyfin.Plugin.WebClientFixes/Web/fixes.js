@@ -470,7 +470,8 @@
     // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
     // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
     // that type, dispatch() being Jellyfin's own trigger for that very call, and every other event goes to Jellyfin's
-    // trigger unchanged. ev is window.Events (from whenSet). The wrapper, or null where Events has no trigger.
+    // trigger unchanged. ev is window.Events (from whenSet). The wrapper, or null where Events has no trigger. A second
+    // handler for a type runs first, its dispatch() going on to the one before.
     var triggerHandlers = Object.create(null), triggerWrapper = null;
 
     function onTrigger(ev, type, handler) {
@@ -488,7 +489,10 @@
                 return handle(obj, args, function () { return original.apply(self, call); });
             };
         }
-        triggerHandlers[type] = handler;
+        var before = triggerHandlers[type];
+        triggerHandlers[type] = !before ? handler : function (obj, args, dispatch) {
+            return handler(obj, args, function () { return before(obj, args, dispatch); });
+        };
         return triggerWrapper;
     }
 
@@ -3192,8 +3196,10 @@
     // Jellyfin means, but the next sign-in, page or reload fetches it anew. Heard on the query cache's own events (an
     // error with HTTP 401), looked at a microtask later, after the cache's onError; nothing of jellyfin-web's is wrapped.
     // Checking: a refused query left as a fresh answer is the bug (and marked stale, as the fix always does); one left
-    // stale (still failed, marked stale, fetching again) is a clean pass; one gone from the cache with no answer written
-    // tells nothing (signing out clears the cache). Watching (off): the fresh answer is left until that bug is seen.
+    // stale (still failed, marked stale, fetching again) is a clean pass, and so is one jellyfin-web's handler removed
+    // (in the cache when refused, gone once the handler has run: nothing else runs in between, and signing out's clear()
+    // cancels queries silently, with no refusal heard). One not in the cache when refused tells nothing. Watching (off):
+    // the fresh answer is left until that bug is seen.
     function unauthorized(error) {
         return (error && ((error.response && error.response.status) || error.status || error.statusCode)) === 401;
     }
@@ -3212,8 +3218,13 @@
         return !!st && st.status === 'success' && !st.isInvalidated && st.dataUpdatedAt >= refusedAt;
     }
 
-    function judgeRefused(cache, query, refusedAt) {
-        var now = typeof cache.get === 'function' ? cache.get(query.queryHash) : cache.find({ queryKey: query.queryKey, exact: true });
+    // The query the cache holds under the refused one's key now, if any.
+    function cachedNow(cache, query) {
+        return typeof cache.get === 'function' ? cache.get(query.queryHash) : cache.find({ queryKey: query.queryKey, exact: true });
+    }
+
+    function judgeRefused(cache, query, refusedAt, wasCached) {
+        var now = cachedNow(cache, query);
         var fresh = answeredFresh(now, refusedAt);
         if (fresh || answeredFresh(query, refusedAt)) {
             var what = keyWords(query.queryKey);
@@ -3224,6 +3235,8 @@
             }
         } else if (now === query) {
             evidence('server-name', 'clean', keyWords(query.queryKey) + ': Jellyfin left a request refused with 401 stale');
+        } else if (wasCached) {
+            evidence('server-name', 'clean', keyWords(query.queryKey) + ': Jellyfin removed a request refused with 401');
         }
     }
 
@@ -3238,10 +3251,10 @@
                 if (!action || action.type !== 'error' || !query || !unauthorized(action.error)) {
                     return;
                 }
-                var refusedAt = (query.state && query.state.errorUpdatedAt) || Date.now();
+                var refusedAt = (query.state && query.state.errorUpdatedAt) || Date.now(), wasCached = cachedNow(cache, query) === query;
                 // The cache calls jellyfin-web's onError right after telling its listeners: looked at once that has run.
                 Promise.resolve().then(function () {
-                    judgeRefused(cache, query, refusedAt);
+                    judgeRefused(cache, query, refusedAt, wasCached);
                 }).catch(function () { /* the query stays as Jellyfin left it */ });
             } catch (e) { /* jellyfin-web's own handling goes on */ }
         });
