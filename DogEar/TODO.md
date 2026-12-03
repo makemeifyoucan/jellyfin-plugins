@@ -5,8 +5,9 @@ it once it ships (its changelog line is then the record). Rough effort: S (an af
 
 ## Sleep timer (M)
 
-- A **+5 min** button on the player while the timer fades out, so a sleepy listener can stretch it without opening the
-  menu. On phones, shaking to extend, if the Android app's web view passes device motion through.
+- A **+5 min** button on the player in the timer's last minute, so a sleepy listener can stretch it without opening
+  the menu (the fade-out alone is only the last 10 s, too short to react in). On phones, shaking to extend, if the
+  Android app's web view passes device motion through.
 - **Remember the last choice** (per user, on the server like speed) and offer it first.
 - Optional **bedtime start**: from a set hour, starting a book also starts the last timer choice.
 - Today the timer runs on while paused and ends if it runs out meanwhile (0.5.1.0): keep that, or pause it with the
@@ -54,9 +55,10 @@ it once it ships (its changelog line is then the record). Rough effort: S (an af
   each file's `loadedmetadata`, not `defaultPlaybackRate`, which carries into whatever plays next on the element (today
   `resetElement` puts it back).
 - Script size isn't a reason: Jellyfin already serves the plugin's scripts Brotli-compressed (measured on 12.4:
-  `audiobooks.js` is 193 KB, 59 KB on the wire).
+  `audiobooks.js`, about 200 KB, is about 60 KB on the wire).
 
 ## Small things
 
 - Metadata lookups don't remember "not found": a book whose ASIN Audnexus doesn't know asks Audnexus again on every
-  refresh before falling back to Audible's catalog. Cache the miss for a while (S).
+  refresh before falling back to Audible's catalog (`GetJsonAsync` keeps only successful answers). Cache a 404 for a
+  while, not a timeout or a server error, so an Audnexus outage still retries (S).
