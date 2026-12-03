@@ -59,12 +59,15 @@ it once it ships (its changelog line is then the record). Rough effort: S (an af
 ## Small things
 
 - **The web client's `index.html` goes out uncompressed, and never as a 304.** To edit it, `Web/WebClientInjection.cs`
-  removes the request's `Accept-Encoding`, `If-None-Match` and `If-Modified-Since`, so Jellyfin sends the plain page
-  and every load downloads it in full: about 6 KB where stock Jellyfin sends about 1.4 KB Brotli, or a 304 on a
-  reload. Fix: keep the client's original headers (in `HttpContext.Items`, unless another plugin's middleware already
-  saved them), and after editing, compress the result (Brotli, else gzip, as the client accepts), set an ETag of the
-  edited bytes, and answer a matching `If-None-Match` with 304. Only the outermost of the plugins' middlewares sees
-  the client's headers, so all three plugins have to use the same `Items` keys for this to work with several
-  installed. Web Client Fixes is getting this first: copy its version so the three match (S).
+  removes the request's `Accept-Encoding`, `If-None-Match` and `If-Modified-Since`, so Jellyfin sends the plain page and
+  every load downloads it in full: about 6 KB where stock Jellyfin sends about 1.4 KB Brotli, or a 304 on a reload. Web
+  Client Fixes has the change to copy (`Web/FixesInjection.cs`; on `main` with its next release): read those two headers
+  before removing them; after editing, set a strong ETag from a hash of the final bytes (with the plugin's own prefix)
+  and answer a matching `If-None-Match` with 304; otherwise send Brotli or gzip as the header's q-values ask, each copy
+  compressed once per page, with `Content-Encoding`, `Content-Length` and `Vary: Accept-Encoding`. The plugins'
+  middlewares wrap one another and only the outermost sees the device's headers: an inner one sees none and hands the
+  page on plain, so nothing has to be shared between them. With all three installed DogEar is the outermost (Jellyfin
+  loads plugins alphabetically), so its change is the one that counts there. `config.json`, which it edits too, could
+  get the same (S).
 - Metadata lookups don't remember "not found": a book whose ASIN Audnexus doesn't know asks Audnexus again on every
   refresh before falling back to Audible's catalog. Cache the miss for a while (S).
