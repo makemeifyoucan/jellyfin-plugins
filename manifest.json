@@ -105,6 +105,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.17.0.0",
+        "changelog": "six new fixes, each with its own switch, on by default and checked after each Jellyfin upgrade. Android app with a Chromecast: the playing bar and Remote Control no longer go away soon after something starts playing on the Chromecast, and a skip right then no longer starts it over (jellyfin-android #459). Chrome, Edge and the Android app: after Disconnect in the cast menu, picking the Chromecast again takes it back, with what it plays, instead of doing nothing until a reload (jellyfin-android #1842, jellyfin-web #35). TVs: moving down through the channels in Live TV › Guide, the guide scrolls so the highlighted channel stays in the middle of the screen instead of going off the bottom (jellyfin-web #5705). Jellyfin Desktop with \"Play next episode automatically\" off: going back after an episode ends no longer leaves the player's black screen behind (jellyfin-desktop #634). Every device: with a display language other than the browser's, Dashboard › Scheduled Tasks and a video's audio and subtitle names stay in the display language (jellyfin #18516, jellyfin-web #8708); a user whose access schedule (Parental Control) ends is signed out with \"Access is currently restricted. Please try again later.\" instead of seeing empty pages, and the server marks those refusals so other apps can tell too (jellyfin #17740, jellyfin-web #4447).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.17.0.0/webclientfixes_0.17.0.0.zip",
+        "checksum": "843db79f05f87a55e5e3c60b2bf9487b",
+        "timestamp": "2026-12-04T11:45:37Z"
+      },
+      {
         "version": "0.16.1.0",
         "changelog": "with \"Play next episode automatically\" on, the next episode plays again instead of stopping with \"There was an error processing the request\" (broken since 0.15.0.0 by the stuck now-playing bar fix's check); a fix that fails while Jellyfin sends one of its events now hands the event back to Jellyfin as if the plugin weren't there. With DogEar installed, the KDE Plasma media keys fix no longer takes every browser for one with Plasma's browser integration (it stepped in and counted where nothing needed fixing). Every web client on jellyfin-web's development version: Continue Watching, Next Up and Recently Added are fresh after a reload again (jellyfin-web #8862 changed how they load).",
         "targetAbi": "12.0.0.0",

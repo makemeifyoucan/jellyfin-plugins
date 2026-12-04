@@ -59,7 +59,7 @@ async function open(status, config) {
         check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows.length === 3 && rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
         check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
         check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
-        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixServerName', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
+        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixCastRepair', 'FixUiLanguage', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
         check('0.15 page: the four new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition'].every(id => s.q(id).checked));
         // The six fixes added later in 0.15, each under its device's heading, with a Details toggle naming its issue.
         const SIX = { FixAppAutoplay: ['Android', 'jellyfin-android/issues/2259'], FixAppBitrate: ['Android', 'jellyfin-android/issues/2227'], FixMouseCursor: ['Phones', 'jellyfin-web/issues/8716'],
@@ -76,15 +76,25 @@ async function open(status, config) {
         // 0.16's four: the heading, the issues (user-policy wasn't reported to Jellyfin: no link), the switch just before.
         const NEW = { FixTvHeader: ['TVs', ['jellyfin-web/issues/8868'], 'FixPauseKey'], FixKdeMediaKeys: ['Computers', ['jellyfin-web/issues/5208', 'jellyfin-web/issues/5087'], 'FixCardOverlay'],
             FixUserPolicy: ['Every device', [], 'FixDashboardPages'], FixServerName: ['Every device', ['jellyfin-web/issues/8753'], 'FixPlayingFavorite'] };
-        const placed = id => fixRow(id, NEW[id][0], NEW[id][1]) && s.q(NEW[id][2]).closest('.checkboxContainer').nextElementSibling === s.q(id).closest('.checkboxContainer');
+        // Whether a switch of table (id: [heading, issues, the switch just before]) is in its place; whether one is last there.
+        const placed = (table, id) => fixRow(id, table[id][0], table[id][1]) && s.q(table[id][2]).closest('.checkboxContainer').nextElementSibling === s.q(id).closest('.checkboxContainer');
+        const lastInGroup = id => [...s.q(id).closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q(id).closest('.checkboxContainer');
+        const misplaced = table => Object.keys(table).filter(id => !placed(table, id)).join();
         check('0.16 page: the four new switches show (on by default)', Object.keys(NEW).every(id => s.q(id).checked));
-        check('0.16 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', Object.keys(NEW).every(placed), Object.keys(NEW).filter(id => !placed(id)).join());
-        check('0.16 page: server-name is the last switch under Every device', [...s.q('FixServerName').closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q('FixServerName').closest('.checkboxContainer'));
+        check('0.16 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', !misplaced(NEW), misplaced(NEW));
+        // 0.17's six, the same way.
+        const SEVENTEEN = { FixCastRejoin: ['Android', ['jellyfin-android/issues/459'], 'FixAppBitrate'], FixTvGuideScroll: ['TVs', ['jellyfin-web/issues/5705'], 'FixTvHeader'],
+            FixEpisodeEnd: ['Computers', ['jellyfin-desktop/issues/634'], 'FixKdeMediaKeys'], FixUiLanguage: ['Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708'], 'FixServerName'],
+            FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35'], 'FixUiLanguage'],
+            FixParentalRefusal: ['Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447'], 'FixCastRepair'] };
+        check('0.17 page: the six new switches show (on by default)', Object.keys(SEVENTEEN).every(id => s.q(id).checked));
+        check('0.17 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', !misplaced(SEVENTEEN), misplaced(SEVENTEEN));
+        check('0.17 page: cast-rejoin, episode-end and parental-refusal are the last switches under Android, Computers and Every device', ['FixCastRejoin', 'FixEpisodeEnd', 'FixParentalRefusal'].every(lastInGroup));
         s.q('FixPauseKey').checked = false;
         await s.save();
-        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite'].every(id => s.saved[0][id] === true));
+        check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixCastRejoin', 'FixCastRepair'].every(id => s.saved[0][id] === true));
         const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
-        check('page: every checkbox on the page is saved, under its id', boxes.length === 25 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
+        check('page: every checkbox on the page is saved, under its id', boxes.length === 31 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
         s.q('wcfStatus').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());

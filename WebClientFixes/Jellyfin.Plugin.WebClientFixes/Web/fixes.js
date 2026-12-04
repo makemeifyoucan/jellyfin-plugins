@@ -254,6 +254,22 @@
         }
     }
 
+    // fn's result, with obj[name] answered by make(the method it had) while fn runs, put back as it was (obj's own, or
+    // the one it inherits) when fn returns or throws.
+    function whileSwapped(obj, name, make, fn) {
+        var hadOwn = Object.prototype.hasOwnProperty.call(obj, name), original = obj[name];
+        obj[name] = make(original);
+        try {
+            return fn();
+        } finally {
+            if (hadOwn) {
+                obj[name] = original;
+            } else {
+                delete obj[name];
+            }
+        }
+    }
+
     // Ids as jellyfin-web and the server write them (with or without dashes); '' for none.
     function idOf(id) {
         return String(id || '').replace(/-/g, '').toLowerCase();
@@ -296,69 +312,147 @@
         return true;
     }
 
-    // Requests the server accepted, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
-    // (XMLHttpRequest: master's, and the newer pages'): match(method, url, body) runs as each request other than a GET is
-    // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted) runs on a 2xx answer,
-    // ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns; XMLHttpRequest's load comes before
-    // the SDK, axios, settles on loadend). One fetch wrapper and one open() listener for every fix that watches requests.
-    var requestFns = null; // [{ match, done }]
+    // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
+    // (XMLHttpRequest: master's, and the newer pages'): each match(method, url, body) of onResponse's runs as a request is
+    // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted, status, header) runs on
+    // its answer, header(name) reading the answer's headers, ahead of Jellyfin's own handlers (fetch's are added after the
+    // wrapper returns; XMLHttpRequest's load comes before the SDK, axios, settles on loadend). One fetch wrapper
+    // (wrapFetch) and one open() listener for every fix that watches requests.
+    var responseFns = null; // [{ match, done }]
 
     function notedBy(method, url, body) {
-        var noted = [];
-        for (var i = 0; i < requestFns.length; i++) {
+        var noted = null;
+        for (var i = 0; i < responseFns.length; i++) {
             try {
-                var value = requestFns[i].match(method, url, body);
+                var value = responseFns[i].match(method, url, body);
                 if (value) {
-                    noted.push({ done: requestFns[i].done, value: value });
+                    (noted = noted || []).push({ done: responseFns[i].done, value: value });
                 }
             } catch (e) { /* not noted */ }
         }
-        return noted.length ? noted : null;
+        return noted;
     }
 
-    function accepted(noted) {
+    function answered(noted, status, header) {
         noted.forEach(function (n) {
             try {
-                n.done(n.value);
+                n.done(n.value, status, header);
             } catch (e) { /* the other fixes still hear of it */ }
         });
     }
 
-    function onRequestDone(match, done) {
-        if (!requestFns) {
-            requestFns = [];
-            var f = window.fetch;
-            if (typeof f === 'function') {
-                window.fetch = function (input, init) {
-                    var result = f.apply(window, arguments);
-                    try {
-                        var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
-                        var noted = method !== 'GET' && result && typeof result.then === 'function' &&
-                            notedBy(method, typeof input === 'string' ? input : String((input && input.url) || input), init && typeof init.body === 'string' ? init.body : null);
-                        if (noted) {
-                            result.then(function (response) {
-                                if (response && response.ok) {
-                                    accepted(noted);
-                                }
-                            }, function () { /* failed: nothing changed on the server */ });
-                        }
-                    } catch (e) { /* the request goes on as it was */ }
-                    return result;
-                };
+    function ignoreRejection() { /* failed: nothing changed on the server */ }
+
+    // jellyfin-web's fetches, through one wrapper of fetch put in place by the first fix that needs it: each
+    // fn(input, init) of onFetchSend's runs as a request is made and may return the init to send instead (a copy: the
+    // caller's own is left as it was); then onResponse's fixes hear of it. On a browser without fetch (old TVs' Chrome),
+    // jellyfin-web's polyfill is wrapped once it is set; it sends through XMLHttpRequest, whose open() inside the
+    // wrapper (fetching) onResponse's listener leaves to the wrapper.
+    var fetchSendFns = null, fetching = false;
+
+    function wrapFetch() {
+        if (!fetchSendFns) {
+            fetchSendFns = [];
+            if (typeof window.fetch === 'function') {
+                fetchWrapper(window.fetch);
+            } else {
+                whenSet('fetch', function (f) {
+                    if (typeof f === 'function') {
+                        fetchWrapper(f);
+                    }
+                });
             }
+        }
+    }
+
+    function fetchWrapper(f) {
+        window.fetch = function (input, init) {
+            var args = arguments;
+            for (var i = 0; i < fetchSendFns.length; i++) {
+                try {
+                    var changed = fetchSendFns[i](input, init);
+                    if (changed) {
+                        init = changed;
+                        args = [input, init];
+                    }
+                } catch (e) { /* sent as it was */ }
+            }
+            var result;
+            fetching = true;
+            try {
+                result = f.apply(window, args);
+            } finally {
+                fetching = false;
+            }
+            try {
+                var noted = responseFns && result && typeof result.then === 'function' && notedBy(
+                    String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase(),
+                    typeof input === 'string' ? input : String((input && input.url) || input),
+                    init && typeof init.body === 'string' ? init.body : null);
+                if (noted) {
+                    result.then(function (response) {
+                        if (response) {
+                            answered(noted, response.status, function (name) {
+                                return response.headers && typeof response.headers.get === 'function' ? response.headers.get(name) : null;
+                            });
+                        }
+                    }, ignoreRejection);
+                }
+            } catch (e) { /* the request goes on as it was */ }
+            return result;
+        };
+    }
+
+    function onFetchSend(fn) {
+        wrapFetch();
+        fetchSendFns.push(fn);
+    }
+
+    // An XMLHttpRequest's load, for the fixes that noted it as it was opened.
+    function xhrLoaded() {
+        var xhr = this;
+        if (xhr.__wcfNoted) {
+            answered(xhr.__wcfNoted, xhr.status, function (name) {
+                return typeof xhr.getResponseHeader === 'function' ? xhr.getResponseHeader(name) : null;
+            });
+        }
+    }
+
+    function onResponse(match, done) {
+        if (!responseFns) {
+            responseFns = [];
+            wrapFetch();
             onXhrOpen(function (xhr, method, url) {
-                xhr.__wcfNoted = method !== 'GET' ? notedBy(method, url, null) : null;
+                xhr.__wcfNoted = fetching ? null : notedBy(method, url, null);
                 if (xhr.__wcfNoted && !xhr.__wcfHeard) {
                     xhr.__wcfHeard = true;
-                    xhr.addEventListener('load', function () {
-                        if (xhr.__wcfNoted && xhr.status >= 200 && xhr.status < 300) {
-                            accepted(xhr.__wcfNoted);
-                        }
-                    });
+                    xhr.addEventListener('load', xhrLoaded);
                 }
             });
         }
-        requestFns.push({ match: match, done: done });
+        responseFns.push({ match: match, done: done });
+    }
+
+    // done(noted) on a 2xx answer to a request other than a GET that match(method, url, body) noted.
+    function onRequestDone(match, done) {
+        onResponse(function (method, url, body) {
+            return method !== 'GET' && match(method, url, body);
+        }, function (noted, status) {
+            if (status >= 200 && status < 300) {
+                done(noted);
+            }
+        });
+    }
+
+    // fn(method, url, header) on an answer of 403, to a request of any method.
+    function onRequestRefused(fn) {
+        onResponse(function (method, url) {
+            return { method: method, url: url };
+        }, function (request, status, header) {
+            if (status === 403) {
+                fn(request.method, request.url, header);
+            }
+        });
     }
 
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
@@ -456,8 +550,8 @@
         });
     }
 
-    // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the document), through window.Events
-    // once jellyfin-web has set it.
+    // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the API client, the document), through
+    // window.Events once jellyfin-web has set it.
     function onPlaybackEvent(pm, type, fn) {
         whenSet('Events', function (ev) {
             if (typeof ev.on === 'function') {
@@ -584,6 +678,35 @@
         }
         observer = new MutationObserver(look);
         observer.observe(document.getElementById('reactRoot') || document.documentElement, { childList: true, subtree: true });
+    }
+
+    // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
+    // the Android app). Not a global: it announces each CastPlayer it makes (one for each sign-in) with a
+    // 'chromecastloaded' event on document, whose detail.player is the ChromecastPlayer that playbackManager knows and
+    // its _castPlayer the CastPlayer holding the session; Jellyfin's own handlers are added just after. fn(player,
+    // castPlayer) runs for each, so a fix marks what it has hooked.
+    var castFns = null;
+    var CAST_ACTIVE = 1; // a CastPlayer's deviceState while its session is connected (DEVICE_STATE.ACTIVE)
+
+    function withCastPlayer(fn) {
+        if (!castFns) {
+            castFns = [];
+            document.addEventListener('chromecastloaded', function (e) {
+                var player = e && e.detail && e.detail.player, cast = player && player._castPlayer;
+                if (!cast || typeof cast !== 'object') {
+                    return;
+                }
+                W.found.castPlayer = true;
+                castFns.forEach(function (f) {
+                    try {
+                        f(player, cast);
+                    } catch (err) {
+                        say('could not hook the Chromecast player: ' + message(err));
+                    }
+                });
+            });
+        }
+        castFns.push(fn);
     }
 
     // ################################################################## fixes for Android
@@ -1504,37 +1627,165 @@
         player.__wcfBitrate = true;
         var play = player.play;
         player.play = function () {
-            var settings = this.appSettings;
+            var self = this, args = arguments, settings = this.appSettings;
             if (!settings || typeof settings.maxStreamingBitrate !== 'function' || typeof settings.get !== 'function' || typeof settings.enableAutomaticBitrateDetection !== 'function') {
                 return play.apply(this, arguments);
             }
             // play() reads both bitrates and hands them to the app before it returns (nothing in it waits): answered
             // through this for that long only.
-            var hadOwn = Object.prototype.hasOwnProperty.call(settings, 'maxStreamingBitrate'), max = settings.maxStreamingBitrate;
-            settings.maxStreamingBitrate = function (inNetwork, mediaType, val) {
-                var answer = max.apply(this, arguments);
-                if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
-                    try {
-                        return appPlayerBitrate(settings, !!inNetwork, answer);
-                    } catch (e) { /* as Jellyfin answered */ }
-                }
-                return answer;
-            };
-            try {
-                return play.apply(this, arguments);
-            } finally {
-                if (hadOwn) {
-                    settings.maxStreamingBitrate = max;
-                } else {
-                    delete settings.maxStreamingBitrate;
-                }
-            }
+            return whileSwapped(settings, 'maxStreamingBitrate', function (max) {
+                return function (inNetwork, mediaType, val) {
+                    var answer = max.apply(this, arguments);
+                    if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
+                        try {
+                            return appPlayerBitrate(settings, !!inNetwork, answer);
+                        } catch (e) { /* as Jellyfin answered */ }
+                    }
+                    return answer;
+                };
+            }, function () {
+                return play.apply(self, args);
+            });
         };
     }
 
     FIXES['app-bitrate'] = function () {
         if (androidApp()) {
             whenSet('ExoPlayer', hookAppBitrate); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+        }
+    };
+
+    // ================================================================== fix: cast-rejoin: jellyfin-android #459
+    //
+    // Android app with a Chromecast: soon after something starts playing on it, the playing bar goes away and Remote
+    // Control closes, so it can't be controlled from the app any more, and a skip right then can start it over. Each
+    // time the receiver starts playing (its PLAYING event: also after a pause, or buffering) it reports
+    // 'playbackstart', and jellyfin-web's handler for it runs initializeCastPlayer() again (plugin.js
+    // initializeChromecast). In the app, chrome.cast is the app's own bridge (assets/native/chrome.cast.js;
+    // ChromecastConnection.initialize), which answers initialize() by handing the session it is casting to to the
+    // session listener once more, as a new Session object. jellyfin-web takes that for a new connection
+    // (sessionListener, onSessionConnected): its 'connect' handler clears lastPlayerData (the position reads NaN until
+    // the next progress report, and a seek meanwhile goes out as 0:00) and makes the Chromecast the active player
+    // again, and it sends Identify, which the receiver, while playing, answers with 'playbackstop'
+    // (CommandHandler.IdentifyHandler: how it hands a new sender the volume). jellyfin-web then hides the playing bar,
+    // closes Remote Control, resets the media session and forgets the position. Here, a reconnect to the session
+    // already connected (its sessionId, while the cast player is still connected) still runs onSessionConnected, which
+    // puts Jellyfin's listeners on the new Session object (the bridge hands everything to the newest one), but its
+    // 'connect' event and its Identify are held back: nothing has changed. A seek to an unknown position (NaN) is
+    // dropped instead of sent as 0:00. Only in the Android app, where the reconnects are reported.
+    // Checking: a reconnect to the session already connected is the situation; Jellyfin announcing it as a connection
+    // ('connect') or sending Identify is the bug (held back, as the fix always does), doing neither (onSessionConnected
+    // returning, not failing on the way) a clean pass. The receiver starting to play with no reconnect within 10 s is a
+    // clean pass too (Jellyfin no longer sets up again). Watching (off): a reconnect runs as Jellyfin's until it is
+    // announced as a connection, which is reported, and held back from then on.
+    var REJOIN_WAIT = 10000;
+    var rejoining = null; // while onSessionConnected runs for a reconnect: { cast, seen, held }
+    var rejoinLook = null;
+
+    // A step Jellyfin takes for a reconnect ('connect' or Identify), reported once: whether it is held back.
+    function rejoinStep(what) {
+        var r = rejoining;
+        if (!r.seen) {
+            r.seen = true;
+            evidence('cast-rejoin', 'bug', 'Jellyfin took the app\'s reconnect to the Chromecast it was casting to for a new connection (' + what + ')');
+        }
+        if (!repairing('cast-rejoin')) {
+            return false;
+        }
+        r.held.push(what);
+        return true;
+    }
+
+    // The 'connect' handler on the shared Events.trigger wrapper (onTrigger): a reconnect's is held back.
+    function onCastConnect(obj, args, dispatch) {
+        if (rejoining && obj === rejoining.cast && rejoinStep('connect')) {
+            return undefined;
+        }
+        return dispatch();
+    }
+
+    // Jellyfin's onSessionConnected for a reconnect, with its Identify (and, through onCastConnect, its 'connect') held
+    // back once seen. Neither seen by the time it returns is a clean pass; not when it failed before getting to them.
+    function rejoinSession(cast, connect, args) {
+        clearTimeout(rejoinLook);
+        rejoinLook = null;
+        var r = rejoining = { cast: cast, seen: false, held: [] }, finished = false;
+        try {
+            var result = whileSwapped(cast, 'sendMessage', function (send) {
+                return function (msg) {
+                    if (msg && msg.command === 'Identify' && rejoinStep('Identify')) {
+                        return Promise.resolve();
+                    }
+                    return send.apply(this, arguments);
+                };
+            }, function () {
+                return connect.apply(cast, args);
+            });
+            finished = true;
+            return result;
+        } finally {
+            rejoining = null;
+            if (r.held.length) {
+                applied('cast-rejoin', 'kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin\'s ' + r.held.join(' and ') + ')');
+            } else if (!r.seen && finished) {
+                evidence('cast-rejoin', 'clean', 'Jellyfin took the app\'s reconnect to the Chromecast it was casting to as the same connection');
+            }
+        }
+    }
+
+    // The receiver started playing, while checking: no reconnect 10 s later, still in the same session, is a clean
+    // pass (one clears this look; a cast stopped and a new one started meanwhile says nothing). sessionId() is the
+    // session the cast player was last handed.
+    function lookForRejoin(cast, sessionId) {
+        if (!checking('cast-rejoin') || rejoinLook || cast.deviceState !== CAST_ACTIVE) {
+            return;
+        }
+        var id = sessionId();
+        rejoinLook = setTimeout(function () {
+            rejoinLook = null;
+            if (cast.deviceState === CAST_ACTIVE && sessionId() === id) {
+                evidence('cast-rejoin', 'clean', 'the app didn\'t reconnect to the Chromecast when it started playing');
+            }
+        }, REJOIN_WAIT);
+    }
+
+    function hookCastRejoin(player, cast) {
+        if (!cast.__wcfRejoin && typeof cast.onSessionConnected === 'function') {
+            cast.__wcfRejoin = true;
+            var connect = cast.onSessionConnected, lastId = null;
+            cast.onSessionConnected = function (session) {
+                var id = (session && session.sessionId) || null, again = !!id && id === lastId && this.deviceState === CAST_ACTIVE;
+                lastId = id;
+                return again ? rejoinSession(this, connect, arguments) : connect.apply(this, arguments);
+            };
+            if (checking('cast-rejoin')) {
+                onPlaybackEvent(cast, 'playbackstart', function () {
+                    lookForRejoin(cast, function () {
+                        return lastId;
+                    });
+                });
+            }
+        }
+        if (!player.__wcfSeek && typeof player.seek === 'function') {
+            player.__wcfSeek = true;
+            var seek = player.seek;
+            // An unknown position goes out as JSON's null, which the receiver seeks to: 0:00.
+            player.seek = function (position) {
+                if (repairing('cast-rejoin') && isNaN(parseInt(position, 10))) {
+                    applied('cast-rejoin', 'dropped a seek to an unknown position, which the Chromecast would take as 0:00');
+                    return undefined;
+                }
+                return seek.apply(this, arguments);
+            };
+        }
+    }
+
+    FIXES['cast-rejoin'] = function () {
+        if (androidApp()) {
+            whenSet('Events', function (ev) {
+                onTrigger(ev, 'connect', onCastConnect);
+            });
+            withCastPlayer(hookCastRejoin);
         }
     };
 
@@ -1918,6 +2169,119 @@
         });
     };
 
+    // ================================================================== fix: tv-guide-scroll: jellyfin-web #5705
+    //
+    // TV layout (LG's webOS app, TV browsers, any browser set to the TV layout; not Samsung's Tizen app, which bundles
+    // its own copy): in Live TV › Guide, moving down through the channels, the guide stops following the focus. With
+    // more channels than about twice what fits, the focused channel goes off the bottom of the screen (from the 7th row
+    // on a 720p screen) and stays below it, the guide moving late and too little. Since 10.9 (jellyfin-web 7607c8d,
+    // "Fix iOS 12 crashing in scroller") the scroller (lib/scroller/index.js ensureSizeInfo) measures its frame as the
+    // slider's clientHeight instead of the frame's own height. A horizontal slider is as wide as its frame, but the
+    // guide's vertical one is as tall as all its rows (.programContainer is align-items: flex-start), so getPos centres
+    // a row on a "frame" as tall as the whole guide: the target falls short by half the difference, and slideTo, which
+    // in the TV layout only keeps it from going above the top, leaves the guide at the top until the focus is halfway
+    // down the list, then that far behind it. guide.js (onScrollerFocus) calls the vertical scroller's
+    // toCenter(row, true) at each Up or Down; nothing else scrolls it (scrollManager leaves custom scrollers alone).
+    // Here the guide's vertical scroller element, and no other emby-scroller, gets a toCenter of its own: it takes
+    // jellyfin-web's getPos, reads from it the frame size jellyfin-web centred on (getPos's end is
+    // offset - frameSize + size), and centres on the frame's own height, measured then, through the scroller's own
+    // slideTo (so the TV layout's limits and both its ways of scrolling, transform or native as on webOS, stay
+    // jellyfin-web's). Where that lands where jellyfin-web's would (the first rows: both stop at the top),
+    // jellyfin-web's toCenter runs. The element is hooked as the focus enters it in the TV layout, by a focus listener
+    // on document, ahead of the guide's own on the scroller. A right-to-left layout is left to jellyfin-web.
+    // Checking: an Up or Down centring in a guide taller than its frame is the situation. Jellyfin's target leaving the
+    // focused row outside the frame is the bug (repaired, as always); Jellyfin's target equal to the centred one, short
+    // of either end of the guide, is a clean pass. Watching (off): jellyfin-web's toCenter runs as it is until its
+    // target would leave the row outside the frame: that is reported, and the row centred, from that press on.
+
+    // What jellyfin-web's toCenter would do with item in the guide's scroller el, against centring on el's own height:
+    // null where it can't tell (jellyfin-web's scroller not as expected, no row, a right-to-left layout).
+    function guideCentring(el, item) {
+        var s = el.scroller;
+        var slider = s && typeof s.getScrollSlider === 'function' ? s.getScrollSlider() : null;
+        if (!item || !slider || typeof s.getPos !== 'function' || typeof s.slideTo !== 'function' ||
+            document.documentElement.getAttribute('dir') === 'rtl') {
+            return null;
+        }
+        // jellyfin-web's frame size before 10.9: the frame's offsetHeight, its padding included (the guide's 15em at
+        // the bottom, livetv.scss, is room to scroll the last channels up to the middle, inside the frame)
+        var pos = s.getPos(item), frame = el.offsetHeight;
+        if (!pos || !(frame > 0) || ![pos.start, pos.center, pos.end, pos.size].every(isFinite)) {
+            return null;
+        }
+        var centre = pos.center + (pos.start - pos.end + pos.size - frame) / 2;
+        // Where slideTo lands in the TV layout: never above the top; scrolled natively, the browser stops at the end.
+        var native = typeof s.getScrollEventName === 'function' && s.getScrollEventName() === 'scroll';
+        var bottom = native ? Math.max(el.scrollHeight - el.clientHeight, 0) : Infinity;
+        var theirs = Math.min(Math.max(pos.center, 0), bottom), ours = Math.min(Math.max(centre, 0), bottom);
+        return {
+            pos: pos, frame: frame, centre: centre, theirs: theirs, ours: ours,
+            same: Math.abs(theirs - ours) < 1,
+            outside: pos.start < theirs - 1 || pos.start + pos.size > theirs + frame + 1,
+            // a guide taller than its frame, and a row to scroll to short of either end, so that the two agreeing says
+            // Jellyfin measured the frame right, not that both stopped at an end
+            due: ours >= 1 && ours <= bottom - 1 && Math.max(slider.offsetHeight, slider.scrollHeight) > frame + 1
+        };
+    }
+
+    // Whether the guide's toCenter for item was done here; otherwise jellyfin-web's runs.
+    function centreGuideRow(el, item, immediate) {
+        var c = guideCentring(el, item);
+        if (!c) {
+            return false;
+        }
+        var row = Math.round(c.pos.start) + '-' + Math.round(c.pos.start + c.pos.size) + ' px';
+        if (c.outside) {
+            evidence('tv-guide-scroll', 'bug', 'Jellyfin would have left the focused row (' + row +
+                ') outside the guide (' + Math.round(c.theirs) + '-' + Math.round(c.theirs + c.frame) + ' px)');
+        } else if (c.same && c.due) {
+            evidence('tv-guide-scroll', 'clean', 'Jellyfin centred the focused row in the guide');
+        }
+        if (c.same || !repairing('tv-guide-scroll')) {
+            return false;
+        }
+        var p = c.pos, at = typeof el.scroller.getScrollPosition === 'function' ? el.scroller.getScrollPosition() : 0;
+        var visible = p.start >= at && p.start + p.size <= at + c.frame;
+        // getPos's answer on the real frame: slideTo leaves a row in view where it is when not asked to move at once
+        // (the guide's data-skipfocuswhenvisible), as it would have with Jellyfin's larger frame.
+        el.scroller.slideTo(c.centre, immediate, {
+            start: p.start, center: c.centre, end: p.start - c.frame + p.size, size: p.size, isVisible: visible
+        });
+        if (immediate || !visible) {
+            applied('tv-guide-scroll', 'centred the focused row (' + row + ') in the guide at ' + Math.round(c.ours) +
+                ' px, where Jellyfin would have scrolled to ' + Math.round(c.theirs) + ' px');
+        }
+        return true;
+    }
+
+    function hookGuideScroller(el) {
+        var own = el.toCenter;
+        if (typeof own !== 'function' || own.__wcfGuide) {
+            return;
+        }
+        var toCenter = function (item, immediate) {
+            if (!(layoutIs('tv') && centreGuideRow(this, item, immediate))) {
+                return own.apply(this, arguments);
+            }
+        };
+        toCenter.__wcfGuide = true;
+        el.toCenter = toCenter;
+    }
+
+    // Captured on document: before the guide's own focus listener (on the scroller, captured) asks it to centre.
+    function onGuideFocus(e) {
+        var t = e.target;
+        var el = layoutIs('tv') && t && typeof t.closest === 'function' ? t.closest('.guideVerticalScroller') : null;
+        if (el) {
+            hookGuideScroller(el);
+        }
+    }
+
+    FIXES['tv-guide-scroll'] = function () {
+        // Any browser can be set to the TV layout, and a layout can change without a reload: looked at on each focus.
+        document.addEventListener('focus', onGuideFocus, true);
+    };
+
     // ################################################################## fixes for computers
 
     // ================================================================== fix: native-subtitles: jellyfin-web #6728, #8621
@@ -2280,6 +2644,161 @@
             // capturing: heard however Jellyfin sends it
             document.addEventListener('viewhide', onViewHide, true);
         }
+    };
+
+    // ================================================================== fix: episode-end: jellyfin-desktop #634
+    //
+    // Jellyfin Desktop (formerly Jellyfin Media Player) with its own player (mpv): with "Play next episode
+    // automatically" off, an episode that ends with the next one queued leaves its player behind. The video page stays
+    // on a black screen, and after Back the player's black container and the scroll bar it hid (body.hide-scroll) stay,
+    // until something else plays. playbackManager's onPlaybackStopped destroys an ended player only when nothing is to
+    // play next; with a next video queued it keeps the player for nextTrack(), which it calls only with autoplay on,
+    // and the video page stays open (it goes back only when the next item isn't a video). As that page closes, its
+    // onViewHideStopPlayback stops the player (playbackManager.stop, whose stop event has playbackManager destroy and
+    // drop it) only if playbackManager.isPlayingVideo(), which goes by the player's currentSrc(). jellyfin-web's own
+    // html player keeps that in a private field its end handler never clears (htmlMediaHelper's onEndedInternal clears
+    // _currentSrc), so in browsers it still counts as playing and is stopped then; the app's mpv player empties
+    // currentSrc() as it ends, so nothing stops it.
+    // Here, when the video page starts closing (its viewbeforehide, heard on the document ahead of the page's own
+    // handler) after such an end, the player is looked at once jellyfin-web has had its turn: still playbackManager's
+    // current player on the ended episode, it gets the call the page makes for a video that plays,
+    // playbackManager.stop(player). Not when jellyfin-web's own test sees it playing (it stops it itself then: its html
+    // player), nor once something started playing, or the next or previous item was asked for (nextTrack,
+    // previousTrack: the up-next prompt, the page's buttons, autoplay, when playbackManager has one to play), which may
+    // still be on its way. The page staying
+    // open at the end is left as Jellyfin has it (its Next button still plays the next episode there). Only in the
+    // desktop app (window.jmpInfo, set by its script as each page is created, ahead of this one).
+    // Checking: the video page closing after such an end, with jellyfin-web's own test missing the ended player (or the
+    // player let go already), is the situation; the player let go with nothing of it left (no .videoPlayerContainer, no
+    // hide-scroll) is a clean pass, still current on the ended episode is the bug. jellyfin-web's html player (mpv
+    // turned off in the app) passes that test and is stopped by jellyfin-web, which says nothing about this bug; the
+    // app's mpv player passing it (keeping its currentSrc at the end, as the html player does) is the app without the
+    // bug, a clean pass once jellyfin-web has let it go.
+    // Watching (off): the leftover is reported, and stopped.
+    // { pm, player, id }: an episode that ended with the next video queued, until the next start, stop, Next or Previous
+    var endedEpisode = null;
+    var MPV_PLAYER = 'mpvvideoplayer'; // the app's player (its mpvVideoPlayer.js)
+
+    // Jellyfin Desktop: its script, run as each page is created (ahead of this one), sets window.jmpInfo.
+    function desktopApp() {
+        return !!window.jmpInfo;
+    }
+
+    function currentId(pm, player) {
+        var item = typeof pm.currentItem === 'function' ? pm.currentItem(player) : null;
+        return item ? idOf(item.Id) : '';
+    }
+
+    // What a video player left on the page: its container, the scroll bar it hid.
+    function playerLeftovers() {
+        var left = [];
+        if (document.querySelector('.videoPlayerContainer')) {
+            left.push('its container');
+        }
+        if (document.body && document.body.classList.contains('hide-scroll')) {
+            left.push('hide-scroll');
+        }
+        return left;
+    }
+
+    // playbackManager's stop: a local player's that names a next video notes the episode; any other forgets it.
+    function onEpisodeStop(pm, info) {
+        var player = info && info.player, item = info && info.state && info.state.NowPlayingItem;
+        endedEpisode = player && player.isLocalPlayer && info.nextItem && info.nextMediaType === 'Video' && item
+            ? { pm: pm, player: player, id: idOf(item.Id) } : null;
+    }
+
+    // Whether playbackManager's nextTrack or previousTrack plays another item, as they work it out (Previous on the
+    // first item does nothing); where that can't be told, that it does.
+    function playsAnother(pm, name, player) {
+        try {
+            if (name === 'previousTrack') {
+                return typeof pm.getCurrentPlaylistIndex !== 'function' || pm.getCurrentPlaylistIndex(player) > 0;
+            }
+            var queue = pm._playQueueManager;
+            return !queue || typeof queue.getNextItemInfo !== 'function' || !!queue.getNextItemInfo();
+        } catch (e) {
+            return true;
+        }
+    }
+
+    // The video page starting to close (viewbeforehide, captured: ahead of the page's own handler).
+    function onVideoPageClosing(e) {
+        var ended = endedEpisode;
+        if (!ended || !e.target || e.target.id !== 'videoOsdPage') {
+            return;
+        }
+        var seenPlaying = false;
+        try {
+            var current = ended.pm.getCurrentPlayer();
+            seenPlaying = current === ended.player && ended.pm.isPlayingVideo();
+            if (seenPlaying ? ended.player.id !== MPV_PLAYER : current && current !== ended.player) {
+                return; // jellyfin-web sees it playing and stops it itself (its html player), or another player is on
+            }
+        } catch (e2) {
+            return;
+        }
+        setTimeout(function () { // after jellyfin-web's own handlers
+            judgeEpisodeEnd(ended, seenPlaying);
+        }, 0);
+    }
+
+    // seenPlaying: jellyfin-web's own test saw the app's mpv player playing, so stopped it itself: only a clean pass to tell.
+    function judgeEpisodeEnd(ended, seenPlaying) {
+        if (endedEpisode === ended) {
+            endedEpisode = null;
+        }
+        var pm = ended.pm, player = ended.player;
+        try {
+            var current = pm.getCurrentPlayer();
+            if (current !== player) {
+                if (!current && !playerLeftovers().length) {
+                    evidence('episode-end', 'clean', 'Jellyfin let go of an ended episode\'s player as the video page closed');
+                }
+                return;
+            }
+            if (seenPlaying || currentId(pm, player) !== ended.id) {
+                return; // something else on it by now
+            }
+        } catch (e) {
+            return;
+        }
+        var left = playerLeftovers();
+        evidence('episode-end', 'bug', 'an ended episode\'s player stayed current after the video page closed' +
+            (left.length ? ' (' + left.join(', ') + ' left)' : ''));
+        if (!repairing('episode-end') || typeof pm.stop !== 'function') {
+            return;
+        }
+        try {
+            ignoreFailure(pm.stop(player));
+        } catch (e) {
+            say('episode-end: ' + message(e));
+        }
+        applied('episode-end', 'stopped the player an ended episode left behind after the video page closed' +
+            (pm.getCurrentPlayer() === player ? ' (it stayed current)' : ''));
+    }
+
+    FIXES['episode-end'] = function () {
+        if (!desktopApp()) {
+            return; // jellyfin-web's own html player is stopped as the page closes
+        }
+        withPlaybackManager(function (pm) {
+            onPlaybackEvent(pm, 'playbackstop', function (e, info) { onEpisodeStop(pm, info); });
+            onPlaybackEvent(pm, 'playbackstart', function () { endedEpisode = null; });
+            // instance methods, which playbackManager's own autoplay calls through `self` too
+            ['nextTrack', 'previousTrack'].forEach(function (name) {
+                var fn = pm[name];
+                if (typeof fn === 'function') {
+                    pm[name] = function (player) {
+                        if (endedEpisode && playsAnother(pm, name, player)) {
+                            endedEpisode = null;
+                        }
+                        return fn.apply(this, arguments);
+                    };
+                }
+            });
+        });
+        document.addEventListener('viewbeforehide', onVideoPageClosing, true);
     };
 
     // ################################################################## fixes for every device
@@ -3317,6 +3836,435 @@
 
     FIXES['server-name'] = function () {
         withQueryClient(hookRefusedQueries);
+    };
+
+    // ================================================================== fix: ui-language: jellyfin #18516, jellyfin-web #8708
+    //
+    // Every web client (browsers, the Android app) whose display language (Settings › Display) isn't the browser's own:
+    // Dashboard › Scheduled Tasks switches to the browser's language, and re-sorts, as soon as a task's progress comes in;
+    // the dashboard's running-task text and a video's track information (audio and subtitle names) show in the
+    // browser's language too. Jellyfin 12.4 localizes each request in the language it asks for (ASP.NET Core request
+    // localization: a culture / ui-culture query parameter, else Accept-Language), and fixes a WebSocket's language when
+    // it opens (WebSocketManager keeps the upgrade request's culture for every message it sends). jellyfin-web's SDK
+    // sends Accept-Language in the display language with its own requests (compat.ts, deviceInfo.languages), but its
+    // WebSocket (WebSocketService, @jellyfin/sdk 1.0.2: ws(s)://<server>/socket?ApiKey=<token>; every live update in
+    // 12.x goes through it) can carry no header, and the API client's fetches (jellyfin-apiclient: getItem and the
+    // dashboard's older pages) send none: the browser's Accept-Language decides both.
+    // Here, while jellyfin-web's display language (globalize puts it, lower case, on <html lang>) isn't the browser's
+    // first language, a WebSocket opened to the server's /socket without a culture gets ui-culture=<display language>,
+    // and a fetch to the server's API (outside /web/) without an Accept-Language gets the one the SDK sends
+    // ("fr-ca,fr"). Both are decided as each is made, so a change of display language applies from the next: jellyfin-web
+    // reopens its socket itself then (a LANGUAGE_CHANGE updates the SDK, whose update() reopens the socket with
+    // updateUrl), and a reconnect after a dropped connection is a new socket too. Where the two languages agree, as for
+    // everyone who hasn't picked one, nothing is touched. Counted for each socket, and once a page (and display language)
+    // for requests, which are many. A Request object passed to fetch is left as it is (jellyfin-web passes URLs), and so
+    // is an init with members it inherits (a Request as the init), which a copy would lose; so is WebSocket on a browser
+    // without Proxy.
+    // Checking: a server socket, or an API client request (its "MediaBrowser" Authorization header), made while the
+    // languages differ is the situation. Carrying a language of jellyfin-web's own (a culture parameter, an
+    // Accept-Language) is a clean pass; none is the bug (and the display language is added, as the fix always does).
+    // Watching (off): the bug is reported, and that socket or request already gets the language.
+    var uiLanguageRequests = ''; // the display language requests were last counted for, on this page
+
+    // The display language when the server would answer in another (it isn't the browser's first language, compared as
+    // jellyfin-web names it: lower case, with '-'); '' when they are the same, and before jellyfin-web has set it.
+    function displayLanguage() {
+        var lang = String(document.documentElement.getAttribute('lang') || '').toLowerCase();
+        var nav = window.navigator || {};
+        var browser = String((nav.languages && nav.languages[0]) || nav.language || '').replace(/_/g, '-').toLowerCase();
+        // a culture name only: it goes into a header and a URL
+        return /^[a-z]{2,3}(-[a-z0-9]{1,8})*$/.test(lang) && lang !== browser ? lang : '';
+    }
+
+    // What the SDK sends as Accept-Language for a display language (getLanguages): the culture, then its language.
+    function acceptLanguage(culture) {
+        var base = culture.split('-')[0];
+        return base !== culture ? culture + ',' + base : culture;
+    }
+
+    // The server's address as jellyfin-web's API client has it (with its base URL, if any; lower case, no '/' at the
+    // end), else the page's: the web client is served at <server>/web/.
+    function serverAddress() {
+        var api = window.ApiClient, address = '';
+        try {
+            address = api && typeof api.serverAddress === 'function' ? api.serverAddress() : '';
+        } catch (e) { /* the page's, then */ }
+        if (!address) {
+            var loc = window.location, base = /^(.*?)\/web(?:\/|$)/i.exec(loc.pathname);
+            address = (loc.origin || loc.protocol + '//' + loc.host) + (base ? base[1] : '');
+        }
+        if (address !== addressSeen) {
+            addressSeen = address;
+            addressWritten = written(address, false).replace(/\/+$/, '');
+        }
+        return addressWritten;
+    }
+
+    var addressSeen = null, addressWritten = ''; // the last address serverAddress was given, and as written()
+
+    // An address as the URL parser writes it, which is how the SDK and the requests below have it (a default port left
+    // out, the host in punycode, the path escaped), lower case: the server's as typed in (connectionManager connects to an
+    // address with a protocol as it is) may differ. Whole, or without its query and fragment; as it is where it doesn't
+    // parse (a browser without URL).
+    function written(address, whole) {
+        var a = String(address);
+        try {
+            var u = new URL(a);
+            a = whole ? u.href : u.protocol + '//' + u.host + u.pathname;
+        } catch (e) { /* as it is */ }
+        return a.toLowerCase();
+    }
+
+    // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
+    // address counts as the http(s) one.
+    function serverPath(url) {
+        var base = serverAddress(), u = written(String(url).replace(/^ws(s?):/i, 'http$1:'), true);
+        return base && u.indexOf(base + '/') === 0 ? u.slice(base.length) : null;
+    }
+
+    // A request header's value in fetch's headers (a Headers object, [name, value] pairs or a plain object), or null.
+    function headerOf(headers, name) {
+        if (!headers || typeof headers !== 'object') {
+            return null;
+        }
+        if (typeof headers.get === 'function') {
+            return headers.get(name);
+        }
+        if (Array.isArray(headers)) {
+            for (var i = 0; i < headers.length; i++) {
+                if (headers[i] && String(headers[i][0]).toLowerCase() === name) {
+                    return String(headers[i][1]);
+                }
+            }
+            return null;
+        }
+        for (var key in headers) {
+            if (Object.prototype.hasOwnProperty.call(headers, key) && key.toLowerCase() === name) {
+                return String(headers[key]);
+            }
+        }
+        return null;
+    }
+
+    // Those headers, in the same form, with one more (a Headers object comes with the browser's, or the polyfill's,
+    // Headers).
+    function withHeader(headers, name, value) {
+        if (headers && typeof headers.get === 'function') {
+            var h = new Headers(headers);
+            h.set(name, value);
+            return h;
+        }
+        if (Array.isArray(headers)) {
+            return headers.concat([[name, value]]);
+        }
+        var o = headers && typeof headers === 'object' ? copyOf(headers) : {};
+        o[name] = value;
+        return o;
+    }
+
+    // The address to open a WebSocket at instead, in the display language, or null to open it as asked.
+    function languageSocket(url) {
+        var culture = displayLanguage(), parts = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(url);
+        var path = culture && parts ? serverPath(parts[1]) : null;
+        if (path !== '/socket') {
+            return null;
+        }
+        if (/[?&](?:ui-)?culture=/i.test(parts[2] || '')) {
+            evidence('ui-language', 'clean', 'jellyfin-web opened the server socket in a language of its own');
+            return null;
+        }
+        evidence('ui-language', 'bug', 'the server socket opened without the display language (' + culture + '), so in the browser\'s');
+        if (!repairing('ui-language')) {
+            return null;
+        }
+        applied('ui-language', 'opened the server socket in the display language (' + culture + '), not the browser\'s');
+        return parts[1] + (parts[2] ? parts[2] + '&' : '?') + 'ui-culture=' + encodeURIComponent(culture) + (parts[3] || '');
+    }
+
+    // Whether every member of o is its own, so that a copy of it (copyOf) has them all.
+    function allOwn(o) {
+        for (var k in o) {
+            if (!Object.prototype.hasOwnProperty.call(o, k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether fetch's headers are of a kind headerOf and withHeader read: none, a Headers object, [name, value] pairs or a
+    // plain object (another sequence of pairs, a Set say, would lose its members in the copy).
+    function readableHeaders(h) {
+        if (h === undefined || Array.isArray(h) || (h && typeof h.get === 'function')) {
+            return true;
+        }
+        return Object.prototype.toString.call(h) === '[object Object]' && !(typeof Symbol === 'function' && Symbol.iterator && h[Symbol.iterator]);
+    }
+
+    // fetch's init to send instead, with the display language, or null to send the request as it is.
+    function languageRequest(input, init) {
+        var url = typeof input === 'string' ? input : input && input.href; // a URL object; a Request has none
+        var culture = typeof url === 'string' ? displayLanguage() : '', path = null;
+        if (culture) {
+            try {
+                path = serverPath(new URL(url, document.baseURI || window.location.href).href);
+            } catch (e) { /* not an address */ }
+        }
+        if (path === null || path.indexOf('/web/') === 0 || (init && (typeof init !== 'object' || !allOwn(init) || !readableHeaders(init.headers)))) {
+            return null; // elsewhere, the web client's own files, or an init a copy would lose members of
+        }
+        var headers = init && init.headers;
+        var apiClient = /^MediaBrowser /i.test(headerOf(headers, 'authorization') || '');
+        if (headerOf(headers, 'accept-language') !== null) {
+            if (apiClient) {
+                evidence('ui-language', 'clean', 'jellyfin-web\'s API client sent a language of its own');
+            }
+            return null;
+        }
+        if (apiClient) {
+            evidence('ui-language', 'bug', 'jellyfin-web\'s API client sent a request without the display language (' + culture + '), so in the browser\'s');
+        }
+        if (!repairing('ui-language')) {
+            return null;
+        }
+        var changed = copyOf(init || {});
+        changed.headers = withHeader(headers, 'Accept-Language', acceptLanguage(culture));
+        if (uiLanguageRequests !== culture) {
+            uiLanguageRequests = culture;
+            applied('ui-language', 'sent jellyfin-web\'s requests in the display language (' + culture + '), not the browser\'s');
+        }
+        return changed;
+    }
+
+    // window.WebSocket becomes a Proxy of itself whose construct step may change the address: instanceof, the
+    // constants (WebSocket.OPEN, which the SDK reads) and the prototype stay the browser's own.
+    function hookSockets() {
+        var WS = window.WebSocket;
+        if (typeof WS !== 'function' || typeof Proxy !== 'function' || typeof Reflect !== 'object') {
+            return;
+        }
+        window.WebSocket = new Proxy(WS, {
+            construct: function (target, args, newTarget) {
+                try {
+                    var url = args.length ? languageSocket(String(args[0])) : null;
+                    if (url) {
+                        args = [url].concat(Array.prototype.slice.call(args, 1));
+                    }
+                } catch (e) { /* opened as asked */ }
+                return Reflect.construct(target, args, newTarget);
+            }
+        });
+    }
+
+    FIXES['ui-language'] = function () {
+        hookSockets();
+        onFetchSend(languageRequest);
+    };
+
+    // ================================================================== fix: cast-repair: jellyfin-android #1842, jellyfin-web #35
+    //
+    // Chromecast, from Chrome, Edge and the other Chromium browsers and from the Android app: after Disconnect in the
+    // cast menu, picking the Chromecast again does nothing, until a reload (or restarting the app) takes it back by
+    // itself. Disconnect ends a remote player's session only when the player lists 'EndSession' among its commands
+    // (playerSelectionMenu.js disconnectFromPlayer, and the toolbar's RemotePlayActiveMenu.tsx the same), which the
+    // Chromecast (getCurrentTargetInfo) doesn't: Disconnect only makes this device's player the active one again, and the
+    // cast session stays connected, whatever plays on it playing on. Picking the Chromecast asks it to pair
+    // (playbackManager.trySetActivePlayer, ChromecastPlayer.tryPair), which refuses whenever its session is connected
+    // (deviceState ACTIVE): 'tryPair failed', and nothing happens. A session that ended without the cast player hearing
+    // of it is refused the same way. Here, that refusal, while the Chromecast isn't the active player, is answered
+    // instead: a session still connected is taken back (the pairing succeeds at once, as the reload's auto-join would,
+    // and the playing bar gets the state the cast player kept up to date meanwhile); one no longer connected is cleared
+    // as Jellyfin clears an ended one (sessionUpdateListener(false)), and a Chromecast is asked for again. Where Jellyfin
+    // loads its Chromecast player (withCastPlayer).
+    // Checking: picking the Chromecast while another player is active and its session from before is still set is the
+    // situation; Jellyfin refusing without asking for a Chromecast (launchApp) is the bug (and answered, as the fix
+    // always does); pairing it, or asking for one, is a clean pass. Watching (off): the refusal is reported, and that
+    // pick answered.
+    var castPm = null; // playbackManager, once found: whether the Chromecast is the active player
+
+    // Chrome's chrome.cast.Session and the app's bridge both say 'connected' while it is.
+    function castSessionAlive(cast) {
+        var session = cast.session;
+        return !!session && (session.status === undefined || session.status === 'connected');
+    }
+
+    // Once playbackManager has made the Chromecast the active player again (as the pairing succeeds), its last state goes
+    // out as Jellyfin's cast player announces a connection's first one (getPlayerStateInternal with lastPlayerData
+    // cleared sends 'statechange'), so the playing bar and Remote Control show what plays.
+    function castTakenBack(player) {
+        setTimeout(function () {
+            var last = player.lastPlayerData;
+            if (castPm.getCurrentPlayer() === player && last && last.NowPlayingItem && typeof player.getPlayerStateInternal === 'function') {
+                player.lastPlayerData = null;
+                player.getPlayerStateInternal(last);
+            }
+        }, 0);
+    }
+
+    // Jellyfin refused: the pairing as it should have gone.
+    function repairPair(player, cast, pair, args, refusal) {
+        if (castSessionAlive(cast)) {
+            castTakenBack(player);
+            applied('cast-repair', 'took the Chromecast back as the player: its session from before was still connected');
+            return Promise.resolve();
+        }
+        if (typeof cast.sessionUpdateListener !== 'function') {
+            return Promise.reject(refusal);
+        }
+        cast.sessionUpdateListener(false);
+        applied('cast-repair', 'cleared a Chromecast session that had ended, and asked for a Chromecast again');
+        return pair.apply(player, args);
+    }
+
+    function hookCastRepair(player) {
+        if (player.__wcfRepair || typeof player.tryPair !== 'function') {
+            return;
+        }
+        player.__wcfRepair = true;
+        var pair = player.tryPair;
+        player.tryPair = function () {
+            var self = this, args = arguments, cast = this._castPlayer;
+            if (!cast || cast.deviceState !== CAST_ACTIVE || !castPm || castPm.getCurrentPlayer() === this) {
+                // no session from before, or the Chromecast is the player already: not this bug's
+                return pair.apply(this, args);
+            }
+            var asked = false;
+            var result = whileSwapped(cast, 'launchApp', function (launch) {
+                return function () {
+                    asked = true;
+                    return launch.apply(this, arguments);
+                };
+            }, function () {
+                return pair.apply(self, args);
+            });
+            if (asked || !result || typeof result.then !== 'function') {
+                evidence('cast-repair', 'clean', 'Jellyfin asked for a Chromecast with its session from before still set');
+                return result;
+            }
+            return result.then(function (value) {
+                evidence('cast-repair', 'clean', 'Jellyfin paired the Chromecast with its session from before still set');
+                return value;
+            }, function (e) {
+                evidence('cast-repair', 'bug', 'Jellyfin refused to pair the Chromecast while its session from before was ' + (castSessionAlive(cast) ? 'still connected' : 'no longer connected'));
+                if (!repairing('cast-repair')) {
+                    throw e;
+                }
+                return repairPair(self, cast, pair, args, e);
+            });
+        };
+    }
+
+    FIXES['cast-repair'] = function () {
+        withPlaybackManager(function (pm) {
+            castPm = pm;
+        });
+        withCastPlayer(hookCastRepair);
+    };
+
+    // ================================================================== fix: parental-refusal: jellyfin #17740, jellyfin-web #4447
+    //
+    // Every web client: once a signed-in user's access schedule has ended (Dashboard › Users › Parental Control), pages
+    // come up empty ("Nothing here") or keep loading, through reloads, and nothing says why. The server refuses every
+    // request of theirs with a bare 403. jellyfin-web signs the user out with "Access is currently restricted" only for a
+    // 403 carrying X-Application-Error-Code: ParentalControl (appRouter.onRequestFail, on its API client's requestfail
+    // event), and only jellyfin-apiclient's own requests (fetch) raise that event, not the SDK's (axios,
+    // XMLHttpRequest), which load most of 12.x's pages. And the message never shows: showForcedLogoutMessage hands its
+    // timer onForcedLogoutMessageTimeout unbound, which then reads forcedLogoutMsg off window and finds nothing.
+    // The fix's part on the server (Web/ParentalRefusal.cs) puts that header on such refusals. Here, a refusal carrying
+    // it that jellyfin-web wasn't told of (an SDK request's) is passed to the API client's requestfail through
+    // jellyfin-web's own Events, as jellyfin-apiclient passes its own, so the first refused request signs the user out:
+    // once for a burst of refused requests (2 s), not on the sign-in pages (jellyfin-web ignores it there), and not for a
+    // refusal the API client told of itself (its own requests: a listener of ours on that event hears them, and fetch's
+    // answer reaches us before the API client's handler, so the listener is in place by then). And once the router's
+    // message timer has had its turn, a message it left set aside is shown with the router's own function, called on the
+    // router.
+    // Checking: on the server, a schedule refusal without the code is the bug and one Jellyfin marked itself a clean
+    // pass. Here, jellyfin-web leaving an SDK refusal unanswered for a second, or its message unshown, is the bug too,
+    // so a Jellyfin that fixed only the server keeps the fix; nothing here is a clean pass. Watching (off): the same is
+    // reported, and repaired from then on. Devices report while refused: the plugin's report endpoints ignore schedules.
+    var PARENTAL_CONTROL = 'ParentalControl';
+    // appRouter's PUBLIC_PATHS: where jellyfin-web ignores the refusal (signing in, the start wizard)
+    var PUBLIC_ROUTES = ['/addserver', '/selectserver', '/login', '/forgotpassword', '/forgotpasswordpin', '/wizardremoteaccess', '/wizardfinish', '/wizardlibrary', '/wizardsettings', '/wizardstart', '/wizarduser'];
+    var REFUSAL_EVERY = 2000; // one sign-out for the refused requests of a page
+    var REFUSAL_ANSWERED = 1000; // checking or watching: jellyfin-web's own time to answer an SDK refusal
+    var MESSAGE_LOOK = 250; // after a refusal is told: past the router's 100 ms message timer
+    var refusalToldAt = 0; // when jellyfin-web was last told of a ParentalControl refusal (by the API client or us)
+    var messageLook = null;
+
+    // On the API client's requestfail, from jellyfin-apiclient's own requests, jellyfin-web, or this fix.
+    function refusalHeard(e, data) {
+        if (data && data.status === 403 && data.errorCode === PARENTAL_CONTROL) {
+            refusalToldAt = Date.now();
+            lookAtMessage();
+        }
+    }
+
+    function lookAtMessage() {
+        if (messageLook) {
+            clearTimeout(messageLook);
+        }
+        messageLook = setTimeout(function () {
+            messageLook = null;
+            var router = window.Emby && window.Emby.Page, msg = router && router.forcedLogoutMsg;
+            if (!msg || typeof msg !== 'string' || typeof router.onForcedLogoutMessageTimeout !== 'function') {
+                return; // shown, or none set aside (on the sign-in pages)
+            }
+            evidence('parental-refusal', 'bug', 'jellyfin-web set its "access restricted" message aside and never showed it');
+            if (!repairing('parental-refusal')) {
+                return;
+            }
+            try {
+                router.onForcedLogoutMessageTimeout.call(router);
+            } catch (e) {
+                return;
+            }
+            applied('parental-refusal', 'showed jellyfin-web\'s "access restricted" message, which it never showed');
+        }, MESSAGE_LOOK);
+    }
+
+    // A 403; ours to look at when it carries ParentalControl and came from the server the API client talks to.
+    function requestRefused(method, url, header) {
+        var client = window.ApiClient, ev = window.Events, address = null;
+        if (header('X-Application-Error-Code') !== PARENTAL_CONTROL || !client || !ev || typeof ev.trigger !== 'function') {
+            return;
+        }
+        try {
+            address = new URL(url, document.baseURI || window.location.href);
+        } catch (e) { /* not an address */ }
+        if (!address || serverPath(address.href) === null) {
+            return; // another server's
+        }
+        if (!client.__wcfRefusalHeard) {
+            client.__wcfRefusalHeard = true;
+            onPlaybackEvent(client, 'requestfail', refusalHeard);
+        }
+        var what = method + ' ' + address.pathname;
+        setTimeout(function () {
+            judgeRefusal(client, url, what);
+        }, fixing('parental-refusal') ? 0 : REFUSAL_ANSWERED);
+    }
+
+    function judgeRefusal(client, url, what) {
+        // Told since (the API client's own request: judged at most a second after it) or for another refused request of
+        // the page, or on the sign-in pages (where a sign-out lands, should a timer of ours run late).
+        if (Date.now() - refusalToldAt < REFUSAL_EVERY || PUBLIC_ROUTES.indexOf(routeOf(location.hash)) >= 0) {
+            return;
+        }
+        evidence('parental-refusal', 'bug', 'jellyfin-web didn\'t answer ' + what + ', refused by the access schedule');
+        if (!repairing('parental-refusal')) {
+            return;
+        }
+        try {
+            window.Events.trigger(client, 'requestfail', [{ url: url, status: 403, errorCode: PARENTAL_CONTROL }]);
+        } catch (e) {
+            return; // a listener failed: jellyfin-web's to show
+        } finally {
+            refusalToldAt = Date.now();
+        }
+        applied('parental-refusal', 'signed out: the access schedule refused ' + what);
+    }
+
+    FIXES['parental-refusal'] = function () {
+        onRequestRefused(requestRefused); // before jellyfin-web's first request
     };
 
     // ================================================================== start
