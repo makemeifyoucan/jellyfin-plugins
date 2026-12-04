@@ -24,6 +24,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, on TVs with the display mode on Auto, saving Settings › Display keeps the header, which jellyfin-web hides until the app restarts (jellyfin-web #8868).</summary>
     public bool FixTvHeader { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the TV layout, moving up and down in the Live TV guide keeps the focused channel in view, which jellyfin-web has scrolled too little since 10.9 (jellyfin-web #5705).</summary>
+    public bool FixTvGuideScroll { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Auto quality away from home gets the cap jellyfin-web means, not one 8 times too low (Android; jellyfin-web #8554).</summary>
     public bool FixBitrateCap { get; set; } = true;
 

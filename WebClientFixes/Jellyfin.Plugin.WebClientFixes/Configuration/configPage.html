@@ -195,6 +195,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8868" target="_blank" rel="noopener">jellyfin-web #8868</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixTvGuideScroll"><span>Live TV guide doesn't follow the focus (TVs)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Moving down through the channels in Live TV › Guide, the highlight goes off the bottom of the screen and the guide doesn't scroll to it.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Since Jellyfin 10.9 the guide works out where to scroll as if the screen were as tall as the whole channel list, so with more channels than about twice what fits it scrolls too late and too little. The fix scrolls the guide so the focused channel sits in the middle of the screen. LG's Jellyfin app, Xbox, PlayStation, TV browsers and any browser set to the TV layout; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5705" target="_blank" rel="noopener">jellyfin-web #5705</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">

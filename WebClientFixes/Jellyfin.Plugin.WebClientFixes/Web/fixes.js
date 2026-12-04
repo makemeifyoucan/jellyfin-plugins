@@ -1887,6 +1887,119 @@
         });
     };
 
+    // ================================================================== fix: tv-guide-scroll: jellyfin-web #5705
+    //
+    // TV layout (LG's webOS app, TV browsers, any browser set to the TV layout; not Samsung's Tizen app, which bundles
+    // its own copy): in Live TV › Guide, moving down through the channels, the guide stops following the focus. With
+    // more channels than about twice what fits, the focused channel goes off the bottom of the screen (from the 7th row
+    // on a 720p screen) and stays below it, the guide moving late and too little. Since 10.9 (jellyfin-web 7607c8d,
+    // "Fix iOS 12 crashing in scroller") the scroller (lib/scroller/index.js ensureSizeInfo) measures its frame as the
+    // slider's clientHeight instead of the frame's own height. A horizontal slider is as wide as its frame, but the
+    // guide's vertical one is as tall as all its rows (.programContainer is align-items: flex-start), so getPos centres
+    // a row on a "frame" as tall as the whole guide: the target falls short by half the difference, and slideTo, which
+    // in the TV layout only keeps it from going above the top, leaves the guide at the top until the focus is halfway
+    // down the list, then that far behind it. guide.js (onScrollerFocus) calls the vertical scroller's
+    // toCenter(row, true) at each Up or Down; nothing else scrolls it (scrollManager leaves custom scrollers alone).
+    // Here the guide's vertical scroller element, and no other emby-scroller, gets a toCenter of its own: it takes
+    // jellyfin-web's getPos, reads from it the frame size jellyfin-web centred on (getPos's end is
+    // offset - frameSize + size), and centres on the frame's own height, measured then, through the scroller's own
+    // slideTo (so the TV layout's limits and both its ways of scrolling, transform or native as on webOS, stay
+    // jellyfin-web's). Where that lands where jellyfin-web's would (the first rows: both stop at the top),
+    // jellyfin-web's toCenter runs. The element is hooked as the focus enters it in the TV layout, by a focus listener
+    // on document, ahead of the guide's own on the scroller. A right-to-left layout is left to jellyfin-web.
+    // Checking: an Up or Down centring in a guide taller than its frame is the situation. Jellyfin's target leaving the
+    // focused row outside the frame is the bug (repaired, as always); Jellyfin's target equal to the centred one, short
+    // of either end of the guide, is a clean pass. Watching (off): jellyfin-web's toCenter runs as it is until its
+    // target would leave the row outside the frame: that is reported, and the row centred, from that press on.
+
+    // What jellyfin-web's toCenter would do with item in the guide's scroller el, against centring on el's own height:
+    // null where it can't tell (jellyfin-web's scroller not as expected, no row, a right-to-left layout).
+    function guideCentring(el, item) {
+        var s = el.scroller;
+        var slider = s && typeof s.getScrollSlider === 'function' ? s.getScrollSlider() : null;
+        if (!item || !slider || typeof s.getPos !== 'function' || typeof s.slideTo !== 'function' ||
+            document.documentElement.getAttribute('dir') === 'rtl') {
+            return null;
+        }
+        var pos = s.getPos(item), style = getComputedStyle(el);
+        // jellyfin-web's frame size before 10.9: the frame's height without its vertical padding
+        var frame = el.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+        if (!pos || !(frame > 0) || ![pos.start, pos.center, pos.end, pos.size].every(isFinite)) {
+            return null;
+        }
+        var centre = pos.center + (pos.start - pos.end + pos.size - frame) / 2;
+        // Where slideTo lands in the TV layout: never above the top; scrolled natively, the browser stops at the end.
+        var native = typeof s.getScrollEventName === 'function' && s.getScrollEventName() === 'scroll';
+        var bottom = native ? Math.max(el.scrollHeight - el.clientHeight, 0) : Infinity;
+        var theirs = Math.min(Math.max(pos.center, 0), bottom), ours = Math.min(Math.max(centre, 0), bottom);
+        return {
+            pos: pos, frame: frame, centre: centre, theirs: theirs, ours: ours,
+            same: Math.abs(theirs - ours) < 1,
+            outside: pos.start < theirs - 1 || pos.start + pos.size > theirs + frame + 1,
+            // a guide taller than its frame, and a row to scroll to short of either end, so that the two agreeing says
+            // Jellyfin measured the frame right, not that both stopped at an end
+            due: ours >= 1 && ours <= bottom - 1 && Math.max(slider.offsetHeight, slider.scrollHeight) > frame + 1
+        };
+    }
+
+    // Whether the guide's toCenter for item was done here; otherwise jellyfin-web's runs.
+    function centreGuideRow(el, item, immediate) {
+        var c = guideCentring(el, item);
+        if (!c) {
+            return false;
+        }
+        var row = Math.round(c.pos.start) + '-' + Math.round(c.pos.start + c.pos.size) + ' px';
+        if (c.outside) {
+            evidence('tv-guide-scroll', 'bug', 'Jellyfin would have left the focused row (' + row +
+                ') outside the guide (' + Math.round(c.theirs) + '-' + Math.round(c.theirs + c.frame) + ' px)');
+        } else if (c.same && c.due) {
+            evidence('tv-guide-scroll', 'clean', 'Jellyfin centred the focused row in the guide');
+        }
+        if (c.same || !repairing('tv-guide-scroll')) {
+            return false;
+        }
+        var p = c.pos, at = typeof el.scroller.getScrollPosition === 'function' ? el.scroller.getScrollPosition() : 0;
+        var visible = p.start >= at && p.start + p.size <= at + c.frame;
+        // getPos's answer on the real frame: slideTo leaves a row in view where it is when not asked to move at once
+        // (the guide's data-skipfocuswhenvisible), as it would have with Jellyfin's larger frame.
+        el.scroller.slideTo(c.centre, immediate, {
+            start: p.start, center: c.centre, end: p.start - c.frame + p.size, size: p.size, isVisible: visible
+        });
+        if (immediate || !visible) {
+            applied('tv-guide-scroll', 'centred the focused row (' + row + ') in the guide at ' + Math.round(c.ours) +
+                ' px, where Jellyfin would have scrolled to ' + Math.round(c.theirs) + ' px');
+        }
+        return true;
+    }
+
+    function hookGuideScroller(el) {
+        var own = el.toCenter;
+        if (typeof own !== 'function' || own.__wcfGuide) {
+            return;
+        }
+        var toCenter = function (item, immediate) {
+            if (!(layoutIs('tv') && centreGuideRow(this, item, immediate))) {
+                return own.apply(this, arguments);
+            }
+        };
+        toCenter.__wcfGuide = true;
+        el.toCenter = toCenter;
+    }
+
+    // Captured on document: before the guide's own focus listener (on the scroller, captured) asks it to centre.
+    function onGuideFocus(e) {
+        var t = e.target;
+        var el = layoutIs('tv') && t && typeof t.closest === 'function' ? t.closest('.guideVerticalScroller') : null;
+        if (el) {
+            hookGuideScroller(el);
+        }
+    }
+
+    FIXES['tv-guide-scroll'] = function () {
+        // Any browser can be set to the TV layout, and a layout can change without a reload: looked at on each focus.
+        document.addEventListener('focus', onGuideFocus, true);
+    };
+
     // ################################################################## fixes for computers
 
     // ================================================================== fix: native-subtitles: jellyfin-web #6728, #8621

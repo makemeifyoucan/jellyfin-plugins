@@ -59,7 +59,7 @@ async function open(status, config) {
         check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows.length === 3 && rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
         check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
         check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
-        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixServerName', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
+        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
         check('0.15 page: the four new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition'].every(id => s.q(id).checked));
         // The six fixes added later in 0.15, each under its device's heading, with a Details toggle naming its issue.
         const SIX = { FixAppAutoplay: ['Android', 'jellyfin-android/issues/2259'], FixAppBitrate: ['Android', 'jellyfin-android/issues/2227'], FixMouseCursor: ['Phones', 'jellyfin-web/issues/8716'],
@@ -80,11 +80,13 @@ async function open(status, config) {
         check('0.16 page: the four new switches show (on by default)', Object.keys(NEW).every(id => s.q(id).checked));
         check('0.16 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', Object.keys(NEW).every(placed), Object.keys(NEW).filter(id => !placed(id)).join());
         check('0.16 page: server-name is the last switch under Every device', [...s.q('FixServerName').closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q('FixServerName').closest('.checkboxContainer'));
+        check('page: the TV guide switch shows (on), under TVs after the header one, with a description and Details linking its issue', s.q('FixTvGuideScroll').checked && fixRow('FixTvGuideScroll', 'TVs', ['jellyfin-web/issues/5705']) &&
+            s.q('FixTvHeader').closest('.checkboxContainer').nextElementSibling === s.q('FixTvGuideScroll').closest('.checkboxContainer'));
         s.q('FixPauseKey').checked = false;
         await s.save();
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite'].every(id => s.saved[0][id] === true));
         const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
-        check('page: every checkbox on the page is saved, under its id', boxes.length === 25 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
+        check('page: every checkbox on the page is saved, under its id', boxes.length === 26 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
         s.q('wcfStatus').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
