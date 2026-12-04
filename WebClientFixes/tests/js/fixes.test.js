@@ -2667,6 +2667,7 @@ function fakePm(extra = {}) {
         t.el.toCenter(t.cell(22), false);
         check('tv-guide-scroll: ...and scrolls to one it doesn\'t show (which Jellyfin\'s frame size counted as in view)', Math.abs(t.at() - (22 * ROW - 224 + ROW / 2)) < 1, String(t.at()));
         // toEnd, toStart and getCenterPosition ask the same getPos (none of them on 12.4's guide): on the frame's height.
+        const counted = t.count();
         t.el.scroller.toEnd(t.cell(20), true);
         check('tv-guide-scroll: toEnd puts the row at the frame\'s bottom', Math.abs(t.at() - (21 * ROW - 448)) < 1, String(t.at()));
         t.el.scroller.toStart(t.cell(10), true);
@@ -2676,6 +2677,7 @@ function fakePm(extra = {}) {
         // jellyfin-web's getPos reads its scroller as self, never this: asked on its own, the answer is corrected too.
         const getPos = t.el.scroller.getPos, alone = getPos(t.cell(16));
         check('tv-guide-scroll: getPos asked without its scroller as this: corrected all the same', Math.abs(alone.center - (16 * ROW + ROW / 2 - 224)) < 1, JSON.stringify(alone));
+        check('tv-guide-scroll: ...none of those counted as a step-in (only the guide\'s toCenter at an Up or Down is)', t.count() === counted, t.count() + ' ' + counted);
         t.w.close();
     });
     test('tv-guide-scroll', async check => {
@@ -2772,6 +2774,29 @@ function fakePm(extra = {}) {
         check('tv-guide-scroll watch: ...and every row after it', rest.every(v => v.inView && v.centred) && bug.count() === 14, bug.list(rest));
         const fine = await fixed.press('down', 20);
         check('tv-guide-scroll watch: Jellyfin centring by itself: nothing told or done', fixed.posts.length === 0 && fine.every(v => v.inView) && fixed.count() === 0 && fixed.proto.calls === 20 && fixed.w.__webClientFixes.modes['tv-guide-scroll'] === 'watch' && fixed.ownAnswer(12));
+        runs.forEach(t => t.w.close());
+    });
+    test('tv-guide-scroll', async check => {
+        // Other callers of the scroller's getPos (none on 12.4's guide), outside the focus event of an Up or Down: the
+        // corrected answer, neither judged nor counted. toStart's target doesn't depend on the frame size, so Jellyfin's
+        // own toStart is right; judged as a centring, it would look like the bug.
+        const runs = await Promise.all([guideSetup('f=&w=tv-guide-scroll'), guideSetup('f=&c=tv-guide-scroll'), guideSetup(['tv-guide-scroll'])]);
+        const [watch, checked, fixed] = runs;
+        runs.forEach(t => t.focus(0));
+        await Promise.all(runs.map(t => t.press('down', 3)));
+        runs.forEach(t => t.el.scroller.toStart(t.cell(15), true));
+        check('tv-guide-scroll watch: toStart(row 15): the row at the top, nothing told, still watching',
+            watch.at() === 15 * ROW && watch.posts.length === 0 && watch.w.__webClientFixes.modes['tv-guide-scroll'] === 'watch' && watch.count() === 0, watch.at() + ' ' + checks(watch.posts).join());
+        check('tv-guide-scroll check: toStart(row 15): the row at the top, nothing told or counted', checked.at() === 15 * ROW && checks(checked.posts).length === 0 && checked.count() === 0, checked.at() + ' ' + checks(checked.posts).join() + ' ' + checked.count());
+        const centre = fixed.el.scroller.getCenterPosition(fixed.cell(15));
+        fixed.el.toCenter(fixed.cell(18), true);
+        check('tv-guide-scroll: getCenterPosition, toStart and a toCenter outside a focus event: corrected, nothing counted',
+            Math.abs(centre - (15 * ROW + ROW / 2 - 224)) < 1 && Math.abs(fixed.at() - (18 * ROW + ROW / 2 - 224)) < 1 && fixed.count() === 0, centre + ' ' + fixed.at() + ' ' + fixed.count());
+        const [w, c, f] = await Promise.all([watch.press('down', 4), checked.press('down', 4), fixed.press('down')]);
+        check('tv-guide-scroll: ...the Ups and Downs after them judged and counted as before (watching and checking, the bug at the 7th row; on, a step-in at the 5th)',
+            checks(watch.posts).join() === 'tv-guide-scroll:bug' && watch.w.__webClientFixes.modes['tv-guide-scroll'] === 'fix' && w[3].inView && w[3].centred &&
+            checks(checked.posts).join() === 'tv-guide-scroll:bug' && c[3].centred && f[0].centred && fixed.count() === 1,
+            [checks(watch.posts), watch.list(w), checks(checked.posts), checked.list(c), fixed.list(f), fixed.count()].join(' | '));
         runs.forEach(t => t.w.close());
     });
 

@@ -133,7 +133,8 @@ What counts, for each fix:
   does); `modern` left false is a clean pass. A layout chosen in the settings tells nothing. Watching, Jellyfin's code
   runs as it is, and once the bug is reported `modern` is put back, before the next page is drawn.
 - `tv-guide-scroll`: an Up or Down in the Live TV guide in the TV layout, in a guide taller than its frame, judged in
-  Jellyfin's own `getPos` answer for the focused row, as `toCenter` asks for it before scrolling. Jellyfin's target
+  Jellyfin's own `getPos` answer for the focused row, as `toCenter` asks for it before scrolling, inside the focus
+  event (any other caller of `getPos` gets the corrected answer, neither judged nor counted). Jellyfin's target
   leaving the row outside the frame is the bug (and the answer is corrected, so the row is centred, as the fix always
   does); Jellyfin's target equal to the centred one, short of either end of the guide (where both would stop alike), is
   a clean pass. A row Jellyfin would leave on screen but off centre tells nothing (it is still centred while the fix is
