@@ -4413,8 +4413,13 @@
         var slider = document.querySelector('.nowPlayingBar .nowPlayingBarPositionSlider');
         if (slider && !slider.__abpChapters) {
             slider.__abpChapters = true;
-            // emby-slider sends valueset for every value Jellyfin sets (not for a drag): the chapter's replaces the file's.
+            // Every value set by script sends valueset (emby-input's setter): the chapter's replaces the file's that
+            // Jellyfin's timer writes. Not while the listener drags it: emby-slider's own dragging sets it too (a touch
+            // on iOS; the arrow keys where Jellyfin turns them on).
             slider.addEventListener('valueset', function () {
+                if (slider.dragging || slider.touched || slider.keyboardDragging) {
+                    return;
+                }
                 var b = barChapters() && barChapter();
                 var v = b && (b.c.DurationTicks > 0 ? 100 * b.into / b.c.DurationTicks : 0);
                 if (b && Math.abs(parseFloat(slider.value) - v) > 0.02) {

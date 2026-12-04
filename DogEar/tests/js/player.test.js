@@ -210,9 +210,11 @@ function loadEvents(w, a) {
 }
 
 // Jellyfin's now-playing bar as nowPlayingBar.js and emby-slider drive it: the slider sends valueset for each value set
-// by script (not for a drag), its change seeks by percent (playbackManager.seekPercent), getBubbleText gives the time
-// shown while dragging, setBufferedRanges paints what is buffered, and Previous more than 5 s in goes back to 0 %.
-// update(seconds, runtimeSeconds) is Jellyfin's timer writing the file's position.
+// by script (emby-input makes every input's value setter send it), its change seeks by percent
+// (playbackManager.seekPercent), getBubbleText gives the time shown while dragging, setBufferedRanges paints what is
+// buffered, and Previous more than 5 s in goes back to 0 %. drag(v) is a mouse drag (the browser moves the value: no
+// valueset); touch(...values) is emby-slider's drag on iOS, which sets the value by script at each move, with touched
+// set. update(seconds, runtimeSeconds) is Jellyfin's timer writing the file's position.
 function jellyfinBar(w, pm, player) {
     const doc = w.document;
     doc.querySelectorAll('.nowPlayingBar').forEach(e => e.remove());
@@ -227,6 +229,8 @@ function jellyfinBar(w, pm, player) {
     let runtime = 0, position = 0;
     slider.getBubbleText = v => 'file ' + fmtS(runtime * v / 100);
     slider.setBufferedRanges = (ranges, rt, pos) => { slider.__buffered = { ranges, runtime: rt, position: pos }; };
+    slider.addEventListener('input', () => { slider.dragging = true; });
+    slider.addEventListener('change', () => { slider.dragging = false; });
     slider.addEventListener('change', () => pm.seekPercent(parseFloat(slider.value), player));
     bar.querySelector('.previousTrackButton').addEventListener('click', e => {
         if (e.detail > 1) { return; }
@@ -236,7 +240,13 @@ function jellyfinBar(w, pm, player) {
     doc.body.appendChild(bar);
     return {
         bar, slider, time,
-        drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('change')); }, // a drag sends no valueset
+        drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('input')); slider.dispatchEvent(new w.Event('change')); },
+        touch(...values) {
+            slider.touched = true;
+            values.forEach(v => { slider.value = v; slider.dispatchEvent(new w.Event('input')); });
+            slider.touched = false;
+            slider.dispatchEvent(new w.Event('change'));
+        },
         update(seconds, runtimeSeconds) {
             position = seconds;
             runtime = runtimeSeconds;
@@ -2100,6 +2110,10 @@ function addAudio(w, itemId, seconds, opts = {}) {
         jf.drag(75);
         await wait(50);
         check('now-playing bar: a drag seeks in the chapter', a.currentTime === 17.5 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
+        jf.update(17.5 * 60, 30 * 60);
+        jf.touch(74, 73, 72);
+        await wait(50);
+        check('now-playing bar: so does a touch drag on iOS', a.currentTime === 17.2 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
         jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
         await wait(50);
         check('now-playing bar: Previous restarts the chapter (not the file)', a.currentTime === 10 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
