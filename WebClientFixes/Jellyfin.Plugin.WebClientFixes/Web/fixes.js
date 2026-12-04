@@ -2237,8 +2237,8 @@
     // immediate, itemPos), so the TV layout's limits, the guide's data-skipfocuswhenvisible and both ways of scrolling
     // (transform, or native as on webOS) stay jellyfin-web's. Where Jellyfin measured the frame right, its own answer
     // goes back untouched. The scroller is hooked as the focus enters the guide in the TV layout, by a focus listener on
-    // document, ahead of the guide's own on the scroller, and again when emby-scroller makes a new one; the layout is
-    // looked at on each call. A right-to-left layout is left to jellyfin-web. In 12.4 only guide.js's toCenter asks
+    // document, ahead of the guide's own on the scroller; a new one emby-scroller makes (each time the guide is attached)
+    // is hooked at the next focus in the guide. The layout is looked at on each call. A right-to-left layout is left to jellyfin-web. In 12.4 only guide.js's toCenter asks
     // this scroller's getPos, always with immediate (slideTo goes where it says), so a centre that differs from
     // Jellyfin's is a step-in.
     // Checking: an Up or Down centring in a guide taller than its frame is the situation, judged on getPos's answer.
@@ -2307,11 +2307,12 @@
         return c.pos;
     }
 
+    // s, not this: jellyfin-web's getPos reads its scroller as self, so it answers whatever this it is asked with.
     function hookGuideScroller(el) {
         var s = el.scroller;
         if (s && typeof s.getPos === 'function' && !s.getPos.__wcfGuide) {
-            afterMethod(s, 'getPos', '__wcfGuide', function (scroller, args, pos) {
-                return guidePos(el, scroller, pos);
+            afterMethod(s, 'getPos', '__wcfGuide', function (self, args, pos) {
+                return guidePos(el, s, pos);
             });
         }
     }

@@ -2673,6 +2673,9 @@ function fakePm(extra = {}) {
         check('tv-guide-scroll: toStart, which no frame size changes, puts it at the top', t.at() === 10 * ROW, String(t.at()));
         const centre = t.el.scroller.getCenterPosition(t.cell(16));
         check('tv-guide-scroll: getCenterPosition: where the row is centred', Math.abs(centre - (16 * ROW + ROW / 2 - 224)) < 1, String(centre));
+        // jellyfin-web's getPos reads its scroller as self, never this: asked on its own, the answer is corrected too.
+        const getPos = t.el.scroller.getPos, alone = getPos(t.cell(16));
+        check('tv-guide-scroll: getPos asked without its scroller as this: corrected all the same', Math.abs(alone.center - (16 * ROW + ROW / 2 - 224)) < 1, JSON.stringify(alone));
         t.w.close();
     });
     test('tv-guide-scroll', async check => {
