@@ -240,6 +240,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5087" target="_blank" rel="noopener">#5087</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixEpisodeEnd"><span>Black screen after an episode ends (Jellyfin Desktop app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With "Play next episode automatically" off, the screen goes black when an episode ends, and going back leaves the player's black screen behind until something else plays.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin keeps the finished episode's player for the next episode, which it starts only with autoplay on, and closes the player as you leave the video page only if it still counts as playing. The desktop app's player doesn't once it has finished, so it is never closed. The fix closes it as you leave the video page, as Jellyfin does in browsers; staying on the video page at the end is left as it is (its Next button plays the next episode). Only in the Jellyfin Desktop app (formerly Jellyfin Media Player). Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-desktop/issues/634" target="_blank" rel="noopener">jellyfin-desktop #634</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">

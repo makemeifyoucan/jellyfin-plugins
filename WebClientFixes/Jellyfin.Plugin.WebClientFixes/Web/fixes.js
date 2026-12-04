@@ -2244,6 +2244,137 @@
         }
     };
 
+    // ================================================================== fix: episode-end: jellyfin-desktop #634
+    //
+    // Jellyfin Desktop (formerly Jellyfin Media Player) with its own player (mpv): with "Play next episode
+    // automatically" off, an episode that ends with the next one queued leaves its player behind. The video page stays
+    // on a black screen, and after Back the player's black container and the scroll bar it hid (body.hide-scroll) stay,
+    // until something else plays. playbackManager's onPlaybackStopped destroys an ended player only when nothing is to
+    // play next; with a next video queued it keeps the player for nextTrack(), which it calls only with autoplay on,
+    // and the video page stays open (it goes back only when the next item isn't a video). As that page closes, its
+    // onViewHideStopPlayback stops the player (playbackManager.stop, whose stop event has playbackManager destroy and
+    // drop it) only if playbackManager.isPlayingVideo(), which goes by the player's currentSrc(). jellyfin-web's own
+    // html player keeps that in a private field its end handler never clears (htmlMediaHelper's onEndedInternal clears
+    // _currentSrc), so in browsers it still counts as playing and is stopped then; the app's mpv player empties
+    // currentSrc() as it ends, so nothing stops it.
+    // Here, when the video page starts closing (its viewbeforehide, heard on the document ahead of the page's own
+    // handler) after such an end, the player is looked at once jellyfin-web has had its turn: still playbackManager's
+    // current player on the ended episode, it gets the call the page makes for a video that plays,
+    // playbackManager.stop(player). Not when jellyfin-web's own test sees it playing (it stops it itself then: the
+    // episode started again, its html player), nor once the next or previous item was asked for (nextTrack,
+    // previousTrack: the up-next prompt, the page's buttons, autoplay), which may still be on its way. The page staying
+    // open at the end is left as Jellyfin has it (its Next button still plays the next episode there). Only in the
+    // desktop app (window.jmpInfo, set by its script as each page is created, ahead of this one).
+    // Checking: the video page closing after such an end, with jellyfin-web's own test missing the ended player (or the
+    // player let go already), is the situation; the player let go with nothing of it left (no .videoPlayerContainer, no
+    // hide-scroll) is a clean pass, still current on the ended episode is the bug. jellyfin-web's html player (mpv
+    // turned off in the app) passes that test and is stopped by jellyfin-web, which says nothing about this bug.
+    // Watching (off): the leftover is reported, and stopped.
+    // { pm, player, id }: an episode that ended with the next video queued, until the next stop, Next or Previous
+    var endedEpisode = null;
+
+    // Jellyfin Desktop: its script, run as each page is created (ahead of this one), sets window.jmpInfo.
+    function desktopApp() {
+        return !!window.jmpInfo;
+    }
+
+    function currentId(pm, player) {
+        var item = typeof pm.currentItem === 'function' ? pm.currentItem(player) : null;
+        return item ? idOf(item.Id) : '';
+    }
+
+    // What a video player left on the page: its container, the scroll bar it hid.
+    function playerLeftovers() {
+        var left = [];
+        if (document.querySelector('.videoPlayerContainer')) {
+            left.push('its container');
+        }
+        if (document.body && document.body.classList.contains('hide-scroll')) {
+            left.push('hide-scroll');
+        }
+        return left;
+    }
+
+    // playbackManager's stop: a local player's that names a next video notes the episode; any other forgets it.
+    function onEpisodeStop(pm, info) {
+        var player = info && info.player, item = info && info.state && info.state.NowPlayingItem;
+        endedEpisode = player && player.isLocalPlayer && info.nextItem && info.nextMediaType === 'Video' && item
+            ? { pm: pm, player: player, id: idOf(item.Id) } : null;
+    }
+
+    // The video page starting to close (viewbeforehide, captured: ahead of the page's own handler).
+    function onVideoPageClosing(e) {
+        var ended = endedEpisode;
+        if (!ended || !e.target || e.target.id !== 'videoOsdPage') {
+            return;
+        }
+        try {
+            var current = ended.pm.getCurrentPlayer();
+            if (current === ended.player ? ended.pm.isPlayingVideo() : current) {
+                return; // jellyfin-web sees it playing and stops it itself (its html player), or another player is on
+            }
+        } catch (e2) {
+            return;
+        }
+        setTimeout(function () { // after jellyfin-web's own handlers
+            judgeEpisodeEnd(ended);
+        }, 0);
+    }
+
+    function judgeEpisodeEnd(ended) {
+        if (endedEpisode === ended) {
+            endedEpisode = null;
+        }
+        var pm = ended.pm, player = ended.player;
+        try {
+            var current = pm.getCurrentPlayer();
+            if (current !== player) {
+                if (!current && !playerLeftovers().length) {
+                    evidence('episode-end', 'clean', 'Jellyfin let go of an ended episode\'s player as the video page closed');
+                }
+                return;
+            }
+            if (currentId(pm, player) !== ended.id) {
+                return; // something else on it by now
+            }
+        } catch (e) {
+            return;
+        }
+        var left = playerLeftovers();
+        evidence('episode-end', 'bug', 'an ended episode\'s player stayed current after the video page closed' +
+            (left.length ? ' (' + left.join(', ') + ' left)' : ''));
+        if (!repairing('episode-end') || typeof pm.stop !== 'function') {
+            return;
+        }
+        try {
+            ignoreFailure(pm.stop(player));
+        } catch (e) {
+            say('episode-end: ' + message(e));
+        }
+        applied('episode-end', 'stopped the player an ended episode left behind after the video page closed' +
+            (pm.getCurrentPlayer() === player ? ' (it stayed current)' : ''));
+    }
+
+    FIXES['episode-end'] = function () {
+        if (!desktopApp()) {
+            return; // jellyfin-web's own html player is stopped as the page closes
+        }
+        withPlaybackManager(function (pm) {
+            onPlaybackEvent(pm, 'playbackstop', function (e, info) { onEpisodeStop(pm, info); });
+            // instance methods, which playbackManager's own autoplay calls through `self` too
+            ['nextTrack', 'previousTrack'].forEach(function (name) {
+                var fn = pm[name];
+                if (typeof fn === 'function') {
+                    pm[name] = function () {
+                        endedEpisode = null;
+                        return fn.apply(this, arguments);
+                    };
+                }
+            });
+        });
+        document.addEventListener('viewbeforehide', onVideoPageClosing, true);
+    };
+
     // ################################################################## fixes for every device
 
     // ================================================================== fix: subtitle-offset: jellyfin-web #3783
