@@ -322,6 +322,8 @@ reports from users outside their access schedule, so a refused device can still 
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
+   - keep the section removable whole (step 6): a helper another fix uses goes in a shared section, and anything the
+     section does even with its fix off is pushed to `AFTER_START`
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked

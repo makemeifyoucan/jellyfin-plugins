@@ -47,6 +47,7 @@
     });
     var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [], found: {} };
     var FIXES = {}; // id -> the function that installs the fix's hooks (each fix's section ends by setting it)
+    var AFTER_START = []; // what a section does once the fixes have started, its own on or not
 
     // ================================================================== shared: modes, the console, small helpers
 
@@ -102,6 +103,11 @@
                 }
             }
         });
+    }
+
+    // Bits a second in megabits, to two places, for the log.
+    function megabits(bps) {
+        return String(Math.round(bps / 10000) / 100);
     }
 
     // ================================================================== shared: telling the server
@@ -194,6 +200,47 @@
         if (p && typeof p.catch === 'function') {
             p.catch(noop);
         }
+    }
+
+    // The server's address as jellyfin-web's API client has it (with its base URL, if any; lower case, no '/' at the
+    // end), else the page's: the web client is served at <server>/web/.
+    function serverAddress() {
+        var api = window.ApiClient, address = '';
+        try {
+            address = api && typeof api.serverAddress === 'function' ? api.serverAddress() : '';
+        } catch (e) { /* the page's, then */ }
+        if (!address) {
+            var loc = window.location, base = /^(.*?)\/web(?:\/|$)/i.exec(loc.pathname);
+            address = (loc.origin || loc.protocol + '//' + loc.host) + (base ? base[1] : '');
+        }
+        if (address !== addressSeen) {
+            addressSeen = address;
+            addressWritten = written(address, false).replace(/\/+$/, '');
+        }
+        return addressWritten;
+    }
+
+    var addressSeen = null, addressWritten = ''; // the last address serverAddress was given, and as written()
+
+    // An address as the URL parser writes it, which is how the SDK and the requests below have it (a default port left
+    // out, the host in punycode, the path escaped), lower case: the server's as typed in (connectionManager connects to an
+    // address with a protocol as it is) may differ. Whole, or without its query and fragment; as it is where it doesn't
+    // parse (a browser without URL).
+    function written(address, whole) {
+        var a = String(address);
+        try {
+            var u = new URL(a);
+            a = whole ? u.href : u.protocol + '//' + u.host + u.pathname;
+        } catch (e) { /* as it is */ }
+        return a.toLowerCase();
+    }
+
+    // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
+    // address counts as the http(s) one. href: a URL's own href, written already.
+    function serverPath(url, href) {
+        var base = serverAddress(), u = String(url).replace(/^ws(s?):/i, 'http$1:');
+        u = href ? u.toLowerCase() : written(u, true);
+        return base && u.indexOf(base + '/') === 0 ? u.slice(base.length) : null;
     }
 
     // ================================================================== shared: the page
@@ -336,10 +383,14 @@
         return !!window.NativeInterface;
     }
 
-    // That bridge, where it opens URLs in the phone's browser.
-    function appBridge() {
-        var ni = window.NativeInterface;
-        return ni && typeof ni.openUrl === 'function' ? ni : null;
+    // The layout jellyfin-web laid the page out in ('mobile', 'tv', ...), as the class it puts on <html>.
+    function layoutIs(name) {
+        return document.documentElement.classList.contains('layout-' + name);
+    }
+
+    // A route as the hash has it (#/details?id=1, or #!/details: /details).
+    function routeOf(hash) {
+        return String(hash || '').replace(/^#!?/, '').split('?')[0];
     }
 
     // ================================================================== shared: jellyfin-web's objects
@@ -725,6 +776,22 @@
     // A query in the cache: by its hash where the cache looks that up (queryCache.get), else by its key.
     function cachedQuery(cache, hash, key) {
         return hash !== undefined && typeof cache.get === 'function' ? cache.get(hash) : cache.find({ queryKey: key, exact: true });
+    }
+
+    // The user-scoped queries (['User', id, ...]) with an answer cached that test(key) picks: of one user, given their id.
+    function userQueries(client, userId, test) {
+        var user = userId === undefined ? null : idOf(userId);
+        try {
+            return client.getQueryCache().findAll({ queryKey: ['User'] }).filter(function (q) {
+                return test(q.queryKey) && q.state && q.state.status === 'success' && (user === null || idOf(q.queryKey[1]) === user);
+            });
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function anyKey() {
+        return true;
     }
 
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
@@ -1161,10 +1228,6 @@
         return max;
     }
 
-    function megabits(bps) {
-        return String(Math.round(bps / 10000) / 100);
-    }
-
     // Whether downlinkMax is read through this fix (false where it isn't reported).
     // Whether downlinkMax is reported here: where it isn't (desktop browsers), Jellyfin sets no cap, nothing to fix.
     function hookDownlinkMax() {
@@ -1335,10 +1398,6 @@
     var appFullscreen = null; // { route, video }: the page that asked, while the app is fullscreen
     var routesWatched = false;
 
-    function routeOf(hash) {
-        return String(hash || '').replace(/^#!?/, '').split('?')[0];
-    }
-
     function videoPageLeft() {
         if (appFullscreen && appFullscreen.video && routeOf(location.hash) !== appFullscreen.route) {
             stillFullscreen('the video page was left');
@@ -1444,6 +1503,12 @@
             return null;
         }
         return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== location.origin ? url : null;
+    }
+
+    // The Android app's NativeInterface bridge, where it opens URLs in the phone's browser.
+    function appBridge() {
+        var ni = window.NativeInterface;
+        return ni && typeof ni.openUrl === 'function' ? ni : null;
     }
 
     FIXES['app-links'] = function () {
@@ -1797,11 +1862,6 @@
     // Now Playing's failure (remotecontrol.js reading item.Type): a TypeError, in the bug's situation.
     function nowPlayingFailure(e, situation) {
         return situation && !!e && e.name === 'TypeError';
-    }
-
-    // The layout jellyfin-web laid the page out in ('mobile', 'tv', ...), as the class it puts on <html>.
-    function layoutIs(name) {
-        return document.documentElement.classList.contains('layout-' + name);
     }
 
     function nowPlayingOpen() {
@@ -2970,6 +3030,11 @@
             }
         }
     };
+    AFTER_START.push(function () {
+        if (!pagesGuarded) {
+            notePagesScan(null); // off: the plugin page list goes into the cache as it comes, so it's due a look
+        }
+    });
 
     // ================================================================== fix: user-policy
     //
@@ -3145,22 +3210,6 @@
     function cachedRow(client, queryKey) {
         var hash = typeof client.defaultQueryOptions === 'function' ? client.defaultQueryOptions({ queryKey: queryKey }).queryHash : undefined;
         return cachedQuery(client.getQueryCache(), hash, queryKey);
-    }
-
-    // The user-scoped queries (['User', id, ...]) with an answer cached that test(key) picks: of one user, given their id.
-    function userQueries(client, userId, test) {
-        var user = userId === undefined ? null : idOf(userId);
-        try {
-            return client.getQueryCache().findAll({ queryKey: ['User'] }).filter(function (q) {
-                return test(q.queryKey) && q.state && q.state.status === 'success' && (user === null || idOf(q.queryKey[1]) === user);
-            });
-        } catch (e) {
-            return [];
-        }
-    }
-
-    function anyKey() {
-        return true;
     }
 
     // Every home row with an answer cached (of one user, given their id).
@@ -3846,47 +3895,6 @@
         return base !== culture ? culture + ',' + base : culture;
     }
 
-    // The server's address as jellyfin-web's API client has it (with its base URL, if any; lower case, no '/' at the
-    // end), else the page's: the web client is served at <server>/web/.
-    function serverAddress() {
-        var api = window.ApiClient, address = '';
-        try {
-            address = api && typeof api.serverAddress === 'function' ? api.serverAddress() : '';
-        } catch (e) { /* the page's, then */ }
-        if (!address) {
-            var loc = window.location, base = /^(.*?)\/web(?:\/|$)/i.exec(loc.pathname);
-            address = (loc.origin || loc.protocol + '//' + loc.host) + (base ? base[1] : '');
-        }
-        if (address !== addressSeen) {
-            addressSeen = address;
-            addressWritten = written(address, false).replace(/\/+$/, '');
-        }
-        return addressWritten;
-    }
-
-    var addressSeen = null, addressWritten = ''; // the last address serverAddress was given, and as written()
-
-    // An address as the URL parser writes it, which is how the SDK and the requests below have it (a default port left
-    // out, the host in punycode, the path escaped), lower case: the server's as typed in (connectionManager connects to an
-    // address with a protocol as it is) may differ. Whole, or without its query and fragment; as it is where it doesn't
-    // parse (a browser without URL).
-    function written(address, whole) {
-        var a = String(address);
-        try {
-            var u = new URL(a);
-            a = whole ? u.href : u.protocol + '//' + u.host + u.pathname;
-        } catch (e) { /* as it is */ }
-        return a.toLowerCase();
-    }
-
-    // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
-    // address counts as the http(s) one. href: a URL's own href, written already.
-    function serverPath(url, href) {
-        var base = serverAddress(), u = String(url).replace(/^ws(s?):/i, 'http$1:');
-        u = href ? u.toLowerCase() : written(u, true);
-        return base && u.indexOf(base + '/') === 0 ? u.slice(base.length) : null;
-    }
-
     // A request header's value in fetch's headers (a Headers object, [name, value] pairs or a plain object), or null.
     function headerOf(headers, name) {
         if (!headers || typeof headers !== 'object') {
@@ -4235,7 +4243,5 @@
             }
         }
     });
-    if (!pagesGuarded) {
-        notePagesScan(null); // dashboard-pages off: the plugin page list goes into the cache as it comes, so it's due a look
-    }
+    callEach(AFTER_START, []);
 })();
