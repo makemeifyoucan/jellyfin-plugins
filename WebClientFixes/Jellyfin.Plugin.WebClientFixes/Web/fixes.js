@@ -1410,9 +1410,12 @@
     // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
     // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
     // stops the cast, as Jellyfin does. The page counts as left as it starts to close (onVideoPageClosing: the same
-    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left. Only the video
-    // page's request is this bug's: the page asks as viewManager makes its controller, its view already in the document
-    // and not hidden. The book reader asks for fullscreen too where the browser can't give it (BookOsd, in a dialog over
+    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left. A page in a
+    // layout of its own (the dashboard's: Back to it after a video started there with "Play on", say) takes the old
+    // layout's views out of the document before viewManager closes the video page, so that viewbeforehide reaches only
+    // the page: it is heard there too, ahead of the page's own handlers (added after it asks). Only the video page's
+    // request is this bug's: the page asks as viewManager makes its controller, its view already in the document and
+    // not hidden. The book reader asks for fullscreen too where the browser can't give it (BookOsd, in a dialog over
     // another page, no view of viewManager's), and gives it back itself.
     // Checking: Jellyfin giving it back by itself is a clean pass; not doing so is the bug (and it's given back, as the
     // fix always does). Watching (off): staying fullscreen is reported, and the fix is back on.
@@ -1431,7 +1434,11 @@
         shell.__wcfFullscreen = true;
         var enable = shell.enableFullscreen, disable = shell.disableFullscreen;
         shell.enableFullscreen = function () {
-            appFullscreen = { video: !!shownVideoPage() };
+            var page = shownVideoPage();
+            appFullscreen = { video: !!page };
+            if (page) {
+                page.addEventListener('viewbeforehide', closingOutOfDocument); // once a page: the same listener
+            }
             return enable.apply(this, arguments);
         };
         shell.disableFullscreen = function () {
@@ -1441,23 +1448,29 @@
     }
 
     function videoPageLeft() {
-        if (appFullscreen && appFullscreen.video) {
-            stillFullscreen('the video page was left');
+        stillFullscreen('the video page was left');
+    }
+
+    // The video page closing out of the document (in it, onVideoPageClosing hears it).
+    function closingOutOfDocument(e) {
+        if (!document.documentElement.contains(e.currentTarget)) {
+            videoPageLeft();
         }
     }
 
     function hookPlayerChanges(pm) {
         onPlaybackEvent(pm, 'playerchange', function (e, player) {
-            if (appFullscreen && appFullscreen.video && player && !player.isLocalPlayer) {
+            if (player && !player.isLocalPlayer) {
                 stillFullscreen('playback moved to ' + String(player.name || 'another device').slice(0, 40));
             }
         });
     }
 
+    // A sign (why) that the app may be left fullscreen: looked at a second later, if the video page asked for it.
     function stillFullscreen(why) {
         var asked = appFullscreen;
-        if (asked.checking) {
-            return; // a check is already on its way (two signs within a second): one is enough
+        if (!asked || !asked.video || asked.checking) {
+            return; // not the video page's, or a check is already on its way (two signs within a second): one is enough
         }
         asked.checking = true;
         setTimeout(function () {

@@ -60,6 +60,9 @@ function jellyfinEvents() {
     };
 }
 
+// jellyfin-web's viewManager (dispatchViewEvent): a view event from a view, bubbling (viewbeforehide cancelable).
+const viewEvent = (view, name) => view.dispatchEvent(new view.ownerDocument.defaultView.CustomEvent(name, { detail: { type: view.getAttribute('data-type'), properties: [] }, bubbles: true, cancelable: name === 'viewbeforehide' }));
+
 // A minimal Web Audio context: the prototype method is what jellyfin-web (and DogEar's voice boost) call.
 function webAudio(w) {
     class Ctx {
@@ -1000,32 +1003,32 @@ function fakePm(extra = {}) {
     // shows again the one it kept) and viewManager fires viewbeforehide (bubbling) on the view it leaves, makes the new
     // view's controller, hides the other views (class 'hide') and fires viewhide on the one left. A React page (o.react:
     // Page.tsx) fires both through viewManager.hideView() instead, which hides the view left and keeps none current.
-    // s.openVideo(): the router's way to the video page (#videoOsdPage), whose controller calls shell.enableFullscreen()
-    // as it is made; o.playing: a video still plays as it closes, so its onViewHideStopPlayback gives fullscreen back.
+    // o.layout: a page in a layout of its own (the dashboard's), whose AppBody takes the place of the old layout's, its
+    // views going out of the document before viewManager closes the one left. s.openVideo(): the router's way to the
+    // video page (#videoOsdPage), whose controller calls shell.enableFullscreen() as it is made; o.playing: a video still
+    // plays as it closes, so its onViewHideStopPlayback (added at the start of playback, after that) gives fullscreen back.
     const shellSetup = async (query, opts = {}) => {
         const calls = [];
         const pm = fakePm();
+        const shell = () => ({ enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } });
         const s = await setup(query, {
             hash: opts.hash || '#/details?id=1',
             before: win => {
                 win.Events = jellyfinEvents();
                 win.NavigationHelper = { playbackManager: pm };
-                if (opts.shellLater && !opts.webos) { win.NativeInterface = { disableFullscreen() {} }; }
-                if (opts.webos) {
-                    win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
-                } else if (!opts.shellLater) {
-                    win.NativeInterface = { disableFullscreen() {} }; win.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
-                }
+                if (!opts.webos) { win.NativeInterface = { disableFullscreen() {} }; }
+                if (!opts.shellLater) { win.NativeShell = shell(); }
             }
         });
-        if (opts.shellLater) {
-            s.w.NativeShell = { enableFullscreen() { calls.push('on'); }, disableFullscreen() { calls.push('off'); } };
-        }
+        if (opts.shellLater) { s.w.NativeShell = shell(); }
         const { w, doc } = s;
-        const pages = doc.createElement('div');
-        pages.className = 'mainAnimatedPages';
-        doc.body.appendChild(pages);
-        const send = (el, name) => el.dispatchEvent(new w.CustomEvent(name, { detail: { type: el.getAttribute('data-type'), properties: [] }, bubbles: true, cancelable: name === 'viewbeforehide' }));
+        const newPages = () => {
+            const el = doc.createElement('div');
+            el.className = 'mainAnimatedPages';
+            doc.body.appendChild(el);
+            return el;
+        };
+        let pages = newPages();
         const newView = (o = {}) => {
             const view = doc.createElement('div');
             if (o.video) {
@@ -1038,41 +1041,42 @@ function fakePm(extra = {}) {
         };
         let current = newView();
         const kept = [current]; // the views Back shows again, as the history has them
-        s.events = [];
-        doc.addEventListener('viewbeforehide', e => s.events.push('viewbeforehide:' + (e.target.id || 'page')));
-        doc.addEventListener('viewhide', e => s.events.push('viewhide:' + (e.target.id || 'page')));
         s.go = async (hash, how = 'link', o = {}) => {
             if (how === 'push') { w.history.pushState(null, '', hash); }
             if (how === 'replace') { w.history.replaceState(null, '', hash); }
             if (how === 'back') { w.history.back(); }
             if (how === 'link') { w.location.hash = hash; }
             await wait(10); // React Router renders the route; the view's controller and html load
+            if (o.layout) {
+                pages.remove();
+                pages = newPages();
+                kept.length = 0;
+            }
             const last = current;
             if (o.react) {
                 if (last) {
-                    send(last, 'viewbeforehide');
-                    send(last, 'viewhide');
+                    viewEvent(last, 'viewbeforehide');
+                    viewEvent(last, 'viewhide');
                     last.classList.add('hide');
                 }
                 current = null;
             } else {
-                if (how === 'back') { kept.pop(); }
+                if (how === 'back' || how === 'replace') { kept.pop(); }
                 const restored = how === 'back' ? kept[kept.length - 1] : null;
                 const view = restored || newView(o);
-                if (last) { send(last, 'viewbeforehide'); }
+                if (!restored) { kept.push(view); }
+                if (last) { viewEvent(last, 'viewbeforehide'); }
                 if (!restored && o.video) { // video/index.js, as viewManager makes the page's controller
-                    if (o.playing) { view.addEventListener('viewbeforehide', () => w.NativeShell.disableFullscreen()); }
                     w.NativeShell.enableFullscreen();
+                    if (o.playing) { view.addEventListener('viewbeforehide', () => w.NativeShell.disableFullscreen()); }
                 }
                 [...pages.children].forEach(v => { v.classList.toggle('hide', v !== view); });
-                if (last) { send(last, 'viewhide'); }
+                if (last) { viewEvent(last, 'viewhide'); }
                 current = view;
-                if (how === 'replace') { kept[kept.length - 1] = view; } else if (how !== 'back') { kept.push(view); }
             }
             await wait(20);
         };
         s.openVideo = (o = {}) => s.go('#/video', 'push', Object.assign({ video: true }, o));
-        s.view = () => current;
         s.calls = calls;
         s.pm = pm;
         return s;
@@ -1092,11 +1096,10 @@ function fakePm(extra = {}) {
         await s.go('#/details?id=1', 'back'); // the video ended: the page goes back (appRouter.back) without giving fullscreen back
         await wait(1100);
         check('fullscreen: the video page left still fullscreen: the app is taken out of it', s.calls.join() === 'on,off' && appliedCount(s.w, 'app-fullscreen') === 1 && /video page was left/.test(s.w.__webClientFixes.log[0].detail), s.calls.join());
-        check('fullscreen: ...as viewManager closed the page (its viewbeforehide, then viewhide)', s.events.join() === 'viewbeforehide:page,viewhide:page,viewbeforehide:videoOsdPage,viewhide:videoOsdPage', s.events.join());
         await s.openVideo();
         s.w.Events.trigger(s.pm, 'playerchange', [{ name: 'Living Room TV', isLocalPlayer: false }]);
         await wait(1100);
-        check('fullscreen: playback moved to a Chromecast: out of fullscreen, still on the page', s.calls.join() === 'on,off,on,off' && /moved to Living Room TV/.test(s.w.__webClientFixes.log[1].detail) && s.w.location.hash === '#/video' && s.view().id === 'videoOsdPage', s.calls.join());
+        check('fullscreen: playback moved to a Chromecast: out of fullscreen, still on the page', s.calls.join() === 'on,off,on,off' && /moved to Living Room TV/.test(s.w.__webClientFixes.log[1].detail) && s.w.location.hash === '#/video', s.calls.join());
         await s.go('#/details?id=1', 'back');
         await wait(1100);
         check('fullscreen: ...the page left after that: nothing more to do', s.calls.join() === 'on,off,on,off' && appliedCount(s.w, 'app-fullscreen') === 2, s.calls.join());
@@ -1159,10 +1162,23 @@ function fakePm(extra = {}) {
         const [push, replace, back, link, react, checked, stay] = runs;
         check('0.15 fullscreen: the video page left through the router\'s pushState: given back', push.calls.join() === 'on,off' && appliedCount(push.w, 'app-fullscreen') === 1 && push.w.location.hash === '#/details?id=1', push.calls.join());
         check('0.15 fullscreen: ...through replaceState, Back and a link, too', replace.calls.join() === 'on,off' && back.calls.join() === 'on,off' && link.calls.join() === 'on,off', [replace, back, link].map(r => r.calls.join()).join(' / '));
-        check('fullscreen: ...and for a React page (viewManager.hideView)', react.calls.join() === 'on,off' && react.view() === null, react.calls.join());
+        check('fullscreen: ...and for a React page (viewManager.hideView)', react.calls.join() === 'on,off', react.calls.join());
         check('0.15 fullscreen check: ...and told as the bug', checks(checked.posts).join() === 'app-fullscreen:bug', checks(checked.posts).join());
         check('0.15 fullscreen: still on the video page: left alone', stay.calls.join() === 'on', stay.calls.join());
         check('fullscreen: the router\'s history.pushState and replaceState left as they are', runs.every(r => !Object.prototype.hasOwnProperty.call(r.w.history, 'pushState') && !Object.prototype.hasOwnProperty.call(r.w.history, 'replaceState')));
+        runs.forEach(r => r.w.close());
+    });
+    test('app-fullscreen', async check => {
+        // A page in a layout of its own (the dashboard's: Back to it after a video started there with "Play on", say):
+        // React takes the old layout's views, the video page among them, out of the document before viewManager closes
+        // it, so the page's viewbeforehide never reaches the document (bug review).
+        const runs = await Promise.all([shellSetup(['app-fullscreen']), shellSetup('f=&c=app-fullscreen'), shellSetup('f=&c=app-fullscreen')]);
+        const [on, checked, playing] = runs;
+        await Promise.all([on.openVideo(), checked.openVideo(), playing.openVideo({ playing: true })]);
+        await Promise.all(runs.map(r => r.go('#/dashboard', 'push', { react: true, layout: true })));
+        await wait(1100);
+        check('fullscreen: the video page closing out of the document (the dashboard\'s layout): given back', on.calls.join() === 'on,off' && appliedCount(on.w, 'app-fullscreen') === 1 && !on.doc.getElementById('videoOsdPage'), on.calls.join());
+        check('fullscreen check: ...told as the bug; Jellyfin giving it back there (a video still playing), a clean pass', checks(checked.posts).join() === 'app-fullscreen:bug' && checks(playing.posts).join() === 'app-fullscreen:clean' && playing.calls.join() === 'on,off', checks(checked.posts).join() + ' / ' + checks(playing.posts).join() + ' ' + playing.calls.join());
         runs.forEach(r => r.w.close());
     });
     test('app-fullscreen', async check => {
@@ -3528,15 +3544,14 @@ function fakePm(extra = {}) {
         });
         s.backs = 0;
         // Leaving the page: the router's change of URL, then viewManager's events from the old view (from: another page).
-        const send = (el, name) => el.dispatchEvent(new w.CustomEvent(name, { detail: { type: null, properties: [] }, bubbles: true, cancelable: name === 'viewbeforehide' }));
         s.leave = (from = view) => {
             if (from === view) {
                 if (view.classList.contains('hide')) { return; }
                 s.backs++;
                 w.history.pushState(null, '', '#/details?id=ep1');
             }
-            send(from, 'viewbeforehide');
-            send(from, 'viewhide');
+            viewEvent(from, 'viewbeforehide');
+            viewEvent(from, 'viewhide');
             if (from === view) { view.classList.add('hide'); }
         };
         s.pm = pm;
