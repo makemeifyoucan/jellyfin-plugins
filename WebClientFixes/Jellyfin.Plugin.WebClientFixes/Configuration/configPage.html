@@ -337,7 +337,7 @@
                         <div class="fieldDescription checkboxFieldDescription">Marking the song or video that's playing as a favourite, or taking it off the favourites, is undone a few seconds later, or when it stops.</div>
                         <details class="fieldDescription checkboxFieldDescription wcfMore">
                             <summary class="button-link focusable">Details</summary>
-                            <div>Each time the player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix looks at the item once it has stopped and sets your choice again if it was undone; nothing writes over it after that. Every browser and app that uses Jellyfin's web player. Jellyfin issues:
+                            <div>Each time a player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix, on the server, puts your choice back as soon as a report undoes it, so it sticks and every app shows it. Every app: the web client, the Android and Android TV apps, Swiftfin, Kodi and the others. Jellyfin issues:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
                         </details>

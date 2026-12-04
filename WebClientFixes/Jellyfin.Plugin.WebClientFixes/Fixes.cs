@@ -26,7 +26,8 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
-/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js and a checkbox in configPage.html.
+/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, a class in
+/// Web/, as playing-favorite's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
 {
@@ -63,7 +64,7 @@ public static class FixCatalog
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
-        new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
+        new FixInfo("playing-favorite", "Favourite undone while playing", "put back a favourite that the server's playback report undid (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
         new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence),
         new FixInfo("ui-language", "Server text in the browser's language, not the display language", "asked the server for the display language on the socket and requests jellyfin-web left in the browser's language (jellyfin #18516)", c => c.FixUiLanguage, Evidence),
         new FixInfo("cast-repair", "Chromecast can't be picked again after Disconnect", "let the Chromecast be picked again after Disconnect, which leaves its session connected (jellyfin-android #1842)", c => c.FixCastRepair, Evidence),
