@@ -595,6 +595,14 @@ Check("narrators cached until the item changes", narratorCalls == 1, narratorCal
 credBook.Representative.DateLastSaved = DateTime.UtcNow.AddMinutes(1);
 svcPeople.NarratorsOf(credBook);
 Check("narrators re-read after a change", narratorCalls == 2);
+var flakyCalls = 0;
+var flakyLib = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetPeople" && a!.Length == 1 && a[0] is BaseItem
+    ? (flakyCalls++ == 0 ? throw new InvalidOperationException("database busy") : new List<PersonInfo> { new() { Name = "Nigel Planer", Type = PersonKind.Narrator } })
+    : m.Name == "GetPeople" ? new List<PersonInfo>() : null);
+var svcFlaky = new BookService(index, store, userDataMgr, chapterMgr, sessions, flakyLib, images, providers, overrides, watch, listening, NullLogger<BookService>.Instance);
+var flaky1 = svcFlaky.NarratorsOf(credBook);
+var flaky2 = svcFlaky.NarratorsOf(credBook);
+Check("people: a lookup that failed isn't kept, the next one asks again", flaky1.Length == 0 && flaky2.SequenceEqual(new[] { "Nigel Planer" }) && flakyCalls == 2, $"{flaky1.Length} then {string.Join(",", flaky2)}, {flakyCalls} calls");
 credFolder.Genres = new[] { "Fantasy", "Humour" };
 Check("genres on the summary", svc.ToSummary(credBook, user).Genres.SequenceEqual(new[] { "Fantasy", "Humour" }));
 
@@ -934,6 +942,9 @@ Check("a stop in the last 30 s is the end", store.Get(user.Id, longOne.Id)!.F);
 
 // a file Jellyfin measured too long ends short of it: finished once the next file starts right after
 Raise("PlaybackStopped", Stop(parts[1], 28.5, completed: true));
+var bigPlan = new PlayPlanDto { ItemIds = Enumerable.Range(0, 1200).Select(_ => Guid.NewGuid()).ToArray(), StartIndex = 0 };
+svc.RecordIntent(user.Id, bigPlan);
+Check("a plan of 1,200 files: the start of its first is still the plugin's own", svc.ConsumeIntent(user.Id, bigPlan.ItemIds[0]) && svc.ConsumeIntent(user.Id, bigPlan.ItemIds[^1]));
 svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 2, null, false));
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 await Task.Delay(100);

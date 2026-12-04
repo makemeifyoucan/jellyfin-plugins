@@ -396,7 +396,10 @@ public sealed partial class BookService
             .Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase);
 
-    private IReadOnlyList<PersonInfo> SafePeople(BaseItem item)
+    private IReadOnlyList<PersonInfo> SafePeople(BaseItem item) => TryPeople(item) ?? Array.Empty<PersonInfo>();
+
+    // The item's people, or null when Jellyfin couldn't be asked.
+    private IReadOnlyList<PersonInfo>? TryPeople(BaseItem item)
     {
         try
         {
@@ -405,7 +408,7 @@ public sealed partial class BookService
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "No people for {Id}", item.Id);
-            return Array.Empty<PersonInfo>();
+            return null;
         }
     }
 }

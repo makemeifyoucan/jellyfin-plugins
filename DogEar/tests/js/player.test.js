@@ -2039,6 +2039,27 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- a change to the playing book (a favourite) reloads the player's copy, keeping this device's speed
+    {
+        const { w, doc, calls } = await setup('#/home', Object.assign(withSettings({ Speed: 2 }), { __audio: true, __cfg: CFG16 }));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60, { rateEvents: true });
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="speed"]').click();
+        await wait(20);
+        [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '1.5×').click();
+        await wait(200);
+        const gets = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length;
+        const before = gets();
+        doc.querySelector('.abp-player [data-act="favorite"]').click();
+        await wait(300);
+        check('favourite while playing: the player\'s copy of the book reloaded', calls.some(c => c.type === 'FAVORITE' && c.path === 'book1') && gets() > before);
+        a.dispatchEvent(new w.Event('loadedmetadata')); // the next file: its speed is the book's
+        await wait(50);
+        check('...with the speed set here, not the older one the server answered with', a.playbackRate === 1.5, String(a.playbackRate));
+        w.close();
+    }
+
     // ---------------- transcoded books: hls.js plays them from a blob: URL; transcode URLs are lower case
     {
         const { w, doc } = await setup('#/home');

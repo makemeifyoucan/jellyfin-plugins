@@ -147,7 +147,8 @@
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
 
     // Jellyfin's audio element. Its events are caught at the document (media events don't bubble, but capture sees
-    // them), so an element Jellyfin swaps in is followed from its first event. Handlers run in the order added.
+    // them), so an element Jellyfin swaps in is followed from its first event. Handlers run in the order added; one that
+    // throws doesn't stop the others (its error is still reported, as a listener's would be).
     var playerHandlers = {};
 
     function onPlayer(names, fn) {
@@ -156,7 +157,13 @@
                 playerHandlers[name] = [];
                 document.addEventListener(name, function (e) {
                     if (isPlayerAudio(e.target)) {
-                        playerHandlers[name].forEach(function (f) { f(e.target, name); });
+                        playerHandlers[name].forEach(function (f) {
+                            try {
+                                f(e.target, name);
+                            } catch (err) {
+                                setTimeout(function () { throw err; }, 0);
+                            }
+                        });
                     }
                 }, true);
             }
@@ -4169,6 +4176,9 @@
         if (state.detail && state.detail.Book.Id === id) {
             loadDetail(id, true).then(function (fresh) {
                 if (state.detail && state.detail.Book.Id === id) {
+                    // This device's speed and boost stay: saveSettings changes them before the server has them, and an
+                    // answer that left before a change was stored would put the old ones back.
+                    fresh.Settings = state.detail.Settings;
                     state.detail = fresh;
                     render();
                 }
@@ -5030,7 +5040,7 @@
 
     // The bar's position is the chapter's while a book with chapters inside its files plays here (NowPlayingBarChapters):
     // its slider, its time ("2:52 / 29:16"), the time over the slider while it is dragged, and where a drag or Previous
-    // seeks to (seekPercent, see hookAndroid). A book of one file per chapter is the same either way, and what Jellyfin
+    // seeks to (seekPercent, see hookPlayer). A book of one file per chapter is the same either way, and what Jellyfin
     // shows while another device is controlled is left alone.
     function barChapters() {
         return !!(cfg && cfg.NowPlayingBarChapters !== false && chapterNavActive() && followsPlayer());
@@ -5130,7 +5140,7 @@
     // book of one file is the start of the book: it restarts the chapter, or goes to the one before, as the player's.
     // Jellyfin's handler still runs, and the click still reaches the page (jellyfin-web counts it as input, which puts
     // its screensaver off): what the handler asks for during this click, seekPercent(0) or previousTrack, is that (see
-    // hookAndroid). A double click is Jellyfin's previous track (previousTrack, a chapter here).
+    // hookPlayer). A double click is Jellyfin's previous track (previousTrack, a chapter here).
     var prevPress = false;
     document.addEventListener('click', function (e) {
         var btn = e.target && e.target.closest && e.target.closest('.nowPlayingBar .previousTrackButton');

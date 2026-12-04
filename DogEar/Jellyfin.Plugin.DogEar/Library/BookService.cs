@@ -41,7 +41,9 @@ public sealed partial class BookService
     private readonly WatchState _watch;
     private readonly ListeningLog _listening;
     private readonly ILogger<BookService> _logger;
-    private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), 1000);
+    // No cap: a plan names every file of its book, however many, and the oldest would be dropped first, the file it
+    // starts with among them. The sweep drops them 30 s on.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
 
     public BookService(
         BookIndex index,
@@ -224,7 +226,8 @@ public sealed partial class BookService
     /// <summary>Whether the user marked the book a favourite (Jellyfin's flag on the book's item).</summary>
     public bool IsFavorite(User user, Book book) => _watch.IsFavorite(user, book.Id);
 
-    // A book's people are rows in Jellyfin's database, one query per book, so they're kept until the item changes.
+    // A book's people are rows in Jellyfin's database, one query per book, so they're kept until the item changes. A
+    // lookup that failed (the database busy during a scan) isn't kept: the next request asks again.
     private readonly ConcurrentDictionary<Guid, (DateTime Saved, IReadOnlyList<PersonInfo> People)> _people = new();
 
     private IReadOnlyList<PersonInfo> PeopleOf(BaseItem rep)
@@ -234,7 +237,11 @@ public sealed partial class BookService
             return hit.People;
         }
 
-        var people = SafePeople(rep);
+        if (TryPeople(rep) is not { } people)
+        {
+            return Array.Empty<PersonInfo>();
+        }
+
         _people[rep.Id] = (rep.DateLastSaved, people);
         return people;
     }
