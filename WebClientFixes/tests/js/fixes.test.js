@@ -3685,7 +3685,28 @@ function fakePm(extra = {}) {
         s.type('-30');
         s.key('KeyG');
         check('offset keys: G at -30: -30.1, stretched the other way', near(s.last(), -30.1) && s.ui.slider.min === '-31' && appliedCount(s.w, 'subtitle-offset') === 3, JSON.stringify(s.offsets.slice(-3)));
+        check('offset keys: each time, Jellyfin\'s range named, not the one the fix stretched it to', appliedDetails(s.w, 'subtitle-offset').every(d => / \(the slider stops at -30\.\.30 s\)$/.test(d)), appliedDetails(s.w, 'subtitle-offset').join(' | '));
         s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        // A Jellyfin without the bug: its slider reaches further, and the fix leaves it as it is.
+        const s = await offsetSetup(['subtitle-offset'], { range: [-600, 600] });
+        s.type('45');
+        s.key('KeyH');
+        check('offset: Jellyfin\'s slider holding 45, then 45.1: left as it is, nothing counted', s.offsets[0] === 45 && near(s.last(), 45.1) && s.offsets.length === 2 && s.ui.slider.min === '-600' && s.ui.slider.max === '600' && !appliedCount(s.w, 'subtitle-offset'), JSON.stringify(s.offsets) + ' ' + s.ui.slider.min + '..' + s.ui.slider.max);
+        s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        // Some 300 digits typed read as Infinity, which no slider holds: Jellyfin's own answer (the slider's default) stands.
+        const digits = '9'.repeat(400);
+        const fix = await offsetSetup(['subtitle-offset']);
+        fix.type(digits);
+        check('offset: a number too large to hold: Jellyfin\'s own answer, the slider left as it is', fix.offsets.join() === '0' && fix.ui.slider.max === '30' && !appliedCount(fix.w, 'subtitle-offset'), JSON.stringify(fix.offsets) + ' ' + fix.ui.slider.max);
+        fix.w.close();
+        const watch = await offsetSetup('f=&w=subtitle-offset');
+        watch.type(digits);
+        check('offset watch: a number too large to hold: not taken for the bug', watch.posts.length === 0 && watch.w.__webClientFixes.modes['subtitle-offset'] === 'watch' && watch.offsets.join() === '0' && watch.ui.slider.max === '30', checks(watch.posts).join() + ' ' + JSON.stringify(watch.offsets));
+        watch.w.close();
     });
     test('subtitle-offset', async check => {
         const s = await offsetSetup([]);
@@ -3706,6 +3727,10 @@ function fakePm(extra = {}) {
         other.updateOffset = own;
         check('offset: another input\'s updateOffset: its own, as given', other.updateOffset === own && Object.prototype.hasOwnProperty.call(other, 'updateOffset'));
         check('offset: an input without one still has none', s.doc.createElement('input').updateOffset === undefined);
+        const made = Object.create(s.w.HTMLInputElement.prototype);
+        let threw = null;
+        try { made.updateOffset = own; } catch (e) { threw = e; }
+        check('offset: an object made from the input prototype: given its updateOffset, as a plain assignment would', !threw && made.updateOffset === own && Object.prototype.hasOwnProperty.call(made, 'updateOffset'), String(threw));
         s.w.close();
     });
     test('subtitle-offset', async check => {

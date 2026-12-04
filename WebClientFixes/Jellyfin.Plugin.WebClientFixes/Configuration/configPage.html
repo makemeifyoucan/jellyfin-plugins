@@ -274,11 +274,11 @@
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="FixSubtitleOffset"><span>Subtitle offset stuck at 30 seconds</span></label>
                         <div class="fieldDescription checkboxFieldDescription">In the player's subtitle offset, a value beyond 30 seconds either way
-                            is cut back to 30 when you press Enter, so subtitles a minute out can't be fixed.</div>
+                            is cut back to 30 when you press Enter, and the G and H keys stop at 30, so subtitles a minute out can't be fixed.</div>
                         <details class="fieldDescription checkboxFieldDescription wcfMore">
                             <summary class="button-link focusable">Details</summary>
-                            <div>The slider beside the box stops at 30 seconds. The fix keeps the value you typed, and stretches the slider to
-                                it. All browsers and apps that use Jellyfin's web player. Jellyfin issue:
+                            <div>The slider beside the box stops at 30 seconds. The fix keeps the value you typed, or reached with G and H,
+                                and stretches the slider to it. All browsers and apps that use Jellyfin's web player. Jellyfin issue:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/3783" target="_blank" rel="noopener">jellyfin-web #3783</a>.</div>
                         </details>
                     </div>
