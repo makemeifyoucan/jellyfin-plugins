@@ -60,6 +60,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the Android app's own player gets its own Auto (up to 120 Mbps), not 1.5 Mbps, for a network on Auto with nothing saved (jellyfin-android #2227).</summary>
     public bool FixAppBitrate { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the Android app, a reconnect to the Chromecast it is casting to keeps the playing bar and Remote Control, which jellyfin-web takes down as if playback had stopped (jellyfin-android #459).</summary>
+    public bool FixCastRejoin { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the Chromecast can be picked again after Disconnect, which leaves its session connected so that jellyfin-web refuses to pair it until a reload (jellyfin-android #1842, jellyfin-web #35).</summary>
+    public bool FixCastRepair { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the phone layout, moving the mouse shows the pointer the video player hid (jellyfin-web #8716, jellyfin-android #2231).</summary>
     public bool FixMouseCursor { get; set; } = true;
 
