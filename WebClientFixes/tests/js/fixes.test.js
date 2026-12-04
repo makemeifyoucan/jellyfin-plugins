@@ -146,7 +146,8 @@ function fakeRequests(win, answer) {
 // TanStack Query 5's QueryClient as jellyfin-web 12.x uses it (@tanstack/query-core): each query is kept, for its whole
 // life, under the hash of its key (hashKey: the key as JSON, object keys sorted), which defaultQueryOptions works out
 // and queryCache.get looks up; fetchQuery serves a cached answer younger than its staleTime (jellyfin-web's default:
-// 60 s) that nothing marked stale. Filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
+// 60 s) that nothing marked stale. query (5.104, jellyfin-web master) does the same without going through fetchQuery,
+// and answers with what select makes of the data, if given. Filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
 // whole key, and then a predicate; find takes the whole key unless told otherwise. invalidations: what
 // invalidateQueries was called with.
 function fakeQueryClient(now) {
@@ -159,6 +160,16 @@ function fakeQueryClient(now) {
     const matches = (f, q) => (!f.queryKey || (f.exact ? q.queryHash === hashKey(f.queryKey) : partialMatch(q.queryKey, f.queryKey))) &&
         (!f.predicate || f.predicate(q));
     const defaulted = o => Object.assign({ staleTime: 60000 }, o, { queryHash: o.queryHash || hashKey(o.queryKey), _defaulted: true });
+    const load = async o => {
+        const d = defaulted(o);
+        let q = queries.get(d.queryHash);
+        if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < d.staleTime) { return q.state.data; }
+        const data = await o.queryFn();
+        fetched.push(o.queryKey[2]);
+        if (!q) { q = { queryKey: o.queryKey, queryHash: d.queryHash }; queries.set(d.queryHash, q); }
+        q.state = { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false };
+        return data;
+    };
     const cache = {
         get: hash => queries.get(hash),
         find: filters => [...queries.values()].find(q => matches(Object.assign({ exact: true }, filters), q)),
@@ -168,15 +179,10 @@ function fakeQueryClient(now) {
         fetched, invalidations,
         getQueryCache: () => cache,
         defaultQueryOptions: defaulted,
-        async fetchQuery(o) {
-            const d = defaulted(o);
-            let q = queries.get(d.queryHash);
-            if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < d.staleTime) { return q.state.data; }
-            const data = await o.queryFn();
-            fetched.push(o.queryKey[2]);
-            if (!q) { q = { queryKey: o.queryKey, queryHash: d.queryHash }; queries.set(d.queryHash, q); }
-            q.state = { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false };
-            return data;
+        fetchQuery: o => load(o),
+        async query(o) {
+            const data = await load(o);
+            return o.select ? o.select(data) : data;
         },
         invalidateQueries(filters = {}) {
             invalidations.push(filters);
@@ -3012,12 +3018,14 @@ function fakePm(extra = {}) {
             }
         });
         const client = fakeQueryClient(() => clock);
-        if (opts.saved) { await client.fetchQuery({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: opts.saved }) }); client.fetched.length = 0; }
+        if (opts.queryOnly) { delete client.fetchQuery; }
+        const load = client[opts.via || 'fetchQuery'] ? opts.via || 'fetchQuery' : 'query';
+        if (opts.saved) { await client[load]({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: opts.saved }) }); client.fetched.length = 0; }
         if (opts.renderLater) { await wait(50); }
         renderReact(s.w, client);
         await wait(20);
         const resumeOptions = (extra = {}) => Object.assign({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: server.resume.slice() }) }, extra);
-        const row = async (extra) => (await client.fetchQuery(resumeOptions(extra))).Items.map(i => i.Id).join(',');
+        const row = async (extra) => (await client[load](resumeOptions(extra))).Items.map(i => i.Id).join(',');
         const userData = (list, o = {}) => {
             const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
             const jellyfin = () => { client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }); if (o.also) { client.invalidateQueries({ queryKey: o.also }); } };
@@ -3203,6 +3211,53 @@ function fakePm(extra = {}) {
         h.server.resume = [];
         h.tick(20000);
         check('0.15 home-rows: a client without defaultQueryOptions: the row is found by going through the cache', await h.row() === '' && h.client.fetched.length === 1);
+        h.s.w.close();
+    });
+    test('home-rows', async check => {
+        // jellyfin-web master (jellyfin-web #8862) loads the rows with queryClient.query, which doesn't go through
+        // fetchQuery: both are wrapped.
+        const h = await homeRows(['home-rows'], { via: 'query' });
+        check('home-rows: query (jellyfin-web master) wrapped as well as fetchQuery', h.client.query.__wcfHomeRows === true && h.client.fetchQuery.__wcfHomeRows === true);
+        await h.row();
+        h.server.resume = [];
+        await h.statusChanged();
+        h.tick(10000);
+        check('home-rows: through query: refreshed within the minute, the finished episode gone', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
+        await wait(20);
+        check('home-rows: ...counted', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        const saved = await homeRows(['home-rows'], { via: 'query', saved: [{ Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } }] });
+        saved.server.resume = [];
+        saved.tick(20000);
+        check('home-rows: through query: the first load after a reload doesn\'t trust the saved answer', await saved.row() === '' && saved.client.fetched.length === 1);
+        await wait(20);
+        check('home-rows: ...counted', saved.s.w.__webClientFixes.applied['home-rows'] === 1);
+        h.s.w.close();
+        saved.s.w.close();
+    });
+    test('home-rows', async check => {
+        // query() with select answers with what select made of the data: what the row showed is told from the cache.
+        const item = { Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } };
+        const runs = await Promise.all([homeRows(['home-rows'], { via: 'query', saved: [item] }), homeRows(['home-rows'], { via: 'query', saved: [item] })]);
+        const [same, changed] = runs;
+        changed.server.resume = [];
+        const ids = d => d.Items.map(i => i.Id);
+        for (const h of runs) {
+            h.tick(20000);
+            await h.client.query({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: h.server.resume.slice() }), select: ids });
+        }
+        await wait(20);
+        check('home-rows: query with select: an answer that changed nothing isn\'t counted, one that did is', !same.s.w.__webClientFixes.applied['home-rows'] && changed.s.w.__webClientFixes.applied['home-rows'] === 1, JSON.stringify(runs.map(h => h.s.w.__webClientFixes.applied)));
+        runs.forEach(h => h.s.w.close());
+    });
+    test('home-rows', async check => {
+        // TanStack Query's next major drops fetchQuery: a client with query only is still found and hooked.
+        const h = await homeRows(['home-rows'], { queryOnly: true });
+        check('home-rows: a client without fetchQuery: found, query wrapped', h.client.fetchQuery === undefined && h.client.query.__wcfHomeRows === true);
+        await h.row();
+        h.server.resume = [];
+        await h.statusChanged();
+        h.tick(10000);
+        check('home-rows: ...and the rows refreshed after a watch-status change', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
         h.s.w.close();
     });
 

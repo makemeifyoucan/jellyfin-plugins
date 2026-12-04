@@ -511,7 +511,7 @@
             var fiber = queue.shift();
             seen++;
             var client = fiber && fiber.memoizedProps && fiber.memoizedProps.client;
-            if (client && typeof client.fetchQuery === 'function' && typeof client.getQueryCache === 'function' && typeof client.invalidateQueries === 'function') {
+            if (client && (typeof client.query === 'function' || typeof client.fetchQuery === 'function') && typeof client.getQueryCache === 'function' && typeof client.invalidateQueries === 'function') {
                 return client;
             }
             if (fiber && fiber.child) {
@@ -2545,7 +2545,9 @@
     // ================================================================== fix: home-rows: jellyfin-web #8498, #8543
     //
     // Jellyfin 12.x loads the home screen's Continue Watching, Next Up and Recently Added through its query cache
-    // (queryClient.fetchQuery; keys ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer
+    // (queryClient.fetchQuery in 12.4, queryClient.query on master since jellyfin-web #8862: TanStack Query's newer name,
+    // which doesn't go through fetchQuery, so each is wrapped where the client has it; keys
+    // ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer
     // as fresh for a minute and keeps it across reloads (saved to IndexedDB). A watch-status change (UserDataChanged, or
     // marking something played here) marks only ['User', id, 'Items'] stale, so for up to a minute, even after a
     // refresh, a finished episode stays in Continue Watching and a watched one in Recently Added. Here, when Jellyfin
@@ -2614,8 +2616,8 @@
         } catch (e) { /* the rows keep their answers */ }
     }
 
-    // A row's query as fetchQuery finds it: by its hash (queryCache.get), or where the client can't say what the hash
-    // is, by going through the cache.
+    // A row's query as fetchQuery and query find it: by its hash (queryCache.get), or where the client can't say what
+    // the hash is, by going through the cache.
     function cachedRow(client, queryKey) {
         var cache = client.getQueryCache();
         if (typeof client.defaultQueryOptions === 'function' && typeof cache.get === 'function') {
@@ -2755,24 +2757,22 @@
         });
     }
 
-    function hookHomeRows(client) {
-        if (client.fetchQuery.__wcfHomeRows) {
-            return;
-        }
-        var fetchQuery = client.fetchQuery, invalidateQueries = client.invalidateQueries;
+    // A row fetch through fetch (the client's fetchQuery or query): the first one after the page loads made fresh, and
+    // counted when the answer Jellyfin would have shown turns out out of date.
+    function rowFetcher(client, fetch) {
         var fetchRow = function (options) {
             var row = options && homeRowOf(options.queryKey);
             if (!row) {
-                return fetchQuery.apply(this, arguments);
+                return fetch.apply(this, arguments);
             }
             if (options.staleTime !== undefined && options.staleTime !== null) {
                 evidence('home-rows', 'clean', 'Jellyfin sets how long ' + HOME_ROWS[row] + ' stays fresh');
-                return fetchQuery.apply(this, arguments);
+                return fetch.apply(this, arguments);
             }
             var hash = JSON.stringify(options.queryKey), first = !homeRowsFetched[hash];
             homeRowsFetched[hash] = true;
             if (!repairing('home-rows')) {
-                return fetchQuery.apply(this, arguments);
+                return fetch.apply(this, arguments);
             }
             var showed, args = arguments;
             try {
@@ -2790,10 +2790,14 @@
                     args[0] = fresh;
                 }
             } catch (e) { /* no cache to look at: as Jellyfin asks */ }
-            var result = fetchQuery.apply(this, args);
+            var result = fetch.apply(this, args);
             if (showed !== undefined && result && typeof result.then === 'function') {
                 result.then(function (data) {
-                    if (rowSignature(data) !== showed) {
+                    if (options.select) { // query() answers with what select made of the data: the cache has the data
+                        var cached = cachedRow(client, options.queryKey);
+                        data = cached && cached.state && cached.state.data;
+                    }
+                    if (data !== undefined && rowSignature(data) !== showed) {
                         applied('home-rows', HOME_ROWS[row] + ': the cached row was out of date');
                     }
                 }, function () { /* Jellyfin shows its own error */ });
@@ -2801,7 +2805,20 @@
             return result;
         };
         fetchRow.__wcfHomeRows = true;
-        client.fetchQuery = fetchRow;
+        return fetchRow;
+    }
+
+    function hookHomeRows(client) {
+        if (client.__wcfHomeRows) {
+            return;
+        }
+        client.__wcfHomeRows = true;
+        ['fetchQuery', 'query'].forEach(function (name) {
+            if (typeof client[name] === 'function') {
+                client[name] = rowFetcher(client, client[name]);
+            }
+        });
+        var invalidateQueries = client.invalidateQueries;
         client.invalidateQueries = function (filters) {
             // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
             var valid = mode['home-rows'] === 'fix' ? [] : homeRowsOf(client).filter(function (q) { return !q.state.isInvalidated; });
