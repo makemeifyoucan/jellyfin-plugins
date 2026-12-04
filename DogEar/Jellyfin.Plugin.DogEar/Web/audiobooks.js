@@ -379,14 +379,10 @@
     function fromPlayer(method) {
         var pm = localPlayer();
         try {
-            if (!pm || typeof pm[method] !== 'function') {
-                return null;
+            if (!pm || typeof pm[method] !== 'function' || !playingHere()) {
+                return null; // none, or another device is being controlled: not what this page's element plays
             }
-            var player = currentPlayer(pm);
-            if (player && player.isLocalPlayer === false) {
-                return null; // another device is being controlled: not what this page's element plays
-            }
-            return pm[method](player);
+            return pm[method](currentPlayer(pm));
         } catch (e) {
             return null;
         }
@@ -829,6 +825,11 @@
                 pos = t;
             }
         }
+        return inFile(pos);
+    }
+
+    // A position within the playing file.
+    function inFile(pos) {
         var f = state.detail && state.detail.Files[state.fileIndex];
         return f && f.RuntimeTicks > 0 ? Math.max(0, Math.min(pos, f.RuntimeTicks)) : Math.max(0, pos);
     }
@@ -1210,10 +1211,6 @@
     }
 
     function seekInFile(ticks) {
-        if (remoteOn()) {
-            seekBook(fileStart(state.fileIndex) + ticks);
-            return;
-        }
         state.lastSeekAt = Date.now();
         state.seekTarget = fileStart(state.fileIndex) + ticks;
         var a = audioEl();
@@ -1382,12 +1379,18 @@
         return !!(fixes && typeof fixes.wakeAudio === 'function' && fixes.wakeAudio(reason));
     }
 
+    // The sound path built on the player's element (see the createMediaElementSource hook), if any.
+    function elementGraph() {
+        var a = audioEl();
+        return a && graphs ? graphs.get(a) : null;
+    }
+
     function contextStates() {
         var fixes = window.__webClientFixes;
         if (fixes && typeof fixes.contextStates === 'function') {
             return fixes.contextStates();
         }
-        var a = audioEl(), g = a && graphs && graphs.get(a);
+        var g = elementGraph();
         return g ? g.ctx.state : 'none';
     }
 
@@ -1447,7 +1450,7 @@
         if (remoteOn()) {
             return !!remote.last.boost;
         }
-        var a = audioEl(), g = a && graphs && graphs.get(a);
+        var g = elementGraph();
         return !!(g && g.on);
     }
 
@@ -1473,19 +1476,23 @@
         return false;
     }
 
+    // Voice boost on or off on this device, kept for the book when it took.
+    function applyBoost(on, fromTap) {
+        if (!setBoost(on, fromTap)) {
+            return false;
+        }
+        saveSettings(state.detail, { Boost: on });
+        return true;
+    }
+
     function toggleBoost() {
-        var on = !boostOn();
+        var on = !boostOn(), ok = true;
         if (remoteOn()) {
             remoteDo('boost', { on: on }, { boost: on }); // its report says if it couldn't
-            toast(on ? 'Voice boost on' : 'Voice boost off');
-            return;
-        }
-        if (setBoost(on, true)) {
-            saveSettings(state.detail, { Boost: on });
-            toast(on ? 'Voice boost on' : 'Voice boost off');
         } else {
-            toast('Voice boost isn\'t available in this browser');
+            ok = applyBoost(on, true);
         }
+        toast(!ok ? 'Voice boost isn\'t available in this browser' : on ? 'Voice boost on' : 'Voice boost off');
         render();
     }
 
@@ -1627,34 +1634,31 @@
                 return;
             }
         }
-        if (remoteOn()) {
-            // The timer runs there, with its fade; kept there as the last one picked.
+        var there = remoteOn();
+        if (there) {
+            // The timer runs there, with its fade, and is saved there as the last one picked.
             var c = currentChapter();
             remoteDo('sleep', { option: option }, { sleep: option === 'off' ? null : option === 'chapter' ? { mode: 'chapter', end: c.BookStartTicks + c.DurationTicks }
                 : { mode: 'time', left: option * 60000, paused: !!state.paused } });
-            if (option !== 'off') {
-                sleepPrefsFrom(state.detail).timer = option;
-            }
-            toast(option === 'off' ? 'Sleep timer off' : option === 'chapter' ? 'Pausing at the end of this chapter' : 'Pausing in ' + option + ' minutes');
-            return;
-        }
-        clearSleep();
-        if (option === 'off') {
-            toast('Sleep timer off');
-        } else if (option === 'chapter') {
-            sleep = { mode: 'chapter', book: state.detail.Book.Id };
-            retargetSleep();
-            toast((bedtime ? 'Bedtime: p' : 'P') + 'ausing at the end of this chapter');
         } else {
-            sleep = { mode: 'time', endAt: Date.now() + option * 60000 };
-            if (state.paused) {
-                pauseSleep();
+            clearSleep();
+            if (option === 'chapter') {
+                sleep = { mode: 'chapter', book: state.detail.Book.Id };
+                retargetSleep();
+            } else if (option !== 'off') {
+                sleep = { mode: 'time', endAt: Date.now() + option * 60000 };
+                if (state.paused) {
+                    pauseSleep();
+                }
             }
-            toast((bedtime ? 'Bedtime: p' : 'P') + 'ausing in ' + option + ' minutes');
         }
+        toast(option === 'off' ? 'Sleep timer off'
+            : (bedtime ? 'Bedtime: p' : 'P') + (option === 'chapter' ? 'ausing at the end of this chapter' : 'ausing in ' + option + ' minutes'));
         if (option !== 'off' && !bedtime && state.detail) {
             sleepPrefsFrom(state.detail).timer = option;
-            saveSettings(state.detail, { SleepTimer: option });
+            if (!there) {
+                saveSettings(state.detail, { SleepTimer: option });
+            }
         }
         render();
     }
@@ -1681,7 +1685,6 @@
 
     // Time left on a timer (this device's, or one shown from another device's), running or paused.
     function sleepLeft(s) {
-        s = s || sleep;
         return s.pausedAt ? s.left : s.endAt - Date.now();
     }
 
@@ -1712,7 +1715,6 @@
     }
 
     function sleepEndsSoon(s) {
-        s = s === undefined ? sleep : s;
         return !!(s && s.mode === 'time' && !s.pausedAt && sleepLeft(s) <= 60000);
     }
 
@@ -1775,7 +1777,6 @@
     }
 
     function sleepLabel(s) {
-        s = s === undefined ? sleep : s;
         if (!s) {
             return 'Sleep';
         }
@@ -1787,7 +1788,7 @@
     }
 
     function checkSleep() {
-        listenForShake(sleepEndsSoon());
+        listenForShake(sleepEndsSoon(sleep));
         if (!sleep) {
             return;
         }
@@ -1806,7 +1807,7 @@
         }
         var due = false;
         if (sleep.mode === 'time') {
-            var left = sleepLeft();
+            var left = sleepLeft(sleep);
             if (left < 10000 && left > 0) {
                 // Fade out over the last 10 s.
                 if (sleep.vol == null) {
@@ -1932,15 +1933,16 @@
     // and up next. DogEar here is its remote: the player and the now-playing bar show what that device reports, and what
     // the listener presses here is sent to it to do. The two talk through Jellyfin's remote-control commands, session to
     // session through the server: SendKey, which jellyfin-web leaves alone, with Arguments naming DogEar's message (Abp),
-    // who it is from and for (From, To) and its data (Json). A device that never answers has no DogEar (a TV app,
-    // Chromecast) and keeps Jellyfin's own remote page. Only the signed-in user's own devices are listened to.
+    // who it is from and for (From, To) and its data (Json). A device that can't take SendKey (Chromecast, TV apps) or
+    // never answers has no DogEar and keeps Jellyfin's own remote page. Only the signed-in user's own devices are
+    // listened to.
     var REMOTE_HELLO_MS = 20000; // a remote says hello this often to the device it controls
     var REMOTE_WATCH_MS = 60000; // the playing device reports to a remote until this long after its last message
     var REMOTE_QUIET_MS = 45000; // a device that hasn't reported for this long has gone (it reports every REPORT_MS)
     var REPORT_MS = 15000;
     var remote = null;   // here, controlling another device: {id, name, helloAt, last: its report, got: when it came}
     var watchers = {};   // there, controlled from other devices: their session id -> {until, me: what they call this one}
-    var reported = { key: null, at: 0, pos: 0, rate: 1, paused: true }; // what was last reported to them
+    var reported = { key: null, at: 0, r: {} }; // the report last sent to them, and when
     var mySession = null; // this session's id, which a remote signs its messages with
 
     function hookRemote() {
@@ -1980,12 +1982,7 @@
             if (!me) {
                 return null;
             }
-            return c.ajax({
-                type: 'POST',
-                url: c.getUrl('Sessions/' + to + '/Command'),
-                contentType: 'application/json',
-                data: JSON.stringify({ Name: 'SendKey', Arguments: { Abp: op, From: me, To: to, Json: JSON.stringify(data || {}) } })
-            });
+            return c.sendCommand(to, { Name: 'SendKey', Arguments: { Abp: op, From: me, To: to, Json: JSON.stringify(data || {}) } });
         }).catch(function (e) {
             diag('remote: not sent', { op: op, e: String((e && (e.status || e.message)) || e) });
         });
@@ -2004,15 +2001,6 @@
         });
     }
 
-    // The file of the loaded book a book position is in.
-    function fileAt(bookTicks) {
-        var files = state.detail ? state.detail.Files : [], i = 0;
-        while (i + 1 < files.length && files[i + 1].BookStartTicks <= bookTicks) {
-            i++;
-        }
-        return i;
-    }
-
     // ---- on the playing device
 
     function remoteOp(from, me, op, d) {
@@ -2021,7 +2009,7 @@
             return;
         }
         watchers[from] = { until: Date.now() + REMOTE_WATCH_MS, me: me };
-        var n = Number(d.n);
+        var n = Number(d.n), at = Date.now();
         if (op === 'play') {
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
         } else if (op !== 'hello' && state.playing && state.detail && !remoteOn()) {
@@ -2034,23 +2022,21 @@
                 case 'stop': stop(); break;
                 case 'speed': if (n > 0) { setRate(n); } break;
                 case 'boost':
-                    // From here only on a sound path Jellyfin built: a new one would start silent without a tap.
-                    if (setBoost(!!d.on, false)) {
-                        saveSettings(state.detail, { Boost: !!d.on });
-                    }
+                    applyBoost(!!d.on, false); // only on a sound path Jellyfin built: a new one would start silent without a tap
                     render();
                     break;
                 case 'sleep': setSleep(String(d.option)); break;
                 case 'sleepmore': extendSleep(); break;
             }
         }
-        // Once it has taken effect (a seek, a new book), or straight away for a hello.
-        setTimeout(function () { reportToWatchers(true); }, op === 'hello' ? 0 : 400);
+        // Once it has taken effect (a seek, a new book), unless a report has gone since (the player's own events send
+        // one); straight away for a hello.
+        setTimeout(function () { reportToWatchers(op === 'hello' || reported.at < at); }, op === 'hello' ? 0 : 400);
     }
 
     // Whether voice boost can be switched on this device from elsewhere: on the sound path Jellyfin built.
     function boostSwitchable() {
-        var a = audioEl(), g = a && graphs && graphs.get(a);
+        var g = elementGraph();
         return !!(g && !g.plain && boostSupported());
     }
 
@@ -2061,16 +2047,13 @@
         if (!state.playing || !d || remoteOn()) {
             return { book: null };
         }
-        var file = state.fileIndex, pos = state.pos;
-        if (state.seekTarget != null && Date.now() - (state.lastSeekAt || 0) < SEEK_SETTLE_MS) {
-            file = fileAt(state.seekTarget);
-            pos = state.seekTarget - fileStart(file);
-        }
+        var at = state.seekTarget != null && Date.now() - (state.lastSeekAt || 0) < SEEK_SETTLE_MS ? remoteAt(state.seekTarget)
+            : { file: state.fileIndex, pos: state.pos };
         return {
-            book: d.Book.Id, file: file, pos: Math.max(0, Math.floor(pos)), paused: !!state.paused, rate: rate(),
+            book: d.Book.Id, file: at.file, pos: Math.max(0, Math.floor(at.pos)), paused: !!state.paused, rate: rate(),
             boost: boostOn(), boostOk: boostSwitchable(),
             sleep: !sleep ? null : sleep.mode === 'chapter' ? { mode: 'chapter', end: sleep.end || 0 }
-                : { mode: 'time', left: Math.max(0, Math.round(sleepLeft())), paused: !!sleep.pausedAt }
+                : { mode: 'time', left: Math.max(0, Math.round(sleepLeft(sleep))), paused: !!sleep.pausedAt }
         };
     }
 
@@ -2090,11 +2073,10 @@
         var r = remoteReport(), sl = r.sleep;
         var key = JSON.stringify([r.book, r.file, r.paused, r.rate, r.boost, r.boostOk, sl && sl.mode, sl && sl.paused, sl && sl.end,
             sl && sl.mode === 'time' ? Math.round((sl.paused ? sl.left : now + sl.left) / 2000) : 0]);
-        var expected = reported.pos + (reported.paused ? 0 : (now - reported.at) * (TICKS / 1000) * reported.rate);
-        if (!force && key === reported.key && now - reported.at < REPORT_MS && (!r.book || Math.abs(r.pos - expected) < 2 * TICKS)) {
+        if (!force && key === reported.key && now - reported.at < REPORT_MS && (!r.book || Math.abs(r.pos - movedOn(reported.r, reported.at)) < 2 * TICKS)) {
             return;
         }
-        reported = { key: key, at: now, pos: r.pos || 0, rate: r.rate || 1, paused: !r.book || r.paused };
+        reported = { key: key, at: now, r: r };
         ids.forEach(function (id) {
             sendRemote(id, 'state', r, watchers[id].me);
         });
@@ -2105,8 +2087,8 @@
     // The device Jellyfin controls from here when it is another session that takes SendKey (web sessions and the Android
     // app list it; Chromecast and TV apps don't, and never answer): its session id and name.
     function remotePlayer() {
-        var pm = localPlayer(), player = pm && currentPlayer(pm);
-        if (!player || player.isLocalPlayer !== false || typeof pm.getPlayerInfo !== 'function') {
+        var pm = localPlayer();
+        if (playingHere() || typeof pm.getPlayerInfo !== 'function') {
             return null;
         }
         var info = pm.getPlayerInfo();
@@ -2150,22 +2132,20 @@
         }
         if (remoteOn()) {
             syncNow();
-            render();
-            paintBar();
+            var page = topScreen();
+            if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
+                render(); // the time on the open player, the chapter playing on the book's page
+            }
+            paintBar(true);
             listenForShake(sleepEndsSoon(shownSleep()));
         }
     }
 
     function leaveRemote() {
-        var showing = remoteOn(), id = remote.id;
+        var id = remote.id;
+        fromRemote(id, null); // no longer showing its book
         remote = null;
         sendRemote(id, 'bye');
-        if (showing) {
-            state.playing = false;
-            state.paused = true;
-            listenForShake(false);
-            render();
-        }
     }
 
     // A report from the controlled device (null: it went quiet).
@@ -2200,11 +2180,15 @@
     // Where the book is on that device now: its last report, moved on at its speed since. And whether it's paused: look
     // doesn't watch a player there.
     function remoteSync() {
-        var r = remote.last, files = state.detail.Files;
+        var r = remote.last;
         state.paused = !!r.paused;
-        state.fileIndex = r.file >= 0 && r.file < files.length ? r.file : 0;
-        var f = files[state.fileIndex], pos = (r.pos || 0) + (r.paused ? 0 : (Date.now() - remote.got) * (TICKS / 1000) * (r.rate || 1));
-        state.pos = f && f.RuntimeTicks > 0 ? Math.min(pos, f.RuntimeTicks) : pos;
+        state.fileIndex = r.file >= 0 && r.file < state.detail.Files.length ? r.file : 0;
+        state.pos = inFile(movedOn(r, remote.got));
+    }
+
+    // A report's position, moved on at its speed since it was made.
+    function movedOn(r, since) {
+        return (r.pos || 0) + (r.paused ? 0 : (Date.now() - since) * (TICKS / 1000) * (r.rate || 1));
     }
 
     // An action for the controlled device. What it will report is shown at once (changes: the report's fields as they
@@ -2222,7 +2206,7 @@
 
     // The file and position a book position is at, as a report gives them.
     function remoteAt(bookTicks) {
-        var total = state.detail.Book.DurationTicks, t = Math.max(0, Math.min(bookTicks, total - TICKS)), i = fileAt(t);
+        var total = state.detail.Book.DurationTicks, t = Math.max(0, Math.min(bookTicks, total - TICKS)), i = indexAt(state.detail.Files, t);
         return { file: i, pos: t - fileStart(i) };
     }
 
@@ -3025,7 +3009,12 @@
     }
 
     function chapterIndexAt(d, bookTicks) {
-        var list = d.Chapters, idx = 0;
+        return indexAt(d.Chapters, bookTicks);
+    }
+
+    // The last of a book's chapters or files (in book order) that starts by a book position.
+    function indexAt(list, bookTicks) {
+        var idx = 0;
         for (var i = 0; i < list.length; i++) {
             if (list[i].BookStartTicks <= bookTicks) {
                 idx = i;
@@ -4803,27 +4792,37 @@
         return !!(cfg && cfg.NowPlayingBarChapters !== false && chapterNavActive() && followsPlayer());
     }
 
-    // While another device plays the book, Jellyfin moves its bar only when that device reports (every 10 s or so):
-    // the position is written each second, the chapter's (above) or the file's.
-    function paintBar() {
-        var slider = document.querySelector('.nowPlayingBar .nowPlayingBarPositionSlider');
-        var time = document.querySelector('.nowPlayingBar .nowPlayingBarCurrentTime');
+    // The bar's slider and time, found again only once Jellyfin has replaced them (it keeps one bar).
+    var barNodes = {};
+    function barNode(name, sel) {
+        var n = barNodes[name];
+        return n && n.isConnected ? n : (barNodes[name] = document.querySelector(sel));
+    }
+
+    var paintingBar = false, barText = null;
+
+    // Writes the chapter's position into the bar: its slider (not while the listener drags it: emby-slider's own
+    // dragging sets the value too, a touch on iOS, the arrow keys where Jellyfin turns them on) and its time. With
+    // fileToo, the file's when the bar doesn't follow the chapter: while another device plays the book, Jellyfin moves
+    // its bar only when that device reports (every 10 s or so), so this runs each second.
+    function paintBar(fileToo) {
         var b = barChapters() && barChapter();
-        var f = state.detail && state.detail.Files[state.fileIndex];
+        var f = !b && fileToo && state.detail && state.detail.Files[state.fileIndex];
         var into = b ? b.into : state.pos, length = b ? b.c.DurationTicks : f ? f.RuntimeTicks : 0;
-        if (!length) {
+        if (!b && !(length > 0)) {
             return;
         }
+        var slider = barNode('slider', '.nowPlayingBar .nowPlayingBarPositionSlider');
         if (slider && !(slider.dragging || slider.touched || slider.keyboardDragging)) {
-            var v = 100 * Math.min(into, length) / length;
+            var v = length > 0 ? 100 * Math.min(into, length) / length : 0;
             if (Math.abs(parseFloat(slider.value) - v) > 0.02) {
+                paintingBar = true; // its valueset, sent at once, is this
                 slider.value = v;
+                paintingBar = false;
             }
         }
-        var text = fmt(into) + ' / ' + fmt(length);
-        if (time && time.textContent !== text) {
-            time.textContent = text;
-        }
+        barText = fmt(into) + ' / ' + fmt(length);
+        setText(barNode('time', '.nowPlayingBar .nowPlayingBarCurrentTime'), barText);
     }
 
     // The chapter playing and how far into it, read from the element now (Jellyfin's bar is ahead of the plugin's
@@ -4837,20 +4836,14 @@
     // Jellyfin writes the file's position into its bar on its own timer; each write is put right at once, before it is
     // drawn (emby-slider draws a value on the next frame; a MutationObserver runs before that).
     function hookBarPosition() {
-        var slider = document.querySelector('.nowPlayingBar .nowPlayingBarPositionSlider');
+        var slider = barNode('slider', '.nowPlayingBar .nowPlayingBarPositionSlider');
         if (slider && !slider.__abpChapters) {
             slider.__abpChapters = true;
             // Every value set by script sends valueset (emby-input's setter): the chapter's replaces the file's that
-            // Jellyfin's timer writes. Not while the listener drags it: emby-slider's own dragging sets it too (a touch
-            // on iOS; the arrow keys where Jellyfin turns them on).
+            // Jellyfin's timer writes.
             slider.addEventListener('valueset', function () {
-                if (slider.dragging || slider.touched || slider.keyboardDragging) {
-                    return;
-                }
-                var b = barChapters() && barChapter();
-                var v = b && (b.c.DurationTicks > 0 ? 100 * b.into / b.c.DurationTicks : 0);
-                if (b && Math.abs(parseFloat(slider.value) - v) > 0.02) {
-                    slider.value = v; // sends valueset again, then within a step of it
+                if (!paintingBar && barChapters()) {
+                    paintBar();
                 }
             });
             var fileBubble = slider.getBubbleText;
@@ -4878,14 +4871,12 @@
                 };
             }
         }
-        var time = document.querySelector('.nowPlayingBar .nowPlayingBarCurrentTime');
+        var time = barNode('time', '.nowPlayingBar .nowPlayingBarCurrentTime');
         if (time && !time.__abpChapters) {
             time.__abpChapters = true;
             new MutationObserver(function () {
-                var b = barChapters() && barChapter();
-                var text = b && fmt(b.into) + ' / ' + fmt(b.c.DurationTicks);
-                if (b && time.textContent !== text) {
-                    time.textContent = text;
+                if (time.textContent !== barText && barChapters()) {
+                    paintBar();
                 }
             }).observe(time, { childList: true, characterData: true, subtree: true });
         }

@@ -192,6 +192,8 @@ function tapBar(doc) { nativeBarOpens(doc); doc.querySelector('.nowPlayingBarTex
 async function openQueue(w) { w.location.hash = '#/queue'; await wait(150); }
 // An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
 // From the menu opened last (one closed a moment ago can still be on the page).
+// The chapter rows' ticks: 'x' for a chapter heard, '-' for one not.
+function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-done') ? 'x' : '-').join(''); }
 async function pick(doc, id) { [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="' + id + '"]').click(); await wait(80); }
 // The open player's sleep timer: '30' (minutes) or 'chapter'.
 async function setSleep(doc, id) { doc.querySelector('.abp-player [data-act="sleep"]').click(); await wait(20); await pick(doc, id); }
@@ -245,6 +247,7 @@ function jellyfinBar(w, pm, player) {
     doc.body.appendChild(bar);
     return {
         bar, slider, time,
+        previous: () => bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 })),
         drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('input')); slider.dispatchEvent(new w.Event('change')); },
         touch(...values) {
             slider.touched = true;
@@ -1196,7 +1199,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
         await wait(400);
         check('casting: sent once through Jellyfin', pm.plays.length === 1 && pm.plays[0].ids.length === 3);
-        await wait(16500);
+        await wait(8500); // past the re-send at 8 s, which the "didn't start" message and the report come after
         check('casting: not sent again', pm.plays.length === 1);
         check('casting: nothing reported', !calls.some(c => c.path === 'Audiobooks/Diagnostics') && !/didn't start/.test(doc.body.textContent));
         w.close();
@@ -1204,14 +1207,15 @@ function addAudio(w, itemId, seconds, opts = {}) {
 
     // ---------------- Cast to device: DogEar on both ends talk through Jellyfin's SendKey commands, session to session
     // A message as jellyfin-web 12 hands it out (ApiClient.subscribe), and those sent to a session, decoded.
-    const castApi = (subs, device, session) => () => ({
+    const castApi = (subs, device, session) => calls => ({
         deviceId: () => device,
         getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session }] : []),
+        sendCommand: (id, cmd) => { calls.push({ type: 'POST', path: 'Sessions/' + id + '/Command', body: cmd }); return Promise.resolve(); },
         subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; }
     });
     const castSend = (subs, from, to, op, data, user = 'user1') => subs.filter(s => s.types.includes('GeneralCommand')).forEach(s =>
         s.fn({ MessageType: 'GeneralCommand', Data: { Name: 'SendKey', ControllingUserId: user, Arguments: { Abp: op, From: from, To: to, Json: JSON.stringify(data || {}) } } }));
-    const castSent = (calls, to) => calls.filter(c => c.type === 'POST' && c.path === 'Sessions/' + to + '/Command' && c.body.Name === 'SendKey')
+    const castSent = (calls, to) => posted(calls, 'Sessions/' + to + '/Command').filter(c => c.body.Name === 'SendKey')
         .map(c => Object.assign({ op: c.body.Arguments.Abp, from: c.body.Arguments.From }, JSON.parse(c.body.Arguments.Json)));
 
     // ---------------- ... on the device that controls: its player and now-playing bar are the other device's
@@ -1313,8 +1317,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
     {
         const subs = [];
         const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
-        const pm = { plays: [], stops: 0, play(o) { this.plays.push(o); return Promise.resolve(); }, stop() { this.stops++; }, nextTrack() {}, previousTrack() {}, seekPercent() {}, getCurrentPlayer: () => ({ isLocalPlayer: true }) };
-        w.NavigationHelper = { playbackManager: pm };
+        const pm = fakePm(w, false);
         const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
         await wait(1300);
         check('live updates through jellyfin-web 12\'s subscribe', subs.some(s => s.types.includes('UserDataChanged')));
@@ -2181,7 +2184,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.NavigationHelper = { playbackManager: pm };
         const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // in chapter 2, as the progress was loaded
         await wait(1300);
-        const ticks = root => [...root.querySelectorAll('[data-chapter]')].map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        const ticks = root => doneMarks(root.querySelectorAll('[data-chapter]'));
         await openQueue(w);
         const list = () => doc.querySelector('.abp-player .abp-chapter-list');
         check('chapter ticks: chapter 1 heard as the player opens', ticks(list()) === 'x--', ticks(list()));
@@ -2210,11 +2213,11 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60); // listening again from the start
         await wait(1300);
         await openQueue(w);
-        const rows = [...doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]')].map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        const rows = doneMarks(doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]'));
         check('chapter ticks: listening to a finished book again ticks from where it plays', rows === '---', rows);
         a.currentTime = 10 * 60 + 1;
         await wait(300);
-        const rows2 = [...doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]')].map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
+        const rows2 = doneMarks(doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]'));
         check('chapter ticks: and on as it plays', rows2 === 'x--', rows2);
         w.close();
     }
@@ -2226,8 +2229,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const a = addAudio(w, multiFiles[0].ItemId, 5 * 60 - 3);
         await wait(1300);
         await openQueue(w);
-        const ticks = rows => rows.map(r => r.classList.contains('abp-done') ? 'x' : '-').join('');
-        const rows = () => ticks([...doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]')]);
+        const rows = () => doneMarks(doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]'));
         check('chapter ticks: none three seconds before the end of the first chapter', rows() === '---', rows());
         a.currentTime = 5 * 60 - 0.5;
         await wait(300);
@@ -2235,7 +2237,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const drawn = []; // every redraw of the list, not only the last
         new w.MutationObserver(records => records.forEach(r => {
             if (r.target.classList && r.target.classList.contains('abp-chapter-list') && r.addedNodes.length) {
-                drawn.push(ticks([...r.addedNodes].filter(n => n.nodeType === 1 && n.hasAttribute('data-chapter'))));
+                drawn.push(doneMarks([...r.addedNodes].filter(n => n.nodeType === 1 && n.hasAttribute('data-chapter'))));
             }
         })).observe(doc.querySelector('.abp-player'), { childList: true, subtree: true });
         // As Jellyfin and Chromium go from one file to the next: the old source cleared, the new one set (at 0 and the
@@ -2285,12 +2287,12 @@ function addAudio(w, itemId, seconds, opts = {}) {
         jf.touch(74, 73, 72);
         await wait(50);
         check('now-playing bar: so does a touch drag on iOS', a.currentTime === 17.2 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
+        jf.previous();
         await wait(50);
         check('now-playing bar: Previous restarts the chapter (not the file)', a.currentTime === 10 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
         a.currentTime = 10 * 60 + 1;
         await wait(50);
-        jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
+        jf.previous();
         await wait(50);
         check('now-playing bar: and near its start goes to the one before', a.currentTime === 0 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
         // Another device controlled from here: Jellyfin's bar is that device's.
@@ -2317,7 +2319,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('now-playing bar off: the file\'s position, as Jellyfin shows it', jf.slider.value === '40' && jf.time.textContent === '12:00 / 30:00', jf.slider.value + ' ' + jf.time.textContent);
         jf.drag(75);
         check('now-playing bar off: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 75, JSON.stringify(seeks));
-        jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
+        jf.previous();
         await wait(50);
         check('now-playing bar off: Previous still restarts the chapter', a.currentTime === 10 * 60 && seeks.length === 1, a.currentTime + ' ' + JSON.stringify(seeks));
         w.close();
