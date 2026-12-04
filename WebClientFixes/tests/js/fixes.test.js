@@ -3636,26 +3636,21 @@ function fakePm(extra = {}) {
     });
 
     // ================================================================ subtitle-offset (#3783)
-    // jellyfin-web's subtitle offset (subtitlesync.js + template): a box, and a range slider of -30..+30 s whose
-    // updateOffset sets its value (the browser clamps it), the player's offset, and the box. Enter in the box hands the
-    // typed number to the slider. fixed: a Jellyfin that keeps the typed value.
-    const offsetSetup = async (query, opts = {}) => {
-        const s = await setup(query);
-        const doc = s.doc;
-        const wrap = doc.createElement('div');
-        wrap.innerHTML = '<div class="subtitleSync"><div class="subtitleSyncContainer">'
+    // jellyfin-web's subtitle offset (subtitlesync.js + template, the same in 12.z and master): init() builds a box and a
+    // range slider of -30..+30 s, then gives the slider its own updateOffset, which sets the slider's value (the browser
+    // clamps it) and hands that value to the player (setSubtitleOffset: s.offsets) and the box. Enter in the box hands
+    // the typed number to updateOffset; the video page's G and H (video/index.js onKeyDown: decrementOffset,
+    // incrementOffset, then update()) hand it the slider's value one step down or up. range: the slider's, for a
+    // Jellyfin that widened it (fixed).
+    const offsetUi = (s, range = [-30, 30]) => {
+        const parent = s.doc.createElement('div');
+        s.doc.body.appendChild(parent);
+        parent.innerHTML = '<div class="subtitleSync"><div class="subtitleSyncContainer">'
             + '<div class="subtitleSyncTextField" contenteditable="true">0s</div>'
-            + '<div class="sliderContainer"><input type="range" step="0.1" min="-30" max="30" value="0" class="subtitleSyncSlider"></div>'
+            + `<div class="sliderContainer"><input type="range" step="0.1" min="${range[0]}" max="${range[1]}" value="0" class="subtitleSyncSlider"></div>`
             + '</div></div>';
-        doc.body.appendChild(wrap);
-        const box = wrap.querySelector('.subtitleSyncTextField'), slider = wrap.querySelector('.subtitleSyncSlider');
-        s.offsets = [];
-        slider.updateOffset = function (v) {
-            this.value = v === undefined ? 0 : v;
-            const value = opts.fixed ? v : parseFloat(this.value);
-            s.offsets.push(value); // playbackManager.setSubtitleOffset
-            box.textContent = value + 's';
-        };
+        const box = parent.querySelector('.subtitleSyncTextField'), slider = parent.querySelector('.subtitleSyncSlider');
+        box.updateOffset = function (offset) { this.textContent = offset + 's'; };
         box.addEventListener('keydown', e => {
             if (e.key === 'Enter') {
                 const m = /[-+]?\d+\.?\d*/g.exec(box.textContent);
@@ -3664,52 +3659,139 @@ function fakePm(extra = {}) {
             }
             e.stopPropagation();
         });
+        const updateSubtitleOffset = () => {
+            const value = parseFloat(slider.value);
+            s.offsets.push(value);
+            box.updateOffset(value);
+        };
+        slider.updateOffset = function (sliderValue) {
+            this.value = sliderValue === undefined ? 0 : sliderValue;
+            updateSubtitleOffset();
+        };
+        return { box, slider, update: offset => slider.updateOffset(parseFloat(slider.value) + offset) };
+    };
+    const offsetSetup = async (query, opts = {}) => {
+        const s = await setup(query);
+        s.offsets = [];
+        s.ui = offsetUi(s, opts.range);
+        s.doc.addEventListener('keydown', e => {
+            if (e.code === 'KeyG') { s.ui.update(-s.ui.slider.step); }
+            if (e.code === 'KeyH') { s.ui.update(+s.ui.slider.step); }
+        });
         s.type = async text => {
-            box.textContent = text;
-            box.dispatchEvent(new s.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            s.ui.box.textContent = text;
+            s.ui.box.dispatchEvent(new s.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
             await wait(20);
         };
-        s.box = box;
-        s.slider = slider;
+        // G or H on the page (code 'KeyG', 'KeyH'), times times.
+        s.key = async (code, times = 1) => {
+            for (let i = 0; i < times; i++) {
+                s.doc.body.dispatchEvent(new s.w.KeyboardEvent('keydown', { code, key: code.slice(3).toLowerCase(), bubbles: true, cancelable: true }));
+            }
+            await wait(20);
+        };
+        s.last = () => s.offsets[s.offsets.length - 1];
         return s;
     };
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
     test('subtitle-offset', async check => {
         const s = await offsetSetup(['subtitle-offset']);
+        check('offset: Jellyfin\'s updateOffset is wrapped as the slider gets it', s.ui.slider.updateOffset.__wcfOffset === true && Object.prototype.hasOwnProperty.call(s.ui.slider, 'updateOffset'));
         await s.type('45');
-        check('offset: 45 s typed: kept, not cut to 30', s.offsets[s.offsets.length - 1] === 45 && s.box.textContent === '45s' && s.slider.value === '45', JSON.stringify(s.offsets) + ' ' + s.box.textContent);
-        check('offset: ...the slider stretched to hold it, and counted', s.slider.max === '45' && s.slider.min === '-30' && appliedCount(s.w, 'subtitle-offset') === 1);
+        check('offset: 45 s typed: the player gets 45, once, not 30', s.offsets.join() === '45' && s.ui.box.textContent === '45s' && s.ui.slider.value === '45', JSON.stringify(s.offsets) + ' ' + s.ui.box.textContent);
+        check('offset: ...the slider stretched to hold it, and counted', s.ui.slider.max === '45' && s.ui.slider.min === '-30' && appliedCount(s.w, 'subtitle-offset') === 1 && /^subtitle offset 45 s kept \(the slider stops at -30\.\.30 s\)$/.test(appliedDetails(s.w, 'subtitle-offset')[0]), appliedDetails(s.w, 'subtitle-offset').join(' | '));
         await s.type('-90.5');
-        check('offset: -90.5 s typed: kept, slider stretched the other way', s.offsets[s.offsets.length - 1] === -90.5 && s.slider.min === '-91');
-        const before = s.offsets.length;
+        check('offset: -90.5 s typed: kept, slider stretched the other way', s.offsets.join() === '45,-90.5' && s.ui.slider.min === '-91' && appliedCount(s.w, 'subtitle-offset') === 2, JSON.stringify(s.offsets));
         await s.type('12.3');
-        check('offset: within the slider: left to Jellyfin alone', s.offsets.length === before + 1 && s.offsets[before] === 12.3 && appliedCount(s.w, 'subtitle-offset') === 2);
+        await s.type('40');
+        check('offset: within the slider (stretched or not): left to Jellyfin alone', s.offsets.join() === '45,-90.5,12.3,40' && appliedCount(s.w, 'subtitle-offset') === 2, JSON.stringify(s.offsets));
+        check('offset: fixing reports nothing', checks(s.posts).length === 0);
+        s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        // G and H: the video page's shortcuts reach the slider through the same updateOffset, never through the box.
+        const s = await offsetSetup(['subtitle-offset']);
+        await s.type('29.9');
+        await s.key('KeyH');
+        check('offset keys: H from 29.9: 30, as Jellyfin has it (rounding, not beyond)', near(s.last(), 30) && s.ui.slider.max === '30' && !appliedCount(s.w, 'subtitle-offset'), JSON.stringify(s.offsets));
+        await s.key('KeyH');
+        check('offset keys: H at 30: 30.1, the slider stretched, counted', near(s.last(), 30.1) && s.ui.slider.max === '31' && appliedCount(s.w, 'subtitle-offset') === 1, JSON.stringify(s.offsets) + ' ' + s.ui.slider.max);
+        const before = s.offsets.length;
+        await s.key('KeyH', 10);
+        check('offset keys: ten more: 31.1, one value each to the player, stretched once more at 31', s.offsets.length === before + 10 && near(s.last(), 31.1) && s.ui.slider.max === '32' && appliedCount(s.w, 'subtitle-offset') === 2, JSON.stringify(s.offsets.slice(before)) + ' ' + s.ui.slider.max);
+        await s.type('-30');
+        await s.key('KeyG');
+        check('offset keys: G at -30: -30.1, stretched the other way', near(s.last(), -30.1) && s.ui.slider.min === '-31' && appliedCount(s.w, 'subtitle-offset') === 3, JSON.stringify(s.offsets.slice(-3)));
         s.w.close();
     });
     test('subtitle-offset', async check => {
         const s = await offsetSetup([]);
         await s.type('45');
-        check('offset: switched off: Jellyfin\'s 30 s stays', s.box.textContent === '30s' && s.offsets.join() === '30');
+        check('offset: switched off: Jellyfin\'s 30 s stays', s.ui.box.textContent === '30s' && s.offsets.join() === '30');
+        await s.key('KeyH');
+        check('offset: switched off: H at 30 stays at 30', s.offsets.join() === '30,30');
+        check('offset: switched off: nothing hooked, nothing counted or reported', !Object.getOwnPropertyDescriptor(s.w.HTMLInputElement.prototype, 'updateOffset') && !s.ui.slider.updateOffset.__wcfOffset && !appliedCount(s.w, 'subtitle-offset') && s.posts.length === 0);
+        s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        // Jellyfin builds the subtitle sync UI again for the next video page; other inputs given an updateOffset keep theirs.
+        const s = await offsetSetup(['subtitle-offset']);
+        s.ui = offsetUi(s);
+        await s.type('45');
+        check('offset: a slider built later: wrapped too, 45 kept', s.ui.slider.updateOffset.__wcfOffset === true && s.offsets.join() === '45' && s.ui.slider.max === '45');
+        const other = s.doc.createElement('input'), own = function () { return 'own'; };
+        other.updateOffset = own;
+        check('offset: another input\'s updateOffset: its own, as given', other.updateOffset === own && Object.prototype.hasOwnProperty.call(other, 'updateOffset'));
+        check('offset: an input without one still has none', s.doc.createElement('input').updateOffset === undefined);
         s.w.close();
     });
     test('subtitle-offset', async check => {
         const s = await offsetSetup('f=&c=subtitle-offset');
         await s.type('45');
-        await wait(30);
-        check('offset check: cut to 30: "bug", and kept anyway', checks(s.posts).join() === 'subtitle-offset:bug' && s.box.textContent === '45s', checks(s.posts).join());
+        check('offset check: cut to 30: "bug", and set again with the slider stretched', checks(s.posts).join() === 'subtitle-offset:bug' && s.ui.box.textContent === '45s' && s.ui.slider.max === '45' && appliedCount(s.w, 'subtitle-offset') === 1, checks(s.posts).join());
+        check('offset check: ...Jellyfin\'s own ran first (30), then the repair (45)', s.offsets.join() === '30,45', JSON.stringify(s.offsets));
+        await s.type('50');
+        check('offset check: that slider repaired from then on, without Jellyfin\'s 30 first', s.offsets.join() === '30,45,50' && s.ui.slider.max === '50' && checks(s.posts).join() === 'subtitle-offset:bug', JSON.stringify(s.offsets));
         s.w.close();
     });
     test('subtitle-offset', async check => {
-        const s = await offsetSetup('f=&c=subtitle-offset', { fixed: true });
+        const s = await offsetSetup('f=&c=subtitle-offset', { range: [-600, 600] });
         await s.type('45');
-        await wait(30);
-        check('offset check: Jellyfin keeping it: clean, nothing done', checks(s.posts).join() === 'subtitle-offset:clean' && !appliedCount(s.w, 'subtitle-offset') && s.offsets.join() === '45', checks(s.posts).join());
+        check('offset check: Jellyfin\'s slider keeping 45: clean, nothing done', checks(s.posts).join() === 'subtitle-offset:clean' && !appliedCount(s.w, 'subtitle-offset') && s.offsets.join() === '45' && s.ui.slider.max === '600', checks(s.posts).join());
+        s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        const s = await offsetSetup('f=&c=subtitle-offset');
+        await s.type('12.3');
+        await s.type('-30');
+        await s.type('30.04');
+        await s.type('29.9');
+        await s.key('KeyH');
+        check('offset check: within 30 s, or past it by less than the slider rounds: nothing reported, nothing done', s.posts.length === 0 && !appliedCount(s.w, 'subtitle-offset') && s.offsets.length === 5, JSON.stringify(s.offsets) + ' ' + checks(s.posts).join());
+        s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        const s = await offsetSetup('f=&c=subtitle-offset');
+        await s.type('30');
+        await s.key('KeyH');
+        check('offset check: H at 30 cut back: "bug", and 30.1 kept', checks(s.posts).join() === 'subtitle-offset:bug' && near(s.last(), 30.1) && s.ui.slider.max === '31' && appliedCount(s.w, 'subtitle-offset') === 1, JSON.stringify(s.offsets) + ' ' + checks(s.posts).join());
         s.w.close();
     });
     test('subtitle-offset', async check => {
         const s = await offsetSetup('f=&w=subtitle-offset');
+        check('offset watch: the slider\'s updateOffset is wrapped, Jellyfin\'s running as it is', s.ui.slider.updateOffset.__wcfOffset === true);
+        await s.type('12.3');
+        check('offset watch: within 30 s: Jellyfin alone, nothing told', s.offsets.join() === '12.3' && s.posts.length === 0);
         await s.type('45');
-        await wait(30);
-        check('offset watch: cut to 30: told, the fix is on again, and this value kept', checks(s.posts).join() === 'subtitle-offset:bug' && s.w.__webClientFixes.modes['subtitle-offset'] === 'fix' && s.box.textContent === '45s', checks(s.posts).join());
+        check('offset watch: cut to 30: told, the fix is on again, and this value kept', checks(s.posts).join() === 'subtitle-offset:bug' && s.w.__webClientFixes.modes['subtitle-offset'] === 'fix' && s.ui.box.textContent === '45s' && s.offsets.join() === '12.3,30,45', checks(s.posts).join() + ' ' + JSON.stringify(s.offsets));
+        await s.key('KeyH');
+        check('offset watch: from then on repaired before Jellyfin\'s runs: H gives 45.1 alone', near(s.last(), 45.1) && s.offsets.length === 4 && s.ui.slider.max === '46', JSON.stringify(s.offsets));
+        s.w.close();
+    });
+    test('subtitle-offset', async check => {
+        const s = await offsetSetup('f=&w=subtitle-offset', { range: [-600, 600] });
+        await s.type('45');
+        check('offset watch: Jellyfin\'s slider keeping 45: nothing told, still watching', s.posts.length === 0 && s.w.__webClientFixes.modes['subtitle-offset'] === 'watch' && s.offsets.join() === '45' && !appliedCount(s.w, 'subtitle-offset'));
         s.w.close();
     });
 
