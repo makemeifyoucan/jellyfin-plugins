@@ -2290,14 +2290,14 @@
             return undefined;
         }
         var row = Math.round(pos.start) + '-' + Math.round(pos.start + pos.size) + ' px';
-        var repair = repairing('tv-guide-scroll');
         if (c.outside) {
-            repair = bug('tv-guide-scroll', 'Jellyfin would have left the focused row (' + row + ') outside the guide (' +
+            evidence('tv-guide-scroll', 'bug', 'Jellyfin would have left the focused row (' + row + ') outside the guide (' +
                 Math.round(c.theirs) + '-' + Math.round(c.theirs + c.frame) + ' px)');
         } else if (c.same && c.due) {
             evidence('tv-guide-scroll', 'clean', 'Jellyfin centred the focused row in the guide');
         }
-        if (!repair || c.right) {
+        // read after the evidence: the bug, seen while watching, brings the fix back on
+        if (c.right || !repairing('tv-guide-scroll')) {
             return undefined;
         }
         if (!c.same) {
