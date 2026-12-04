@@ -65,7 +65,7 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 
 | Mode | The fix | What devices do | Ends |
 |---|---|---|---|
-| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **30 days** without enough clean passes: back *on*, checks end |
+| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired* at once. **30 days** without enough clean passes: back *on*, checks end |
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
@@ -139,10 +139,11 @@ What counts, for each fix:
   off centre tells nothing (it is still centred while the fix is on). Watching, Jellyfin scrolls the guide as it does
   until its target would leave a row off screen: that row is reported, and centred, and so is every row after it.
 - `native-subtitles`: clean passes don't apply. Instead, once a page, one video reads subtitle styling as Jellyfin's own
-  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track means
-  the fix is still needed: it stays on, and is back from the next subtitle track on (that one video shows subtitles
-  the browser's way). Jellyfin's own subtitle element means Jellyfin fixed it: the fix is retired at once. It looks
-  only outside fullscreen, and three times a page at most.
+  "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the
+  bug: the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's
+  way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired at once. It looks only
+  outside fullscreen, and three times a page at most. Meanwhile *Status* shows what the check waits for (the fix's
+  `Waiting` in `Fixes.cs`) instead of a count.
 - `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
   inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
   fix's rule, so the check sees what Jellyfin does by itself.
@@ -257,19 +258,22 @@ most.
 Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
 times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
 `plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and
-what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug`, and for subtitles `native` or `jellyfin-own`); the
-device and app names come from its sign-in. The settings page reads `GET /WebClientFixes/Status` and turns a fix back on
-with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
+what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
+subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
+page reloads); the device and app names come from its sign-in. The settings page reads `GET /WebClientFixes/Status`
+(each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) and
+turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
 
-The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, the Jellyfin release that
-fixed it), in the settings page's order (Android, phones, TVs, computers, every device); the switches, the server log,
-the settings page and retirement all read it. `Web/fixes.js` has shared helpers (modes and the console, telling the
-server, the page, jellyfin-web's objects), then one section per fix in the same order, each ending with
-`FIXES['<id>']`, the function that installs its hooks. `evidence` sends what a check saw: a clean pass at most once
-an hour per fix (the server counts no more), anything else once a page; any result but a clean pass also brings a
-watched fix back on this device (`comeBack`), so its hooks repair from then on. Comments are for people: the server
-drops whole-line ones before sending the script, so they cost devices nothing. `Retirement/` holds the checks after
-upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
+The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
+settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
+every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
+helpers (modes and the console, telling the server, the page, jellyfin-web's objects), then one section per fix in the
+same order, each ending with `FIXES['<id>']`, the function that installs its hooks. `evidence` sends what a check saw:
+a clean pass at most once an hour per fix (the server counts no more), anything else once a page; the bug also brings a
+watched fix back on this device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that
+Jellyfin handles the bug) has the fix stand down on this page as the server retires it. Comments are for people: the
+server drops whole-line ones before sending the script, so they cost devices nothing. `Retirement/` holds the checks
+after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from the
 Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
@@ -317,7 +321,10 @@ reports from users outside their access schedule, so a refused device can still 
      Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
      `bug('<id>', detail)` when it happened, which tells it and returns whether to repair it; in watch mode
      (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
-     is true from then on); a fix that can't be checked without letting the bug happen isn't checked
+     is true from then on); where one look leaves no doubt (as `native-subtitles`' does), `fixed('<id>', detail)` when
+     Jellyfin handled it by itself, which retires the fix at once on one device's word: such a fix has a `Waiting` in
+     `Fixes.cs` (what the look waits for, shown in *Status*), and the server takes `fixed` only from a fix with one,
+     and counts no clean passes for it; a fix that can't be checked without letting the bug happen isn't checked
      (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
@@ -327,6 +334,7 @@ reports from users outside their access schedule, so a refused device can still 
 3. **Add a switch:**
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
+     (and `Waiting` for a check one look settles)
    - `configPage.html`: a checkbox under its device's heading, its id the setting's name (every checkbox on the form is
      loaded and saved as its setting). The label is the symptom, then the scope in parentheses; below it one or two
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the

@@ -167,6 +167,7 @@ public sealed class FixLog : IDisposable
                 {
                     Name = f.Name,
                     Checks = f.Checks,
+                    Waiting = f.Waiting,
                     CountSince = _data.Since,
                     CountVersion = version,
                     VersionCount = onThisVersion ? e!.VersionCount : 0,

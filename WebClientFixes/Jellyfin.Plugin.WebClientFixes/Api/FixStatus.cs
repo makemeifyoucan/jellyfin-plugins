@@ -1,4 +1,5 @@
 using System;
+using Jellyfin.Plugin.WebClientFixes.Retirement;
 
 namespace Jellyfin.Plugin.WebClientFixes.Api;
 
@@ -21,6 +22,13 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
     /// <summary>Gets the devices the clean passes of the current check came from.</summary>
     public int CleanDevices { get; init; }
 
+    /// <summary>Gets the clean passes, days and devices a check needs to turn the fix off.</summary>
+    public int CleanNeeded { get; init; } = FixRetirement.CleanNeeded;
+
+    public int DaysNeeded { get; init; } = FixRetirement.DaysNeeded;
+
+    public int DevicesNeeded { get; init; } = FixRetirement.DevicesNeeded;
+
     /// <summary>Gets when <see cref="FixStatus.Count"/> began counting.</summary>
     public DateTime? CountSince { get; init; }
 
@@ -38,8 +46,11 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
     /// <summary>Gets what the settings page calls the fix.</summary>
     public string? Name { get; init; }
 
-    /// <summary>Gets how devices check the fix after an upgrade: "evidence" (clean passes and bugs) or "probe".</summary>
+    /// <summary>Gets how devices check the fix after an upgrade: "evidence" or "none".</summary>
     public string? Checks { get; init; }
+
+    /// <summary>Gets what the check of a fix one look settles waits for (<see cref="FixInfo.Waiting"/>).</summary>
+    public string? Waiting { get; init; }
 
     /// <summary>Gets the Jellyfin version the server runs.</summary>
     public string? JellyfinVersion { get; init; }

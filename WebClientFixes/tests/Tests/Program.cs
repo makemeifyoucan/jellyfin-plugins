@@ -57,10 +57,12 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
 // Every fix is named and logged with the issue it works around (three were never reported to Jellyfin), and checked for
-// evidence before it retires but for two with nothing to watch (app-links, dashboard-pages) and native-subtitles' probe.
+// evidence before it retires but for two with nothing to watch (app-links, dashboard-pages); native-subtitles' check is
+// settled by one look, which its Waiting says it waits for.
 var unreported = new[] { "wake-audio", "nowplaying-stop", "user-policy" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-Check("catalogue: evidence-checked but app-links, dashboard-pages (none) and native-subtitles (probe)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)) == "app-links:none,native-subtitles:probe,dashboard-pages:none", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)));
+Check("catalogue: evidence-checked but app-links and dashboard-pages (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)) == "app-links:none,dashboard-pages:none", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)));
+Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
 var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", ScriptModes.AllFix(new[] { "stale-player", "wake-audio" }));
@@ -239,8 +241,8 @@ var np = S(r, "nowplaying-stop");
 Check("retire: the bug while checking: on until the next upgrade", np.Mode == FixMode.Active && np.Until is null && np.Reason!.Contains("12.5.0 still needs it (on Test Phone: Cannot read", StringComparison.Ordinal), np.Reason);
 r.Record("nowplaying-stop", "clean", "d2", "Test Tablet", null);
 Check("retire: no checks once it's on again", S(r, "nowplaying-stop").Mode == FixMode.Active && S(r, "nowplaying-stop").Clean == 0);
-r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)");
-Check("retire: Jellyfin's own subtitle element: retired at once", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.5.0");
+r.Record("native-subtitles", "fixed", "d5", "Test Desktop", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)");
+Check("retire: Jellyfin's own subtitle element (fixed): retired at once, saying what the device saw", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.5.0" && S(r, "native-subtitles").Reason == "Jellyfin 12.5.0 handled it by itself (on Test Desktop: subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)): retired", S(r, "native-subtitles").Reason);
 Check("retire: retired fixes aren't in the script at all", Modes(r, conf) == "f=nowplaying-stop c= w=stale-player", Modes(r, conf));
 
 var again = R();
@@ -303,15 +305,17 @@ Check("retire: a downgrade starts no checks", r.Snapshot().Values.All(s => s.Mod
 now = now.AddDays(1);
 r = R();
 r.OnStartup(new Version(12, 9, 0), conf);
+// A device runs the script it loaded until its page reloads: those from 0.17.0 and before sent "jellyfin-own" and "native".
 r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+Check("0.17.1 retire: an older script's 'jellyfin-own' still retires the subtitle fix at once", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.9.0", S(r, "native-subtitles").Reason);
 r.Record("nowplaying-stop", "native", "d1", "Test Phone", null);
-Check("retire: 'native' counts as the bug", S(r, "nowplaying-stop").Mode == FixMode.Active);
+Check("retire: an older script's 'native' counts as the bug", S(r, "nowplaying-stop").Mode == FixMode.Active && S(r, "nowplaying-stop").Reason!.Contains("still needs it", StringComparison.Ordinal));
 Check("retire: Restore turns a retired fix back on", r.Restore("native-subtitles") && S(r, "native-subtitles").Mode == FixMode.Active && S(r, "native-subtitles").Reason == "turned back on by an admin" && !r.Restore("made-up"));
-r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+r.Record("native-subtitles", "fixed", "d5", "Test Desktop", null);
 Check("retire: ...and isn't checked again until the next upgrade", S(r, "native-subtitles").Mode == FixMode.Active);
 r = R();
 r.OnStartup(new Version(12, 9, 1), conf);
-r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+r.Record("native-subtitles", "fixed", "d5", "Test Desktop", null);
 conf.FixNativeSubtitles = false;
 r.SwitchesChanged(conf);
 Check("retire: switching a retired fix off keeps it retired", S(r, "native-subtitles").Mode == FixMode.Retired);
@@ -438,6 +442,34 @@ solo.Record("wake-audio", "clean", "second-phone", "Second Phone", null);
 ws = S(solo, "wake-audio");
 Check("0.11 retire: ...a second device: off, and watched", ws.Mode == FixMode.Watching && ws.Reason!.Contains("on 2 devices", StringComparison.Ordinal), ws.Reason);
 
+// 0.17.1: "fixed" (one look settled that Jellyfin handles the bug) retires at once any fix with a Waiting, and only
+// while it is checked; from a fix checked by clean passes it changes nothing (one device alone can't retire that). A
+// one-look check that runs out says what it was still waiting for.
+var lookCatalog = FixCatalog.All.Select(f => f.Id == "pause-key" ? f with { Waiting = "a Pause press from a TV's remote" } : f).ToList();
+var oneLook = new FixRetirement(Path.Combine(dir, "onelook", "retirement.json"), rlog, () => now, lookCatalog);
+var oneConf = new PluginConfiguration();
+oneLook.OnStartup(new Version(12, 5, 0), oneConf);
+Check("0.17.1 retire: fixed while a fix is simply on: nothing", oneLook.Record("pause-key", "fixed", "tv1", "Living Room TV", null) && S(oneLook, "pause-key").Mode == FixMode.Active);
+oneLook.OnStartup(new Version(12, 6, 0), oneConf);
+oneLook.Record("pause-key", "fixed", "tv1", "Living Room TV", "Jellyfin handled the remote's Pause key");
+Check("0.17.1 retire: fixed from any fix with a Waiting: retired at once, saying what the device saw", S(oneLook, "pause-key").Mode == FixMode.Retired && S(oneLook, "pause-key").FixedOn == "12.6.0" && S(oneLook, "pause-key").Reason == "Jellyfin 12.6.0 handled it by itself (on Living Room TV: Jellyfin handled the remote's Pause key): retired", S(oneLook, "pause-key").Reason);
+Check("0.17.1 retire: fixed from a fix checked by clean passes: still checking (one device alone can't retire it)", oneLook.Record("stale-player", "fixed", "p1", "Phone", null) && S(oneLook, "stale-player").Mode == FixMode.Checking && S(oneLook, "stale-player").Clean == 0);
+oneLook.Record("native-subtitles", "clean", "p1", "Desk", null);
+now = now.AddDays(30).AddMinutes(1);
+oneLook.Expire();
+var waited = S(oneLook, "native-subtitles");
+Check("0.17.1 retire: a one-look check that runs out says what it waited for (its Waiting), not a count", waited.Mode == FixMode.Active && waited.Clean == 0 && waited.Reason!.Contains("(still waiting for a video with subtitles in a Chromium browser on a computer)", StringComparison.Ordinal), waited.Reason);
+Check("0.17.1 retire: ...and one checked by clean passes its count, of what a check needs", S(oneLook, "stale-player").Reason!.Contains($"(0 of {FixRetirement.CleanNeeded} clean passes, on 0 of {FixRetirement.DaysNeeded} days, on 0 of {FixRetirement.DevicesNeeded} devices)", StringComparison.Ordinal), S(oneLook, "stale-player").Reason);
+// A retirement.json from 0.17.0, with the subtitle fix being checked, loads, and takes an older script's reports.
+var oldDir = Path.Combine(dir, "old");
+Directory.CreateDirectory(oldDir);
+File.WriteAllText(Path.Combine(oldDir, "retirement.json"), "{\"LastJellyfinVersion\": \"12.5.0\", \"Fixes\": {\"native-subtitles\": {\"Mode\": \"Checking\", \"Since\": \"2026-12-01T10:00:00Z\", \"Until\": \"2099-12-31T10:00:00Z\", \"JellyfinVersion\": \"12.5.0\", \"Clean\": 0, \"CleanDays\": [], \"LastCleanByDevice\": {}, \"Reason\": \"Jellyfin was upgraded from 12.4.0 to 12.5.0: checking whether it still needs this fix, until 2099-12-31 at the latest\"}}, \"Switches\": {\"native-subtitles\": true, \"auto-retire\": true}}");
+var old = new FixRetirement(Path.Combine(oldDir, "retirement.json"), rlog, () => now);
+old.OnStartup(new Version(12, 5, 0), oneConf);
+Check("0.17.1 retire: a 0.17.0 retirement.json loads (the subtitle fix still checking)", S(old, "native-subtitles").Mode == FixMode.Checking && old.Modes(oneConf).Check.Contains("native-subtitles"));
+old.Record("native-subtitles", "native", "d5", "Test Desktop", "subtitle styling Auto: the browser's text track (Chrome 157)");
+Check("0.17.1 retire: ...and an older script's 'native' keeps the fix on, as the bug", S(old, "native-subtitles").Mode == FixMode.Active && S(old, "native-subtitles").Reason!.Contains("12.5.0 still needs it (on Test Desktop: subtitle styling Auto: the browser's text track", StringComparison.Ordinal), S(old, "native-subtitles").Reason);
+
 File.WriteAllText(file, "{ not json");
 var warnLog = new ListLogger();
 var unreadable = new FixRetirement(file, warnLog, () => now);
@@ -469,7 +501,9 @@ Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-aud
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
 Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
-Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "probe" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence" && status.Single(x => x.Id == "bitrate-cap").Checks == "evidence" && status.Single(x => x.Id == "dashboard-pages").Checks == "none");
+Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "evidence" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence" && status.Single(x => x.Id == "bitrate-cap").Checks == "evidence" && status.Single(x => x.Id == "dashboard-pages").Checks == "none");
+Check("0.17.1 api: status says what a one-look check waits for, and what a check needs (the page reads them)", status.Single(x => x.Id == "native-subtitles").Waiting == "a video with subtitles in a Chromium browser on a computer" && spStatus.Waiting is null && status.All(x => x.CleanNeeded == FixRetirement.CleanNeeded && x.DaysNeeded == FixRetirement.DaysNeeded && x.DevicesNeeded == FixRetirement.DevicesNeeded));
+Check("0.17.1 api: an older script's results are taken", Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "native" }) is NoContentResult && Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "jellyfin-own" }) is NoContentResult && Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "fixed" }) is NoContentResult);
 // parental-refusal: a user refused by their access schedule still reports (Jellyfin's policy for a sign-in without the schedule).
 Check("0.17 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
@@ -637,7 +671,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
-    liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
+    liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
     Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "dashboard-pages", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));

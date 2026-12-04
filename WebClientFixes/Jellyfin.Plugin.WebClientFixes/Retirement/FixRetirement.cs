@@ -19,6 +19,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 /// Retires fixes Jellyfin no longer needs. After a Jellyfin upgrade each fix that is on is checked: devices report when
 /// the situation behind its bug came up and Jellyfin handled it by itself (a clean pass), or when the bug happened.
 /// Enough clean passes and no bug turn the fix off while devices keep watching; the bug coming back turns it on again.
+/// Where one look settles it, the device reports that Jellyfin fixed the bug and the fix retires at once.
 /// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good.
 /// </summary>
 public sealed class FixRetirement
@@ -170,7 +171,7 @@ public sealed class FixRetirement
 
     /// <summary>A device's report.</summary>
     /// <param name="fix">The fix id.</param>
-    /// <param name="result">One of <see cref="CheckResult.All"/>.</param>
+    /// <param name="result">One of <see cref="CheckResult"/>'s results, or an older script's (<see cref="CheckResult.Read"/>).</param>
     /// <param name="deviceId">The device's id, from its sign-in: one device counts once an hour at most.</param>
     /// <param name="deviceName">The device's name, from its sign-in, for the reason shown.</param>
     /// <param name="detail">What the device saw.</param>
@@ -178,7 +179,8 @@ public sealed class FixRetirement
     public bool Record(string fix, string result, string? deviceId, string? deviceName, string? detail)
     {
         var info = Find(fix);
-        if (info is null || !CheckResult.All.Contains(result))
+        var read = CheckResult.Read(result);
+        if (info is null || read is null)
         {
             return false;
         }
@@ -192,24 +194,24 @@ public sealed class FixRetirement
             var changed = false;
             if (s.Mode == FixMode.Checking)
             {
-                switch (result)
+                switch (read)
                 {
                     case CheckResult.Bug:
-                    case CheckResult.Native:
                         SetMode(info, s, FixMode.Active, now, null, $"Jellyfin {version} still needs it{where}: stays on until the next upgrade");
                         changed = true;
                         break;
-                    case CheckResult.JellyfinOwn when info.Checks == FixCatalog.Probe:
+                    // Only from a fix one look settles: one device alone can't retire a fix checked by clean passes.
+                    case CheckResult.Fixed when info.Waiting is not null:
                         s.FixedOn = version;
-                        SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {version} uses its own subtitle element in Chromium by itself{where}: retired");
+                        SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {version} handled it by itself{where}: retired");
                         changed = true;
                         break;
-                    case CheckResult.Clean when info.Checks == FixCatalog.Evidence:
+                    case CheckResult.Clean when info.Waiting is null:
                         changed = CountClean(info, s, Key(deviceId ?? deviceName), version, now);
                         break;
                 }
             }
-            else if (s.Mode == FixMode.Watching && result is CheckResult.Bug or CheckResult.Native)
+            else if (s.Mode == FixMode.Watching && read == CheckResult.Bug)
             {
                 SwitchBackOn(info, s, now, $"the bug came back on Jellyfin {version}{where}: switched back on");
                 changed = true;
@@ -444,8 +446,8 @@ public sealed class FixRetirement
             var version = s.JellyfinVersion ?? "this version";
             if (s.Mode == FixMode.Checking)
             {
-                var what = info.Checks == FixCatalog.Probe
-                    ? "no device played a video with subtitles in a Chromium browser"
+                var what = info.Waiting is not null
+                    ? "still waiting for " + info.Waiting
                     : $"{s.Clean} of {CleanNeeded} clean passes, on {s.CleanDays.Count} of {DaysNeeded} days, on {s.LastCleanByDevice.Count} of {DevicesNeeded} devices";
                 SetMode(info, s, FixMode.Active, now, null, $"not enough evidence on Jellyfin {version} in {CheckFor.TotalDays:0} days ({what}): stays on, checks ended until the next upgrade");
                 changed = true;

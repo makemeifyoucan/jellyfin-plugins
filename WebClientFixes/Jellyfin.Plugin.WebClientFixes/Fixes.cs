@@ -14,9 +14,14 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// <param name="Name">What the settings page and the retirement log call it.</param>
 /// <param name="Logged">What the server log says it did when a device reports it stepped in.</param>
 /// <param name="IsOn">Its switch in the settings.</param>
-/// <param name="Checks">How devices check it: <see cref="FixCatalog.Evidence"/>, <see cref="FixCatalog.Probe"/> or <see cref="FixCatalog.None"/>.</param>
+/// <param name="Checks">How devices check it: <see cref="FixCatalog.Evidence"/> or <see cref="FixCatalog.None"/>.</param>
 /// <param name="FixedIn">The Jellyfin release that fixed the bug, filled in by a plugin update once known; null while unknown.</param>
-public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null);
+/// <param name="Waiting">
+/// For a fix one look settles (the device reports fixed or the bug; its clean passes don't count, and only such a fix's
+/// fixed does): what the look waits for, shown after "Waiting for" on the settings page while checking, and in the
+/// reason when a check runs out without it. Null for a fix checked by clean passes.
+/// </param>
+public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null);
 
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
@@ -25,11 +30,8 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// </summary>
 public static class FixCatalog
 {
-    /// <summary>Devices report clean passes (Jellyfin handled the situation by itself) and the bug.</summary>
+    /// <summary>Devices report clean passes (Jellyfin handled the situation by itself) and the bug, or that one look settled it (fixed).</summary>
     public const string Evidence = "evidence";
-
-    /// <summary>Devices look once at what Jellyfin picks by itself.</summary>
-    public const string Probe = "probe";
 
     /// <summary>Devices can't tell whether Jellyfin still needs it without letting the bug happen: never checked after an upgrade.</summary>
     public const string None = "none";
@@ -50,7 +52,7 @@ public static class FixCatalog
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
         new FixInfo("tv-header", "Header gone after saving Display settings (TVs)", "kept the TV layout's header, which jellyfin-web hides after Display settings are saved on Auto (jellyfin-web #8868)", c => c.FixTvHeader, Evidence),
         new FixInfo("tv-guide-scroll", "Live TV guide not following the focus (TVs)", "kept the focused channel in view in the Live TV guide, which jellyfin-web scrolls too little in the TV layout (jellyfin-web #5705)", c => c.FixTvGuideScroll, Evidence),
-        new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
+        new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Evidence, Waiting: "a video with subtitles in a Chromium browser on a computer"),
         new FixInfo("letter-bar", "Letter bar running off short windows", "kept the library's letter bar on screen (jellyfin-web #8562)", c => c.FixLetterBar, Evidence),
         new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
         new FixInfo("kde-media-keys", "Next and Previous greyed out in media controls (KDE Plasma)", "kept a page change from greying out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208)", c => c.FixKdeMediaKeys, Evidence),
