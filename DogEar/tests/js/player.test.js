@@ -113,6 +113,8 @@ async function setup(hash, overrides) {
     delete extra.__storage;
     const apiExtra = extra.__api; // more of Jellyfin's ApiClient: (calls) => methods
     delete extra.__api;
+    const beforeScript = extra.__before; // (document) => changes to the page before the plugin's script runs
+    delete extra.__before;
     Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
     Object.assign(routes, extra);
     const parse = url => {
@@ -157,7 +159,14 @@ async function setup(hash, overrides) {
     if (withAudio) {
         installFakeAudio(w);
     }
+    if (beforeScript) {
+        beforeScript(w.document);
+    }
     w.eval(script);
+    // A test's last action can leave the page watcher's turn (a microtask) still to come: close after it, while the
+    // window still has its globals, as a browser would have run it.
+    const close = w.close.bind(w);
+    w.close = () => { Promise.resolve().then(close); };
     await wait(300);
     return { w, calls, handlers, doc: w.document, routes };
 }
@@ -1871,6 +1880,70 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const container = doc.querySelector('.homeSectionsContainer');
         const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
         check('unknown order: continue listening at Jellyfin\'s, recently added under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
+        w.close();
+    }
+    // ---------------- the rows go up in the same change that brings Jellyfin's sections, not after the page watcher's
+    // 50 ms wait (on a phone that wait, behind Jellyfin drawing its page, put them up to a quarter of a second late)
+    {
+        // Home before Jellyfin has its sections: the container without its name or slots. homesections.js
+        // loadSections fills it with the slots and names it in one step, once the libraries are known.
+        const bare = doc => { const c = doc.querySelector('.homeSectionsContainer'); c.className = 'sections'; c.innerHTML = ''; };
+        const { w, doc, calls } = await setup('#/home', { __before: bare });
+        const elem = doc.querySelector('.sections');
+        check('home sections not built yet: the rows have their books and wait off the page', calls.some(c => c.path === 'Audiobooks/Home') && !doc.querySelector('.abp-shelf'));
+        const build = () => { elem.innerHTML = HOME_SLOTS; elem.classList.add('homeSectionsContainer'); };
+        const inPlace = () => {
+            const cl = elem.querySelector('.abp-shelf-cl'), ra = elem.querySelector('.abp-shelf-ra');
+            return !!cl && cl.nextElementSibling === elem.querySelector('.section2') && !!ra && ra.nextElementSibling === elem.querySelector('.section6') &&
+                doc.querySelectorAll('.abp-shelf-cl, .abp-shelf-ra').length === 2;
+        };
+        // Pages Jellyfin keeps hidden, and a tab that isn't showing, with sections of their own: not where the rows go.
+        const hidden = doc.createElement('div');
+        hidden.className = 'page hide';
+        hidden.innerHTML = '<div class="homeSectionsContainer">' + HOME_SLOTS + '</div>';
+        const otherTab = doc.createElement('div');
+        otherTab.className = 'page';
+        otherTab.innerHTML = '<div class="tabContent pageTabContent"><div class="homeSectionsContainer">' + HOME_SLOTS + '</div></div>';
+        doc.body.insertBefore(otherTab, doc.body.firstChild);
+        doc.body.insertBefore(hidden, doc.body.firstChild);
+        build();
+        await Promise.resolve(); // the page watcher's turn comes in the same change (a microtask), before any timer
+        check('sections built: the rows go up in the same change, above their slots', inPlace(),
+            [...elem.children].map(c => c.className.split(' ').pop()).join(','));
+        check('sections built: not into a hidden page or a tab that isn\'t showing', !hidden.querySelector('.abp-shelf') && !otherTab.querySelector('.abp-shelf'));
+        hidden.remove();
+        otherTab.remove();
+        await wait(120);
+        elem.innerHTML = HOME_SLOTS; // Jellyfin rebuilds its sections (Settings › Home changed)
+        await Promise.resolve();
+        check('sections rebuilt: the rows are back in the same change', inPlace());
+        await wait(300);
+        check('and stay put', inPlace());
+        // Something that takes the rows off whenever they go up: they go back at most about every 50 ms, without a loop.
+        let removed = 0;
+        new w.MutationObserver(() => {
+            const rows = elem.querySelectorAll('.abp-shelf');
+            if (rows.length) {
+                removed++;
+                rows.forEach(r => r.remove());
+            }
+        }).observe(elem, { childList: true });
+        elem.appendChild(doc.createElement('div'));
+        await wait(500);
+        check('rows taken off again and again: put back at most about every 50 ms, no loop', removed > 0 && removed < 40, removed);
+        w.close();
+    }
+    {
+        // The rows have their books while another page shows: Jellyfin building home sections there doesn't bring them.
+        const bare = doc => { const c = doc.querySelector('.homeSectionsContainer'); c.className = 'sections'; c.innerHTML = ''; };
+        const { w, doc } = await setup('#/home', { __before: bare });
+        w.location.hash = '#/queue';
+        await wait(150);
+        const elem = doc.querySelector('.sections');
+        elem.innerHTML = HOME_SLOTS;
+        elem.classList.add('homeSectionsContainer');
+        await wait(150);
+        check('not on home: the rows stay off the page', !elem.querySelector('.abp-shelf'));
         w.close();
     }
 

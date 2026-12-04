@@ -3710,11 +3710,12 @@
         return next === spot;
     }
 
-    function placeShelf() {
+    // container: the home sections container, when the caller has found it already (see shelfWaiting).
+    function placeShelf(container) {
         if (!isHome()) {
             return;
         }
-        var container = visible('.homeSectionsContainer');
+        container = container || visible('.homeSectionsContainer');
         if (!container) {
             return;
         }
@@ -3741,7 +3742,7 @@
         var container = null;
         return HOME_ROWS.some(function (key) {
             var row = shelves[key];
-            if (!row || !row.innerHTML) {
+            if (!row || !row.firstChild) { // an empty row has no markup (fillShelf)
                 return false;
             }
             if (!row.isConnected) {
@@ -3750,6 +3751,28 @@
             container = container || visible('.homeSectionsContainer');
             return !!container && !shelfInPlace(container, key);
         });
+    }
+
+    // The container for rows that have their books but aren't on the page (home showing for the first time, or Jellyfin
+    // rebuilding its sections), found without asking the browser for layout, so it can run on every DOM change: not in
+    // a page Jellyfin keeps hidden, nor in a tab that isn't showing. Jellyfin fills the container with its slots and
+    // names it in one step (homesections.js loadSections), so the rows can go up with them. records: the DOM changes;
+    // only one that added something can have brought the container.
+    function shelfWaiting(records) {
+        var waiting = HOME_ROWS.some(function (key) {
+            var row = shelves[key];
+            return row && row.firstChild && !row.isConnected;
+        });
+        if (!waiting || !records.some(function (r) { return r.addedNodes.length; }) || !isHome()) {
+            return null;
+        }
+        var list = document.querySelectorAll('.homeSectionsContainer');
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
+                return list[i];
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ the Favorites tab
@@ -5578,9 +5601,8 @@
                 shelfStale = false;
                 refreshShelf();
             }
+            // Jellyfin's later changes to the page (its sections arriving or rebuilt) are the page watcher's (boot).
             placeShelf();
-            setTimeout(placeShelf, 600);
-            setTimeout(placeShelf, 2000);
         }
         if (detailAsk && !detailAsk.book) {
             detailAsk = null; // a page that wasn't a book's, or couldn't be asked about, is asked about again on a new visit
@@ -5861,9 +5883,17 @@
         });
 
         // The home page re-renders its sections; keep the rows in place.
-        // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms.
-        var moQueued = false;
-        var mo = new MutationObserver(function () {
+        // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms. Rows waiting for the page
+        // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with Jellyfin's
+        // own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second after on a
+        // phone). At most once per 50 ms too, in case something keeps taking them off again.
+        var moQueued = false, placedAt = 0;
+        var mo = new MutationObserver(function (records) {
+            var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
+            if (waiting) {
+                placedAt = Date.now();
+                placeShelf(waiting);
+            }
             if (moQueued) {
                 return;
             }
