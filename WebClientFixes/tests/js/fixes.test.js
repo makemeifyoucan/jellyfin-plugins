@@ -146,7 +146,8 @@ function fakeRequests(win, answer) {
 // TanStack Query 5's QueryClient as jellyfin-web 12.x uses it (@tanstack/query-core): each query is kept, for its whole
 // life, under the hash of its key (hashKey: the key as JSON, object keys sorted), which defaultQueryOptions works out
 // and queryCache.get looks up; fetchQuery serves a cached answer younger than its staleTime (jellyfin-web's default:
-// 60 s) that nothing marked stale. Filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
+// 60 s) that nothing marked stale. query (5.104, jellyfin-web master) does the same without going through fetchQuery,
+// and answers with what select makes of the data, if given. Filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
 // whole key, and then a predicate; find takes the whole key unless told otherwise. invalidations: what
 // invalidateQueries was called with.
 function fakeQueryClient(now) {
@@ -159,6 +160,16 @@ function fakeQueryClient(now) {
     const matches = (f, q) => (!f.queryKey || (f.exact ? q.queryHash === hashKey(f.queryKey) : partialMatch(q.queryKey, f.queryKey))) &&
         (!f.predicate || f.predicate(q));
     const defaulted = o => Object.assign({ staleTime: 60000 }, o, { queryHash: o.queryHash || hashKey(o.queryKey), _defaulted: true });
+    const load = async o => {
+        const d = defaulted(o);
+        let q = queries.get(d.queryHash);
+        if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < d.staleTime) { return q.state.data; }
+        const data = await o.queryFn();
+        fetched.push(o.queryKey[2]);
+        if (!q) { q = { queryKey: o.queryKey, queryHash: d.queryHash }; queries.set(d.queryHash, q); }
+        q.state = { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false };
+        return data;
+    };
     const cache = {
         get: hash => queries.get(hash),
         find: filters => [...queries.values()].find(q => matches(Object.assign({ exact: true }, filters), q)),
@@ -168,15 +179,10 @@ function fakeQueryClient(now) {
         fetched, invalidations,
         getQueryCache: () => cache,
         defaultQueryOptions: defaulted,
-        async fetchQuery(o) {
-            const d = defaulted(o);
-            let q = queries.get(d.queryHash);
-            if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < d.staleTime) { return q.state.data; }
-            const data = await o.queryFn();
-            fetched.push(o.queryKey[2]);
-            if (!q) { q = { queryKey: o.queryKey, queryHash: d.queryHash }; queries.set(d.queryHash, q); }
-            q.state = { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false };
-            return data;
+        fetchQuery: o => load(o),
+        async query(o) {
+            const data = await load(o);
+            return o.select ? o.select(data) : data;
         },
         invalidateQueries(filters = {}) {
             invalidations.push(filters);
@@ -1636,6 +1642,54 @@ function fakePm(extra = {}) {
         s.w.close();
     });
     test('nowplaying-stop', async check => {
+        // The next episode (autoplay on): playbackManager's onPlaybackChanging clears the player's streamInfo, then fires
+        // its own playbackstop inside the play's promise chain, while isPlayingVideo() (currentSrc still set) reads
+        // streamInfo.mediaType and throws. 0.15.0.0 and 0.16.0.0 asked it first, so the throw rejected the play: "There
+        // was an error processing the request", and no next episode.
+        const run = async query => {
+            const s = await npRun(query);
+            const pm = fakePm({ isPlayingVideo() { const streamInfo = null; return streamInfo.mediaType === 'Video'; } });
+            s.events.on(pm, 'playbackstart', () => {});
+            const player = {}, heard = [], errors = [];
+            const err = s.w.console.error;
+            s.w.console.error = (...x) => { errors.push(x.join(' ')); };
+            s.events.on(pm, 'playbackstop', (e, info) => heard.push('pm:' + info.nextMediaType));
+            nowPlaying(s.events, player, false);
+            s.events.on(player, 'playbackstop', () => heard.push('player'));
+            const played = await Promise.resolve()
+                .then(() => s.events.trigger(pm, 'playbackstop', [{ player, state: {}, nextItem: {}, nextMediaType: 'Video' }]))
+                .then(() => 'next episode', e => 'error dialog: ' + e.message);
+            // a stop that passes every other test of the situation: playbackManager is asked, and throws
+            let threw = null;
+            try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null, NowPlayingItem: { MediaType: 'Audio' } }]); } catch (e) { threw = e; }
+            await wait(30);
+            s.w.console.error = err;
+            s.w.close();
+            return { s, played, heard, threw, fellBack: errors.some(t => /a fix failed/.test(t)) };
+        };
+        const [fix, chk] = [await run('f=nowplaying-stop'), await run('f=&c=nowplaying-stop')];
+        check('0.16.1 next episode: playbackManager\'s stop while it moves on (isPlayingVideo throwing) doesn\'t stop the play', fix.played === 'next episode' && chk.played === 'next episode', fix.played + ' / ' + chk.played);
+        check('0.16.1 next episode: every listener heard both stops, nothing thrown, the fix still running them (no fallback)', [fix, chk].every(r => r.heard.join() === 'pm:Video,player' && !r.threw && !r.fellBack), [fix, chk].map(r => r.heard.join() + ':' + r.threw + ':' + r.fellBack).join(' / '));
+        check('0.16.1 next episode: isPlayingVideo throwing is not a clean pass (nothing told), nothing counted', checks(chk.s.posts).length === 0 && !fix.s.w.__webClientFixes.applied['nowplaying-stop'], checks(chk.s.posts).join());
+    });
+    test('nowplaying-stop', async check => {
+        // The shared Events.trigger wrapper: a fix's handler throwing before it dispatched hands the event to Jellyfin's
+        // own trigger (here: reading the listeners off the player throws once, for the fix's read only).
+        const s = await npRun('f=nowplaying-stop');
+        const player = {}, ran = [], errors = [];
+        s.events.on(player, 'playbackstop', () => ran.push('bar'));
+        const list = player._callbacks;
+        let reads = 0;
+        Object.defineProperty(player, '_callbacks', { get() { if (reads++ === 0) { throw new TypeError('not now'); } return list; }, set() { } });
+        const err = s.w.console.error;
+        s.w.console.error = (...a) => errors.push(a.join(' '));
+        let threw = null;
+        try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = e; }
+        s.w.console.error = err;
+        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown', !threw && ran.join() === 'bar' && errors.some(t => /a fix failed on "playbackstop"/.test(t)), (threw && threw.message) + ' ' + ran.join() + ' ' + errors.join(' | '));
+        s.w.close();
+    });
+    test('nowplaying-stop', async check => {
         // Another playbackstop listener failing (any page, any layout) isn't Now Playing's failure: only a TypeError in
         // its situation is (remotecontrol.js reads item.Type on undefined) (bug review).
         const otherFailure = async (query, opts) => {
@@ -2417,7 +2471,9 @@ function fakePm(extra = {}) {
     // KDE's Plasma Browser Integration as its scripts work: its content script empties its list of the page's media
     // session actions on a pagehide at window (content-script.js sendPlayerGone); its page script replaces
     // navigator.mediaSession.setActionHandler with its own (an own property) and hands the content script that list
-    // whenever it changes (page-script.js). Both run as the page starts; opts.late: the shim comes after this script
+    // whenever it changes, and defines metadata and playbackState as accessors (page-script.js). Both run as the page
+    // starts; opts.dogear: DogEar's hook (an own setActionHandler of its own, for chapter keys) on top, as DogEar's
+    // script runs after this one; opts.late: the shim comes after this script
     // (the extension reads its settings first), still before jellyfin-web sets its handlers. opts.shim false: a browser
     // without the extension (its own media session; a window listener stands in for any other); opts.session false: no
     // media session at all. jellyfin-web sets its eight handlers once, at start-up (mediaSessionSubscriber.ts), and on
@@ -2435,6 +2491,13 @@ function fakePm(extra = {}) {
                 if (Object.keys(handlers).sort().join() !== before) { ext.actions = Object.keys(handlers); }
                 return native.call(session, name, cb);
             };
+            const kept = { metadata: null, playbackState: 'none' };
+            ['metadata', 'playbackState'].forEach(k => Object.defineProperty(session, k, { get: () => kept[k], set: v => { kept[k] = v; } }));
+        };
+        const dogear = win => { // DogEar's hookMediaSession (audiobooks.js)
+            const ms = win.navigator.mediaSession, original = ms.setActionHandler.bind(ms);
+            ms.__abpHooked = true;
+            ms.setActionHandler = (action, handler) => original(action, handler);
         };
         const s = await setup(fixes, {
             before: win => {
@@ -2449,6 +2512,7 @@ function fakePm(extra = {}) {
         });
         const { w, doc } = s;
         if (opts.late) { shim(w); }
+        if (opts.dogear) { dogear(w); }
         if (opts.session !== false) { MEDIA_ACTIONS.forEach(a => w.navigator.mediaSession.setActionHandler(a, () => {})); }
         const heard = { doc: 0, view: 0 };
         doc.addEventListener('pagehide', e => { if (e.target.classList && e.target.classList.contains('page')) { heard.doc++; } });
@@ -2515,6 +2579,15 @@ function fakePm(extra = {}) {
         app.change();
         check('kde-media-keys: the Android app (no browser extensions): nothing installed', app.ext.gone === 1 && app.count() === 0);
         app.w.close();
+    });
+    test('kde-media-keys', async check => {
+        // DogEar wraps setActionHandler too (an own property, as the extension's shim is): 0.16.0.0 took that for the
+        // extension in every browser with DogEar, stopping each page change's pagehide and counting it.
+        const [alone, both] = [await kdeSetup(['kde-media-keys'], { shim: false, dogear: true }), await kdeSetup(['kde-media-keys'], { dogear: true })];
+        alone.change(); both.change();
+        check('0.16.1 kde-media-keys: DogEar\'s hook without the extension: the page change goes on to window, nothing counted', alone.ext.gone === 1 && alone.count() === 0 && alone.heard.doc === 1, JSON.stringify(alone.ext) + ' ' + alone.count());
+        check('0.16.1 kde-media-keys: DogEar\'s hook over the extension\'s shim: still kept', both.ext.gone === 0 && both.count() === 1 && both.keeps(), JSON.stringify(both.ext) + ' ' + both.count());
+        alone.w.close(); both.w.close();
     });
     test('kde-media-keys', async check => {
         const k = await kdeSetup([]);
@@ -3012,12 +3085,14 @@ function fakePm(extra = {}) {
             }
         });
         const client = fakeQueryClient(() => clock);
-        if (opts.saved) { await client.fetchQuery({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: opts.saved }) }); client.fetched.length = 0; }
+        if (opts.queryOnly) { delete client.fetchQuery; }
+        const load = client[opts.via || 'fetchQuery'] ? opts.via || 'fetchQuery' : 'query';
+        if (opts.saved) { await client[load]({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: opts.saved }) }); client.fetched.length = 0; }
         if (opts.renderLater) { await wait(50); }
         renderReact(s.w, client);
         await wait(20);
         const resumeOptions = (extra = {}) => Object.assign({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: server.resume.slice() }) }, extra);
-        const row = async (extra) => (await client.fetchQuery(resumeOptions(extra))).Items.map(i => i.Id).join(',');
+        const row = async (extra) => (await client[load](resumeOptions(extra))).Items.map(i => i.Id).join(',');
         const userData = (list, o = {}) => {
             const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
             const jellyfin = () => { client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }); if (o.also) { client.invalidateQueries({ queryKey: o.also }); } };
@@ -3203,6 +3278,53 @@ function fakePm(extra = {}) {
         h.server.resume = [];
         h.tick(20000);
         check('0.15 home-rows: a client without defaultQueryOptions: the row is found by going through the cache', await h.row() === '' && h.client.fetched.length === 1);
+        h.s.w.close();
+    });
+    test('home-rows', async check => {
+        // jellyfin-web master (jellyfin-web #8862) loads the rows with queryClient.query, which doesn't go through
+        // fetchQuery: both are wrapped.
+        const h = await homeRows(['home-rows'], { via: 'query' });
+        check('home-rows: query (jellyfin-web master) wrapped as well as fetchQuery', h.client.query.__wcfHomeRows === true && h.client.fetchQuery.__wcfHomeRows === true);
+        await h.row();
+        h.server.resume = [];
+        await h.statusChanged();
+        h.tick(10000);
+        check('home-rows: through query: refreshed within the minute, the finished episode gone', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
+        await wait(20);
+        check('home-rows: ...counted', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        const saved = await homeRows(['home-rows'], { via: 'query', saved: [{ Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } }] });
+        saved.server.resume = [];
+        saved.tick(20000);
+        check('home-rows: through query: the first load after a reload doesn\'t trust the saved answer', await saved.row() === '' && saved.client.fetched.length === 1);
+        await wait(20);
+        check('home-rows: ...counted', saved.s.w.__webClientFixes.applied['home-rows'] === 1);
+        h.s.w.close();
+        saved.s.w.close();
+    });
+    test('home-rows', async check => {
+        // query() with select answers with what select made of the data: what the row showed is told from the cache.
+        const item = { Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } };
+        const runs = await Promise.all([homeRows(['home-rows'], { via: 'query', saved: [item] }), homeRows(['home-rows'], { via: 'query', saved: [item] })]);
+        const [same, changed] = runs;
+        changed.server.resume = [];
+        const ids = d => d.Items.map(i => i.Id);
+        for (const h of runs) {
+            h.tick(20000);
+            await h.client.query({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: h.server.resume.slice() }), select: ids });
+        }
+        await wait(20);
+        check('home-rows: query with select: an answer that changed nothing isn\'t counted, one that did is', !same.s.w.__webClientFixes.applied['home-rows'] && changed.s.w.__webClientFixes.applied['home-rows'] === 1, JSON.stringify(runs.map(h => h.s.w.__webClientFixes.applied)));
+        runs.forEach(h => h.s.w.close());
+    });
+    test('home-rows', async check => {
+        // TanStack Query's next major drops fetchQuery: a client with query only is still found and hooked.
+        const h = await homeRows(['home-rows'], { queryOnly: true });
+        check('home-rows: a client without fetchQuery: found, query wrapped', h.client.fetchQuery === undefined && h.client.query.__wcfHomeRows === true);
+        await h.row();
+        h.server.resume = [];
+        await h.statusChanged();
+        h.tick(10000);
+        check('home-rows: ...and the rows refreshed after a watch-status change', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
         h.s.w.close();
     });
 

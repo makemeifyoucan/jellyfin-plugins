@@ -472,6 +472,11 @@
     // that type, dispatch() being Jellyfin's own trigger for that very call, and every other event goes to Jellyfin's
     // trigger unchanged. ev is window.Events (from whenSet). The wrapper, or null where Events has no trigger. A second
     // handler for a type runs first, its dispatch() going on to the one before.
+    // A handler's own failure must never reach the code that fired the event: Jellyfin fires some of these inside its
+    // own promise chains (playbackManager moving to the next episode), where a throw rejects the play and shows "There
+    // was an error processing the request". So when a handler throws before dispatching, the event goes to Jellyfin's
+    // own trigger as if no fix were there; an error out of dispatch() (Jellyfin's own listeners) goes on as it would.
+    // A handler that runs the listeners itself, without dispatch(), must not throw after that.
     var triggerHandlers = Object.create(null), triggerWrapper = null;
 
     function onTrigger(ev, type, handler) {
@@ -485,8 +490,22 @@
                 if (!handle) {
                     return original.apply(this, arguments);
                 }
-                var self = this, call = arguments;
-                return handle(obj, args, function () { return original.apply(self, call); });
+                var self = this, call = arguments, dispatched = false;
+                var dispatch = function () {
+                    dispatched = true;
+                    return original.apply(self, call);
+                };
+                try {
+                    return handle(obj, args, dispatch);
+                } catch (e) {
+                    if (dispatched) {
+                        throw e;
+                    }
+                    try {
+                        console.error('[Web Client Fixes] a fix failed on "' + eventType + '"; passed on to Jellyfin:', e);
+                    } catch (x) { /* no console */ }
+                    return dispatch();
+                }
             };
         }
         var before = triggerHandlers[type];
@@ -511,7 +530,7 @@
             var fiber = queue.shift();
             seen++;
             var client = fiber && fiber.memoizedProps && fiber.memoizedProps.client;
-            if (client && typeof client.fetchQuery === 'function' && typeof client.getQueryCache === 'function' && typeof client.invalidateQueries === 'function') {
+            if (client && (typeof client.query === 'function' || typeof client.fetchQuery === 'function') && typeof client.getQueryCache === 'function' && typeof client.invalidateQueries === 'function') {
                 return client;
             }
             if (fiber && fiber.child) {
@@ -1551,6 +1570,24 @@
         return /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
     }
 
+    // Whether a stop is the bug's situation: a player's own stop (playbackManager's carries .player) with nothing next,
+    // Now Playing open in the phone layout, and no video playing. remotecontrol.js reads item.Type only when no video
+    // plays (playingAudio): a video's stop (a cast's, say) can't throw there, so it says nothing either way.
+    // Never throws, and asks playbackManager last: isPlayingVideo() reads streamInfo.mediaType, which throws while
+    // playbackManager moves to the next item (its own playbackstop, fired after it cleared streamInfo), and a throw
+    // here, inside that promise chain, stopped the next episode (0.15.0.0 and 0.16.0.0).
+    function stopSituation(state, list) {
+        if (state.player || state.NextMediaType || !list.length || !layoutIs('mobile') || !nowPlayingOpen() ||
+            (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video')) {
+            return false;
+        }
+        try {
+            return !(stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
+        } catch (e) {
+            return false; // no stream to tell by: not the situation
+        }
+    }
+
     // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is Jellyfin's own trigger.
     function onStopEvent(obj, args, dispatch) {
         var type = 'playbackstop';
@@ -1559,13 +1596,7 @@
             return dispatch();
         }
         var state = (args && args[0]) || {};
-        // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
-        // NowPlayingItem.Type, in the phone layout.
-        // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
-        // can't throw there, so it says nothing either way.
-        var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
-            (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
-        var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && layoutIs('mobile') && nowPlayingOpen();
+        var situation = stopSituation(state, list);
         if (watching('nowplaying-stop')) {
             try {
                 return dispatch();
@@ -1602,21 +1633,21 @@
                 router.back = back;
             }
         }
-        if (failed) {
-            var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
-            var leave = !askedBack && !next && back && nowPlayingOpen();
-            if (nowPlayingFailure(failed, situation)) {
-                evidence('nowplaying-stop', 'bug', message(failed));
-            }
-            applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
-            if (leave) {
-                try {
+        try { // the listeners have run: nothing from here may throw (onTrigger would run them again)
+            if (failed) {
+                var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
+                var leave = !askedBack && !next && back && nowPlayingOpen();
+                if (nowPlayingFailure(failed, situation)) {
+                    evidence('nowplaying-stop', 'bug', message(failed));
+                }
+                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
+                if (leave) {
                     back.call(router);
-                } catch (e) { /* stay */ }
+                }
+            } else if (situation) {
+                evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
-        } else if (situation) {
-            evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
-        }
+        } catch (e) { /* stay */ }
     }
 
     FIXES['nowplaying-stop'] = function () {
@@ -2185,9 +2216,11 @@
     // window: jellyfin-web listens for its page events only on the document (pageClassOn, pageIdOn, jQuery's delegation),
     // plugin pages on their views, and those listeners still hear it. The browser's real pagehide is fired on window
     // alone, so this never sees it. Only where the extension's media session shim is on the page: its page script
-    // replaces setActionHandler with its own, an own property of navigator.mediaSession (a browser's own is on
-    // MediaSession's prototype). The extension listens for none of jellyfin-web's other page events (pagebeforehide,
-    // pageshow), and they are left as they are.
+    // replaces setActionHandler with its own and defines metadata and playbackState as accessors, all own properties of
+    // navigator.mediaSession (a browser's own are on MediaSession's prototype). An own setActionHandler alone isn't
+    // the extension: DogEar wraps it too, for its chapter keys (0.16.0.0 took every browser with DogEar for Plasma's).
+    // The extension listens for none of jellyfin-web's other page events (pagebeforehide, pageshow), and they are left
+    // as they are.
     // Checking: a page change (jellyfin-web's viewhide, sent just before its pagehide) with the shim on the page is the
     // situation; its pagehide reaching the document on its way to window is the bug (and it stops there, as the fix
     // always does), none on its way there a clean pass. Watching (off): the bug is caught at the document as well, so it
@@ -2195,10 +2228,15 @@
     // checking: a page change being looked at, until its pagehide or a moment without one
     var pageChange = null;
 
-    // The Plasma Browser Integration's shim of the media session, on this page.
+    // The Plasma Browser Integration's shim of the media session, on this page: its own setActionHandler and its
+    // playbackState accessor (DogEar's wrapper, over the browser's session or over the shim, adds neither accessor).
     function mediaSessionShim() {
         var session = navigator.mediaSession;
-        return !!session && Object.prototype.hasOwnProperty.call(session, 'setActionHandler');
+        if (!session || !Object.prototype.hasOwnProperty.call(session, 'setActionHandler')) {
+            return false;
+        }
+        var state = Object.getOwnPropertyDescriptor(session, 'playbackState');
+        return !!state && typeof state.get === 'function';
     }
 
     // jellyfin-web's page-change pagehide (a CustomEvent from a view), on its way to window.
@@ -2545,7 +2583,9 @@
     // ================================================================== fix: home-rows: jellyfin-web #8498, #8543
     //
     // Jellyfin 12.x loads the home screen's Continue Watching, Next Up and Recently Added through its query cache
-    // (queryClient.fetchQuery; keys ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer
+    // (queryClient.fetchQuery in 12.4, queryClient.query on master since jellyfin-web #8862: TanStack Query's newer name,
+    // which doesn't go through fetchQuery, so each is wrapped where the client has it; keys
+    // ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer
     // as fresh for a minute and keeps it across reloads (saved to IndexedDB). A watch-status change (UserDataChanged, or
     // marking something played here) marks only ['User', id, 'Items'] stale, so for up to a minute, even after a
     // refresh, a finished episode stays in Continue Watching and a watched one in Recently Added. Here, when Jellyfin
@@ -2614,8 +2654,8 @@
         } catch (e) { /* the rows keep their answers */ }
     }
 
-    // A row's query as fetchQuery finds it: by its hash (queryCache.get), or where the client can't say what the hash
-    // is, by going through the cache.
+    // A row's query as fetchQuery and query find it: by its hash (queryCache.get), or where the client can't say what
+    // the hash is, by going through the cache.
     function cachedRow(client, queryKey) {
         var cache = client.getQueryCache();
         if (typeof client.defaultQueryOptions === 'function' && typeof cache.get === 'function') {
@@ -2755,24 +2795,22 @@
         });
     }
 
-    function hookHomeRows(client) {
-        if (client.fetchQuery.__wcfHomeRows) {
-            return;
-        }
-        var fetchQuery = client.fetchQuery, invalidateQueries = client.invalidateQueries;
+    // A row fetch through fetch (the client's fetchQuery or query): the first one after the page loads made fresh, and
+    // counted when the answer Jellyfin would have shown turns out out of date.
+    function rowFetcher(client, fetch) {
         var fetchRow = function (options) {
             var row = options && homeRowOf(options.queryKey);
             if (!row) {
-                return fetchQuery.apply(this, arguments);
+                return fetch.apply(this, arguments);
             }
             if (options.staleTime !== undefined && options.staleTime !== null) {
                 evidence('home-rows', 'clean', 'Jellyfin sets how long ' + HOME_ROWS[row] + ' stays fresh');
-                return fetchQuery.apply(this, arguments);
+                return fetch.apply(this, arguments);
             }
             var hash = JSON.stringify(options.queryKey), first = !homeRowsFetched[hash];
             homeRowsFetched[hash] = true;
             if (!repairing('home-rows')) {
-                return fetchQuery.apply(this, arguments);
+                return fetch.apply(this, arguments);
             }
             var showed, args = arguments;
             try {
@@ -2790,10 +2828,14 @@
                     args[0] = fresh;
                 }
             } catch (e) { /* no cache to look at: as Jellyfin asks */ }
-            var result = fetchQuery.apply(this, args);
+            var result = fetch.apply(this, args);
             if (showed !== undefined && result && typeof result.then === 'function') {
                 result.then(function (data) {
-                    if (rowSignature(data) !== showed) {
+                    if (options.select) { // query() answers with what select made of the data: the cache has the data
+                        var cached = cachedRow(client, options.queryKey);
+                        data = cached && cached.state && cached.state.data;
+                    }
+                    if (data !== undefined && rowSignature(data) !== showed) {
                         applied('home-rows', HOME_ROWS[row] + ': the cached row was out of date');
                     }
                 }, function () { /* Jellyfin shows its own error */ });
@@ -2801,7 +2843,20 @@
             return result;
         };
         fetchRow.__wcfHomeRows = true;
-        client.fetchQuery = fetchRow;
+        return fetchRow;
+    }
+
+    function hookHomeRows(client) {
+        if (client.__wcfHomeRows) {
+            return;
+        }
+        client.__wcfHomeRows = true;
+        ['fetchQuery', 'query'].forEach(function (name) {
+            if (typeof client[name] === 'function') {
+                client[name] = rowFetcher(client, client[name]);
+            }
+        });
+        var invalidateQueries = client.invalidateQueries;
         client.invalidateQueries = function (filters) {
             // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
             var valid = mode['home-rows'] === 'fix' ? [] : homeRowsOf(client).filter(function (q) { return !q.state.isInvalidated; });
