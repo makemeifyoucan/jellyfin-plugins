@@ -300,7 +300,8 @@
     // (XMLHttpRequest: master's, and the newer pages'): match(method, url, body) runs as each request other than a GET is
     // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted) runs on a 2xx answer,
     // ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns; XMLHttpRequest's load comes before
-    // the SDK, axios, settles on loadend). One fetch wrapper and one open() listener for every fix that watches requests.
+    // the SDK, axios, settles on loadend). One fetch wrapper (wrapFetch) and one open() listener for every fix that
+    // watches requests.
     var requestFns = null; // [{ match, done }]
 
     function notedBy(method, url, body) {
@@ -324,28 +325,58 @@
         });
     }
 
+    // jellyfin-web's fetches, through one wrapper of fetch put in place by the first fix that needs it: each
+    // fn(input, init) of onFetchSend's runs as a request is made and may return the init to send instead (a copy: the
+    // caller's own is left as it was); then onRequestDone's fixes hear of it. Whether fetch is wrapped.
+    var fetchSendFns = null;
+
+    function wrapFetch() {
+        var f = window.fetch;
+        if (fetchSendFns || typeof f !== 'function') {
+            return !!fetchSendFns;
+        }
+        fetchSendFns = [];
+        window.fetch = function (input, init) {
+            var args = arguments;
+            for (var i = 0; i < fetchSendFns.length; i++) {
+                try {
+                    var changed = fetchSendFns[i](input, init);
+                    if (changed) {
+                        init = changed;
+                        args = [input, init];
+                    }
+                } catch (e) { /* sent as it was */ }
+            }
+            var result = f.apply(window, args);
+            try {
+                var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+                var noted = requestFns && method !== 'GET' && result && typeof result.then === 'function' &&
+                    notedBy(method, typeof input === 'string' ? input : String((input && input.url) || input), init && typeof init.body === 'string' ? init.body : null);
+                if (noted) {
+                    result.then(function (response) {
+                        if (response && response.ok) {
+                            accepted(noted);
+                        }
+                    }, function () { /* failed: nothing changed on the server */ });
+                }
+            } catch (e) { /* the request goes on as it was */ }
+            return result;
+        };
+        return true;
+    }
+
+    function onFetchSend(fn) {
+        if (!wrapFetch()) {
+            return false;
+        }
+        fetchSendFns.push(fn);
+        return true;
+    }
+
     function onRequestDone(match, done) {
         if (!requestFns) {
             requestFns = [];
-            var f = window.fetch;
-            if (typeof f === 'function') {
-                window.fetch = function (input, init) {
-                    var result = f.apply(window, arguments);
-                    try {
-                        var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
-                        var noted = method !== 'GET' && result && typeof result.then === 'function' &&
-                            notedBy(method, typeof input === 'string' ? input : String((input && input.url) || input), init && typeof init.body === 'string' ? init.body : null);
-                        if (noted) {
-                            result.then(function (response) {
-                                if (response && response.ok) {
-                                    accepted(noted);
-                                }
-                            }, function () { /* failed: nothing changed on the server */ });
-                        }
-                    } catch (e) { /* the request goes on as it was */ }
-                    return result;
-                };
-            }
+            wrapFetch();
             onXhrOpen(function (xhr, method, url) {
                 xhr.__wcfNoted = method !== 'GET' ? notedBy(method, url, null) : null;
                 if (xhr.__wcfNoted && !xhr.__wcfHeard) {
@@ -3279,6 +3310,183 @@
 
     FIXES['server-name'] = function () {
         withQueryClient(hookRefusedQueries);
+    };
+
+    // ================================================================== fix: ui-language: jellyfin #18516, jellyfin-web #8708
+    //
+    // Every web client (browsers, the Android app) whose display language (Settings › Display) isn't the browser's own:
+    // Dashboard › Scheduled Tasks switches to the browser's language, and re-sorts, as soon as a task's progress comes in;
+    // the dashboard's running-task text and a video's track information (audio and subtitle names) show in the
+    // browser's language too. Jellyfin 12.4 localizes each request in the language it asks for (ASP.NET Core request
+    // localization: a culture / ui-culture query parameter, else Accept-Language), and fixes a WebSocket's language when
+    // it opens (WebSocketManager keeps the upgrade request's culture for every message it sends). jellyfin-web's SDK
+    // sends Accept-Language in the display language with its own requests (compat.ts, deviceInfo.languages), but its
+    // WebSocket (WebSocketService, @jellyfin/sdk 1.0.2: ws(s)://<server>/socket?ApiKey=<token>; every live update in
+    // 12.x goes through it) can carry no header, and the API client's fetches (jellyfin-apiclient: getItem and the
+    // dashboard's older pages) send none: the browser's Accept-Language decides both.
+    // Here, while jellyfin-web's display language (globalize puts it, lower case, on <html lang>) isn't the browser's
+    // first language, a WebSocket opened to the server's /socket without a culture gets ui-culture=<display language>,
+    // and a fetch to the server's API (outside /web/) without an Accept-Language gets the one the SDK sends
+    // ("fr-ca,fr"). Both are decided as each is made, so a change of display language applies from the next: jellyfin-web
+    // reopens its socket itself then (a LANGUAGE_CHANGE updates the SDK, whose update() reopens the socket with
+    // updateUrl), and a reconnect after a dropped connection is a new socket too. Where the two languages agree, as for
+    // everyone who hasn't picked one, nothing is touched. Counted for each socket, and once a page (and display language)
+    // for requests, which are many. A Request object passed to fetch is left as it is (jellyfin-web passes URLs); so is
+    // WebSocket on a browser without Proxy.
+    // Checking: a server socket, or an API client request (its "MediaBrowser" Authorization header), made while the
+    // languages differ is the situation. Carrying a language of jellyfin-web's own (a culture parameter, an
+    // Accept-Language) is a clean pass; none is the bug (and the display language is added, as the fix always does).
+    // Watching (off): the bug is reported, and that socket or request already gets the language.
+    var uiLanguageRequests = ''; // the display language requests were last counted for, on this page
+
+    // The display language when the server would answer in another (it isn't the browser's first language, compared as
+    // jellyfin-web names it: lower case, with '-'); '' when they are the same, and before jellyfin-web has set it.
+    function displayLanguage() {
+        var lang = String(document.documentElement.getAttribute('lang') || '').toLowerCase();
+        var nav = window.navigator || {};
+        var browser = String((nav.languages && nav.languages[0]) || nav.language || '').replace(/_/g, '-').toLowerCase();
+        // a culture name only: it goes into a header and a URL
+        return /^[a-z]{2,3}(-[a-z0-9]{1,8})*$/.test(lang) && lang !== browser ? lang : '';
+    }
+
+    // What the SDK sends as Accept-Language for a display language (getLanguages): the culture, then its language.
+    function acceptLanguage(culture) {
+        var base = culture.split('-')[0];
+        return base !== culture ? culture + ',' + base : culture;
+    }
+
+    // The server's address as jellyfin-web's API client has it (with its base URL, if any; lower case, no '/' at the
+    // end), else the page's: the web client is served at <server>/web/.
+    function serverAddress() {
+        var api = window.ApiClient, address = '';
+        try {
+            address = api && typeof api.serverAddress === 'function' ? api.serverAddress() : '';
+        } catch (e) { /* the page's, then */ }
+        if (!address) {
+            var loc = window.location, base = /^(.*?)\/web(?:\/|$)/i.exec(loc.pathname);
+            address = (loc.origin || loc.protocol + '//' + loc.host) + (base ? base[1] : '');
+        }
+        return String(address).replace(/\/+$/, '').toLowerCase();
+    }
+
+    // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
+    // address counts as the http(s) one.
+    function serverPath(url) {
+        var base = serverAddress(), u = String(url).replace(/^ws(s?):/i, 'http$1:').toLowerCase();
+        return base && u.indexOf(base + '/') === 0 ? u.slice(base.length) : null;
+    }
+
+    // A request header's value in fetch's headers (a Headers object, [name, value] pairs or a plain object), or null.
+    function headerOf(headers, name) {
+        if (!headers || typeof headers !== 'object') {
+            return null;
+        }
+        if (typeof headers.get === 'function') {
+            return headers.get(name);
+        }
+        var pairs = Array.isArray(headers) ? headers : Object.keys(headers).map(function (k) { return [k, headers[k]]; });
+        for (var i = 0; i < pairs.length; i++) {
+            if (pairs[i] && String(pairs[i][0]).toLowerCase() === name) {
+                return String(pairs[i][1]);
+            }
+        }
+        return null;
+    }
+
+    // Those headers, in the same form, with one more; null for a form that can't be copied here.
+    function withHeader(headers, name, value) {
+        if (headers && typeof headers.get === 'function') {
+            if (typeof Headers !== 'function') {
+                return null;
+            }
+            var h = new Headers(headers);
+            h.set(name, value);
+            return h;
+        }
+        if (Array.isArray(headers)) {
+            return headers.concat([[name, value]]);
+        }
+        var o = headers && typeof headers === 'object' ? copyOf(headers) : {};
+        o[name] = value;
+        return o;
+    }
+
+    // The address to open a WebSocket at instead, in the display language, or null to open it as asked.
+    function languageSocket(url) {
+        var culture = displayLanguage(), parts = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(url);
+        var path = culture && parts ? serverPath(parts[1]) : null;
+        if (path !== '/socket') {
+            return null;
+        }
+        if (/[?&](?:ui-)?culture=/i.test(parts[2] || '')) {
+            evidence('ui-language', 'clean', 'jellyfin-web opened the server socket in a language of its own');
+            return null;
+        }
+        evidence('ui-language', 'bug', 'the server socket opened without the display language (' + culture + '), so in the browser\'s');
+        if (!repairing('ui-language')) {
+            return null;
+        }
+        applied('ui-language', 'opened the server socket in the display language (' + culture + '), not the browser\'s');
+        return parts[1] + (parts[2] ? parts[2] + '&' : '?') + 'ui-culture=' + encodeURIComponent(culture) + (parts[3] || '');
+    }
+
+    // fetch's init to send instead, with the display language, or null to send the request as it is.
+    function languageRequest(input, init) {
+        var url = typeof input === 'string' ? input : input && input.href; // a URL object; a Request has none
+        var culture = typeof url === 'string' ? displayLanguage() : '', path = null;
+        if (culture) {
+            try {
+                path = serverPath(new URL(url, document.baseURI || window.location.href).href);
+            } catch (e) { /* not an address */ }
+        }
+        if (path === null || path.indexOf('/web/') === 0) {
+            return null; // elsewhere, or the web client's own files
+        }
+        var headers = init && init.headers;
+        var apiClient = /^MediaBrowser /i.test(headerOf(headers, 'authorization') || '');
+        if (headerOf(headers, 'accept-language') !== null) {
+            if (apiClient) {
+                evidence('ui-language', 'clean', 'jellyfin-web\'s API client sent a language of its own');
+            }
+            return null;
+        }
+        if (apiClient) {
+            evidence('ui-language', 'bug', 'jellyfin-web\'s API client sent a request without the display language (' + culture + '), so in the browser\'s');
+        }
+        var changed = repairing('ui-language') ? copyOf(init || {}) : null;
+        if (!changed || !(changed.headers = withHeader(headers, 'Accept-Language', acceptLanguage(culture)))) {
+            return null;
+        }
+        if (uiLanguageRequests !== culture) {
+            uiLanguageRequests = culture;
+            applied('ui-language', 'sent jellyfin-web\'s requests in the display language (' + culture + '), not the browser\'s');
+        }
+        return changed;
+    }
+
+    // window.WebSocket becomes a Proxy of itself whose construct step may change the address: instanceof, the
+    // constants (WebSocket.OPEN, which the SDK reads) and the prototype stay the browser's own.
+    function hookSockets() {
+        var WS = window.WebSocket;
+        if (typeof WS !== 'function' || typeof Proxy !== 'function' || typeof Reflect !== 'object') {
+            return;
+        }
+        window.WebSocket = new Proxy(WS, {
+            construct: function (target, args, newTarget) {
+                try {
+                    var url = args.length ? languageSocket(String(args[0])) : null;
+                    if (url) {
+                        args = [url].concat(Array.prototype.slice.call(args, 1));
+                    }
+                } catch (e) { /* opened as asked */ }
+                return Reflect.construct(target, args, newTarget);
+            }
+        });
+    }
+
+    FIXES['ui-language'] = function () {
+        hookSockets();
+        onFetchSend(languageRequest);
     };
 
     // ================================================================== start

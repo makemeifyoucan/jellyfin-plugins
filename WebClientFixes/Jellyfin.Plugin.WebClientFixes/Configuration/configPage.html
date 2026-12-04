@@ -324,6 +324,16 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8753" target="_blank" rel="noopener">jellyfin-web #8753</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixUiLanguage"><span>Scheduled tasks and track names in the browser's language instead of the display language</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With a display language other than the browser's, Dashboard › Scheduled Tasks switches to the browser's language and re-sorts as soon as a task runs, and a video's audio and subtitle names show in the browser's language.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The server writes its text in the language each request asks for. Jellyfin's newer requests ask for your display language, but its live updates (the connection that brings task progress) and its older requests (an item's details) don't, so the browser's language is used. The fix asks for the display language on those too. Only while the display language isn't the browser's; every browser and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18516" target="_blank" rel="noopener">jellyfin #18516</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8708" target="_blank" rel="noopener">jellyfin-web #8708</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection wcfGroup">

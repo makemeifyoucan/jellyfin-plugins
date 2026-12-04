@@ -59,7 +59,8 @@ public static class FixCatalog
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
         new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
-        new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence)
+        new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence),
+        new FixInfo("ui-language", "Server text in the browser's language, not the display language", "asked the server for the display language on the socket and requests jellyfin-web left in the browser's language (jellyfin #18516)", c => c.FixUiLanguage, Evidence)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
