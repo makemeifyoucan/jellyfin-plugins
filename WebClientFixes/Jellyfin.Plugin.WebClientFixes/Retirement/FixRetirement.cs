@@ -47,7 +47,7 @@ public sealed class FixRetirement
     private Version? _jellyfin;
 
     public FixRetirement(IApplicationPaths paths, ILogger<FixRetirement> logger)
-        : this(Path.Combine(paths.PluginConfigurationsPath, "WebClientFixes", "retirement.json"), logger, () => DateTime.UtcNow)
+        : this(JsonFile.PathFor(paths, "retirement.json"), logger, () => DateTime.UtcNow)
     {
     }
 
@@ -72,7 +72,7 @@ public sealed class FixRetirement
         {
             lock (_lock)
             {
-                return _jellyfin is null ? Display(ParseVersion(_data.LastJellyfinVersion)) : Display(_jellyfin);
+                return Display(_jellyfin ?? ParseVersion(_data.LastJellyfinVersion));
             }
         }
     }
@@ -137,7 +137,7 @@ public sealed class FixRetirement
             foreach (var info in _catalog)
             {
                 var s = State(info.Id);
-                var fixedIn = info.FixedIn is null ? null : Display(info.FixedIn);
+                var fixedIn = Display(info.FixedIn);
                 if (fixedIn is not null && config.AutoRetire && jellyfin >= Normalize(info.FixedIn!) && s.FixedInApplied != fixedIn)
                 {
                     s.FixedInApplied = fixedIn;
@@ -149,7 +149,7 @@ public sealed class FixRetirement
                 }
             }
 
-            _data.LastJellyfinVersion = Display(jellyfin);
+            _data.LastJellyfinVersion = shown;
             ExpireLocked(now);
             NoteSwitchesLocked(config, now);
             Save();
@@ -211,8 +211,7 @@ public sealed class FixRetirement
             }
             else if (s.Mode == FixMode.Watching && result is CheckResult.Bug or CheckResult.Native)
             {
-                s.FixedOn = null;
-                SetMode(info, s, FixMode.Active, now, null, $"the bug came back on Jellyfin {version}{where}: switched back on");
+                SwitchBackOn(info, s, now, $"the bug came back on Jellyfin {version}{where}: switched back on");
                 changed = true;
             }
 
@@ -240,8 +239,7 @@ public sealed class FixRetirement
             var s = State(fix);
             if (s.Mode != FixMode.Active)
             {
-                s.FixedOn = null;
-                SetMode(info, s, FixMode.Active, _now(), null, "turned back on by an admin");
+                SwitchBackOn(info, s, _now(), "turned back on by an admin");
                 Save();
             }
 
@@ -264,15 +262,14 @@ public sealed class FixRetirement
     /// <summary>What the device script runs for each fix switched on.</summary>
     public ScriptModes Modes(PluginConfiguration config)
     {
+        var fix = new List<string>();
+        var check = new List<string>();
+        var watch = new List<string>();
         lock (_lock)
         {
-            var fix = new List<string>();
-            var check = new List<string>();
-            var watch = new List<string>();
             foreach (var id in config.EnabledFixes())
             {
-                var mode = config.AutoRetire ? State(id).Mode : FixMode.Active;
-                switch (mode)
+                switch (ModeLocked(id, config))
                 {
                     case FixMode.Checking:
                         check.Add(id);
@@ -285,8 +282,31 @@ public sealed class FixRetirement
                         break;
                 }
             }
+        }
 
-            return new ScriptModes(fix, check, watch);
+        return new ScriptModes(fix, check, watch);
+    }
+
+    /// <summary>
+    /// What a fix runs now (Active, Checking or Watching), as the device script gets it from <see cref="Modes"/>; null when
+    /// it doesn't run: switched off, retired, or no such fix. Before retirement exists, a fix switched on is Active.
+    /// </summary>
+    public static FixMode? ModeOf(string id, PluginConfiguration config, FixRetirement? retirement)
+    {
+        if (FixCatalog.Find(id) is not { } info || !info.IsOn(config))
+        {
+            return null;
+        }
+
+        if (retirement is null)
+        {
+            return FixMode.Active;
+        }
+
+        lock (retirement._lock)
+        {
+            var mode = retirement.ModeLocked(id, config);
+            return mode == FixMode.Retired ? null : mode;
         }
     }
 
@@ -376,8 +396,7 @@ public sealed class FixRetirement
                 var s = State(info.Id);
                 if (s.Mode != FixMode.Active)
                 {
-                    s.FixedOn = null;
-                    SetMode(info, s, FixMode.Active, now, null, "switched on by an admin");
+                    SwitchBackOn(info, s, now, "switched on by an admin");
                 }
             }
 
@@ -396,8 +415,7 @@ public sealed class FixRetirement
                 var s = State(info.Id);
                 if (s.Mode != FixMode.Active)
                 {
-                    s.FixedOn = null;
-                    SetMode(info, s, FixMode.Active, now, null, "automatic retirement was switched off");
+                    SwitchBackOn(info, s, now, "automatic retirement was switched off");
                     changed = true;
                 }
             }
@@ -447,6 +465,13 @@ public sealed class FixRetirement
         return changed;
     }
 
+    // On again after a watch, retirement or check: no Jellyfin version handles the bug any more.
+    private void SwitchBackOn(FixInfo info, FixState s, DateTime now, string reason)
+    {
+        s.FixedOn = null;
+        SetMode(info, s, FixMode.Active, now, null, reason);
+    }
+
     private void SetMode(FixInfo info, FixState s, FixMode mode, DateTime now, DateTime? until, string reason)
     {
         s.Mode = mode;
@@ -464,6 +489,9 @@ public sealed class FixRetirement
         _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}: {Reason}", info.Name, mode, reason);
     }
 
+    // A fix switched on: as retirement has it, or Active while automatic retirement is off.
+    private FixMode ModeLocked(string id, PluginConfiguration config) => config.AutoRetire ? State(id).Mode : FixMode.Active;
+
     private FixState State(string id)
     {
         if (!_data.Fixes.TryGetValue(id, out var s))
@@ -475,27 +503,13 @@ public sealed class FixRetirement
         return s;
     }
 
-    private RetirementData Load()
-    {
-        try
-        {
-            if (File.Exists(_path))
-            {
-                return Sanitize(JsonSerializer.Deserialize<RetirementData>(File.ReadAllText(_path), JsonOptions) ?? new RetirementData());
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
-        {
-            _logger.LogWarning(ex, "Web Client Fixes: could not read {Path}; every fix starts as its switch says", _path);
-        }
-
-        return new RetirementData();
-    }
+    private RetirementData Load() =>
+        Sanitize(JsonFile.Read<RetirementData>(_path, JsonOptions, _logger, "every fix starts as its switch says") ?? new RetirementData());
 
     // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
     private static RetirementData Sanitize(RetirementData data)
     {
-        data.Fixes = (data.Fixes ?? new()).Where(p => p.Value is not null).ToDictionary(p => p.Key, p => p.Value);
+        data.Fixes = JsonFile.WithoutNulls(data.Fixes);
         data.Switches ??= new();
         foreach (var s in data.Fixes.Values)
         {
@@ -506,18 +520,5 @@ public sealed class FixRetirement
         return data;
     }
 
-    private void Save()
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_data, JsonOptions));
-            File.Move(tmp, _path, true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning(ex, "Web Client Fixes: could not save {Path}", _path);
-        }
-    }
+    private void Save() => JsonFile.Write(_path, _data, JsonOptions, _logger);
 }

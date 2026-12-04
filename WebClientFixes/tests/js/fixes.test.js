@@ -63,9 +63,9 @@ function jellyfinEvents() {
 // A minimal Web Audio context: the prototype method is what jellyfin-web (and DogEar's voice boost) call.
 function webAudio(w) {
     class Ctx {
-        constructor() { this.state = 'running'; this.resumes = 0; this.listeners = []; }
+        constructor() { this.state = 'running'; this.resumes = 0; this.resumedAt = []; this.listeners = []; }
         createMediaElementSource(el) { return { el, connect() {} }; }
-        resume() { this.resumes++; this.state = 'running'; return Promise.resolve(); }
+        resume() { this.resumes++; this.resumedAt.push(Date.now()); this.state = 'running'; return Promise.resolve(); }
         addEventListener(type, fn) { if (type === 'statechange') { this.listeners.push(fn); } }
         // The system suspends it (Android, when something else takes the audio): a real context fires statechange.
         sleep() { this.state = 'suspended'; this.listeners.forEach(fn => fn({ type: 'statechange' })); }
@@ -691,11 +691,13 @@ function fakePm(extra = {}) {
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
         if (opts.selfWake) { setTimeout(() => { ctx.state = 'running'; }, opts.selfWake); }
+        const playAt = Date.now();
         a.dispatchEvent(new env.w.Event('play'));
-        await wait(100);
-        const early = ctx.resumes;
+        // Before the script's look 1.5 s on, however late this block's own timers run while the others run too.
         if (opts.during) { opts.during(env.w); }
-        await wait(1700);
+        await wait(1800);
+        // Woken within a second of play: at once, not after Jellyfin's chance.
+        const early = ctx.resumedAt.filter(t => t - playAt < 1000).length;
         return Object.assign(env, { ctx, early });
     };
     test('wake-audio', async check => {

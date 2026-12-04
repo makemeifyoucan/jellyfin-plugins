@@ -233,9 +233,9 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
-server reads it once, without its whole-line comments (131 KB of `fixes.js`'s 213), compresses it once and sends it
-Brotli-compressed (about 26 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
-(about 31 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
+server reads it once, without its whole-line comments, blank lines and indentation (99 KB of `fixes.js`'s 217; every
+other line break stays, so the script runs as written), compresses it once, at start-up, and sends it Brotli-compressed
+(about 25 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped (about 29 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
 compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
 back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
 page, it is compressed only over plain HTTP: Jellyfin leaves compression off over HTTPS it serves itself (ASP.NET
@@ -287,7 +287,7 @@ bridge is, which the app puts in place before the page loads; so do the other fi
 failing there before it passed the event on hands it to Jellyfin's own trigger: Jellyfin fires some of these events
 inside its own promise chains, where a throw would stop playback. The fixes that watch the server's answers share one
 wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open` (`onResponse`): each request is shown to the fixes
-listening as it goes, and only one that some fix wants is followed to its answer. `user-policy` and `playing-favorite`
+listening as it goes (its method and URL read once), and only one that some fix wants is followed to its answer. `user-policy` and `playing-favorite`
 hear the requests the server accepted (`onRequestDone`; a GET isn't looked at), `parental-refusal` those it refused
 with 403, of any method (`onRequestRefused`). `ui-language` adds its header in that same `fetch` wrapper
 (`onFetchSend`), before the request goes. On a browser without `fetch` (old TVs' Chrome), jellyfin-web's polyfill is
@@ -315,9 +315,10 @@ reports from users outside their access schedule, so a refused device can still 
    - a call to `applied('<id>', detail)` each time it steps in
    - checks for after an upgrade: `evidence('<id>', 'clean', detail)` when the situation behind the bug came up and
      Jellyfin handled it by itself (only where the bug can happen: the right platform, layout or page), and
-     `evidence('<id>', 'bug', detail)` when it happened; in watch mode (`watching('<id>')`) let Jellyfin's own code run,
-     and on the bug call `evidence` before repairing (it brings the fix back on, so `repairing('<id>')` is true from
-     then on); a fix that can't be checked without letting the bug happen isn't checked (`FixCatalog.None`)
+     `bug('<id>', detail)` when it happened, which tells it and returns whether to repair it; in watch mode
+     (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
+     is true from then on); a fix that can't be checked without letting the bug happen isn't checked
+     (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
      acting, so the fix does nothing once Jellyfin has fixed the bug; wait for globals with `whenSet`, not polling
    - never patch jellyfin-web's files themselves
@@ -332,7 +333,8 @@ reports from users outside their access schedule, so a refused device can still 
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
      and watching (`w=`) leaves Jellyfin's code alone until the bug shows
-   - in `tests/Tests/Program.cs`, the new id in the lists of fixes (the config, the live page and the status count)
+   - in `tests/Tests/Program.cs`, the new id in `AllIds`, in catalogue order; its tests then check that the switch,
+     `fixes.js` and the settings page each have it, in the same order
 5. **Bump the version** in the csproj and `build.yaml`, with a changelog line. Then run `./build.sh` at the repository
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
    then lists the new version for release (top README, "Releasing").

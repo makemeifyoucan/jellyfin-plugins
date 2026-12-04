@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Enums;
@@ -106,15 +107,15 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
             return; // another code, someone else's to give; or an endpoint whose authorization doesn't look at the schedule
         }
 
-        var mode = ModeOf(FixId);
+        var mode = FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current);
         if (mode is null)
         {
             return; // retired
         }
 
         var user = context.User;
-        var deviceId = user.FindFirst(Claims.DeviceId)?.Value;
-        var device = user.FindFirst(Claims.Device)?.Value;
+        var deviceId = user.FindFirstValue(Claims.DeviceId);
+        var device = user.FindFirstValue(Claims.Device);
         var what = context.Request.Method + " " + context.Request.Path;
         if (code.Length > 0)
         {
@@ -139,7 +140,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
         headers[ErrorCodeHeader] = ParentalControl;
         var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-        context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl, CountEvery, now);
+        context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirstValue(Claims.Client), what + ": the access schedule's refusal marked " + ParentalControl, CountEvery, now);
     }
 
     // Whether the endpoint's authorization looks at the access schedule: its policy (as ASP.NET Core combines it) has a
@@ -177,7 +178,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
     private static bool RefusedBySchedule(HttpContext context)
     {
         var principal = context.User;
-        if (!Guid.TryParse(principal.FindFirst(Claims.UserId)?.Value, out var id) || id == Guid.Empty || principal.IsInRole(Administrator))
+        if (!Guid.TryParse(principal.FindFirstValue(Claims.UserId), out var id) || id == Guid.Empty || principal.IsInRole(Administrator))
         {
             return false;
         }
@@ -195,12 +196,5 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
         var network = context.RequestServices.GetService<INetworkManager>();
         return network is not null && network.IsInLocalNetwork(context.GetNormalizedRemoteIP());
-    }
-
-    // What the fix runs now, as the page's script gets it; null when it doesn't run (retired, or switched off).
-    private static FixMode? ModeOf(string id)
-    {
-        var modes = FixesInjectionStartupFilter.CurrentModes();
-        return modes.Fix.Contains(id) ? FixMode.Active : modes.Check.Contains(id) ? FixMode.Checking : modes.Watch.Contains(id) ? FixMode.Watching : null;
     }
 }

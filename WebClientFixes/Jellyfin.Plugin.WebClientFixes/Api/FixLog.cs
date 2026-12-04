@@ -52,7 +52,7 @@ public sealed class FixLog : IDisposable
 
     /// <summary>Initializes a new instance of the <see cref="FixLog"/> class as the server runs it.</summary>
     public FixLog(IApplicationPaths paths, IServerApplicationHost host, ILogger<FixLog> logger)
-        : this(logger, Path.Combine(paths.PluginConfigurationsPath, "WebClientFixes", "applied.json"), () => FixRetirement.Display(host.ApplicationVersion))
+        : this(logger, JsonFile.PathFor(paths, "applied.json"), () => FixRetirement.Display(host.ApplicationVersion))
     {
     }
 
@@ -113,15 +113,7 @@ public sealed class FixLog : IDisposable
             log = !_logged.TryGetValue(key, out var last) || at - last >= LogEvery;
             if (log)
             {
-                if (_logged.Count > MaxLogged)
-                {
-                    // Device names come from the device: old entries go, so this can't grow without end.
-                    foreach (var old in _logged.Where(p => at - p.Value >= LogEvery).Select(p => p.Key).ToList())
-                    {
-                        _logged.Remove(old);
-                    }
-                }
-
+                PruneLocked(_logged, at, LogEvery);
                 _logged[key] = at;
             }
         }
@@ -154,14 +146,7 @@ public sealed class FixLog : IDisposable
                 return false;
             }
 
-            if (_spaced.Count > MaxLogged)
-            {
-                foreach (var old in _spaced.Where(p => at - p.Value >= every).Select(p => p.Key).ToList())
-                {
-                    _spaced.Remove(old);
-                }
-            }
-
+            PruneLocked(_spaced, at, every);
             _spaced[key] = at;
         }
 
@@ -229,6 +214,18 @@ public sealed class FixLog : IDisposable
 
     private static int Add(int total, int count) => total > int.MaxValue - count ? int.MaxValue : total + count;
 
+    // Device names and ids come from the device: past MaxLogged, entries older than age go, so a map can't grow without end.
+    private static void PruneLocked(Dictionary<string, DateTime> map, DateTime at, TimeSpan age)
+    {
+        if (map.Count > MaxLogged)
+        {
+            foreach (var old in map.Where(p => at - p.Value >= age).Select(p => p.Key).ToList())
+            {
+                map.Remove(old);
+            }
+        }
+    }
+
     // At once if the last write is a minute old, else once the minute is up.
     private void SaveSoonLocked(DateTime at)
     {
@@ -257,41 +254,16 @@ public sealed class FixLog : IDisposable
         _lastSave = _lastRecord;
         _saveTimer?.Dispose();
         _saveTimer = null;
-        if (_path is null)
+        if (_path is not null)
         {
-            return;
-        }
-
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_data, JsonOptions));
-            File.Move(tmp, _path, true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning(ex, "Web Client Fixes: could not save {Path}", _path);
+            JsonFile.Write(_path, _data, JsonOptions, _logger);
         }
     }
 
     private AppliedData Load()
     {
-        try
-        {
-            if (_path is not null && File.Exists(_path))
-            {
-                var data = JsonSerializer.Deserialize<AppliedData>(File.ReadAllText(_path), JsonOptions) ?? new AppliedData();
-                // A hand-edited file can hold nulls that deserialize without an error: they read as empty.
-                data.Fixes = (data.Fixes ?? new()).Where(p => p.Value is not null).ToDictionary(p => p.Key, p => p.Value);
-                return data;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
-        {
-            _logger.LogWarning(ex, "Web Client Fixes: could not read {Path}; the counts start again", _path);
-        }
-
-        return new AppliedData();
+        var data = (_path is null ? null : JsonFile.Read<AppliedData>(_path, JsonOptions, _logger, "the counts start again")) ?? new AppliedData();
+        data.Fixes = JsonFile.WithoutNulls(data.Fixes);
+        return data;
     }
 }
