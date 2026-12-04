@@ -4034,17 +4034,19 @@ function fakePm(extra = {}) {
     // and tells the cache's listeners of each change: 'added' as it is built, then 'updated' with the action ('fetch'
     // once its options are set, 'success', 'error', 'invalidate', 'setState'). fetchQuery, and query (5.104, jellyfin-web
     // master, which doesn't go through fetchQuery; with select, what select makes of the data), fetch a query with no
-    // data, marked stale or older than its staleTime ('static': never stale), else answer from the cache. Filters
+    // data, marked stale or older than its staleTime ('static': never stale; none set: 0, stale at once), else answer
+    // from the cache. Filters
     // (findAll, find, invalidateQueries) match a key prefix, or with exact the whole key, then a predicate; find takes
     // the whole key unless told otherwise. invalidateQueries marks what its filters pick stale (Query.invalidate) and
     // refetches those a mounted useQuery watches. hydrate(saved): the persister's restore (persistQueryClientRestore):
     // a query not cached is built with the saved state, idle; a cached one takes the saved state if it is newer
     // (setState), keeping its fetchStatus. observe(options): useQuery's observer, which builds its query at once (while
-    // the cache is being restored too) and, mounted, fetches it if it is stale. fetched: the rows fetched, by name;
-    // invalidations: what invalidateQueries was called with.
-    function rowsCache(now) {
+    // the cache is being restored too) and, mounted, fetches it if it is stale. clear(): every query removed (signing
+    // out, a language change). fetched: the rows fetched, by name; invalidations: what invalidateQueries was called
+    // with. queryDefaults: the client's default query options, jellyfin-web's unless given.
+    function rowsCache(now, queryDefaults) {
         const queries = new Map(), listeners = [], fetched = [], invalidations = [];
-        const defaults = { queries: { staleTime: 60000, gcTime: 86400000 } };
+        const defaults = { queries: queryDefaults || { staleTime: 60000, gcTime: 86400000 } };
         const notify = event => listeners.slice().forEach(l => l(event));
         const dispatch = (q, action) => {
             const next = {
@@ -4071,7 +4073,7 @@ function fakePm(extra = {}) {
             }
             return q;
         };
-        const stale = (q, staleTime) => q.state.data === undefined || (staleTime !== 'static' && (q.state.isInvalidated || now() - q.state.dataUpdatedAt >= staleTime));
+        const stale = (q, staleTime = 0) => q.state.data === undefined || (staleTime !== 'static' && (q.state.isInvalidated || now() - q.state.dataUpdatedAt >= staleTime));
         const fetch = (q, o) => {
             if (o) { q.options = defaulted(o); }
             if (q.state.fetchStatus === 'fetching') { return q.promise; }
@@ -4086,6 +4088,7 @@ function fakePm(extra = {}) {
         const load = o => { const d = defaulted(o), q = build(d); return stale(q, d.staleTime) ? fetch(q, o) : Promise.resolve(q.state.data); };
         const cache = {
             listeners,
+            get: hash => queries.get(hash),
             find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
             findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
             subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
@@ -4104,6 +4107,9 @@ function fakePm(extra = {}) {
                 const picked = cache.findAll(filters);
                 picked.forEach(q => q.invalidate());
                 return Promise.all(picked.filter(q => q.observers.some(ob => ob.mounted)).map(q => fetch(q).catch(() => {}))).then(() => {});
+            },
+            clear() {
+                [...queries.values()].forEach(q => { queries.delete(q.queryHash); notify({ type: 'removed', query: q }); });
             },
             observe(o) {
                 const q = build(o);
@@ -4134,7 +4140,7 @@ function fakePm(extra = {}) {
     // more of the saved state), which the persister restores after React's first render (an effect, then IndexedDB),
     // or before it with restoreFirst. opts.observedFirst: a useQuery built while the cache was being restored;
     // opts.loadFirst: the row's load begun before the restore, its answer held until release(). opts.resume: what the
-    // server has in Continue Watching (e1 being watched, by default).
+    // server has in Continue Watching (e1 being watched, by default). opts.defaults: the client's default query options.
     // userData(list): a UserDataChanged message for u1 as the server sends it, to the handlers subscribed through
     // apiClient.subscribe (this script's, once it found the query cache) and jellyfin-web's QueryClientEventHandler,
     // which marks ['User', id, 'Items'] stale (and `also` more, in a Jellyfin that fixed the bug); that one subscribes as
@@ -4153,7 +4159,7 @@ function fakePm(extra = {}) {
                 win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
             }
         });
-        const client = rowsCache(() => clock);
+        const client = rowsCache(() => clock, opts.defaults);
         const original = { fetchQuery: client.fetchQuery, query: client.query, invalidateQueries: client.invalidateQueries };
         if (opts.queryOnly) { delete client.fetchQuery; }
         const via = opts.via || (client.fetchQuery ? 'fetchQuery' : 'query');
@@ -4491,6 +4497,82 @@ function fakePm(extra = {}) {
         await h.statusChanged();
         h.tick(10000);
         check('home-rows: ...and the rows refreshed after a watch-status change', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
+        h.s.w.close();
+    });
+
+    test('home-rows', async check => {
+        // Checking a restored row: a watch-status change heard after the page loaded, which this Jellyfin handles itself
+        // (it marks the rows stale too), before the row loads. Its answer may have been right when restored, so the
+        // fetch showing something else doesn't tell the restore's bug (bug review: it was reported as one).
+        const h = await homeRows('f=&c=home-rows', { saved: watchingE1() });
+        h.tick(3000);
+        h.server.resume = [];
+        h.userData(finished, { also: ['User', 'u1', 'ResumeItems'] });
+        await wait(JUDGED);
+        h.tick(2000);
+        check('0.15 home-rows check: a restored row loaded after a watch-status change: fetched anew', await h.row() === '' && h.client.fetched.length === 1);
+        await wait(20);
+        check('0.15 home-rows check: ...not told as the restore\'s bug', !checks(h.s.posts).includes('home-rows:bug'), checks(h.s.posts).join());
+        h.s.w.close();
+    });
+    test('home-rows', async check => {
+        // Saved before the device's clock was set back 30 s: stamped later than now, which Jellyfin counts fresh until
+        // the clock catches up (bug review: only answers from before the page loaded were marked stale).
+        const runs = await Promise.all([homeRows(['home-rows'], { saved: watchingE1(), savedAgo: -30000, resume: [] }), homeRows([], { saved: watchingE1(), savedAgo: -30000, resume: [] })]);
+        const [on, off] = runs;
+        check('0.15 home-rows: an answer stamped later than now is marked stale as it is restored', on.resumeQuery().state.isInvalidated === true && !on.client.fetched.length);
+        check('0.15 home-rows: ...fetched anew on the first load', await on.row() === '' && on.client.fetched.length === 1);
+        await wait(20);
+        check('0.15 home-rows: ...counted', appliedCount(on.s.w, 'home-rows') === 1);
+        check('0.15 home-rows: off: it is shown (the bug)', await off.row() === 'e1' && !off.client.fetched.length);
+        runs.forEach(h => h.s.w.close());
+    });
+    test('home-rows', async check => {
+        // The cache cleared (signing out, a language change) while a watch-status change is judged: the rows' queries,
+        // gone, still hold the answers they had, which says nothing about Jellyfin (bug review: taken for the bug, and
+        // while watching that turned the fix back on).
+        const runs = await Promise.all([homeRows('f=&c=home-rows'), homeRows('f=&w=home-rows')]);
+        for (const h of runs) {
+            await h.row();
+            h.userData(finished);
+            h.client.clear();
+        }
+        await wait(JUDGED);
+        const [checked, watched] = runs;
+        check('0.15 home-rows check: rows gone from the cache by the judgement: nothing told', !checks(checked.s.posts).length, checks(checked.s.posts).join());
+        check('0.15 home-rows watch: ...nor reported, and the fix stays off', !watched.s.posts.length && watched.s.w.__webClientFixes.modes['home-rows'] === 'watch', checks(watched.s.posts).join());
+        runs.forEach(h => h.s.w.close());
+    });
+    test('home-rows', async check => {
+        // A Jellyfin whose client sets no staleTime: TanStack Query counts every answer stale at once, so the rows are
+        // fetched anew on every load (bug review: taken for a minute's).
+        const noStaleTime = { gcTime: 86400000 };
+        const runs = await Promise.all([homeRows('f=&c=home-rows', { defaults: noStaleTime }), homeRows(['home-rows'], { defaults: noStaleTime })]);
+        const [checked, on] = runs;
+        await checked.row();
+        checked.userData(finished);
+        await wait(JUDGED);
+        check('0.15 home-rows check: rows Jellyfin fetches anew every time aren\'t judged: no bug', !checks(checked.s.posts).includes('home-rows:bug'), checks(checked.s.posts).join());
+        await on.row();
+        on.server.resume = [];
+        await on.statusChanged();
+        check('0.15 home-rows: ...and their fetch after this fix marks them stale isn\'t counted as stepping in', await on.row() === '' && on.client.fetched.length === 2, on.client.fetched.join());
+        await wait(20);
+        check('0.15 home-rows: ...not counted', appliedCount(on.s.w, 'home-rows') === 0);
+        runs.forEach(h => h.s.w.close());
+    });
+    test('home-rows', async check => {
+        // A cached row whose Items isn't a list: marking the rows stale runs inside Jellyfin's own invalidateQueries
+        // call, which must still return (bug review: what the row showed was read as a list, and threw).
+        const h = await homeRows(['home-rows']);
+        await h.client.fetchQuery({ queryKey: RESUME, queryFn: () => Promise.resolve({ Items: { e1: {} } }) });
+        let threw = null;
+        try {
+            await h.statusChanged();
+        } catch (e) {
+            threw = e;
+        }
+        check('0.15 home-rows: an answer whose Items isn\'t a list: Jellyfin\'s invalidateQueries returns, the row marked stale', !threw && h.resumeQuery().state.isInvalidated === true, String(threw));
         h.s.w.close();
     });
 
