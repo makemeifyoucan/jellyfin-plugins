@@ -794,6 +794,11 @@
         return true;
     }
 
+    // Jellyfin is getting the query anew, or has marked it stale for that.
+    function refreshing(q) {
+        return q.state.isInvalidated || q.state.fetchStatus === 'fetching';
+    }
+
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
     // the Android app). Not a global: it announces each CastPlayer it makes (one for each sign-in) with a
     // 'chromecastloaded' event on document, whose detail.player is the ChromecastPlayer that playbackManager knows and
@@ -3069,11 +3074,6 @@
         }).filter(function (q) { return q.state.data; })[0] || null;
     }
 
-    // Jellyfin is getting the query anew, or has marked it stale for that.
-    function refreshing(q) {
-        return q.state.isInvalidated || q.state.fetchStatus === 'fetching';
-    }
-
     // A request being sent, if it saves a user's policy: whose, and the name of the user page's tab it is sent from (''
     // from anywhere else). Null for any other request.
     function policySave(method, url) {
@@ -3140,9 +3140,10 @@
     // which doesn't go through fetchQuery; the useQuery hooks for them, useResumeItems and the like, aren't used yet;
     // keys ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer as fresh for a minute
     // (staleTime) and keeps it across reloads: saved to IndexedDB, and restored as the page loads (the persister's
-    // hydrate builds each saved query with its answer and the time it came, dataUpdatedAt). A watch-status change (UserDataChanged, or marking something played here) marks only ['User', id, 'Items'] stale,
-    // so for up to a minute, even after a refresh, a finished episode stays in Continue Watching and a watched one in
-    // Recently Added. Here, when Jellyfin marks ['User', id, 'Items'] stale (its invalidateQueries, wrapped), that
+    // hydrate builds each saved query with its answer and the time it came, dataUpdatedAt). A watch-status change
+    // (UserDataChanged, or marking something played here) marks only ['User', id, 'Items'] stale, so for up to a
+    // minute, even after a refresh, a finished episode stays in Continue Watching and a watched one in Recently
+    // Added. Here, when Jellyfin marks ['User', id, 'Items'] stale (its invalidateQueries, wrapped), that
     // user's cached home rows are marked stale with it, so the home screen fetches them anew the next time it loads
     // them. And each row restored with an answer from before the page loaded is marked stale as it is restored
     // (Query.invalidate: nothing is fetched then), heard on the query cache's own events: 'added' as hydrate builds it,
@@ -3210,11 +3211,11 @@
         return t !== undefined && t !== byDefault;
     }
 
-    // Notes what a row showed as this fix marks it stale, for its next fetch (rowFetched); restored: an answer saved
-    // before the page loaded.
+    // Notes what a row showed as this fix marks it stale, for its next fetch: q.__wcfMark = { showed, restored (an
+    // answer saved before the page loaded), served (set as the fetch begins: rowFetching) }, until the fetch ends
+    // (rowFetched). A row with a mark is one this fix marked stale and Jellyfin hasn't fetched since.
     function noteShown(q, restored) {
-        q.__wcfShowed = rowSignature(q.state.data);
-        q.__wcfRestored = restored;
+        q.__wcfMark = { showed: rowSignature(q.state.data), restored: restored, served: false };
     }
 
     // The user's home rows that have an answer cached, and of those the ones Jellyfin left valid (still valid, or
@@ -3228,7 +3229,7 @@
         } catch (e) {
             return null;
         }
-        return rows.length ? rows.filter(function (q) { return !q.state.isInvalidated || q.__wcfShowed !== undefined; }) : null;
+        return rows.length ? rows.filter(function (q) { return !q.state.isInvalidated || q.__wcfMark; }) : null;
     }
 
     // Marks rows stale (Jellyfin's own invalidateQueries), noting what each showed for the fetch that follows. One call
@@ -3236,7 +3237,7 @@
     // them and once to refetch, not twice per row.
     function staleHomeRows(client, invalidate, userId, rows) {
         var marking = rows.filter(function (q) {
-            return q.__wcfShowed === undefined; // the others: marked already, not fetched since
+            return !q.__wcfMark; // the others: marked already, not fetched since
         });
         if (!marking.length) {
             return;
@@ -3255,7 +3256,7 @@
     // where it has none newer.
     function staleRestored(q) {
         var st = q.state;
-        if (q.__wcfShowed !== undefined || !st || st.status !== 'success' || st.isInvalidated || st.fetchStatus === 'fetching' || !(st.dataUpdatedAt < PAGE_LOADED) || typeof q.invalidate !== 'function') {
+        if (q.__wcfMark || !st || st.status !== 'success' || refreshing(q) || !(st.dataUpdatedAt < PAGE_LOADED) || typeof q.invalidate !== 'function') {
             return;
         }
         q.invalidate();
@@ -3268,26 +3269,24 @@
         if (ownStaleTime(client, q)) {
             evidence('home-rows', 'clean', 'Jellyfin sets how long ' + HOME_ROWS[q.queryKey[2]] + ' stays fresh');
         }
-        if (q.__wcfShowed !== undefined) {
-            q.__wcfServed = servedAt(q, Date.now());
+        if (q.__wcfMark) {
+            q.__wcfMark.served = servedAt(q, Date.now());
         }
     }
 
     // A row's fetch ended. For a row this fix marked stale whose answer Jellyfin would have shown, an answer that shows
     // something else is the fix stepping in, and for a restored one the bug too. Failed: Jellyfin shows its own error.
     function rowFetched(q, succeeded) {
-        var showed = q.__wcfShowed, served = q.__wcfServed, restored = q.__wcfRestored;
-        if (showed === undefined) {
+        var mark = q.__wcfMark;
+        if (!mark) {
             return;
         }
-        delete q.__wcfShowed;
-        delete q.__wcfServed;
-        delete q.__wcfRestored;
-        if (!succeeded || !served || rowSignature(q.state.data) === showed) {
+        q.__wcfMark = null;
+        if (!succeeded || !mark.served || rowSignature(q.state.data) === mark.showed) {
             return;
         }
         var row = HOME_ROWS[q.queryKey[2]];
-        if (restored) {
+        if (mark.restored) {
             evidence('home-rows', 'bug', row + ': the answer saved before the page loaded was out of date');
         }
         applied('home-rows', row + ': the cached row was out of date');
@@ -3296,10 +3295,11 @@
     // The query cache's events for a home row: one restored marked stale (repairing), and each fetch looked at (a
     // success that is the fetch's, not setQueryData's).
     function rowEvent(client, event) {
-        var q = event && event.query, action = event && event.type === 'updated' ? event.action : null;
+        var q = event && event.query;
         if (!q || !q.state || !homeRowOf(q.queryKey)) {
-            return;
+            return; // every other query's events: nothing more looked at
         }
+        var action = event.type === 'updated' ? event.action : null;
         if (event.type === 'added' || (action && action.type === 'setState')) {
             if (repairing('home-rows')) {
                 staleRestored(q);
@@ -3367,7 +3367,7 @@
     // stale here, or by anything else before, tell nothing.
     function rowsBefore(client, userId, at) {
         return homeRowsOf(client, userId).filter(function (q) {
-            if (q.__wcfShowed !== undefined || !servedAt(q, at + JUDGE_AFTER)) {
+            if (q.__wcfMark || !servedAt(q, at + JUDGE_AFTER)) {
                 return false;
             }
             return !q.state.isInvalidated || (q.__wcfStaleAt !== undefined && at - q.__wcfStaleAt <= 1000);
@@ -3400,7 +3400,7 @@
     // were marked stale as they were restored.)
     function judgeHomeRows(client, invalidate, rows, answers) {
         var kept = rows.filter(function (q, i) {
-            return q.__wcfShowed !== undefined || (!q.state.isInvalidated && q.state.dataUpdatedAt === answers[i]);
+            return q.__wcfMark || (!q.state.isInvalidated && q.state.dataUpdatedAt === answers[i]);
         });
         if (!kept.length) {
             evidence('home-rows', 'clean', 'Jellyfin marked the home rows stale after a watch-status change');

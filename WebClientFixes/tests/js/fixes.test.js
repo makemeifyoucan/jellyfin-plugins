@@ -168,47 +168,39 @@ function xhrFetch(win) {
     });
 }
 
-// TanStack Query 5's QueryClient as jellyfin-web 12.x uses it (@tanstack/query-core): each query is kept, for its whole
-// life, under the hash of its key (hashKey: the key as JSON, object keys sorted), which defaultQueryOptions works out
-// and queryCache.get looks up; fetchQuery serves a cached answer younger than its staleTime (jellyfin-web's default:
-// 60 s) that nothing marked stale. query (5.104, jellyfin-web master) does the same without going through fetchQuery,
-// and answers with what select makes of the data, if given. Filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
-// whole key, and then a predicate; find takes the whole key unless told otherwise. invalidations: what
-// invalidateQueries was called with.
+// TanStack Query 5's query keys and filters, for the query cache fakes: a query is kept under the hash of its key (the
+// key as JSON, object keys sorted); filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
+// whole key, and then a predicate.
+const hashKey = key => JSON.stringify(key, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.keys(v).sort().reduce((r, k) => { r[k] = v[k]; return r; }, {}) : v));
+const partialMatch = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
+    !(Array.isArray(a) && Array.isArray(b) && b.length > a.length) && Object.keys(b).every(k => partialMatch(a[k], b[k])));
+const queryMatches = (f, q) => (!f.queryKey || (f.exact ? q.queryHash === hashKey(f.queryKey) : partialMatch(q.queryKey, f.queryKey))) &&
+    (!f.predicate || f.predicate(q));
+
+// TanStack Query 5's QueryClient as the user page uses it (@tanstack/query-core): fetchQuery serves a cached answer
+// younger than its staleTime (jellyfin-web's default: 60 s) that nothing marked stale; find takes the whole key unless
+// told otherwise. invalidations: what invalidateQueries was called with.
 function fakeQueryClient(now) {
     const queries = new Map(); // queryHash -> query
-    const fetched = [], invalidations = [];
-    const hashKey = key => JSON.stringify(key, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
-        ? Object.keys(v).sort().reduce((r, k) => { r[k] = v[k]; return r; }, {}) : v));
-    const partialMatch = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
-        !(Array.isArray(a) && Array.isArray(b) && b.length > a.length) && Object.keys(b).every(k => partialMatch(a[k], b[k])));
-    const matches = (f, q) => (!f.queryKey || (f.exact ? q.queryHash === hashKey(f.queryKey) : partialMatch(q.queryKey, f.queryKey))) &&
-        (!f.predicate || f.predicate(q));
-    const defaulted = o => Object.assign({ staleTime: 60000 }, o, { queryHash: o.queryHash || hashKey(o.queryKey), _defaulted: true });
+    const invalidations = [];
     const load = async o => {
-        const d = defaulted(o);
-        let q = queries.get(d.queryHash);
-        if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < d.staleTime) { return q.state.data; }
+        const hash = hashKey(o.queryKey), staleTime = o.staleTime !== undefined ? o.staleTime : 60000;
+        let q = queries.get(hash);
+        if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < staleTime) { return q.state.data; }
         const data = await o.queryFn();
-        fetched.push(o.queryKey[2]);
-        if (!q) { q = { queryKey: o.queryKey, queryHash: d.queryHash }; queries.set(d.queryHash, q); }
+        if (!q) { q = { queryKey: o.queryKey, queryHash: hash }; queries.set(hash, q); }
         q.state = { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false };
         return data;
     };
     const cache = {
-        get: hash => queries.get(hash),
-        find: filters => [...queries.values()].find(q => matches(Object.assign({ exact: true }, filters), q)),
-        findAll: (filters = {}) => [...queries.values()].filter(q => matches(filters, q))
+        find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+        findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q))
     };
     return {
-        fetched, invalidations,
+        invalidations,
         getQueryCache: () => cache,
-        defaultQueryOptions: defaulted,
         fetchQuery: o => load(o),
-        async query(o) {
-            const data = await load(o);
-            return o.select ? o.select(data) : data;
-        },
         invalidateQueries(filters = {}) {
             invalidations.push(filters);
             cache.findAll(filters).forEach(q => { q.state.isInvalidated = true; });
@@ -4053,12 +4045,6 @@ function fakePm(extra = {}) {
     function rowsCache(now) {
         const queries = new Map(), listeners = [], fetched = [], invalidations = [];
         const defaults = { queries: { staleTime: 60000, gcTime: 86400000 } };
-        const hashKey = key => JSON.stringify(key, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
-            ? Object.keys(v).sort().reduce((r, k) => { r[k] = v[k]; return r; }, {}) : v));
-        const partialMatch = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
-            !(Array.isArray(a) && Array.isArray(b) && b.length > a.length) && Object.keys(b).every(k => partialMatch(a[k], b[k])));
-        const matches = (f, q) => (!f.queryKey || (f.exact ? q.queryHash === hashKey(f.queryKey) : partialMatch(q.queryKey, f.queryKey))) &&
-            (!f.predicate || f.predicate(q));
         const notify = event => listeners.slice().forEach(l => l(event));
         const dispatch = (q, action) => {
             const next = {
@@ -4100,9 +4086,8 @@ function fakePm(extra = {}) {
         const load = o => { const d = defaulted(o), q = build(d); return stale(q, d.staleTime) ? fetch(q, o) : Promise.resolve(q.state.data); };
         const cache = {
             listeners,
-            get: hash => queries.get(hash),
-            find: filters => [...queries.values()].find(q => matches(Object.assign({ exact: true }, filters), q)),
-            findAll: (filters = {}) => [...queries.values()].filter(q => matches(filters, q)),
+            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
             subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
         };
         return {
