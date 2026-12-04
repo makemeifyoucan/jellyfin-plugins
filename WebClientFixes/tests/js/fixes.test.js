@@ -2486,9 +2486,24 @@ function fakePm(extra = {}) {
 
     // ================================================================ tv-guide-scroll (#5705)
     // lib/scroller (index.js) as the guide's vertical scroller uses it, written as there: ensureSizeInfo measures the
-    // frame as the slider's clientHeight (opts.fixed: the frame's offsetHeight, as before 10.9), getPos, slideTo with the TV
-    // layout's one limit (never above the top), and toCenter; scrolling by transform (Chromium, Tizen) or, with
-    // opts.native, natively (webOS), where the frame's scrollTop stops at both ends as a browser's does.
+    // frame as the slider's clientHeight (opts.fixed: the frame's offsetHeight, as before 10.9); each scroller's own
+    // getPos, getCenterPosition (which asks self.getPos) and slideTo, with the TV layout's one limit (never above the
+    // top); and the prototype's to (which asks this.getPos), toStart, toCenter and toEnd. Scrolling by transform
+    // (Chromium, Tizen) or, with opts.native, natively (webOS), where the frame's scrollTop stops at both ends as a
+    // browser's does. getPos keeps its last answer in .answered, so a check can tell Jellyfin's own answer went back.
+    const scrollerPrototype = {
+        to(location, item, immediate) {
+            if (typeof item === 'boolean') { immediate = item; item = undefined; }
+            if (item === undefined) { this.slideTo(this._pos[location], immediate); return; }
+            const itemPos = this.getPos(item);
+            if (itemPos) { this.slideTo(itemPos[location], immediate, itemPos); }
+        },
+        toStart(item, immediate) { this.to('start', item, immediate); },
+        toEnd(item, immediate) { this.to('end', item, immediate); },
+        toCenter(item, immediate) { this.to('center', item, immediate); }
+    };
+    const scrollerMethods = Object.assign({}, scrollerPrototype);
+    const within = (n, a, b) => Math.min(Math.max(n, Math.min(a, b)), Math.max(a, b));
     const guideScroller = (frame, slider, opts) => {
         const transform = !opts.native;
         const pos = { start: 0, center: 0, end: 0, cur: 0, dest: 0 };
@@ -2500,7 +2515,7 @@ function fakePm(extra = {}) {
                 pos.end = Math.max(Math.max(slider.offsetHeight, slider.scrollHeight) - frameSize, 0);
             }
         };
-        const self = {
+        const self = Object.assign(Object.create(scrollerPrototype), {
             _pos: pos,
             reload() { requiresReflow = true; ensureSizeInfo(); },
             getScrollEventName: () => (transform ? 'scrollanimate' : 'scroll'),
@@ -2521,10 +2536,10 @@ function fakePm(extra = {}) {
                 if (!transform) { offset += frame.scrollTop; }
                 ensureSizeInfo();
                 const isVisible = offset >= pos.cur && offset + size <= pos.cur + frameSize;
-                return { start: offset, center: offset - (frameSize / 2) + (size / 2), end: offset - frameSize + size, size, isVisible };
+                return (self.answered = { start: offset, center: offset - (frameSize / 2) + (size / 2), end: offset - frameSize + size, size, isVisible });
             },
-            toCenter(item, immediate) { const p = self.getPos(item); if (p) { self.slideTo(p.center, immediate, p); } }
-        };
+            getCenterPosition(item) { ensureSizeInfo(); const p = self.getPos(item); return within(p.center, p.start, p.end); }
+        });
         self.reload();
         return self;
     };
@@ -2565,7 +2580,9 @@ function fakePm(extra = {}) {
             scrollTop: { get: () => scrollTop, set: v => { scrollTop = Math.min(Math.max(Math.round(v), 0), Math.max(content + PAD - frameH, 0)); }, configurable: true }
         });
         ['clientHeight', 'offsetHeight', 'scrollHeight'].forEach(p => Object.defineProperty(slider, p, { get: () => content, configurable: true }));
-        el.scroller = guideScroller(el, slider, opts);
+        // emby-scroller's attachedCallback makes the element's scroller (a new one each time the element is attached)
+        const newScroller = () => guideScroller(el, slider, opts);
+        el.scroller = newScroller();
         const at = () => el.scroller.getScrollPosition();
         const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 1280, width: 1280, x: 0, y: top });
         el.getBoundingClientRect = () => rect(FRAME_TOP, frameH);
@@ -2601,15 +2618,22 @@ function fakePm(extra = {}) {
             return seen;
         };
         const list = seen => seen.map(v => `${v.row}:${v.top}${v.inView ? '' : '!'}`).join(' ');
-        return Object.assign(s, { el, proto, jellyfinToCenter, cell, view, focus, press, list, at, resize: h => { frameH = h; }, count: () => appliedCount(s.w, 'tv-guide-scroll') });
+        // Whether getPos gave back Jellyfin's own answer for a row (its very object, untouched).
+        const ownAnswer = row => el.scroller.getPos(cell(row)) === el.scroller.answered;
+        return Object.assign(s, { el, proto, jellyfinToCenter, newScroller, cell, view, focus, press, list, at, ownAnswer, resize: h => { frameH = h; }, count: () => appliedCount(s.w, 'tv-guide-scroll') });
     };
+    const guideHooked = el => !!(el.scroller && el.scroller.getPos && el.scroller.getPos.__wcfGuide);
     test('tv-guide-scroll', async check => {
         const t = await guideSetup(['tv-guide-scroll']);
         t.focus(0);
         await t.press('down');
-        const hooked = t.el.toCenter;
+        const getPos = t.el.scroller.getPos;
         await t.press('down', 10);
-        check('0.17 tv-guide-scroll: the guide\'s scroller hooked once, however often the focus moves in it', t.el.toCenter === hooked);
+        check('0.17 tv-guide-scroll: the guide\'s scroller hooked once, however often the focus moves in it', guideHooked(t.el) && t.el.scroller.getPos === getPos);
+        // The guide attached again: emby-scroller makes it a new scroller, hooked as the focus next moves in the guide.
+        t.el.scroller = t.newScroller();
+        const after = await t.press('down');
+        check('tv-guide-scroll: a new scroller for the guide hooked at the next press, and the row centred', guideHooked(t.el) && after[0].inView && after[0].centred, t.list(after));
         t.w.close();
     });
     test('tv-guide-scroll', async check => {
@@ -2618,8 +2642,10 @@ function fakePm(extra = {}) {
         const down = await t.press('down', 20);
         check('tv-guide-scroll: 20 Downs through 24 channels: the focused row always in view', down.length === 20 && down.every(v => v.inView), t.list(down));
         check('tv-guide-scroll: ...the first rows where they are (no scroll due), centred from the 5th on', down.slice(0, 3).every(v => v.top === v.row * ROW) && down.slice(3).every(v => v.centred), t.list(down));
-        check('tv-guide-scroll: ...stepped in where Jellyfin would have scrolled elsewhere (17 rows), Jellyfin\'s own toCenter for the 3 others', t.count() === 17 && t.proto.calls === 3, t.count() + ' ' + t.proto.calls);
-        check('tv-guide-scroll: ...only this scroller has its own toCenter; emby-scroller\'s prototype is untouched', Object.prototype.hasOwnProperty.call(t.el, 'toCenter') && t.proto.toCenter === t.jellyfinToCenter);
+        check('tv-guide-scroll: ...Jellyfin\'s own toCenter every time, its getPos corrected where it would have scrolled elsewhere (17 rows)', t.count() === 17 && t.proto.calls === 20, t.count() + ' ' + t.proto.calls);
+        check('tv-guide-scroll: ...only this scroller\'s getPos wrapped; emby-scroller\'s and the scroller\'s prototypes untouched',
+            guideHooked(t.el) && Object.prototype.hasOwnProperty.call(t.el.scroller, 'getPos') && !Object.prototype.hasOwnProperty.call(t.el, 'toCenter') && t.proto.toCenter === t.jellyfinToCenter &&
+            Object.keys(scrollerMethods).every(k => scrollerPrototype[k] === scrollerMethods[k] && !Object.prototype.hasOwnProperty.call(t.el.scroller, k)));
         await wait(20);
         check('tv-guide-scroll: ...reported to the server (the first at once), with where it scrolled', t.posts.length === 1 && t.posts[0].body.Fix === 'tv-guide-scroll' &&
             t.posts[0].body.Detail === 'centred the focused row (236-295 px) in the guide at 42 px, where Jellyfin would have scrolled to 0 px', JSON.stringify(t.posts.map(p => p.body)));
@@ -2640,6 +2666,13 @@ function fakePm(extra = {}) {
         check('tv-guide-scroll: a non-immediate toCenter leaves a row the frame shows where it is', t.at() === before);
         t.el.toCenter(t.cell(22), false);
         check('tv-guide-scroll: ...and scrolls to one it doesn\'t show (which Jellyfin\'s frame size counted as in view)', Math.abs(t.at() - (22 * ROW - 224 + ROW / 2)) < 1, String(t.at()));
+        // toEnd, toStart and getCenterPosition ask the same getPos (none of them on 12.4's guide): on the frame's height.
+        t.el.scroller.toEnd(t.cell(20), true);
+        check('tv-guide-scroll: toEnd puts the row at the frame\'s bottom', Math.abs(t.at() - (21 * ROW - 448)) < 1, String(t.at()));
+        t.el.scroller.toStart(t.cell(10), true);
+        check('tv-guide-scroll: toStart, which no frame size changes, puts it at the top', t.at() === 10 * ROW, String(t.at()));
+        const centre = t.el.scroller.getCenterPosition(t.cell(16));
+        check('tv-guide-scroll: getCenterPosition: where the row is centred', Math.abs(centre - (16 * ROW + ROW / 2 - 224)) < 1, String(centre));
         t.w.close();
     });
     test('tv-guide-scroll', async check => {
@@ -2648,7 +2681,10 @@ function fakePm(extra = {}) {
         t.focus(0);
         const down = await t.press('down', 20);
         check('tv-guide-scroll off: the focused row leaves the guide from the 7th row on, as measured live', down.slice(0, 6).every(v => v.inView) && down.slice(6).every(v => !v.inView) && down[11].top === 681 && down[19].top === 681, t.list(down));
-        check('tv-guide-scroll off: ...the scroller left alone', !Object.prototype.hasOwnProperty.call(t.el, 'toCenter') && t.proto.calls === 20 && t.count() === 0);
+        check('tv-guide-scroll off: ...the scroller left alone', !guideHooked(t.el) && !Object.prototype.hasOwnProperty.call(t.el, 'toCenter') && t.proto.calls === 20 && t.count() === 0);
+        t.el.scroller.toEnd(t.cell(20), true);
+        const centre = t.el.scroller.getCenterPosition(t.cell(16));
+        check('tv-guide-scroll off: ...Jellyfin\'s toEnd leaves the row below the frame, its getCenterPosition short', t.at() === 0 && Math.abs(centre - (16 * ROW + ROW / 2 - 1421 / 2)) < 1, t.at() + ' ' + centre);
         t.w.close();
     });
     test('tv-guide-scroll', async check => {
@@ -2667,6 +2703,7 @@ function fakePm(extra = {}) {
         t.focus(0);
         const down = await t.press('down', 20);
         check('tv-guide-scroll: a Jellyfin without the bug: Jellyfin\'s toCenter every time, nothing counted', down.every(v => v.inView) && down.slice(3).every(v => v.centred) && t.proto.calls === 20 && t.count() === 0, t.list(down));
+        check('tv-guide-scroll: ...its getPos answer given back untouched (the scroller hooked all the same)', guideHooked(t.el) && t.ownAnswer(22) && t.ownAnswer(2) && t.count() === 0);
         t.w.close();
     });
     test('tv-guide-scroll', async check => {
@@ -2676,32 +2713,31 @@ function fakePm(extra = {}) {
         row.className = 'emby-scroller';
         row.innerHTML = '<div class="scrollSlider"><button type="button" class="card">Film</button></div>';
         let handed = 0;
-        row.scroller = { toCenter() { handed++; } };
+        row.scroller = { toCenter() { handed++; }, getPos: () => ({ start: 0, center: 0, end: 0, size: 10, isVisible: true }) };
         t.doc.body.appendChild(row);
         row.querySelector('.card').focus();
         row.toCenter(row.querySelector('.card'), true);
-        check('tv-guide-scroll: other emby-scrollers left alone', !Object.prototype.hasOwnProperty.call(row, 'toCenter') && handed === 1 && t.proto.toCenter === t.jellyfinToCenter);
-        // The layout changed away from TV after the guide was hooked: Jellyfin's own toCenter.
+        check('tv-guide-scroll: other emby-scrollers left alone', !guideHooked(row) && !Object.prototype.hasOwnProperty.call(row, 'toCenter') && handed === 1 && t.proto.toCenter === t.jellyfinToCenter);
+        // The layout changed away from TV after the guide was hooked: Jellyfin's own answer, and its scroll.
         t.focus(0);
         t.doc.documentElement.classList.replace('layout-tv', 'layout-desktop');
-        const calls = t.proto.calls;
         t.el.toCenter(t.cell(12), true);
-        check('tv-guide-scroll: hooked, then out of the TV layout: Jellyfin\'s own toCenter', t.proto.calls === calls + 1 && t.count() === 0);
+        check('tv-guide-scroll: hooked, then out of the TV layout: Jellyfin\'s own getPos answer and scroll', guideHooked(t.el) && t.at() === 27 && t.ownAnswer(12) && t.count() === 0, String(t.at()));
         t.w.close();
         // Not the TV layout: the guide's scroller isn't hooked. A right-to-left layout, or a scroller that isn't the one
-        // 12.4 has: Jellyfin's own toCenter, and nothing breaks.
+        // 12.4 has: Jellyfin's own answer, and nothing breaks.
         const runs = await Promise.all([guideSetup(['tv-guide-scroll'], { layout: 'desktop' }), guideSetup(['tv-guide-scroll'], { rtl: true }), guideSetup(['tv-guide-scroll'])]);
         const [desk, rtl, other] = runs;
         desk.focus(3);
-        check('tv-guide-scroll: desktop layout: not hooked', !Object.prototype.hasOwnProperty.call(desk.el, 'toCenter'));
+        check('tv-guide-scroll: desktop layout: not hooked', !guideHooked(desk.el));
         rtl.focus(0);
         await rtl.press('down', 12);
-        check('tv-guide-scroll: right to left: Jellyfin\'s own toCenter', rtl.proto.calls === 12 && rtl.count() === 0);
+        check('tv-guide-scroll: right to left: Jellyfin\'s own getPos answer', rtl.proto.calls === 12 && rtl.ownAnswer(12) && rtl.count() === 0);
         let otherCalls = 0;
         other.el.scroller = { toCenter() { otherCalls++; }, getScrollPosition: () => 0 };
         other.focus(0);
         await other.press('down', 12);
-        check('tv-guide-scroll: a scroller without getPos and slideTo: Jellyfin\'s own toCenter, no error', otherCalls === 12 && other.count() === 0);
+        check('tv-guide-scroll: a scroller without getPos: Jellyfin\'s own toCenter, no error', otherCalls === 12 && other.count() === 0);
         runs.forEach(r => r.w.close());
     });
     test('tv-guide-scroll', async check => {
@@ -2714,7 +2750,7 @@ function fakePm(extra = {}) {
         const rest = await bug.press('down', 14);
         check('tv-guide-scroll check: Jellyfin leaving a row off screen: "bug" told once, every row centred', checks(bug.posts).join() === 'tv-guide-scroll:bug' && rest.every(v => v.inView && v.centred) && bug.count() === 17, checks(bug.posts).join());
         const fine = await fixed.press('down', 20);
-        check('tv-guide-scroll check: Jellyfin centring by itself: one clean pass (at most one an hour), nothing done', checks(fixed.posts).join() === 'tv-guide-scroll:clean' && fine.every(v => v.inView && v.centred || v.row < 4) && fixed.count() === 0, checks(fixed.posts).join());
+        check('tv-guide-scroll check: Jellyfin centring by itself: one clean pass (at most one an hour), nothing done', checks(fixed.posts).join() === 'tv-guide-scroll:clean' && fine.every(v => v.inView && v.centred || v.row < 4) && fixed.count() === 0 && fixed.ownAnswer(12), checks(fixed.posts).join());
         const shorter = await short.press('down', 11);
         check('tv-guide-scroll check: 12 channels, which Jellyfin keeps on screen off centre: nothing told, centred', checks(short.posts).length === 0 && shorter.every(v => v.inView) && shorter.slice(3).every(v => v.centred) && short.count() > 0, checks(short.posts).join() + ' ' + short.list(shorter));
         const toEnd = await shortNative.press('down', 11);
@@ -2726,13 +2762,13 @@ function fakePm(extra = {}) {
         const [bug, fixed] = runs;
         runs.forEach(t => t.focus(0));
         const first = await bug.press('down', 6);
-        check('tv-guide-scroll watch: Jellyfin\'s own toCenter while rows stay on screen (the guide left at the top)', first.every(v => v.inView) && bug.at() === 0 && bug.proto.calls === 6 && bug.count() === 0 && checks(bug.posts).length === 0);
+        check('tv-guide-scroll watch: Jellyfin\'s own getPos answer while rows stay on screen (the guide left at the top)', first.every(v => v.inView) && bug.at() === 0 && bug.proto.calls === 6 && bug.count() === 0 && checks(bug.posts).length === 0 && guideHooked(bug.el) && bug.ownAnswer(3));
         const seventh = await bug.press('down');
         check('tv-guide-scroll watch: the 7th row, which Jellyfin would leave off screen: told, the fix on here, the row centred', checks(bug.posts).join() === 'tv-guide-scroll:bug' && bug.w.__webClientFixes.modes['tv-guide-scroll'] === 'fix' && seventh[0].inView && seventh[0].centred && bug.count() === 1, checks(bug.posts).join() + ' ' + bug.list(seventh));
         const rest = await bug.press('down', 13);
         check('tv-guide-scroll watch: ...and every row after it', rest.every(v => v.inView && v.centred) && bug.count() === 14, bug.list(rest));
         const fine = await fixed.press('down', 20);
-        check('tv-guide-scroll watch: Jellyfin centring by itself: nothing told or done', fixed.posts.length === 0 && fine.every(v => v.inView) && fixed.count() === 0 && fixed.proto.calls === 20 && fixed.w.__webClientFixes.modes['tv-guide-scroll'] === 'watch');
+        check('tv-guide-scroll watch: Jellyfin centring by itself: nothing told or done', fixed.posts.length === 0 && fine.every(v => v.inView) && fixed.count() === 0 && fixed.proto.calls === 20 && fixed.w.__webClientFixes.modes['tv-guide-scroll'] === 'watch' && fixed.ownAnswer(12));
         runs.forEach(t => t.w.close());
     });
 
