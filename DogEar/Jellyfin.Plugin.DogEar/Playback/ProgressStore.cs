@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common.Configuration;
@@ -10,10 +11,36 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
+/// A stored entry tied to an audio file by its size and lower-case name, so it can follow the file through a rename or
+/// move (see <see cref="Library.FileKey"/>).
+/// </summary>
+public abstract class FileBound
+{
+    /// <summary>Gets or sets the file size.</summary>
+    public long? S { get; set; }
+
+    /// <summary>Gets or sets the lower-case file name (tie-breaker for <see cref="S"/>).</summary>
+    public string? N { get; set; }
+
+    [JsonIgnore]
+    public Library.FileKey? Key => Library.FileKey.Of(S, N);
+
+    /// <summary>Ties the entry to this file; null keeps the file it had.</summary>
+    public void Follow(Library.FileKey? key)
+    {
+        if (key is not null)
+        {
+            S = key.Size;
+            N = key.Name;
+        }
+    }
+}
+
+/// <summary>
 /// Exact per-file position for one user. Jellyfin itself drops positions in the first and last few minutes of an
 /// audiobook (MinAudiobookResume / MaxAudiobookResume), which loses your place in short chapter files.
 /// </summary>
-public sealed class TrackedPosition
+public sealed class TrackedPosition : FileBound
 {
     public long P { get; set; }
 
@@ -21,19 +48,13 @@ public sealed class TrackedPosition
 
     public DateTime T { get; set; }
 
-    /// <summary>Gets or sets the file size, so the entry can follow the file through a rename or move.</summary>
-    public long? S { get; set; }
-
-    /// <summary>Gets or sets the lower-case file name (tie-breaker for <see cref="S"/>).</summary>
-    public string? N { get; set; }
-
-    public Library.FileKey? Key => S is > 0 && N is not null ? new Library.FileKey(S.Value, N) : null;
+    public TrackedPosition Copy() => (TrackedPosition)MemberwiseClone();
 }
 
 /// <summary>
-/// A user-made bookmark inside a book.
+/// A user-made bookmark inside a book, tied to the file it points into.
 /// </summary>
-public sealed class Bookmark
+public sealed class Bookmark : FileBound
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
@@ -45,27 +66,17 @@ public sealed class Bookmark
 
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 
-    /// <summary>Gets or sets the size of the file the bookmark points into (to follow renames).</summary>
-    public long? S { get; set; }
-
-    public string? N { get; set; }
+    public Bookmark Copy() => (Bookmark)MemberwiseClone();
 }
 
 /// <summary>
-/// How a user plays one book, the same on every device: its speed and voice boost.
+/// How a user plays one book, the same on every device: its speed and voice boost. Tied to the book's first file.
 /// </summary>
-public sealed class BookSettings
+public sealed class BookSettings : FileBound
 {
     public double? Speed { get; set; }
 
     public bool? Boost { get; set; }
-
-    /// <summary>Gets or sets the size of the book's first file (to follow renames, like bookmarks).</summary>
-    public long? S { get; set; }
-
-    public string? N { get; set; }
-
-    public Library.FileKey? Key => S is > 0 && N is not null ? new Library.FileKey(S.Value, N) : null;
 
     public BookSettings Copy() => (BookSettings)MemberwiseClone();
 }
@@ -101,21 +112,16 @@ public sealed class ProgressStore : IDisposable
     /// <summary>More than anyone sets by hand; the cap only stops a client from growing the file without end.</summary>
     public const int MaxBookmarksPerBook = 1000;
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
-
     private readonly object _lock = new();
-    private readonly Storage.JsonFile _file;
-    private readonly Timer _saveTimer;
+    private readonly Storage.BatchedSave _save;
     private Dictionary<Guid, UserProgress> _users;
-    private bool _dirty;
-    private long _version;
 
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
     {
-        _file = new Storage.JsonFile(paths, "progress.json", logger);
-        _users = _file.Read<Dictionary<Guid, UserProgress>>(JsonOptions) ?? new();
+        var file = new Storage.JsonFile(paths, "progress.json", logger);
+        _users = file.Read<Dictionary<Guid, UserProgress>>() ?? new();
         // Changes are written in batches (and at once when playback stops) rather than on every progress report.
-        _saveTimer = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_users), TimeSpan.FromSeconds(30));
     }
 
     public TrackedPosition? Get(Guid userId, Guid itemId)
@@ -123,9 +129,27 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             return _users.TryGetValue(userId, out var u) && u.Items.TryGetValue(itemId, out var p)
-                ? new TrackedPosition { P = p.P, F = p.F, T = p.T, S = p.S, N = p.N }
+                ? p.Copy()
                 : null;
         }
+    }
+
+    /// <summary>Copies of the user's positions in these files (a book's), in their order, under one lock.</summary>
+    public TrackedPosition?[] Get(Guid userId, IReadOnlyList<Guid> itemIds)
+    {
+        var found = new TrackedPosition?[itemIds.Count];
+        lock (_lock)
+        {
+            if (_users.TryGetValue(userId, out var u))
+            {
+                for (var i = 0; i < found.Length; i++)
+                {
+                    found[i] = u.Items.TryGetValue(itemIds[i], out var p) ? p.Copy() : null;
+                }
+            }
+        }
+
+        return found;
     }
 
     public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null)
@@ -135,19 +159,17 @@ public sealed class ProgressStore : IDisposable
             var u = GetOrCreate(userId);
             u.Items.TryGetValue(itemId, out var old);
             positionTicks = Math.Max(0, positionTicks);
-            if (old is not null && old.P == positionTicks && old.F == finished && (key is null || (old.S == key.Size && old.N == key.Name)))
+            if (old is not null && old.P == positionTicks && old.F == finished && (key is null || key == old.Key))
             {
                 return; // a paused player keeps reporting the same position; nothing to save
             }
 
-            u.Items[itemId] = new TrackedPosition
-            {
-                P = positionTicks,
-                F = finished,
-                T = DateTime.UtcNow,
-                S = key?.Size ?? old?.S,
-                N = key?.Name ?? old?.N
-            };
+            var p = old?.Copy() ?? new TrackedPosition();
+            p.P = positionTicks;
+            p.F = finished;
+            p.T = DateTime.UtcNow;
+            p.Follow(key);
+            u.Items[itemId] = p;
             MarkDirty();
         }
     }
@@ -162,7 +184,12 @@ public sealed class ProgressStore : IDisposable
         {
             var u = GetOrCreate(userId);
             u.Items.TryGetValue(itemId, out var old);
-            u.Items[itemId] = new TrackedPosition { P = 0, F = false, T = heardUtc, S = key?.Size ?? old?.S, N = key?.Name ?? old?.N };
+            var p = old?.Copy() ?? new TrackedPosition();
+            p.P = 0;
+            p.F = false;
+            p.T = heardUtc;
+            p.Follow(key);
+            u.Items[itemId] = p;
             MarkDirty();
         }
     }
@@ -191,8 +218,7 @@ public sealed class ProgressStore : IDisposable
                 var s = u.Settings.TryGetValue(bookId, out var old) ? old : new BookSettings();
                 s.Speed = speed ?? s.Speed;
                 s.Boost = boost ?? s.Boost;
-                s.S = firstFile?.Size ?? s.S;
-                s.N = firstFile?.Name ?? s.N;
+                s.Follow(firstFile);
                 u.Settings[bookId] = s;
             }
 
@@ -222,12 +248,12 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>Copies of everyone's book settings (for re-keying after renames).</summary>
-    public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings()
+    /// <summary>Copies of everyone's book settings, of the books <paramref name="include"/> picks (for re-keying after renames).</summary>
+    public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings(Func<Guid, bool>? include = null)
     {
         lock (_lock)
         {
-            return _users.SelectMany(u => u.Value.Settings.Select(s => (u.Key, s.Key, s.Value.Copy()))).ToList();
+            return _users.SelectMany(u => u.Value.Settings.Where(s => include?.Invoke(s.Key) ?? true).Select(s => (u.Key, s.Key, s.Value.Copy()))).ToList();
         }
     }
 
@@ -247,8 +273,7 @@ public sealed class ProgressStore : IDisposable
                     continue;
                 }
 
-                s.S = firstFile?.Size ?? s.S;
-                s.N = firstFile?.Name ?? s.N;
+                s.Follow(firstFile);
                 if (u.Settings.TryAdd(toBook, s))
                 {
                     moved++;
@@ -266,12 +291,12 @@ public sealed class ProgressStore : IDisposable
 
     // ------------------------------------------------------------------ rename / move support
 
-    /// <summary>Snapshot of every tracked position (for re-keying after renames).</summary>
-    public List<(Guid User, Guid Item, TrackedPosition Position)> AllPositions()
+    /// <summary>Copies of the tracked positions of the files <paramref name="include"/> picks (for re-keying after renames).</summary>
+    public List<(Guid User, Guid Item, TrackedPosition Position)> AllPositions(Func<Guid, bool>? include = null)
     {
         lock (_lock)
         {
-            return _users.SelectMany(u => u.Value.Items.Select(i => (u.Key, i.Key, new TrackedPosition { P = i.Value.P, F = i.Value.F, T = i.Value.T, S = i.Value.S, N = i.Value.N }))).ToList();
+            return _users.SelectMany(u => u.Value.Items.Where(i => include?.Invoke(i.Key) ?? true).Select(i => (u.Key, i.Key, i.Value.Copy()))).ToList();
         }
     }
 
@@ -296,25 +321,17 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>Copies of every bookmark list (for re-keying after renames); changing them changes nothing stored.</summary>
-    public List<(Guid User, Guid Book, List<Bookmark> Bookmarks)> AllBookmarks()
+    /// <summary>
+    /// Copies of the bookmark lists of the books <paramref name="include"/> picks (for re-keying after renames); changing
+    /// them changes nothing stored.
+    /// </summary>
+    public List<(Guid User, Guid Book, List<Bookmark> Bookmarks)> AllBookmarks(Func<Guid, bool>? include = null)
     {
         lock (_lock)
         {
-            return _users.SelectMany(u => u.Value.Bookmarks.Select(b => (u.Key, b.Key, b.Value.Select(Copy).ToList()))).ToList();
+            return _users.SelectMany(u => u.Value.Bookmarks.Where(b => include?.Invoke(b.Key) ?? true).Select(b => (u.Key, b.Key, b.Value.Select(x => x.Copy()).ToList()))).ToList();
         }
     }
-
-    private static Bookmark Copy(Bookmark b) => new()
-    {
-        Id = b.Id,
-        FileIndex = b.FileIndex,
-        PositionTicks = b.PositionTicks,
-        Note = b.Note,
-        CreatedUtc = b.CreatedUtc,
-        S = b.S,
-        N = b.N
-    };
 
     /// <summary>Replaces one book's bookmarks with re-pointed ones under a (possibly new) book id.</summary>
     public void MoveBookmarks(Guid userId, Guid fromBook, Guid toBook, IEnumerable<Bookmark> bookmarks)
@@ -374,7 +391,8 @@ public sealed class ProgressStore : IDisposable
     /// <summary>Adds a bookmark; null when the book already has <see cref="MaxBookmarksPerBook"/> of this user's.</summary>
     public Bookmark? AddBookmark(Guid userId, Guid bookId, int fileIndex, long positionTicks, string? note, Library.FileKey? key = null)
     {
-        var bm = new Bookmark { FileIndex = fileIndex, PositionTicks = Math.Max(0, positionTicks), Note = (note ?? string.Empty).Trim(), S = key?.Size, N = key?.Name };
+        var bm = new Bookmark { FileIndex = fileIndex, PositionTicks = Math.Max(0, positionTicks), Note = (note ?? string.Empty).Trim() };
+        bm.Follow(key);
         if (bm.Note.Length > 500)
         {
             bm.Note = bm.Note[..500];
@@ -420,42 +438,11 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    public void Flush()
-    {
-        string json;
-        long version;
-        lock (_lock)
-        {
-            if (!_dirty)
-            {
-                return;
-            }
+    public void Flush() => _save.Flush();
 
-            json = JsonSerializer.Serialize(_users, JsonOptions);
-            version = _version;
-            _dirty = false;
-        }
+    public void Dispose() => _save.Dispose();
 
-        if (!_file.Write(json, version))
-        {
-            lock (_lock)
-            {
-                _dirty = true; // try again with the next save
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        _saveTimer.Dispose();
-        Flush();
-    }
-
-    private void MarkDirty()
-    {
-        _dirty = true;
-        _version++;
-    }
+    private void MarkDirty() => _save.MarkDirty();
 
     private UserProgress GetOrCreate(Guid userId)
     {

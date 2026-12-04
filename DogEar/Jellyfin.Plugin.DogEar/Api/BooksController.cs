@@ -177,6 +177,7 @@ public sealed class BooksController : AudiobooksControllerBase
 
         // Books renamed away or removed since are left out, and the next ones move up (a rename moves a book's history to
         // its new id).
+        var libraries = Books.GetUserLibraryIds(user);
         foreach (var (bookId, seconds) in topBooks)
         {
             if (dto.TopBooks.Count == Playback.ListeningStats.TopBooks)
@@ -184,7 +185,7 @@ public sealed class BooksController : AudiobooksControllerBase
                 break;
             }
 
-            if (Books.Index.GetBook(bookId) is { } book && Books.CanAccess(book, user))
+            if (Books.Index.GetBook(bookId) is { } book && Books.CanAccess(book, user, libraries))
             {
                 dto.TopBooks.Add(new BookTimeDto { Book = Books.ToSummary(book, user), Seconds = seconds });
             }

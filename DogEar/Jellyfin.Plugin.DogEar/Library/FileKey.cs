@@ -19,5 +19,8 @@ public sealed record FileKey(long Size, string Name)
         return new FileKey(size.Value, System.IO.Path.GetFileName(path).ToLowerInvariant());
     }
 
+    /// <summary>The key stored as a size and a lower-case name; null when either is missing.</summary>
+    public static FileKey? Of(long? size, string? name) => size is > 0 && name is not null ? new FileKey(size.Value, name) : null;
+
     public bool SameFile(FileKey other) => other.Size == Size && string.Equals(other.Name, Name, StringComparison.Ordinal);
 }

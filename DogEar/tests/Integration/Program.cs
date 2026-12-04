@@ -880,13 +880,13 @@ Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
-BookService.StartOverLifetime = TimeSpan.FromMilliseconds(50);
+svc.StartOverLifetime = TimeSpan.FromMilliseconds(50);
 svc.NoteStartOver(relisten, user, true);
 await Task.Delay(100);
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: lapses when the book doesn't start in time", svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
-BookService.StartOverLifetime = TimeSpan.FromMinutes(2);
+svc.StartOverLifetime = TimeSpan.FromMinutes(2);
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";

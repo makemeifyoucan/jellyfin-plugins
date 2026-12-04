@@ -19,19 +19,16 @@ public sealed class ScanState : IDisposable
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromDays(7);
 
     private readonly object _lock = new();
-    private readonly Storage.JsonFile _file;
-    private readonly Timer _saveTimer;
+    private readonly Storage.BatchedSave _save;
     private Data _data;
-    private bool _dirty;
-    private long _version;
 
     public ScanState(IApplicationPaths paths, ILogger<ScanState> logger)
     {
-        _file = new Storage.JsonFile(paths, "scan-state.json", logger);
-        _data = _file.Read<Data>() ?? new Data();
+        var file = new Storage.JsonFile(paths, "scan-state.json", logger);
+        _data = file.Read<Data>() ?? new Data();
         _data.Tried = new Dictionary<string, DateTime>(_data.Tried ?? new(), StringComparer.Ordinal);
         _data.Chapters ??= new();
-        _saveTimer = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), TimeSpan.FromSeconds(30));
     }
 
     /// <summary>True when this exact book (key, title and author) was tried without result within the retry period.</summary>
@@ -111,42 +108,11 @@ public sealed class ScanState : IDisposable
         }
     }
 
-    public void Flush()
-    {
-        string json;
-        long version;
-        lock (_lock)
-        {
-            if (!_dirty)
-            {
-                return;
-            }
+    public void Flush() => _save.Flush();
 
-            json = JsonSerializer.Serialize(_data);
-            version = _version;
-            _dirty = false;
-        }
+    public void Dispose() => _save.Dispose();
 
-        if (!_file.Write(json, version))
-        {
-            lock (_lock)
-            {
-                _dirty = true;
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        _saveTimer.Dispose();
-        Flush();
-    }
-
-    private void MarkDirty()
-    {
-        _dirty = true;
-        _version++;
-    }
+    private void MarkDirty() => _save.MarkDirty();
 
     private sealed class Data
     {

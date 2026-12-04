@@ -36,13 +36,8 @@ public sealed class ListeningData
 }
 
 /// <summary>A book's first file, by size and lower-case name (see <see cref="Library.FileKey"/>).</summary>
-public sealed class BookFile
+public sealed class BookFile : FileBound
 {
-    public long? S { get; set; }
-
-    public string? N { get; set; }
-
-    public Library.FileKey? Key => S is > 0 && N is not null ? new Library.FileKey(S.Value, N) : null;
 }
 
 /// <summary>
@@ -55,24 +50,27 @@ public sealed class ListeningLog : IDisposable
     public static readonly TimeSpan Kept = TimeSpan.FromDays(400);
 
     private const string HourFormat = "yyyyMMddHH";
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
-
     private readonly object _lock = new();
-    private readonly Storage.JsonFile _file;
-    private readonly Timer _saveTimer;
+    private readonly Storage.BatchedSave _save;
     private readonly ListeningData _data;
     private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
     private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore)> _undoable = new(); // see UndoFinish
     private string? _prunedBefore;
-    private bool _dirty;
-    private long _version;
 
     public ListeningLog(IApplicationPaths paths, ILogger<ListeningLog> logger)
     {
-        _file = new Storage.JsonFile(paths, "listening.json", logger);
-        _data = _file.Read<ListeningData>(JsonOptions) ?? new();
+        var file = new Storage.JsonFile(paths, "listening.json", logger);
+        _data = file.Read<ListeningData>() ?? new();
         // Listening adds a little every few seconds; a minute's worth lost in a crash is nothing.
-        _saveTimer = new Timer(_ => Flush(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        _save = new Storage.BatchedSave(
+            file,
+            _lock,
+            () =>
+            {
+                Prune(DateTime.UtcNow - Kept);
+                return JsonSerializer.Serialize(_data);
+            },
+            TimeSpan.FromMinutes(1));
     }
 
     public static string HourKey(DateTime utc) => utc.ToString(HourFormat, CultureInfo.InvariantCulture);
@@ -228,12 +226,12 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    /// <summary>The books whose history can follow a rename: those with a first file remembered.</summary>
-    public List<(Guid Book, Library.FileKey? FirstFile)> KnownBooks()
+    /// <summary>The books whose history can follow a rename (those with a first file remembered), of those <paramref name="include"/> picks.</summary>
+    public List<(Guid Book, Library.FileKey? FirstFile)> KnownBooks(Func<Guid, bool>? include = null)
     {
         lock (_lock)
         {
-            return _data.Books.Select(b => (b.Key, b.Value.Key)).ToList();
+            return _data.Books.Where(b => include?.Invoke(b.Key) ?? true).Select(b => (b.Key, b.Value.Key)).ToList();
         }
     }
 
@@ -279,37 +277,9 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    public void Flush()
-    {
-        string json;
-        long version;
-        lock (_lock)
-        {
-            if (!_dirty)
-            {
-                return;
-            }
+    public void Flush() => _save.Flush();
 
-            Prune(DateTime.UtcNow - Kept);
-            json = JsonSerializer.Serialize(_data, JsonOptions);
-            version = _version;
-            _dirty = false;
-        }
-
-        if (!_file.Write(json, version))
-        {
-            lock (_lock)
-            {
-                _dirty = true; // try again with the next save
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        _saveTimer.Dispose();
-        Flush();
-    }
+    public void Dispose() => _save.Dispose();
 
     // An hour holds at most an hour of a book.
     private static void AddCapped(Dictionary<Guid, int> books, Guid bookId, int seconds) =>
@@ -350,11 +320,7 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    private void MarkDirty()
-    {
-        _dirty = true;
-        _version++;
-    }
+    private void MarkDirty() => _save.MarkDirty();
 
     private UserListening GetOrCreate(Guid userId)
     {

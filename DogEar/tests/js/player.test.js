@@ -82,7 +82,7 @@ async function setup(hash, overrides) {
     const calls = [];
     const routes = {
         'Audiobooks/Client/Config': { SkipBackSeconds: 30, SkipForwardSeconds: 30, ResumeRewindSeconds: 5, PreviousChapterThresholdSeconds: 5, ShowHomeShelf: true, ShowDetailButtons: true, AlwaysShowNativeStopButton: true, HomeShelfLimit: 12, IsAdmin: true,
-            ShowRecentlyAddedShelf: true, ShowNextInSeries: true, HideNativeContinueListening: true, OpenLibrariesInBrowser: true, LibraryIds: ['abc00000000000000000000000000001'], CardScale: 1.25, TextScale: 1.1 },
+            ShowRecentlyAddedShelf: true, HideNativeContinueListening: true, OpenLibrariesInBrowser: true, LibraryIds: ['abc00000000000000000000000000001'], CardScale: 1.25, TextScale: 1.1 },
         'Audiobooks/Home': { ContinueListening: [single.Book, Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension', NextInSeries: true, Progress: { IsStarted: false, IsFinished: false, Percent: 0 } })], RecentlyAdded: [multi.Book], Sections: DEFAULT_SECTIONS },
         'Audiobooks/Locate/fedc0000000000000000000000000001': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book1', Author: 'Andy Weir' },
         'Audiobooks/Locate/fedc0000000000000000000000000002': { LibraryId: 'abc00000000000000000000000000001', Author: 'Brandon Sanderson', Series: 'Mistborn' },
@@ -893,13 +893,13 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const a = addAudio(w, CRED, 28 * 60 - 6); // 6 s before the end credits
         await wait(1300);
         const banner = doc.querySelector('.abp-upnext');
-        check('up next shown in the last seconds', banner && banner.classList.contains('abp-open') && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
+        check('up next shown in the last seconds', banner && !banner.classList.contains('upNextDialog-hidden') && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
         a.currentTime = 28 * 60 + 1; // the story is over
         await wait(1300);
         check('book marked finished', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1);
         check('next book started', posted(calls, 'Audiobooks/Books/book6/Play').length === 1);
         check('end credits not played to the end (no stop needed)', !calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop'));
-        check('banner closed', !doc.querySelector('.abp-upnext.abp-open'));
+        check('banner closed', !doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)'));
         w.close();
     }
 
@@ -909,7 +909,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const a = addAudio(w, CRED, 28 * 60 - 6);
         await wait(1300);
         doc.querySelector('.abp-upnext [data-act="cancel"]').click();
-        check('cancel hides up next', !doc.querySelector('.abp-upnext.abp-open'));
+        check('cancel hides up next', !doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)'));
         check('hidden up next is out of reach of focus (not only faded out)', doc.querySelector('.abp-upnext').classList.contains('hide'));
         a.currentTime = 28 * 60 + 2;
         await wait(1300);
@@ -1045,7 +1045,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('boost button offered', !!btn);
         btn.click();
         const input = src.out[0];
-        check('boost on: compressor in the chain', input.out[0].kind === 'compressor' && input.out[0].out[0].kind === 'gain' && btn.classList.contains('abp-active'));
+        check('boost on: compressor in the chain', input.out[0].kind === 'compressor' && input.out[0].out[0].kind === 'gain' && btn.classList.contains('buttonActive'));
         const boostSaves = () => calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Settings').map(c => c.body.Boost);
         check('boost remembered per book, on the server', boostSaves().join() === 'true' && w.localStorage.getItem('abp.boost.book1') === null, boostSaves().join());
         btn.click();
@@ -1060,7 +1060,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('no context until the listener asks', !w.__contexts);
         await openQueue(w);
         doc.querySelector('.abp-player [data-act="boost"]').click();
-        check('boost makes its own graph on a tap', w.__contexts === 1 && doc.querySelector('.abp-player [data-act="boost"]').classList.contains('abp-active'));
+        check('boost makes its own graph on a tap', w.__contexts === 1 && doc.querySelector('.abp-player [data-act="boost"]').classList.contains('buttonActive'));
         w.close();
     }
     {
@@ -1295,7 +1295,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         q('[data-act="boost"]').click();
         await wait(50);
         m = sent().pop();
-        check('cast: voice boost, switched there', m.op === 'boost' && m.on === true && q('[data-act="boost"]').classList.contains('abp-active'), JSON.stringify(m));
+        check('cast: voice boost, switched there', m.op === 'boost' && m.on === true && q('[data-act="boost"]').classList.contains('buttonActive'), JSON.stringify(m));
         // Jellyfin's bar moves only at the device's reports: DogEar writes the chapter's position each second.
         const jf = jellyfinBar(w, pm, away);
         jf.update(25 * 60, 30 * 60);

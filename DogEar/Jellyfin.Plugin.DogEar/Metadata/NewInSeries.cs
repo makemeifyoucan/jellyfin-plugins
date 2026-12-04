@@ -73,16 +73,13 @@ public sealed class NewInSeries
     /// <summary>The pause between two series' listings in the daily check.</summary>
     public static readonly TimeSpan SeriesPause = TimeSpan.FromMilliseconds(250);
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
-
     private readonly SeriesLookup _series;
     private readonly BookService _books;
     private readonly IUserManager _users;
-    private readonly Storage.JsonFile _file;
+    private readonly Storage.BatchedSave _save;
     private readonly ILogger<NewInSeries> _logger;
     private readonly object _lock = new();
     private readonly NewInSeriesData _data;
-    private long _version;
 
     public NewInSeries(SeriesLookup series, BookService books, IUserManager users, IApplicationPaths paths, ILogger<NewInSeries> logger)
     {
@@ -90,8 +87,9 @@ public sealed class NewInSeries
         _books = books;
         _users = users;
         _logger = logger;
-        _file = new Storage.JsonFile(paths, "new-in-series.json", logger);
-        _data = _file.Read<NewInSeriesData>(JsonOptions) ?? new();
+        var file = new Storage.JsonFile(paths, "new-in-series.json", logger);
+        _data = file.Read<NewInSeriesData>() ?? new();
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), every: null); // saved after each check
     }
 
     public static string KeyOf(string series, string? author) => series.Trim().ToLowerInvariant() + "\n" + (author ?? string.Empty).Trim().ToLowerInvariant();
@@ -109,9 +107,10 @@ public sealed class NewInSeries
         var started = new Dictionary<string, (string Series, string? Author)>(StringComparer.Ordinal);
         foreach (var user in _users.GetUsers())
         {
+            var libraries = _books.GetUserLibraryIds(user);
             foreach (var series in bySeries.Where(g => !started.ContainsKey(g.Key)))
             {
-                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanAccess(b, user)) is { } book)
+                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanAccess(b, user, libraries)) is { } book)
                 {
                     started[series.Key] = (book.Series!, book.Author);
                 }
@@ -163,11 +162,11 @@ public sealed class NewInSeries
                     watch.New.RemoveAll(n => !n.ShownAt(now) || owns(n.ToEntry()));
                 }
 
-                _version++;
+                _save.MarkDirty();
             }
         }
 
-        Save();
+        _save.Flush();
         if (found > 0)
         {
             _logger.LogInformation("DogEar: {Count} new books in series being listened to", found);
@@ -197,18 +196,25 @@ public sealed class NewInSeries
                 .ToList();
         }
 
-        var mineBySeries = watched.Count > 0 && mine is not null
-            ? mine.Where(x => !string.IsNullOrWhiteSpace(x.Book.Series)).ToLookup(x => KeyOf(x.Book.Series!, x.Book.Author))
-            : null;
+        if (watched.Count == 0)
+        {
+            return new List<NewBookDto>();
+        }
+
+        // The user's books by series, as the check grouped them (a book without an author is in the author-less series).
+        // Without the caller's list: the books of the watched series that the user can open.
+        var libraries = mine is null ? _books.GetUserLibraryIds(user) : null;
+        var watchedKeys = watched.Select(w => w.Key).ToHashSet(StringComparer.Ordinal);
+        var bySeries = (mine ?? _books.Index.GetBooks()
+                .Where(b => !string.IsNullOrWhiteSpace(b.Series) && watchedKeys.Contains(KeyOf(b.Series, b.Author)) && _books.CanAccess(b, user, libraries))
+                .Select(b => (Book: b, Resume: _books.GetResume(b, user)))
+                .ToList())
+            .Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))
+            .ToLookup(x => KeyOf(x.Book.Series!, x.Book.Author));
         var list = new List<NewBookDto>();
         foreach (var (key, watch, fresh) in watched)
         {
-            // The series' books as the check grouped them (a book without an author is in the author-less series).
-            var books = mineBySeries?[key].ToList()
-                ?? _books.Index.GetBooks()
-                    .Where(b => !string.IsNullOrWhiteSpace(b.Series) && KeyOf(b.Series, b.Author) == key && _books.CanAccess(b, user))
-                    .Select(b => (Book: b, Resume: _books.GetResume(b, user)))
-                    .ToList();
+            var books = bySeries[key].ToList();
             if (!books.Any(x => x.Resume is { IsStarted: true } or { IsFinished: true }))
             {
                 continue; // a series this user isn't reading
@@ -244,17 +250,4 @@ public sealed class NewInSeries
     }
 
     private bool HasListened(Book book, User user) => _books.GetResume(book, user) is { IsStarted: true } or { IsFinished: true };
-
-    private void Save()
-    {
-        string json;
-        long version;
-        lock (_lock)
-        {
-            json = JsonSerializer.Serialize(_data, JsonOptions);
-            version = _version;
-        }
-
-        _file.Write(json, version);
-    }
 }

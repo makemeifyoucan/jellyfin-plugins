@@ -116,7 +116,7 @@ public sealed partial class BookService
     {
         foreach (var id in plan.ItemIds)
         {
-            _intents[(userId, id)] = DateTime.UtcNow;
+            _intents.Set((userId, id), true);
         }
     }
 
@@ -162,31 +162,18 @@ public sealed partial class BookService
     /// <summary>
     /// True when the plugin itself just started this item, so the auto-resume watcher should leave it alone.
     /// </summary>
-    public bool ConsumeIntent(Guid userId, Guid itemId)
-    {
-        if (_intents.TryRemove((userId, itemId), out var when))
-        {
-            return DateTime.UtcNow - when < IntentLifetime;
-        }
-
-        // Tidy old entries now and then.
-        if (_intents.Count > 500)
-        {
-            foreach (var kv in _intents.Where(kv => DateTime.UtcNow - kv.Value > IntentLifetime).ToList())
-            {
-                _intents.TryRemove(kv.Key, out _);
-            }
-        }
-
-        return false;
-    }
+    public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
 
     // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
     // a device that can't be reached, or a start that fails, leaves their place as it was.
-    private readonly ConcurrentDictionary<(Guid User, Guid Book), DateTime> _startOvers = new();
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book), bool> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
 
     /// <summary>Gets or sets how long a "Play from beginning" waits for the book to start before it lapses.</summary>
-    public static TimeSpan StartOverLifetime { get; set; } = TimeSpan.FromMinutes(2);
+    public TimeSpan StartOverLifetime
+    {
+        get => _startOvers.Lifetime;
+        set => _startOvers.Lifetime = value;
+    }
 
     /// <summary>
     /// Notes a play request for the book: a "Play from beginning" waits for playback to start (see
@@ -196,18 +183,18 @@ public sealed partial class BookService
     {
         if (startOver)
         {
-            _startOvers[(user.Id, book.Id)] = DateTime.UtcNow;
+            _startOvers.Set((user.Id, book.Id), true);
         }
         else
         {
-            _startOvers.TryRemove((user.Id, book.Id), out _);
+            _startOvers.TryTake((user.Id, book.Id));
         }
     }
 
     /// <summary>A file of the book started playing for the user: carries out their "Play from beginning", if one waits.</summary>
     public bool StartedPlaying(Book book, User user)
     {
-        if (!_startOvers.TryRemove((user.Id, book.Id), out var asked) || DateTime.UtcNow - asked > StartOverLifetime)
+        if (!_startOvers.TryTake((user.Id, book.Id)))
         {
             return false;
         }
@@ -217,13 +204,13 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Called before a position (short of the end) is recorded in a file that wasn't in progress. If the book is
+    /// A position short of the end is about to be recorded in a file that wasn't in progress. If the book is
     /// finished, this is a new listen, and the files after this one were finished on the last listen, not this one: they
     /// stop counting as finished, keeping when they were heard. Otherwise, at the end of each file of the new listen,
     /// that file and every file after it would be finished, so the book would read as finished: off Continue Listening,
     /// and the next Play would start it over. A book not finished (going back to an earlier part) is left as it is.
     /// </summary>
-    public void ListeningAgain(Book? book, User user, Guid fileId)
+    private void ListeningAgain(Book? book, User user, Guid fileId)
     {
         var at = book?.IndexOf(fileId) ?? -1;
         if (book is null || at < 0 || GetResume(book, user) is not { IsFinished: true } resume)
@@ -253,17 +240,11 @@ public sealed partial class BookService
     public void MarkFinished(Book book, User user)
     {
         var wasFinished = GetResume(book, user).IsFinished;
-        foreach (var f in book.Files)
+        for (var i = 0; i < book.Files.Count; i++)
         {
-            _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, KeyAt(book, f));
-            var ud = LiveUserData(user, f, out var live);
-            if (ud is not null)
-            {
-                ud.Played = true;
-                ud.PlaybackPositionTicks = 0;
-                ud.LastPlayedDate = DateTime.UtcNow;
-                _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
-            }
+            var f = book.Files[i];
+            _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
+            SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
 
         NoteFinished(book, user, wasFinished, byHand: true);
@@ -287,14 +268,35 @@ public sealed partial class BookService
         _store.Remove(user.Id, book.Files.Select(f => f.Id));
         foreach (var f in book.Files)
         {
-            var ud = LiveUserData(user, f, out var live);
-            if (ud is not null && (ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue))
-            {
-                ud.Played = false;
-                ud.PlaybackPositionTicks = 0;
-                ud.LastPlayedDate = null;
-                _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
-            }
+            ClearWatched(user, f);
+        }
+    }
+
+    // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.
+    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason)
+    {
+        var ud = LiveUserData(user, file, out var live);
+        if (ud is null)
+        {
+            return;
+        }
+
+        ud.Played = played;
+        ud.PlaybackPositionTicks = position;
+        ud.LastPlayedDate = lastPlayed;
+        _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
+    }
+
+    // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
+    private void ClearWatched(User user, BaseItem file)
+    {
+        var ud = LiveUserData(user, file, out var live);
+        if (ud is not null && (ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue))
+        {
+            ud.Played = false;
+            ud.PlaybackPositionTicks = 0;
+            ud.LastPlayedDate = null;
+            _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
         }
     }
 
@@ -314,40 +316,20 @@ public sealed partial class BookService
         {
             var f = book.Files[i];
             var rt = f.RunTimeTicks ?? 0;
-            var ud = LiveUserData(user, f, out var live);
             if (bookPositionTicks >= acc + rt && rt > 0)
             {
-                _store.Set(user.Id, f.Id, rt, true, KeyAt(book, f));
-                if (ud is not null)
-                {
-                    ud.Played = true;
-                    ud.PlaybackPositionTicks = 0;
-                    ud.LastPlayedDate = now.AddSeconds(-(book.Files.Count - i));
-                    _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
-                }
+                _store.Set(user.Id, f.Id, rt, true, book.KeyAt(i));
+                SaveWatched(user, f, true, 0, now.AddSeconds(-(book.Files.Count - i)), UserDataSaveReason.TogglePlayed);
             }
             else if (bookPositionTicks > acc)
             {
-                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, KeyAt(book, f));
-                if (ud is not null)
-                {
-                    ud.Played = false;
-                    ud.PlaybackPositionTicks = bookPositionTicks - acc;
-                    ud.LastPlayedDate = now;
-                    _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
-                }
+                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, book.KeyAt(i));
+                SaveWatched(user, f, false, bookPositionTicks - acc, now, UserDataSaveReason.PlaybackProgress);
             }
             else
             {
                 _store.Remove(user.Id, new[] { f.Id });
-
-                if (ud is not null && (ud.Played || ud.PlaybackPositionTicks > 0 || ud.LastPlayedDate.HasValue))
-                {
-                    ud.Played = false;
-                    ud.PlaybackPositionTicks = 0;
-                    ud.LastPlayedDate = null;
-                    _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
-                }
+                ClearWatched(user, f);
             }
 
             acc += rt;

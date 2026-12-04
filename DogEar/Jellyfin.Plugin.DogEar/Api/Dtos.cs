@@ -415,8 +415,6 @@ public sealed class ClientConfigDto
 
     public bool ShowRecentlyAddedShelf { get; set; }
 
-    public bool ShowNextInSeries { get; set; }
-
     public bool ShowListenAgainShelf { get; set; }
 
     public bool ShowNewInSeriesShelf { get; set; }

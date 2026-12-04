@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
@@ -48,7 +49,8 @@ public sealed class BookOverride
 
     public string? FirstFileName { get; set; }
 
-    public FileKey? FirstFile => FirstFileSize is > 0 && FirstFileName is not null ? new FileKey(FirstFileSize.Value, FirstFileName) : null;
+    [JsonIgnore]
+    public FileKey? FirstFile => FileKey.Of(FirstFileSize, FirstFileName);
 
     /// <summary>Gets or sets the chapters an admin edited.</summary>
     public ChapterEdit? Chapters { get; set; }
@@ -84,6 +86,7 @@ public sealed class ChapterEdit
     /// <summary>Gets or sets titles for the files of a book whose chapters are its files.</summary>
     public Dictionary<int, string>? Titles { get; set; }
 
+    [JsonIgnore]
     public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
 
     public ChapterEdit Copy() => new()
@@ -150,11 +153,12 @@ public sealed class BookOverrides
         }
     }
 
-    public List<KeyValuePair<string, BookOverride>> All()
+    /// <summary>Copies of the edits of the book paths <paramref name="include"/> picks.</summary>
+    public List<KeyValuePair<string, BookOverride>> All(Func<string, bool>? include = null)
     {
         lock (_lock)
         {
-            return _items.Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Copy())).ToList();
+            return _items.Where(kv => include?.Invoke(kv.Key) ?? true).Select(kv => KeyValuePair.Create(kv.Key, kv.Value.Copy())).ToList();
         }
     }
 

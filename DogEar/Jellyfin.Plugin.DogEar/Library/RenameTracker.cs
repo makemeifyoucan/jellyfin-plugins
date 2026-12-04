@@ -119,10 +119,12 @@ public sealed class RenameTracker : IHostedService
                 return 0;
             }
 
+            // Only entries of a file or book that isn't in the index any more are copied out of the stores.
+            var bookIds = books.Select(b => b.Id).ToHashSet();
             var moved = 0;
             moved += MovePositions(files, keyed);
-            moved += MoveBookmarks(books, files, keyed);
-            moved += MoveByFirstFile(books, files, keyed);
+            moved += MoveBookmarks(bookIds, files, keyed);
+            moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files, ct).ConfigureAwait(false);
 
             if (moved > 0)
@@ -155,9 +157,9 @@ public sealed class RenameTracker : IHostedService
     private int MovePositions(Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
         var moved = 0;
-        foreach (var (userId, itemId, pos) in _store.AllPositions())
+        foreach (var (userId, itemId, pos) in _store.AllPositions(id => !files.ContainsKey(id)))
         {
-            if (files.ContainsKey(itemId) || pos.Key is not { } key || Find(keyed, key) is not Guid target
+            if (pos.Key is not { } key || Find(keyed, key) is not Guid target
                 || !Gone(itemId) || !_store.MovePosition(userId, itemId, target))
             {
                 continue;
@@ -176,23 +178,17 @@ public sealed class RenameTracker : IHostedService
     /// </summary>
     private void PushToJellyfin(Guid userId, BaseItem file, TrackedPosition pos) => WatchSync.Push(_users, _userData, _logger, userId, file, pos);
 
-    private int MoveBookmarks(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private int MoveBookmarks(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
-        var bookIds = books.Select(b => b.Id).ToHashSet();
         var moved = 0;
-        foreach (var (userId, bookId, list) in _store.AllBookmarks())
+        foreach (var (userId, bookId, list) in _store.AllBookmarks(id => !bookIds.Contains(id)))
         {
-            if (bookIds.Contains(bookId))
-            {
-                continue;
-            }
-
             // Each bookmark goes to the book its file is in now (a book split across folders keeps all of them).
             var targets = new Dictionary<Guid, BookmarkTarget>();
             var unmatched = new List<Bookmark>();
             foreach (var bm in list)
             {
-                if (bm.S is not > 0 || bm.N is null || Find(keyed, new FileKey(bm.S.Value, bm.N)) is not Guid fileId)
+                if (bm.Key is not { } key || Find(keyed, key) is not Guid fileId)
                 {
                     unmatched.Add(bm);
                     continue;
@@ -236,21 +232,21 @@ public sealed class RenameTracker : IHostedService
 
     // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
     // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
-    private int MoveByFirstFile(IReadOnlyList<Book> books, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private int MoveByFirstFile(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
-        var entries = _store.AllSettings()
+        Func<Guid, bool> gone = id => !bookIds.Contains(id);
+        var entries = _store.AllSettings(gone)
             .Select(s => (s.Book, s.Settings.Key, Move: (Func<Book, int>)(to => _store.MoveSettings(s.User, s.Book, to.Id, to.KeyAt(0)))))
-            .Concat(_books.Listening.KnownBooks()
+            .Concat(_books.Listening.KnownBooks(gone)
                 .Select(b => (b.Book, Key: b.FirstFile, Move: (Func<Book, int>)(to =>
                 {
                     _books.Listening.MoveBook(b.Book, to.Id, to.KeyAt(0));
                     return 1;
                 }))));
-        var bookIds = books.Select(b => b.Id).ToHashSet();
         var moved = 0;
         foreach (var (bookId, firstFile, move) in entries)
         {
-            if (bookIds.Contains(bookId) || firstFile is not { } key || Find(keyed, key) is not Guid fileId || !Moved(bookId, files))
+            if (firstFile is not { } key || Find(keyed, key) is not Guid fileId || !Moved(bookId, files))
             {
                 continue;
             }
@@ -265,9 +261,9 @@ public sealed class RenameTracker : IHostedService
     {
         var moved = 0;
         var bookKeys = books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
-        foreach (var (path, o) in _overrides.All())
+        foreach (var (path, o) in _overrides.All(path => !bookKeys.Contains(path)))
         {
-            if (bookKeys.Contains(path) || o.FirstFile is not { } first || Find(keyed, first) is not Guid fileId
+            if (o.FirstFile is not { } first || Find(keyed, first) is not Guid fileId
                 || Directory.Exists(path) || File.Exists(path))
             {
                 continue;
