@@ -301,7 +301,7 @@ function fakePm(extra = {}) {
         ctx.state = 'suspended';
         w.__webClientFixes.wakeAudio('x');
         await wait(50);
-        check('report: none before Jellyfin has signed in', posts.length === 0 && w.__webClientFixes.applied['wake-audio'] === 1);
+        check('report: none before Jellyfin has signed in', posts.length === 0 && appliedCount(w, 'wake-audio') === 1);
         const later = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { later.push(JSON.parse(r.data)); return Promise.resolve(); } };
         await wait(2200);
@@ -334,7 +334,7 @@ function fakePm(extra = {}) {
         offset = 61000;
         held[0].fn();
         await wait(50);
-        check('count: ...which carries both, with the latest detail', posts.length === 2 && posts[1].body.Count === 2 && /before play/.test(posts[1].body.Detail) && w.__webClientFixes.applied['stale-player'] === 3, JSON.stringify(posts.map(p => p.body)));
+        check('count: ...which carries both, with the latest detail', posts.length === 2 && posts[1].body.Count === 2 && /before play/.test(posts[1].body.Detail) && appliedCount(w, 'stale-player') === 3, JSON.stringify(posts.map(p => p.body)));
         check('count: nothing left to report: no further timer', held.length === 1);
         w.close();
     });
@@ -346,13 +346,13 @@ function fakePm(extra = {}) {
         await wait(300);
         pm.play({ ids: ['a'] });
         check('stale: leftover cleared before play, so it plays', pm.plays.length === 1 && pm.swallowed === 0);
-        check('stale: counted', w.__webClientFixes.applied['stale-player'] === 1 && /before play \(Html Audio Player\)/.test(w.__webClientFixes.log[0].detail));
+        check('stale: counted', appliedCount(w, 'stale-player') === 1 && /before play \(Html Audio Player\)/.test(w.__webClientFixes.log[0].detail));
         await wait(50);
         check('stale: reported to the server', posts.length === 1 && posts[0].url === 'http://srv/WebClientFixes/Applied' && posts[0].body.Fix === 'stale-player');
         pm._loaded = false; // leftover again
         pm.play({ ids: ['b'] });
         await wait(50);
-        check('stale: second repair within a minute not reported again', pm.plays.length === 2 && w.__webClientFixes.applied['stale-player'] === 2 && posts.length === 1);
+        check('stale: second repair within a minute not reported again', pm.plays.length === 2 && appliedCount(w, 'stale-player') === 2 && posts.length === 1);
         w.close();
     });
     test('stale-player', async check => {
@@ -361,7 +361,7 @@ function fakePm(extra = {}) {
         await wait(700);
         w.NavigationHelper = { playbackManager: pm }; // the app's native plugins load after this script
         await wait(4600);
-        check('stale: playbackManager handed out later is found; leftover cleared when idle', pm._currentPlayer === null && w.__webClientFixes.applied['stale-player'] === 1);
+        check('stale: playbackManager handed out later is found; leftover cleared when idle', pm._currentPlayer === null && appliedCount(w, 'stale-player') === 1);
         w.close();
     });
     test('stale-player', async check => {
@@ -369,7 +369,7 @@ function fakePm(extra = {}) {
         pm._loaded = true;
         const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
         await wait(4600);
-        check('stale: a player with something loaded is left alone', pm._currentPlayer !== null && !w.__webClientFixes.applied['stale-player']);
+        check('stale: a player with something loaded is left alone', pm._currentPlayer !== null && !appliedCount(w, 'stale-player'));
         w.close();
     });
     test('stale-player', async check => {
@@ -395,7 +395,7 @@ function fakePm(extra = {}) {
         const { w } = await setup(['stale-player', 'shuffle-order'], { before: win => { win.Events = jellyfinEvents(); } });
         w.Events.on(pm, 'playbackstart', () => {});
         await wait(4600);
-        check('stale: a browser (no Android app): its playbackManager is left as it is', w.__webClientFixes.found.playbackManager && pm.play.__wcfShuffle && pm._currentPlayer !== null && !w.__webClientFixes.applied['stale-player']);
+        check('stale: a browser (no Android app): its playbackManager is left as it is', w.__webClientFixes.found.playbackManager && pm.play.__wcfShuffle && pm._currentPlayer !== null && !appliedCount(w, 'stale-player'));
         pm.play({ ids: ['a'] });
         check('stale: ...not even cleared before play', pm.swallowed === 1 && play !== pm.play);
         w.close();
@@ -509,7 +509,7 @@ function fakePm(extra = {}) {
         check('stale check: played by id, playbackManager\'s stop event tells it was a video: clean', checks(byId.posts).join() === 'stale-player:clean', checks(byId.posts).join());
         check('stale check: played by id with nothing saying it was a video: nothing told', checks(byIdNoEvent.posts).length === 0);
         check('stale check: audio after audio isn\'t the situation: nothing told', checks(audioToAudio.posts).length === 0);
-        check('stale check: the leftover (#8900): repaired, and told as the bug', checks(buggy.posts).join() === 'stale-player:bug' && buggy.pm._currentPlayer === null && buggy.w.__webClientFixes.applied['stale-player'] === 1, checks(buggy.posts).join());
+        check('stale check: the leftover (#8900): repaired, and told as the bug', checks(buggy.posts).join() === 'stale-player:bug' && buggy.pm._currentPlayer === null && appliedCount(buggy.w, 'stale-player') === 1, checks(buggy.posts).join());
         check('stale watch: the leftover: told, repaired, and the fix is on again here', checks(watchBuggy.posts).join() === 'stale-player:bug' && watchBuggy.pm._currentPlayer === null && watchBuggy.w.__webClientFixes.modes['stale-player'] === 'fix');
         check('stale watch: Jellyfin handling it tells nothing (clean passes are only for checks)', checks(watchFixed.posts).length === 0 && watchFixed.posts.length === 0);
         check('stale on: no checks told', checks(plain.posts).length === 0);
@@ -562,8 +562,8 @@ function fakePm(extra = {}) {
         const tapTwice = async pm => { pm.play({ items: [song('song2')] }); await wait(1000); pm.play({ items: [song('song3')] }); await wait(2600); };
         const runs = await Promise.all([changeRun(['stale-player'], 2500, tapTwice), changeRun('f=&c=stale-player', 2500, tapTwice)]);
         const [on, checked] = runs;
-        check('0.15 stale: a play during a slow change of item isn\'t taken for the leftover: nothing cleared, Jellyfin\'s own order', !on.w.__webClientFixes.applied['stale-player'] && on.pm.started.join() === 'song2' && on.pm.swallowed === 1 && on.pm._currentPlayer === on.pm.audioPlayer, JSON.stringify({ applied: on.w.__webClientFixes.applied, started: on.pm.started, log: on.w.__webClientFixes.log }));
-        check('0.15 stale check: ...and not reported as the bug', !checks(checked.posts).includes('stale-player:bug') && !checked.w.__webClientFixes.applied['stale-player'], checks(checked.posts).join());
+        check('0.15 stale: a play during a slow change of item isn\'t taken for the leftover: nothing cleared, Jellyfin\'s own order', !appliedCount(on.w, 'stale-player') && on.pm.started.join() === 'song2' && on.pm.swallowed === 1 && on.pm._currentPlayer === on.pm.audioPlayer, JSON.stringify({ applied: on.w.__webClientFixes.applied, started: on.pm.started, log: on.w.__webClientFixes.log }));
+        check('0.15 stale check: ...and not reported as the bug', !checks(checked.posts).includes('stale-player:bug') && !appliedCount(checked.w, 'stale-player'), checks(checked.posts).join());
         runs.forEach(r => r.w.close());
     });
     test('stale-player', async check => {
@@ -574,8 +574,8 @@ function fakePm(extra = {}) {
             changeRun(['stale-player'], 2500, async pm => { pm.nextTrack(song('song2')); await wait(1000); pm.play({ items: [song('song3')] }); await wait(2600); })
         ]);
         const [slow, next] = runs;
-        check('0.15 stale: a change of item slower than 3 s isn\'t cleared as idle', !slow.w.__webClientFixes.applied['stale-player'] && slow.pm.started.join() === 'song2' && !checks(slow.posts).length, JSON.stringify(slow.w.__webClientFixes.log));
-        check('0.15 stale: a change of item from nextTrack holds back the clearing before play too', !next.w.__webClientFixes.applied['stale-player'] && next.pm.started.join() === 'song2' && next.pm.swallowed === 1, JSON.stringify(next.w.__webClientFixes.log));
+        check('0.15 stale: a change of item slower than 3 s isn\'t cleared as idle', !appliedCount(slow.w, 'stale-player') && slow.pm.started.join() === 'song2' && !checks(slow.posts).length, JSON.stringify(slow.w.__webClientFixes.log));
+        check('0.15 stale: a change of item from nextTrack holds back the clearing before play too', !appliedCount(next.w, 'stale-player') && next.pm.started.join() === 'song2' && next.pm.swallowed === 1, JSON.stringify(next.w.__webClientFixes.log));
         runs.forEach(r => r.w.close());
     });
     test('stale-player', async check => {
@@ -623,7 +623,7 @@ function fakePm(extra = {}) {
         a.dispatchEvent(new w.Event('play')); // media events don't bubble: caught in the capture phase
         await wait(20);
         check('wake: woken when media plays', ctx.state === 'running' && ctx.resumes === 1);
-        check('wake: counted and reported', w.__webClientFixes.applied['wake-audio'] === 1 && /play \(was suspended\)/.test(w.__webClientFixes.log[0].detail) && posts.some(p => p.body.Fix === 'wake-audio'));
+        check('wake: counted and reported', appliedCount(w, 'wake-audio') === 1 && /play \(was suspended\)/.test(w.__webClientFixes.log[0].detail) && posts.some(p => p.body.Fix === 'wake-audio'));
         ctx.sleep(); // Android takes it again while playing
         await wait(20);
         check('0.13 wake: put to sleep while playing: woken at once (its statechange, no polling)', ctx.state === 'running' && ctx.resumes === 2);
@@ -745,7 +745,7 @@ function fakePm(extra = {}) {
         const [watched, checked, onSleep, checkSleep] = runs;
         check('0.15 wake watch: a video starting says nothing about the audio player\'s sleeping context: nothing told, still off (bug review)', !watched.posts.length && watched.w.__webClientFixes.modes['wake-audio'] === 'watch', checks(watched.posts).join());
         check('0.15 wake check: ...nor while checking', !checks(checked.posts).length && checked.ctx.resumes === 0, checks(checked.posts).join());
-        check('0.15 wake: a context asleep while only a video plays (nothing it routes plays) is left asleep', onSleep.ctx.state === 'suspended' && onSleep.ctx.resumes === 0 && !onSleep.w.__webClientFixes.applied['wake-audio']);
+        check('0.15 wake: a context asleep while only a video plays (nothing it routes plays) is left asleep', onSleep.ctx.state === 'suspended' && onSleep.ctx.resumes === 0 && !appliedCount(onSleep.w, 'wake-audio'));
         check('0.15 wake check: ...and nothing told', !checks(checkSleep.posts).length, checks(checkSleep.posts).join());
         runs.forEach(r => r.w.close());
     });
@@ -792,16 +792,16 @@ function fakePm(extra = {}) {
     };
     test('bitrate-cap', async check => {
         const s = await bitrateSetup(['bitrate-cap']);
-        check('bitrate: 5G (100 Mbps), 40 Mbps measured: 28 Mbps, not Jellyfin\'s 8.75', s.detect(40e6) === 28e6 && s.w.__webClientFixes.applied['bitrate-cap'] === 1);
+        check('bitrate: 5G (100 Mbps), 40 Mbps measured: 28 Mbps, not Jellyfin\'s 8.75', s.detect(40e6) === 28e6 && appliedCount(s.w, 'bitrate-cap') === 1);
         await wait(30);
         check('bitrate: reported, with the link speed', s.posts.length === 1 && s.posts[0].body.Fix === 'bitrate-cap' && /100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8\.75/.test(s.posts[0].body.Detail), JSON.stringify(s.posts.map(p => p.body)));
         s.link(2);
-        check('bitrate: the link reported as 2 Mbps: capped at 1.4, not 0.175', s.detect(40e6) === 1400000 && s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        check('bitrate: the link reported as 2 Mbps: capped at 1.4, not 0.175', s.detect(40e6) === 1400000 && appliedCount(s.w, 'bitrate-cap') === 2);
         s.link(100);
-        check('bitrate: measured below even Jellyfin\'s cap: nothing changes, nothing counted', s.detect(1e6) === 700000 && s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        check('bitrate: measured below even Jellyfin\'s cap: nothing changes, nothing counted', s.detect(1e6) === 700000 && appliedCount(s.w, 'bitrate-cap') === 2);
         s.w.localStorage.setItem('maxbitrate-Video-false', 28e6);
-        check('bitrate: saved again without a new detection (Jellyfin\'s hour-long cache): counted once', s.w.__webClientFixes.applied['bitrate-cap'] === 2);
-        check('bitrate: at home (Jellyfin allows 140 Mbps there): left alone', s.detect(40e6, true) === 140e6 && s.w.__webClientFixes.applied['bitrate-cap'] === 2);
+        check('bitrate: saved again without a new detection (Jellyfin\'s hour-long cache): counted once', appliedCount(s.w, 'bitrate-cap') === 2);
+        check('bitrate: at home (Jellyfin allows 140 Mbps there): left alone', s.detect(40e6, true) === 140e6 && appliedCount(s.w, 'bitrate-cap') === 2);
         check('bitrate: other settings saved as they are', (s.w.localStorage.setItem('x', 'y'), s.w.localStorage.getItem('x') === 'y'));
         s.w.close();
     });
@@ -812,7 +812,7 @@ function fakePm(extra = {}) {
     });
     test('bitrate-cap', async check => {
         const s = await bitrateSetup(['bitrate-cap'], { desktop: true });
-        check('bitrate: no downlinkMax (desktop browsers): nothing to do, nothing breaks', s.detect(40e6) === 28e6 && !s.w.__webClientFixes.applied['bitrate-cap']);
+        check('bitrate: no downlinkMax (desktop browsers): nothing to do, nothing breaks', s.detect(40e6) === 28e6 && !appliedCount(s.w, 'bitrate-cap'));
         check('0.15 bitrate: ...and saved settings aren\'t looked at there (localStorage.setItem left as it is)', !s.w.Storage.prototype.setItem.__wcfBitrate);
         s.w.close();
     });
@@ -820,7 +820,7 @@ function fakePm(extra = {}) {
         const s = await bitrateSetup('f=&c=bitrate-cap');
         s.detect(40e6);
         await wait(30);
-        check('bitrate check: the cap didn\'t matter (28 of 70 Mbps): nothing told, still fixed', checks(s.posts).length === 0 && s.w.__webClientFixes.applied['bitrate-cap'] === 1, checks(s.posts).join());
+        check('bitrate check: the cap didn\'t matter (28 of 70 Mbps): nothing told, still fixed', checks(s.posts).length === 0 && appliedCount(s.w, 'bitrate-cap') === 1, checks(s.posts).join());
         check('bitrate check: at the cap Jellyfin\'s division by 8 gives: "bug"', s.detect(150e6) === 70e6 && (await wait(30), checks(s.posts).join() === 'bitrate-cap:bug'), checks(s.posts).join());
         s.w.close();
     });
@@ -850,7 +850,7 @@ function fakePm(extra = {}) {
         const s = await bitrateSetup('f=&c=bitrate-cap', { fixed: true });
         s.detect(150e6);
         await wait(30);
-        check('bitrate check: past that cap: Jellyfin no longer divides: clean, nothing counted', checks(s.posts).join() === 'bitrate-cap:clean' && !s.w.__webClientFixes.applied['bitrate-cap'], checks(s.posts).join());
+        check('bitrate check: past that cap: Jellyfin no longer divides: clean, nothing counted', checks(s.posts).join() === 'bitrate-cap:clean' && !appliedCount(s.w, 'bitrate-cap'), checks(s.posts).join());
         s.w.close();
     });
     test('bitrate-cap', async check => {
@@ -913,7 +913,7 @@ function fakePm(extra = {}) {
         check('home: a touch while the player is starting isn\'t "back"', s.reloads.length === 0);
         s.later(60000);
         s.touch();
-        check('home: back from the app\'s player: the end is announced, and the rows reload', s.reloads.join() === 'ep1' && s.w.__webClientFixes.applied['home-refresh'] === 1 && /Episode 1/.test(s.w.__webClientFixes.log[0].detail));
+        check('home: back from the app\'s player: the end is announced, and the rows reload', s.reloads.join() === 'ep1' && appliedCount(s.w, 'home-refresh') === 1 && /Episode 1/.test(s.w.__webClientFixes.log[0].detail));
         s.touch();
         check('home: once per video', s.reloads.length === 1);
         s.watch({ Id: 'song', MediaType: 'Audio' });
@@ -946,7 +946,7 @@ function fakePm(extra = {}) {
         s.close();
         s.touch();
         await wait(30);
-        check('home check: announced by Jellyfin: clean, not announced twice', checks(s.posts).join() === 'home-refresh:clean' && s.reloads.join() === 'ep1' && !s.w.__webClientFixes.applied['home-refresh'], checks(s.posts).join() + ' ' + s.reloads.join());
+        check('home check: announced by Jellyfin: clean, not announced twice', checks(s.posts).join() === 'home-refresh:clean' && s.reloads.join() === 'ep1' && !appliedCount(s.w, 'home-refresh'), checks(s.posts).join() + ' ' + s.reloads.join());
         s.w.close();
     });
     test('home-refresh', async check => {
@@ -980,7 +980,7 @@ function fakePm(extra = {}) {
         check('0.14 home: ...one while it is there', listening.size === 1);
         offset = 60000;
         s.doc.dispatchEvent(new s.w.Event('pointerdown', { bubbles: true }));
-        check('0.14 home: ...and none again once back', listening.size === 0 && s.w.__webClientFixes.applied['home-refresh'] === 1);
+        check('0.14 home: ...and none again once back', listening.size === 0 && appliedCount(s.w, 'home-refresh') === 1);
         s.w.close();
     });
     test('home-refresh', async check => {
@@ -1032,7 +1032,7 @@ function fakePm(extra = {}) {
         await s.openVideo();
         await s.go('#/details?id=1'); // the video ended: the page goes back without giving fullscreen back
         await wait(1100);
-        check('fullscreen: the video page left still fullscreen: the app is taken out of it', s.calls.join() === 'on,off' && s.w.__webClientFixes.applied['app-fullscreen'] === 1 && /video page was left/.test(s.w.__webClientFixes.log[0].detail), s.calls.join());
+        check('fullscreen: the video page left still fullscreen: the app is taken out of it', s.calls.join() === 'on,off' && appliedCount(s.w, 'app-fullscreen') === 1 && /video page was left/.test(s.w.__webClientFixes.log[0].detail), s.calls.join());
         await s.openVideo();
         s.w.Events.trigger(s.pm, 'playerchange', [{ name: 'Living Room TV', isLocalPlayer: false }]);
         await wait(1100);
@@ -1044,7 +1044,7 @@ function fakePm(extra = {}) {
         s.w.NativeShell.disableFullscreen(); // Jellyfin's own step (Back while a video plays)
         await s.go('#/home');
         await wait(1100);
-        check('fullscreen: given back by Jellyfin: nothing more done', s.calls.join() === 'on,off,on,off,on,off' && s.w.__webClientFixes.applied['app-fullscreen'] === 2);
+        check('fullscreen: given back by Jellyfin: nothing more done', s.calls.join() === 'on,off,on,off,on,off' && appliedCount(s.w, 'app-fullscreen') === 2);
         s.w.close();
     });
     test('app-fullscreen', async check => {
@@ -1070,7 +1070,7 @@ function fakePm(extra = {}) {
         };
         const runs = await Promise.all([reader(['app-fullscreen']), reader('f=&c=app-fullscreen'), reader('f=&w=app-fullscreen'), reader('f=&c=app-fullscreen', true)]);
         const [on, checked, watched, gaveBack] = runs;
-        check('0.15 fullscreen: the book reader\'s fullscreen isn\'t this bug\'s: left as it is', on.calls.join() === 'on' && !on.w.__webClientFixes.applied['app-fullscreen'], on.calls.join());
+        check('0.15 fullscreen: the book reader\'s fullscreen isn\'t this bug\'s: left as it is', on.calls.join() === 'on' && !appliedCount(on.w, 'app-fullscreen'), on.calls.join());
         check('0.15 fullscreen check: ...nothing told when it stays (no bug), nor when the reader gives it back (no clean pass)', !checks(checked.posts).length && !checks(watched.posts).length && watched.w.__webClientFixes.modes['app-fullscreen'] === 'watch' && !checks(gaveBack.posts).length, [checked, watched, gaveBack].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
     });
@@ -1090,7 +1090,7 @@ function fakePm(extra = {}) {
         };
         const runs = await Promise.all([leave(['app-fullscreen'], 'push'), leave(['app-fullscreen'], 'replace'), leave(['app-fullscreen'], 'back'), leave('f=&c=app-fullscreen', 'push'), leave(['app-fullscreen'], 'stay')]);
         const [push, replace, back, checked, stay] = runs;
-        check('0.15 fullscreen: the video page left through the router\'s pushState: given back', push.calls.join() === 'on,off' && push.w.__webClientFixes.applied['app-fullscreen'] === 1 && push.w.location.hash === '#/details?id=1', push.calls.join());
+        check('0.15 fullscreen: the video page left through the router\'s pushState: given back', push.calls.join() === 'on,off' && appliedCount(push.w, 'app-fullscreen') === 1 && push.w.location.hash === '#/details?id=1', push.calls.join());
         check('0.15 fullscreen: ...through replaceState, and Back, too', replace.calls.join() === 'on,off' && back.calls.join() === 'on,off', replace.calls.join() + ' / ' + back.calls.join());
         check('0.15 fullscreen check: ...and told as the bug', checks(checked.posts).join() === 'app-fullscreen:bug', checks(checked.posts).join());
         check('0.15 fullscreen: still on the video page: left alone', stay.calls.join() === 'on', stay.calls.join());
@@ -1211,7 +1211,7 @@ function fakePm(extra = {}) {
     test('app-links', async check => {
         const a = await appLinks(['app-links']);
         check('0.15 app-links: a link to another site goes to the phone\'s browser', a.click('ext') === true && a.opened.join() === 'bridge https://github.com/owner/plugin/releases', a.opened.join());
-        check('0.15 app-links: counted, with the site', a.s.w.__webClientFixes.applied['app-links'] === 1 && a.s.w.__webClientFixes.log[0].detail === 'github.com');
+        check('0.15 app-links: counted, with the site', appliedCount(a.s.w, 'app-links') === 1 && a.s.w.__webClientFixes.log[0].detail === 'github.com');
         check('0.15 app-links: a click on something inside the link counts too', a.click('bold') === true && a.opened.length === 2 && /example\.org\/y/.test(a.opened[1]));
         a.click('int');
         check('0.15 app-links: Jellyfin\'s own pages left alone', a.opened.length === 2);
@@ -1228,7 +1228,7 @@ function fakePm(extra = {}) {
     test('app-links', async check => {
         const a = await appLinks(['app-links'], { app: false });
         a.click('handled');
-        check('0.15 app-links: not in the Android app: nothing installed', !a.opened.length && !a.s.w.__webClientFixes.applied['app-links']);
+        check('0.15 app-links: not in the Android app: nothing installed', !a.opened.length && !appliedCount(a.s.w, 'app-links'));
         a.s.w.close();
     });
 
@@ -1865,7 +1865,7 @@ function fakePm(extra = {}) {
         try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = true; }
         check('stop: a failing listener no longer stops the rest (or playbackManager\'s clean-up)', !threw && ran.join(',') === 'bar,nowplaying,after', ran.join(','));
         check('stop: Now Playing closed as it meant to', s.backs() === 1);
-        check('stop: counted and noted', s.w.__webClientFixes.applied['nowplaying-stop'] === 1 && /closed Now Playing/.test(s.w.__webClientFixes.log[0].detail));
+        check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /closed Now Playing/.test(s.w.__webClientFixes.log[0].detail));
         await wait(50);
         check('stop: reported', s.posts.some(p => p.body.Fix === 'nowplaying-stop'));
         check('stop: Audiobooks (now DogEar) from before 1.8 sees the guard and stands down', s.w.Events.trigger.__abpGuarded === true);
@@ -1893,7 +1893,7 @@ function fakePm(extra = {}) {
         const player = {};
         s.events.on(player, 'playbackstop', () => { throw new Error('x'); });
         s.events.trigger(player, 'playbackstop', [{}]);
-        check('stop: away from Now Playing: no back', s.backs() === 0 && s.w.__webClientFixes.applied['nowplaying-stop'] === 1);
+        check('stop: away from Now Playing: no back', s.backs() === 0 && appliedCount(s.w, 'nowplaying-stop') === 1);
         s.w.close();
     });
     test('nowplaying-stop', async check => {
@@ -1907,7 +1907,7 @@ function fakePm(extra = {}) {
         s.events.on(okPlayer, 'playbackstop', (e, st) => seen.push(e.type + ':' + st.x));
         s.events.trigger(okPlayer, 'playbackstop', [{ x: 1 }]);
         s.events.trigger({}, 'playbackstop', []);
-        check('stop: normal stops unchanged (same arguments), no back, nothing counted', seen.join() === 'playbackstop:1' && s.backs() === 0 && !s.w.__webClientFixes.applied['nowplaying-stop']);
+        check('stop: normal stops unchanged (same arguments), no back, nothing counted', seen.join() === 'playbackstop:1' && s.backs() === 0 && !appliedCount(s.w, 'nowplaying-stop'));
         s.w.close();
     });
     test('nowplaying-stop', async check => {
@@ -1976,7 +1976,7 @@ function fakePm(extra = {}) {
         let threw = false;
         try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = true; }
         await wait(30);
-        check('stop check: the failing listener: contained, Now Playing closed, told as the bug', !threw && s.backs() === 1 && checks(s.posts).join() === 'nowplaying-stop:bug' && s.w.__webClientFixes.applied['nowplaying-stop'] === 1, checks(s.posts).join());
+        check('stop check: the failing listener: contained, Now Playing closed, told as the bug', !threw && s.backs() === 1 && checks(s.posts).join() === 'nowplaying-stop:bug' && appliedCount(s.w, 'nowplaying-stop') === 1, checks(s.posts).join());
         s.w.close();
     });
     test('nowplaying-stop', async check => {
@@ -2060,7 +2060,7 @@ function fakePm(extra = {}) {
         const [fix, chk] = [await run('f=nowplaying-stop'), await run('f=&c=nowplaying-stop')];
         check('0.16.1 next episode: playbackManager\'s stop while it moves on (isPlayingVideo throwing) doesn\'t stop the play', fix.played === 'next episode' && chk.played === 'next episode', fix.played + ' / ' + chk.played);
         check('0.16.1 next episode: every listener heard both stops, nothing thrown, the fix still running them (no fallback)', [fix, chk].every(r => r.heard.join() === 'pm:Video,player' && !r.threw && !r.fellBack), [fix, chk].map(r => r.heard.join() + ':' + r.threw + ':' + r.fellBack).join(' / '));
-        check('0.16.1 next episode: isPlayingVideo throwing is not a clean pass (nothing told), nothing counted', checks(chk.s.posts).length === 0 && !fix.s.w.__webClientFixes.applied['nowplaying-stop'], checks(chk.s.posts).join());
+        check('0.16.1 next episode: isPlayingVideo throwing is not a clean pass (nothing told), nothing counted', checks(chk.s.posts).length === 0 && !appliedCount(fix.s.w, 'nowplaying-stop'), checks(chk.s.posts).join());
     });
     test('nowplaying-stop', async check => {
         // The shared Events.trigger wrapper: a fix's handler throwing before it dispatched hands the event to Jellyfin's
@@ -2100,7 +2100,7 @@ function fakePm(extra = {}) {
         ]);
         const [watchDesktop, watchHome, watchOther, checkDesktop, checkVideo, checkOther] = runs;
         check('0.15 stop watch: another listener failing (computer layout, away from Now Playing, not a TypeError): not told, still off, the error goes on', [watchDesktop, watchHome, watchOther].every(r => !r.posts.length && r.threw && r.w.__webClientFixes.modes['nowplaying-stop'] === 'watch'), [watchDesktop, watchHome, watchOther].map(r => checks(r.posts).join() + ':' + r.threw).join(' / '));
-        check('0.15 stop check: ...nor told while checking (still contained)', [checkDesktop, checkVideo, checkOther].every(r => !checks(r.posts).length && !r.threw && r.w.__webClientFixes.applied['nowplaying-stop'] === 1), [checkDesktop, checkVideo, checkOther].map(r => checks(r.posts).join()).join(' / '));
+        check('0.15 stop check: ...nor told while checking (still contained)', [checkDesktop, checkVideo, checkOther].every(r => !checks(r.posts).length && !r.threw && appliedCount(r.w, 'nowplaying-stop') === 1), [checkDesktop, checkVideo, checkOther].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
     });
 
@@ -2254,19 +2254,19 @@ function fakePm(extra = {}) {
         const s = await pauseSetup(['pause-key']);
         s.press(19, '');
         await wait(20);
-        check('pause: the bare Pause key Jellyfin ignored is passed on, and pauses', s.pauses === 1 && s.w.__webClientFixes.applied['pause-key'] === 1);
+        check('pause: the bare Pause key Jellyfin ignored is passed on, and pauses', s.pauses === 1 && appliedCount(s.w, 'pause-key') === 1);
         await wait(30);
         check('pause: reported to the server', s.posts.length === 1 && s.posts[0].body.Fix === 'pause-key' && /keyCode 19/.test(s.posts[0].body.Detail));
         s.press(19, '');
         await wait(20);
-        check('pause: every press, not only the first', s.pauses === 2 && s.w.__webClientFixes.applied['pause-key'] === 2);
+        check('pause: every press, not only the first', s.pauses === 2 && appliedCount(s.w, 'pause-key') === 2);
         s.w.close();
     });
     test('pause-key', async check => {
         const s = await pauseSetup(['pause-key'], { fixed: true });
         s.press(19, '');
         await wait(20);
-        check('pause: Jellyfin handling it itself: one pause, nothing passed on', s.pauses === 1 && !s.w.__webClientFixes.applied['pause-key']);
+        check('pause: Jellyfin handling it itself: one pause, nothing passed on', s.pauses === 1 && !appliedCount(s.w, 'pause-key'));
         s.w.close();
     });
     test('pause-key', async check => {
@@ -2275,7 +2275,7 @@ function fakePm(extra = {}) {
         s.press(19, '', { shiftKey: true });
         s.press(415, '');
         await wait(20);
-        check('pause: newer firmware (code "Pause"), modified keys and other keys left alone', s.pauses === 1 && !s.w.__webClientFixes.applied['pause-key']);
+        check('pause: newer firmware (code "Pause"), modified keys and other keys left alone', s.pauses === 1 && !appliedCount(s.w, 'pause-key'));
         s.w.close();
     });
     test('pause-key', async check => {
@@ -2755,12 +2755,12 @@ function fakePm(extra = {}) {
     test('native-subtitles', async check => {
         const s = await subsSetup(UA.chrome);
         s.w.localStorage.setItem(KEY, JSON.stringify({ subtitleStyling: 'Auto', textSize: 'larger', verticalPosition: -4 }));
-        check('subs: outside the player Auto stays Auto', s.styling() === 'Auto' && !s.w.__webClientFixes.applied['native-subtitles']);
+        check('subs: outside the player Auto stays Auto', s.styling() === 'Auto' && !appliedCount(s.w, 'native-subtitles'));
         const player = s.openPlayer();
         const during = JSON.parse(s.read());
         check('subs: in the player Auto reads as Custom on desktop Chrome, other settings kept', during.subtitleStyling === 'Custom' && during.textSize === 'larger' && during.verticalPosition === -4);
         s.read(); s.read();
-        check('subs: counted once per video', s.w.__webClientFixes.applied['native-subtitles'] === 1 && /Auto: Jellyfin's subtitle element \(Chrome 157\)/.test(s.w.__webClientFixes.log[0].detail));
+        check('subs: counted once per video', appliedCount(s.w, 'native-subtitles') === 1 && /Auto: Jellyfin's subtitle element \(Chrome 157\)/.test(s.w.__webClientFixes.log[0].detail));
         await wait(50);
         check('subs: reported', s.posts.some(p => p.body.Fix === 'native-subtitles'));
         check('subs: the stored setting is never changed', JSON.parse(s.w.localStorage[KEY]).subtitleStyling === 'Auto');
@@ -2768,7 +2768,7 @@ function fakePm(extra = {}) {
         check('subs: player closed: Auto again', s.styling() === 'Auto');
         s.openPlayer();
         s.read();
-        check('subs: a new video counts again', s.w.__webClientFixes.applied['native-subtitles'] === 2);
+        check('subs: a new video counts again', appliedCount(s.w, 'native-subtitles') === 2);
         s.w.close();
     });
     test('native-subtitles', async check => {
@@ -2810,7 +2810,7 @@ function fakePm(extra = {}) {
         test('native-subtitles', async check => {
             const s = await subsSetup(UA[name]);
             s.openPlayer();
-            check('subs: ' + name + ' not switched (Jellyfin picks there already, or not affected)', s.read() === null && !s.w.__webClientFixes.applied['native-subtitles']);
+            check('subs: ' + name + ' not switched (Jellyfin picks there already, or not affected)', s.read() === null && !appliedCount(s.w, 'native-subtitles'));
             check('0.14 subs: ' + name + ': storage not even wrapped (the bug is desktop Chromium\'s)', !s.w.Storage.prototype.getItem.__wcfSubtitles);
             s.w.close();
         });
@@ -2830,11 +2830,11 @@ function fakePm(extra = {}) {
         check('subs check: outside the player: Auto', s.styling() === 'Auto');
         const player = s.openPlayer();
         const tracks = tracksOf(player.querySelector('video'));
-        check('subs check: the first video reads Jellyfin\'s own Auto', s.styling() === 'Auto' && s.styling() === 'Auto' && !s.w.__webClientFixes.applied['native-subtitles']);
+        check('subs check: the first video reads Jellyfin\'s own Auto', s.styling() === 'Auto' && s.styling() === 'Auto' && !appliedCount(s.w, 'native-subtitles'));
         tracks.push({ label: 'manualTrack', mode: 'showing' }); // jellyfin-web's native path
         await wait(400);
         check('subs check: the browser\'s text track: told "native"', checks(s.posts).join() === 'native-subtitles:native' && /\(Chrome 157\)/.test(s.posts.find(p => p.body.Result).body.Detail), checks(s.posts).join());
-        check('subs check: then the fix is back: Custom', s.styling() === 'Custom' && s.w.__webClientFixes.applied['native-subtitles'] === 1);
+        check('subs check: then the fix is back: Custom', s.styling() === 'Custom' && appliedCount(s.w, 'native-subtitles') === 1);
         player.remove();
         s.openPlayer();
         check('subs check: no second look this page', s.styling() === 'Custom' && checks(s.posts).length === 1);
@@ -3639,12 +3639,12 @@ function fakePm(extra = {}) {
         const s = await offsetSetup(['subtitle-offset']);
         await s.type('45');
         check('offset: 45 s typed: kept, not cut to 30', s.offsets[s.offsets.length - 1] === 45 && s.box.textContent === '45s' && s.slider.value === '45', JSON.stringify(s.offsets) + ' ' + s.box.textContent);
-        check('offset: ...the slider stretched to hold it, and counted', s.slider.max === '45' && s.slider.min === '-30' && s.w.__webClientFixes.applied['subtitle-offset'] === 1);
+        check('offset: ...the slider stretched to hold it, and counted', s.slider.max === '45' && s.slider.min === '-30' && appliedCount(s.w, 'subtitle-offset') === 1);
         await s.type('-90.5');
         check('offset: -90.5 s typed: kept, slider stretched the other way', s.offsets[s.offsets.length - 1] === -90.5 && s.slider.min === '-91');
         const before = s.offsets.length;
         await s.type('12.3');
-        check('offset: within the slider: left to Jellyfin alone', s.offsets.length === before + 1 && s.offsets[before] === 12.3 && s.w.__webClientFixes.applied['subtitle-offset'] === 2);
+        check('offset: within the slider: left to Jellyfin alone', s.offsets.length === before + 1 && s.offsets[before] === 12.3 && appliedCount(s.w, 'subtitle-offset') === 2);
         s.w.close();
     });
     test('subtitle-offset', async check => {
@@ -3664,7 +3664,7 @@ function fakePm(extra = {}) {
         const s = await offsetSetup('f=&c=subtitle-offset', { fixed: true });
         await s.type('45');
         await wait(30);
-        check('offset check: Jellyfin keeping it: clean, nothing done', checks(s.posts).join() === 'subtitle-offset:clean' && !s.w.__webClientFixes.applied['subtitle-offset'] && s.offsets.join() === '45', checks(s.posts).join());
+        check('offset check: Jellyfin keeping it: clean, nothing done', checks(s.posts).join() === 'subtitle-offset:clean' && !appliedCount(s.w, 'subtitle-offset') && s.offsets.join() === '45', checks(s.posts).join());
         s.w.close();
     });
     test('subtitle-offset', async check => {
@@ -3701,9 +3701,9 @@ function fakePm(extra = {}) {
     test('dashboard-pages', async check => {
         const s = await setup(['dashboard-pages'], { before: fakeXhr });
         check('dashboard: a proxy\'s web page for the plugin page list: an empty list, no crash', JSON.stringify(drawer(request(s.w, PAGES, 200, '<!DOCTYPE html><html>...</html>'))) === '{"pages":[]}');
-        check('dashboard: ...counted, saying what came', s.w.__webClientFixes.applied['dashboard-pages'] === 1 && /a web page \(a reverse proxy/.test(s.w.__webClientFixes.log[0].detail), JSON.stringify(s.w.__webClientFixes.log));
+        check('dashboard: ...counted, saying what came', appliedCount(s.w, 'dashboard-pages') === 1 && /a web page \(a reverse proxy/.test(s.w.__webClientFixes.log[0].detail), JSON.stringify(s.w.__webClientFixes.log));
         check('dashboard: an empty answer: an empty list too', JSON.stringify(drawer(request(s.w, PAGES, 200, ''))) === '{"pages":[]}' && /an empty answer/.test(s.w.__webClientFixes.log[1].detail));
-        check('dashboard: a real list passes untouched', JSON.stringify(drawer(request(s.w, PAGES, 200, '[{"Name":"DogEar"}]'))) === '{"pages":["/DogEar"]}' && s.w.__webClientFixes.applied['dashboard-pages'] === 2);
+        check('dashboard: a real list passes untouched', JSON.stringify(drawer(request(s.w, PAGES, 200, '[{"Name":"DogEar"}]'))) === '{"pages":["/DogEar"]}' && appliedCount(s.w, 'dashboard-pages') === 2);
         check('dashboard: other requests untouched', request(s.w, 'http://srv/jf/web/index.html', 200, '<html>') === '<html>');
         check('dashboard: errors untouched (Jellyfin shows its own error)', request(s.w, PAGES, 500, 'oops') === 'oops');
         s.w.close();
@@ -3765,14 +3765,14 @@ function fakePm(extra = {}) {
         await idb.idle();
         const kept = idb.dbs['keyval-store'].keyval.get('jellyfin-query-cache').clientState.queries;
         check('dashboard: a saved plugin page list that isn\'t a list is dropped before jellyfin-web restores it', kept.length === 2 && !kept.some(q => q.state.data === ''), JSON.stringify(kept));
-        check('dashboard: ...the rest of the saved data kept, and counted', kept[0].queryKey[0] === 'Plugins' && Array.isArray(kept[1].state.data) && s.w.__webClientFixes.applied['dashboard-pages'] === 1);
+        check('dashboard: ...the rest of the saved data kept, and counted', kept[0].queryKey[0] === 'Plugins' && Array.isArray(kept[1].state.data) && appliedCount(s.w, 'dashboard-pages') === 1);
         s.w.close();
     });
     test('dashboard-pages', async check => {
         const idb = fakeIdb(undefined);
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; } });
         await idb.idle();
-        check('dashboard: nothing saved yet: the store set up as idb-keyval would, nothing else', idb.dbs['keyval-store'] && idb.dbs['keyval-store'].keyval instanceof Map && idb.dbs['keyval-store'].keyval.size === 0 && !s.w.__webClientFixes.applied['dashboard-pages']);
+        check('dashboard: nothing saved yet: the store set up as idb-keyval would, nothing else', idb.dbs['keyval-store'] && idb.dbs['keyval-store'].keyval instanceof Map && idb.dbs['keyval-store'].keyval.size === 0 && !appliedCount(s.w, 'dashboard-pages'));
         s.w.close();
     });
     test('dashboard-pages', async check => {
@@ -3790,7 +3790,7 @@ function fakePm(extra = {}) {
         const idb = fakeIdb(badSave());
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; win.localStorage.setItem('wcf-pages-scan', String(Date.now() - DAY)); } });
         await idb.idle();
-        check('0.15 dashboard: looked through a day ago, the fix on since: the saved cache isn\'t opened at start-up', idb.opens === 0 && !s.w.__webClientFixes.applied['dashboard-pages']);
+        check('0.15 dashboard: looked through a day ago, the fix on since: the saved cache isn\'t opened at start-up', idb.opens === 0 && !appliedCount(s.w, 'dashboard-pages'));
         s.w.close();
     });
     test('dashboard-pages', async check => {
@@ -3818,7 +3818,7 @@ function fakePm(extra = {}) {
         const idb = fakeIdb(badSave());
         const s = await setup(['dashboard-pages'], { before: win => { win.indexedDB = idb; Object.defineProperty(win, 'localStorage', { get() { throw new Error('SecurityError'); }, configurable: true }); } });
         await idb.idle();
-        check('0.15 dashboard: storage blocked: looked through at every page load, and the bad list dropped', idb.opens === 1 && s.w.__webClientFixes.applied['dashboard-pages'] === 1);
+        check('0.15 dashboard: storage blocked: looked through at every page load, and the bad list dropped', idb.opens === 1 && appliedCount(s.w, 'dashboard-pages') === 1);
         s.w.close();
     });
 
@@ -3859,12 +3859,7 @@ function fakePm(extra = {}) {
         const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
         const refreshed = () => { if (opts.fixed !== undefined) { setTimeout(() => client.invalidateQueries({ queryKey: ['User', 'u1'] }), opts.fixed); } };
         // The SDK's request (axios): its own handler (on loadend) comes after the load listeners added as it opened.
-        const sdkPost = (url, body) => new Promise(resolve => {
-            const x = new s.w.XMLHttpRequest();
-            x.open('POST', url);
-            x.addEventListener('load', () => resolve(x.status));
-            x.send(body);
-        });
+        const sdkPost = (url, body) => xhrFetch(s.w)(url, { method: 'POST', body }).then(r => r.status);
         // 12.4's Access tab: ApiClient.getUser, then ApiClient.updateUserPolicy (ajax, through fetch).
         // Each save makes the same change: the user kept to chosen devices (Access), a maximum rating (Parental Control).
         const accessSave = async (user = 'u1') => {
@@ -4086,7 +4081,7 @@ function fakePm(extra = {}) {
         h.tick(10000); // the refresh 10 s later, inside the minute
         check('0.15 home-rows: refreshed within the minute: fetched fresh, the finished episode gone', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
         await wait(20);
-        check('0.15 home-rows: counted as stepping in (the cached row was out of date)', h.s.w.__webClientFixes.applied['home-rows'] === 1 && /Continue Watching/.test(h.s.w.__webClientFixes.log[0].detail));
+        check('0.15 home-rows: counted as stepping in (the cached row was out of date)', appliedCount(h.s.w, 'home-rows') === 1 && /Continue Watching/.test(h.s.w.__webClientFixes.log[0].detail));
         h.tick(5000);
         await h.row();
         check('0.15 home-rows: back to the home screen with no change since: Jellyfin\'s cache (no request)', h.client.fetched.length === 2, h.client.fetched.join());
@@ -4094,7 +4089,7 @@ function fakePm(extra = {}) {
         h.tick(5000);
         await h.row();
         await wait(20);
-        check('0.15 home-rows: a fresh fetch that changes nothing isn\'t counted', h.client.fetched.length === 3 && h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        check('0.15 home-rows: a fresh fetch that changes nothing isn\'t counted', h.client.fetched.length === 3 && appliedCount(h.s.w, 'home-rows') === 1);
         await h.client.invalidateQueries({ queryKey: ['User', 'u2', 'Items'] });
         h.tick(5000);
         await h.row();
@@ -4112,7 +4107,7 @@ function fakePm(extra = {}) {
         h.tick(20000);
         check('0.15 home-rows: the first load after a reload doesn\'t trust the saved answer', await h.row() === '' && h.client.fetched.length === 1);
         await wait(20);
-        check('0.15 home-rows: ...counted, the saved row was out of date', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        check('0.15 home-rows: ...counted, the saved row was out of date', appliedCount(h.s.w, 'home-rows') === 1);
         h.tick(5000);
         await h.row();
         check('0.15 home-rows: ...and from then on Jellyfin\'s cache', h.client.fetched.length === 1);
@@ -4265,13 +4260,13 @@ function fakePm(extra = {}) {
         h.tick(10000);
         check('home-rows: through query: refreshed within the minute, the finished episode gone', await h.row() === '' && h.client.fetched.length === 2, h.client.fetched.join());
         await wait(20);
-        check('home-rows: ...counted', h.s.w.__webClientFixes.applied['home-rows'] === 1);
+        check('home-rows: ...counted', appliedCount(h.s.w, 'home-rows') === 1);
         const saved = await homeRows(['home-rows'], { via: 'query', saved: [{ Id: 'e1', UserData: { PlaybackPositionTicks: 600000000, Played: false } }] });
         saved.server.resume = [];
         saved.tick(20000);
         check('home-rows: through query: the first load after a reload doesn\'t trust the saved answer', await saved.row() === '' && saved.client.fetched.length === 1);
         await wait(20);
-        check('home-rows: ...counted', saved.s.w.__webClientFixes.applied['home-rows'] === 1);
+        check('home-rows: ...counted', appliedCount(saved.s.w, 'home-rows') === 1);
         h.s.w.close();
         saved.s.w.close();
     });
@@ -4287,7 +4282,7 @@ function fakePm(extra = {}) {
             await h.client.query({ queryKey: ['User', 'u1', 'ResumeItems', { limit: 12 }], queryFn: () => Promise.resolve({ Items: h.server.resume.slice() }), select: ids });
         }
         await wait(20);
-        check('home-rows: query with select: an answer that changed nothing isn\'t counted, one that did is', !same.s.w.__webClientFixes.applied['home-rows'] && changed.s.w.__webClientFixes.applied['home-rows'] === 1, JSON.stringify(runs.map(h => h.s.w.__webClientFixes.applied)));
+        check('home-rows: query with select: an answer that changed nothing isn\'t counted, one that did is', !appliedCount(same.s.w, 'home-rows') && appliedCount(changed.s.w, 'home-rows') === 1, JSON.stringify(runs.map(h => h.s.w.__webClientFixes.applied)));
         runs.forEach(h => h.s.w.close());
     });
     test('home-rows', async check => {
@@ -4319,11 +4314,11 @@ function fakePm(extra = {}) {
         const played = pm.plays[0];
         check('0.15 shuffle: a filtered view\'s queue is shuffled: same items, another order, from the first', played.items.length === 20 && played.items.map(i => i.Id).sort().join() === items.map(i => i.Id).sort().join() && played.items.map(i => i.Id).join() !== items.map(i => i.Id).join() && played.startIndex === 0);
         check('0.15 shuffle: the view\'s own array is left as it was', items.map(i => i.Id).join() === viewItems(20).map(i => i.Id).join());
-        check('0.15 shuffle: counted', w.__webClientFixes.applied['shuffle-order'] === 1 && /shuffled 20 items/.test(w.__webClientFixes.log[0].detail));
+        check('0.15 shuffle: counted', appliedCount(w, 'shuffle-order') === 1 && /shuffled 20 items/.test(w.__webClientFixes.log[0].detail));
         pm.play(filteredShuffle(items, { shuffle: true }));
         pm.play({ items, autoplay: true });
         pm.play(filteredShuffle(viewItems(5).map(i => Object.assign(i, { Type: 'Series', IsFolder: true }))));
-        check('0.15 shuffle: left alone: already shuffling, no random sort, folders', pm.plays[1].items === items && pm.plays[2].items === items && pm.plays[3].items[0].Id === 'm0' && w.__webClientFixes.applied['shuffle-order'] === 1);
+        check('0.15 shuffle: left alone: already shuffling, no random sort, folders', pm.plays[1].items === items && pm.plays[2].items === items && pm.plays[3].items[0].Id === 'm0' && appliedCount(w, 'shuffle-order') === 1);
         await wait(20);
         check('0.15 shuffle: nothing told the server beyond the count while simply on', !checks(posts).length);
         w.close();
@@ -4402,7 +4397,7 @@ function fakePm(extra = {}) {
         t.reload();
         t.pm.setAudioStreamIndex(2);
         check('0.15 stream-position: a second change while the new stream loads reloads at 8:26, not 0:00', t.pm.reads.length === 2 && t.pm.reads[0] === 5060000000 && t.pm.reads[1] === 5060000000, t.pm.reads.join());
-        check('0.15 stream-position: counted, with what Jellyfin read', t.s.w.__webClientFixes.applied['stream-position'] === 1 && /kept 8:26 \(Jellyfin read 0:00\)/.test(t.s.w.__webClientFixes.log[0].detail), t.s.w.__webClientFixes.log.map(l => l.detail).join());
+        check('0.15 stream-position: counted, with what Jellyfin read', appliedCount(t.s.w, 'stream-position') === 1 && /kept 8:26 \(Jellyfin read 0:00\)/.test(t.s.w.__webClientFixes.log[0].detail), t.s.w.__webClientFixes.log.map(l => l.detail).join());
         t.reload();
         t.pm.setSubtitleStreamIndex(1);
         check('0.15 stream-position: and a third', t.pm.reads[2] === 5060000000, t.pm.reads.join());
@@ -4424,7 +4419,7 @@ function fakePm(extra = {}) {
         const t = await streamChanges(['stream-position']);
         t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
         t.pm.setAudioStreamIndex(2); // before the reload began: Jellyfin's position is still right
-        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.pm.reads[1] === 5060000000 && !t.s.w.__webClientFixes.applied['stream-position']);
+        check('0.15 stream-position: two changes before the reload starts: Jellyfin\'s own position, untouched', t.pm.reads[1] === 5060000000 && !appliedCount(t.s.w, 'stream-position'));
         t.s.w.close();
     });
     test('stream-position', async check => {
@@ -4444,7 +4439,7 @@ function fakePm(extra = {}) {
         t.tick(20000);
         t.reload();
         t.pm.setAudioStreamIndex(2);
-        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', t.pm.reads[1] === 0 && !t.s.w.__webClientFixes.applied['stream-position'], t.pm.reads.join());
+        check('0.15 stream-position: a change that reloaded nothing doesn\'t hand its position to a later reload', t.pm.reads[1] === 0 && !appliedCount(t.s.w, 'stream-position'), t.pm.reads.join());
         t.s.w.close();
     });
     test('stream-position', async check => {
@@ -4455,7 +4450,7 @@ function fakePm(extra = {}) {
         t.pm.item = 'film2';
         t.reload();
         t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.reads[1] === 0 && !t.s.w.__webClientFixes.applied['stream-position'], t.pm.reads.join());
+        check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.reads[1] === 0 && !appliedCount(t.s.w, 'stream-position'), t.pm.reads.join());
         t.s.w.close();
     });
     test('stream-position', async check => {
@@ -4465,7 +4460,7 @@ function fakePm(extra = {}) {
         t.pm.seek(9000000000);
         t.reload();
         t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
-        check('0.15 stream-position: a seek drops the kept position', t.pm.sought === 9000000000 && t.pm.reads[1] === 0 && !t.s.w.__webClientFixes.applied['stream-position'], t.pm.reads.join());
+        check('0.15 stream-position: a seek drops the kept position', t.pm.sought === 9000000000 && t.pm.reads[1] === 0 && !appliedCount(t.s.w, 'stream-position'), t.pm.reads.join());
         t.s.w.close();
     });
     test('stream-position', async check => {
