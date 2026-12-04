@@ -112,10 +112,11 @@ What counts, for each fix:
   Auto is handed over instead, as the fix always does).
 - `cast-rejoin`: in the Android app, a reconnect to the Chromecast session already connected (`onSessionConnected` with
   the same `sessionId` while the cast player is connected). Jellyfin announcing it as a connection (`connect`) or
-  sending `Identify` is the bug (and held back, as the fix always does); doing neither is a clean pass. So is the
-  receiver starting to play (its `playbackstart`) with no reconnect within 10 s: Jellyfin no longer sets up again on
-  it. Watching, a reconnect runs as Jellyfin's until it is announced as a connection, which is reported, and from then
-  on held back; a seek to an unknown position is sent as Jellyfin sends it until then.
+  sending `Identify` is the bug (and held back, as the fix always does); doing neither, `onSessionConnected` returning
+  rather than failing on the way, is a clean pass. So is the receiver starting to play (its `playbackstart`) with no
+  reconnect within 10 s: Jellyfin no longer sets up again on it. Watching, a reconnect runs as Jellyfin's until it is
+  announced as a connection, which is reported, and from then on held back; a seek to an unknown position is sent as
+  Jellyfin sends it until then.
 - `nowplaying-stop`: playback stopping with nothing next while Now Playing is open in the phone layout. Every listener
   getting through is a clean pass; one failing with a `TypeError` (Now Playing reading `item.Type` on `undefined`,
   however the browser words it) is the bug. A video's stop (a cast's, say) tells nothing: Now Playing only fails on

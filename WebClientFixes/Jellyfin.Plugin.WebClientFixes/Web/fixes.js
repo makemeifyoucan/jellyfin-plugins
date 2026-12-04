@@ -1660,10 +1660,10 @@
     // 'connect' event and its Identify are held back: nothing has changed. A seek to an unknown position (NaN) is
     // dropped instead of sent as 0:00. Only in the Android app, where the reconnects are reported.
     // Checking: a reconnect to the session already connected is the situation; Jellyfin announcing it as a connection
-    // ('connect') or sending Identify is the bug (held back, as the fix always does), doing neither a clean pass. The
-    // receiver starting to play with no reconnect within 10 s is a clean pass too (Jellyfin no longer sets up again).
-    // Watching (off): a reconnect runs as Jellyfin's until it is announced as a connection, which is reported, and
-    // held back from then on.
+    // ('connect') or sending Identify is the bug (held back, as the fix always does), doing neither (onSessionConnected
+    // returning, not failing on the way) a clean pass. The receiver starting to play with no reconnect within 10 s is a
+    // clean pass too (Jellyfin no longer sets up again). Watching (off): a reconnect runs as Jellyfin's until it is
+    // announced as a connection, which is reported, and held back from then on.
     var REJOIN_WAIT = 10000;
     var rejoining = null; // while onSessionConnected runs for a reconnect: { cast, seen, held }
     var rejoinLook = null;
@@ -1691,13 +1691,13 @@
     }
 
     // Jellyfin's onSessionConnected for a reconnect, with its Identify (and, through onCastConnect, its 'connect') held
-    // back once seen.
+    // back once seen. Neither seen by the time it returns is a clean pass; not when it failed before getting to them.
     function rejoinSession(cast, connect, args) {
         clearTimeout(rejoinLook);
         rejoinLook = null;
-        var r = rejoining = { cast: cast, seen: false, held: [] };
+        var r = rejoining = { cast: cast, seen: false, held: [] }, finished = false;
         try {
-            return whileSwapped(cast, 'sendMessage', function (send) {
+            var result = whileSwapped(cast, 'sendMessage', function (send) {
                 return function (msg) {
                     if (msg && msg.command === 'Identify' && rejoinStep('Identify')) {
                         return Promise.resolve();
@@ -1707,11 +1707,13 @@
             }, function () {
                 return connect.apply(cast, args);
             });
+            finished = true;
+            return result;
         } finally {
             rejoining = null;
             if (r.held.length) {
                 applied('cast-rejoin', 'kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin\'s ' + r.held.join(' and ') + ')');
-            } else if (!r.seen) {
+            } else if (!r.seen && finished) {
                 evidence('cast-rejoin', 'clean', 'Jellyfin took the app\'s reconnect to the Chromecast it was casting to as the same connection');
             }
         }
@@ -3812,8 +3814,9 @@
     // reopens its socket itself then (a LANGUAGE_CHANGE updates the SDK, whose update() reopens the socket with
     // updateUrl), and a reconnect after a dropped connection is a new socket too. Where the two languages agree, as for
     // everyone who hasn't picked one, nothing is touched. Counted for each socket, and once a page (and display language)
-    // for requests, which are many. A Request object passed to fetch is left as it is (jellyfin-web passes URLs); so is
-    // WebSocket on a browser without Proxy.
+    // for requests, which are many. A Request object passed to fetch is left as it is (jellyfin-web passes URLs), and so
+    // is an init with members it inherits (a Request as the init), which a copy would lose; so is WebSocket on a browser
+    // without Proxy.
     // Checking: a server socket, or an API client request (its "MediaBrowser" Authorization header), made while the
     // languages differ is the situation. Carrying a language of jellyfin-web's own (a culture parameter, an
     // Accept-Language) is a clean pass; none is the bug (and the display language is added, as the fix always does).
@@ -3916,6 +3919,16 @@
         return parts[1] + (parts[2] ? parts[2] + '&' : '?') + 'ui-culture=' + encodeURIComponent(culture) + (parts[3] || '');
     }
 
+    // Whether every member of o is its own, so that a copy of it (copyOf) has them all.
+    function allOwn(o) {
+        for (var k in o) {
+            if (!Object.prototype.hasOwnProperty.call(o, k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // fetch's init to send instead, with the display language, or null to send the request as it is.
     function languageRequest(input, init) {
         var url = typeof input === 'string' ? input : input && input.href; // a URL object; a Request has none
@@ -3925,8 +3938,8 @@
                 path = serverPath(new URL(url, document.baseURI || window.location.href).href);
             } catch (e) { /* not an address */ }
         }
-        if (path === null || path.indexOf('/web/') === 0) {
-            return null; // elsewhere, or the web client's own files
+        if (path === null || path.indexOf('/web/') === 0 || (init && (typeof init !== 'object' || !allOwn(init)))) {
+            return null; // elsewhere, the web client's own files, or an init a copy would lose members of
         }
         var headers = init && init.headers;
         var apiClient = /^MediaBrowser /i.test(headerOf(headers, 'authorization') || '');

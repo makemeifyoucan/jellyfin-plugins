@@ -1749,6 +1749,22 @@ function fakePm(extra = {}) {
         c.w.close();
     });
     test('cast-rejoin', async check => {
+        // A reconnect Jellyfin's onSessionConnected fails on before it gets to 'connect' or Identify (the new Session
+        // refusing its listeners): it didn't take the reconnect as the same connection, so that is no clean pass.
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
+        await c.pick();
+        const broken = { sessionId: c.cast.session.sessionId, media: [], addMessageListener() { throw new Error('no listeners'); } };
+        let threw = false;
+        try {
+            c.cast.onSessionConnected(broken);
+        } catch (e) {
+            threw = e.message === 'no listeners';
+        }
+        await wait(5);
+        check('0.17 cast-rejoin check: a reconnect Jellyfin failed on halfway is no clean pass, its failure Jellyfin\'s own', threw && checks(c.posts).join() === '' && c.count('cast-rejoin') === 0 && !Object.prototype.hasOwnProperty.call(c.cast, 'sendMessage'), checks(c.posts).join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
         const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
         await c.playing();
         check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said yet', c.world.sessions.length === 1 && checks(c.posts).join() === '' && c.world.looks.length === 1 && !c.world.looks[0].cleared);
@@ -4882,6 +4898,20 @@ function fakePm(extra = {}) {
             p.requests.map(r => r.input + ' ' + p.sentLanguage(r)).join(' | '));
         p.w.eval('new WebSocket("ws://srv/socket?ApiKey=token&ui-culture=de"); new WebSocket("ws://elsewhere/socket?ApiKey=t"); new WebSocket("ws://srv/web/socket")');
         check('0.17 ui-language: ...and a socket with a culture, elsewhere, or not the server\'s /socket', p.sockets.map(x => x.url).join() === 'ws://srv/socket?ApiKey=token&ui-culture=de,ws://elsewhere/socket?ApiKey=t,ws://srv/web/socket' && p.count() === 0);
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // An init whose members aren't all its own (a Request passed as the init, an object built on another): a copy of
+        // its own members would send a POST as a GET, without its body.
+        const p = await uiPage(['ui-language']);
+        const built = Object.create({ method: 'POST', body: '{"Name":"x"}' });
+        built.headers = { Authorization: MB_AUTH };
+        const req = new Request('http://srv/Items/i2', { method: 'POST', body: '{}' }); // Node's, as above
+        await p.w.fetch('http://srv/Items/i1', built);
+        await p.w.fetch('http://srv/Items/i2', req);
+        check('0.17 ui-language: an init with members it inherits (method, body), or a Request as the init, goes as it is', p.requests.length === 2 &&
+            p.requests[0].init === built && p.requests[0].init.method === 'POST' && p.requests[1].init === req && p.count() === 0,
+            p.requests.map(r => (r.init && r.init.method) + ' ' + p.sentLanguage(r)).join(' | '));
         p.w.close();
     });
     test('ui-language', async check => {
