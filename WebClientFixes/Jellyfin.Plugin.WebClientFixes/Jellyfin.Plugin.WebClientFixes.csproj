@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Jellyfin.Plugin.WebClientFixes</RootNamespace>
-    <AssemblyVersion>0.16.1.0</AssemblyVersion>
-    <FileVersion>0.16.1.0</FileVersion>
+    <AssemblyVersion>0.17.0.0</AssemblyVersion>
+    <FileVersion>0.17.0.0</FileVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -28,6 +28,8 @@
     <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/MediaBrowser.Controller.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="MediaBrowser.Model"><HintPath>$(JellyfinRefDir)/MediaBrowser.Model.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="MediaBrowser.Common"><HintPath>$(JellyfinRefDir)/MediaBrowser.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/Jellyfin.Data.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Jellyfin.Database.Implementations"><HintPath>$(JellyfinRefDir)/Jellyfin.Database.Implementations.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <ItemGroup>

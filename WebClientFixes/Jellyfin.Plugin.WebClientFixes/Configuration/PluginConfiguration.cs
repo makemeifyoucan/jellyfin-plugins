@@ -24,6 +24,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, on TVs with the display mode on Auto, saving Settings › Display keeps the header, which jellyfin-web hides until the app restarts (jellyfin-web #8868).</summary>
     public bool FixTvHeader { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the TV layout, moving up and down in the Live TV guide keeps the focused channel in view, which jellyfin-web has scrolled too little since 10.9 (jellyfin-web #5705).</summary>
+    public bool FixTvGuideScroll { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Auto quality away from home gets the cap jellyfin-web means, not one 8 times too low (Android; jellyfin-web #8554).</summary>
     public bool FixBitrateCap { get; set; } = true;
 
@@ -57,6 +60,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the Android app's own player gets its own Auto (up to 120 Mbps), not 1.5 Mbps, for a network on Auto with nothing saved (jellyfin-android #2227).</summary>
     public bool FixAppBitrate { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the Android app, a reconnect to the Chromecast it is casting to keeps the playing bar and Remote Control, which jellyfin-web takes down as if playback had stopped (jellyfin-android #459).</summary>
+    public bool FixCastRejoin { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the Chromecast can be picked again after Disconnect, which leaves its session connected so that jellyfin-web refuses to pair it until a reload (jellyfin-android #1842, jellyfin-web #35).</summary>
+    public bool FixCastRepair { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the phone layout, moving the mouse shows the pointer the video player hid (jellyfin-web #8716, jellyfin-android #2231).</summary>
     public bool FixMouseCursor { get; set; } = true;
 
@@ -69,6 +78,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether jellyfin-web's page-change pagehide event is kept from the window, where the Plasma Browser Integration takes it for the page closing and greys out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208, #5087).</summary>
     public bool FixKdeMediaKeys { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in Jellyfin Desktop, the player an episode left behind when it ended with the next one queued and autoplay off is stopped once the video page closes, instead of keeping the window black (jellyfin-desktop #634).</summary>
+    public bool FixEpisodeEnd { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
 
@@ -77,6 +89,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether, in Dashboard › Users, a user saved on the Access or Parental Control tab is loaded again, so saving the Profile tab afterwards doesn't put the old access and parental settings back.</summary>
     public bool FixUserPolicy { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, while the display language isn't the browser's, the server socket and the API client's requests ask the server for the display language, so its text (scheduled tasks, track names) isn't in the browser's (jellyfin #18516, jellyfin-web #8708).</summary>
+    public bool FixUiLanguage { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, once a signed-in user's access schedule has ended, the server's refusals say so (X-Application-Error-Code: ParentalControl) and the web client signs them out with Jellyfin's "Access restricted" message, instead of showing empty pages (jellyfin #17740, jellyfin-web #4447).</summary>
+    public bool FixParentalRefusal { get; set; } = true;
 
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs

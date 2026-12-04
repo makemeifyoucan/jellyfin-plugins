@@ -145,6 +145,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2227" target="_blank" rel="noopener">jellyfin-android #2227</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixCastRejoin"><span>Casting controls disappear soon after casting starts (Android app with a Chromecast)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Soon after something starts playing on a Chromecast, the playing bar goes away and Remote Control closes, so it can't be controlled from the app, and a skip right then can start it over.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Each time the Chromecast starts playing, also after a pause, Jellyfin sets up casting again, and the app hands it the connection it already has. Jellyfin takes that for a new connection and asks the Chromecast to introduce itself, which it answers as if playback had stopped. The fix keeps the connection as it was, and drops a skip from an unknown position instead of starting over. Android app only. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/459" target="_blank" rel="noopener">jellyfin-android #459</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -195,6 +204,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8868" target="_blank" rel="noopener">jellyfin-web #8868</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixTvGuideScroll"><span>Live TV guide doesn't follow the focus (TVs)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Moving down through the channels in Live TV › Guide, the highlight goes off the bottom of the screen and the guide doesn't scroll to it.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Since Jellyfin 10.9 the guide works out where to scroll as if the screen were as tall as the whole channel list, so with more channels than about twice what fits it scrolls too late and too little. The fix scrolls the guide so the focused channel sits in the middle of the screen. LG's Jellyfin app, Xbox, PlayStation, TV browsers and any browser set to the TV layout; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5705" target="_blank" rel="noopener">jellyfin-web #5705</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -238,6 +256,15 @@
                             <div>Jellyfin announces each page change with an event that reaches the whole browser tab, and the Plasma Browser Integration extension takes it for the tab closing: it forgets the controls Jellyfin set up when it started, and Jellyfin sets them up only once. The fix keeps that event inside the page, where Jellyfin's own pages still get it. Only where the extension is on the page, in Firefox, Chrome and other Chromium browsers on KDE Plasma. Jellyfin issues:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5208" target="_blank" rel="noopener">jellyfin-web #5208</a>,
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5087" target="_blank" rel="noopener">#5087</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixEpisodeEnd"><span>Black screen after an episode ends (Jellyfin Desktop app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With "Play next episode automatically" off, the screen goes black when an episode ends, and going back leaves the player's black screen behind until something else plays.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin keeps the finished episode's player for the next episode, which it starts only with autoplay on, and closes the player as you leave the video page only if it still counts as playing. The desktop app's player doesn't once it has finished, so it is never closed. The fix closes it as you leave the video page, as Jellyfin does in browsers; staying on the video page at the end is left as it is (its Next button plays the next episode). Only in the Jellyfin Desktop app (formerly Jellyfin Media Player). Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-desktop/issues/634" target="_blank" rel="noopener">jellyfin-desktop #634</a>.</div>
                         </details>
                     </div>
                 </div>
@@ -322,6 +349,36 @@
                             <summary class="button-link focusable">Details</summary>
                             <div>While you sign out, Jellyfin asks the server for its name once more with the sign-in that is ending. The server refuses, and Jellyfin keeps the refusal as an empty answer for a minute, and across reloads, so signing back in doesn't ask again; anything else asked for at that moment is kept empty the same way. The fix marks such an answer out of date, so the next sign-in, page or reload asks again. Every browser and the Android app. Jellyfin issue:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8753" target="_blank" rel="noopener">jellyfin-web #8753</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixUiLanguage"><span>Scheduled tasks and track names in the browser's language instead of the display language</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With a display language other than the browser's, Dashboard › Scheduled Tasks switches to the browser's language and re-sorts as soon as a task runs, and a video's audio and subtitle names show in the browser's language.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The server writes its text in the language each request asks for. Jellyfin's newer requests ask for your display language, but its live updates (the connection that brings task progress) and its older requests (an item's details) don't, so the browser's language is used. The fix asks for the display language on those too. Only while the display language isn't the browser's; every browser and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18516" target="_blank" rel="noopener">jellyfin #18516</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8708" target="_blank" rel="noopener">jellyfin-web #8708</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixCastRepair"><span>Chromecast can't be picked again after Disconnect (Chrome, Edge and the Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you press Disconnect in the cast menu, picking the Chromecast again does nothing until the page is reloaded or the app restarted.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Disconnect makes this device the player again but leaves the Chromecast connected, and whatever plays on it plays on; Jellyfin then won't connect to a Chromecast it is still connected to. The fix takes the Chromecast back when you pick it, as a reload would, with what it plays; if its connection has ended meanwhile, it is cleared and you're asked for a Chromecast again. Chrome, Edge and other Chromium browsers, and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1842" target="_blank" rel="noopener">jellyfin-android #1842</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/35" target="_blank" rel="noopener">jellyfin-web #35</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixParentalRefusal"><span>Empty pages instead of signing out when an access schedule ends (Parental Control)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">When a signed-in user's access schedule ends, Jellyfin shows them empty pages or keeps loading, even after a refresh, instead of signing them out with "Access is currently restricted. Please try again later."</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The server refuses the user's requests without saying it is the schedule, and Jellyfin signs out only a refusal that says so, and only for some of its requests; the message it means to show then never appears. The fix has the server say so (other apps can read it too), and the web client sign out at the first refused request, with Jellyfin's message. Administrators aren't affected. Every browser and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17740" target="_blank" rel="noopener">jellyfin #17740</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/4447" target="_blank" rel="noopener">jellyfin-web #4447</a>.</div>
                         </details>
                     </div>
                 </div>

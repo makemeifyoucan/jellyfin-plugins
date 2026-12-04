@@ -44,14 +44,17 @@ public static class FixCatalog
         new FixInfo("app-links", "Links stuck inside the Android app", "opened a link in the phone's browser instead of inside the Android app (jellyfin-web #8394)", c => c.FixAppLinks, None),
         new FixInfo("app-autoplay", "Video frozen at 0:00 when started without a tap (Android app)", "started a video the Android app held back until a tap (jellyfin-android #2259)", c => c.FixAppAutoplay, Evidence),
         new FixInfo("app-bitrate", "Auto quality held to 1.5 Mbps in the app's player (Android app)", "gave the Android app's player its own Auto instead of 1.5 Mbps (jellyfin-android #2227)", c => c.FixAppBitrate, Evidence),
+        new FixInfo("cast-rejoin", "Casting controls gone soon after casting starts (Android app)", "kept the casting controls when the Android app reconnected to the Chromecast it was casting to (jellyfin-android #459)", c => c.FixCastRejoin, Evidence),
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
         new FixInfo("mouse-cursor", "Mouse pointer gone in the video player (phone layout)", "showed the mouse pointer again over the video player in the phone layout (jellyfin-web #8716)", c => c.FixMouseCursor, Evidence),
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
         new FixInfo("tv-header", "Header gone after saving Display settings (TVs)", "kept the TV layout's header, which jellyfin-web hides after Display settings are saved on Auto (jellyfin-web #8868)", c => c.FixTvHeader, Evidence),
+        new FixInfo("tv-guide-scroll", "Live TV guide not following the focus (TVs)", "kept the focused channel in view in the Live TV guide, which jellyfin-web scrolls too little in the TV layout (jellyfin-web #5705)", c => c.FixTvGuideScroll, Evidence),
         new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
         new FixInfo("letter-bar", "Letter bar running off short windows", "kept the library's letter bar on screen (jellyfin-web #8562)", c => c.FixLetterBar, Evidence),
         new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
         new FixInfo("kde-media-keys", "Next and Previous greyed out in media controls (KDE Plasma)", "kept a page change from greying out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208)", c => c.FixKdeMediaKeys, Evidence),
+        new FixInfo("episode-end", "Black screen left after an episode ends (Jellyfin Desktop)", "stopped the player an episode left behind when it ended with autoplay off, which kept the window black (jellyfin-desktop #634)", c => c.FixEpisodeEnd, Evidence),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("user-policy", "Access and parental settings undone by Profile (dashboard)", "reloaded a user the dashboard kept from before an Access or Parental Control save (which saving Profile would have undone)", c => c.FixUserPolicy, Evidence),
@@ -59,7 +62,10 @@ public static class FixCatalog
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
         new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
-        new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence)
+        new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence),
+        new FixInfo("ui-language", "Server text in the browser's language, not the display language", "asked the server for the display language on the socket and requests jellyfin-web left in the browser's language (jellyfin #18516)", c => c.FixUiLanguage, Evidence),
+        new FixInfo("cast-repair", "Chromecast can't be picked again after Disconnect", "let the Chromecast be picked again after Disconnect, which leaves its session connected (jellyfin-android #1842)", c => c.FixCastRepair, Evidence),
+        new FixInfo("parental-refusal", "Empty pages when an access schedule ends", "said why the server refused a user whose access schedule had ended, so the web client signs them out (jellyfin #17740)", c => c.FixParentalRefusal, Evidence)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
