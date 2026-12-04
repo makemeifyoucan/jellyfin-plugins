@@ -2259,10 +2259,12 @@
     // immediate, itemPos), so the TV layout's limits, the guide's data-skipfocuswhenvisible and both ways of scrolling
     // (transform, or native as on webOS) stay jellyfin-web's. Where Jellyfin measured the frame right, its own answer
     // goes back untouched. The scroller is hooked as the focus enters the guide in the TV layout, by a focus listener on
-    // document, ahead of the guide's own on the scroller, and again when emby-scroller makes a new one; the layout is
-    // looked at on each call. A right-to-left layout is left to jellyfin-web. In 12.4 only guide.js's toCenter asks
-    // this scroller's getPos, always with immediate (slideTo goes where it says), so a centre that differs from
-    // Jellyfin's is a step-in.
+    // document, ahead of the guide's own on the scroller; a new one emby-scroller makes (each time the guide is attached)
+    // is hooked at the next focus in the guide. The layout is looked at on each call. A right-to-left layout is left to
+    // jellyfin-web. Only guide.js's toCenter is judged and counted: the getPos it asks inside the focus event of an Up
+    // or Down, about the row being focused (that listener notes the event), always with immediate (slideTo goes where it
+    // says), so there a centre that differs from Jellyfin's is a step-in. Any other caller (toStart, toEnd,
+    // getCenterPosition, none of them on 12.4's guide) gets the corrected answer, neither judged nor counted.
     // Checking: an Up or Down centring in a guide taller than its frame is the situation, judged on getPos's answer.
     // Jellyfin's target leaving the focused row outside the frame is the bug (repaired, as always); Jellyfin's target
     // equal to the centred one, short of either end of the guide, is a clean pass. Watching (off): jellyfin-web's
@@ -2304,36 +2306,51 @@
         };
     }
 
-    // The guide's getPos answer for a row: corrected where Jellyfin centres on the wrong frame size, else undefined
-    // (Jellyfin's own, as it is).
-    function guidePos(el, s, pos) {
+    // The focus event of the guide's latest focus, noted by onGuideFocus ahead of guide.js's own listener.
+    var guideFocusEvent = null;
+
+    // Whether getPos is asked about the row being focused while its focus event is dispatched: guide.js's toCenter at an
+    // Up or Down. An event's eventPhase goes back to NONE (0) once it has been dispatched, and the note with it.
+    function guideCentringAsked(item) {
+        var e = guideFocusEvent;
+        if (e && !e.eventPhase) {
+            e = guideFocusEvent = null;
+        }
+        return !!(e && item && typeof item.contains === 'function' && item.contains(e.target));
+    }
+
+    // The guide's getPos answer for item: corrected where Jellyfin centres on the wrong frame size, else undefined
+    // (Jellyfin's own, as it is). Judged and counted only where guide.js's toCenter asks (guideCentringAsked).
+    function guidePos(el, s, item, pos) {
         var c = layoutIs('tv') ? guideCentring(el, s, pos) : null;
         if (!c) {
             return undefined;
         }
+        var judged = guideCentringAsked(item);
         var row = Math.round(pos.start) + '-' + Math.round(pos.start + pos.size) + ' px';
-        var repair = repairing('tv-guide-scroll');
-        if (c.outside) {
-            repair = bug('tv-guide-scroll', 'Jellyfin would have left the focused row (' + row + ') outside the guide (' +
+        if (judged && c.outside) {
+            evidence('tv-guide-scroll', 'bug', 'Jellyfin would have left the focused row (' + row + ') outside the guide (' +
                 Math.round(c.theirs) + '-' + Math.round(c.theirs + c.frame) + ' px)');
-        } else if (c.same && c.due) {
+        } else if (judged && c.same && c.due) {
             evidence('tv-guide-scroll', 'clean', 'Jellyfin centred the focused row in the guide');
         }
-        if (!repair || c.right) {
+        // read after the evidence: the bug, seen while watching, brings the fix back on
+        if (c.right || !repairing('tv-guide-scroll')) {
             return undefined;
         }
-        if (!c.same) {
+        if (judged && !c.same) {
             applied('tv-guide-scroll', 'centred the focused row (' + row + ') in the guide at ' + Math.round(c.ours) +
                 ' px, where Jellyfin would have scrolled to ' + Math.round(c.theirs) + ' px');
         }
         return c.pos;
     }
 
+    // s, not this: jellyfin-web's getPos reads its scroller as self, so it answers whatever this it is asked with.
     function hookGuideScroller(el) {
         var s = el.scroller;
         if (s && typeof s.getPos === 'function' && !s.getPos.__wcfGuide) {
-            afterMethod(s, 'getPos', '__wcfGuide', function (scroller, args, pos) {
-                return guidePos(el, scroller, pos);
+            afterMethod(s, 'getPos', '__wcfGuide', function (self, args, pos) {
+                return guidePos(el, s, args[0], pos);
             });
         }
     }
@@ -2343,6 +2360,7 @@
         var t = e.target;
         var el = layoutIs('tv') && t && typeof t.closest === 'function' ? t.closest('.guideVerticalScroller') : null;
         if (el) {
+            guideFocusEvent = e;
             hookGuideScroller(el);
         }
     }
