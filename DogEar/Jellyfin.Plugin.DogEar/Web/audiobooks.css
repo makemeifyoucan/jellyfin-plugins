@@ -424,6 +424,19 @@ button.abp-card {
     font-variant-numeric: tabular-nums;
 }
 
+/* Playing on another device: the cast icon and its name, a line of the player's text like the ones above it. The
+   icon as the design system has them: Jellyfin's Material icon at 1.3em, in its secondary text colour. */
+.abp-player .abp-remote {
+    display: flex;
+    align-items: center;
+    gap: 0.35em;
+}
+
+.abp-player .abp-remote-icon {
+    font-size: 1.3em;
+    color: var(--jf-palette-text-secondary, rgba(255, 255, 255, 0.6));
+}
+
 /* Skip lengths without a Material icon of their own: the plain arrow with the seconds inside. */
 .abp-skip-icon + .abp-skip-n {
     position: absolute;

@@ -111,6 +111,8 @@ async function setup(hash, overrides) {
     }
     const storage = extra.__storage;
     delete extra.__storage;
+    const apiExtra = extra.__api; // more of Jellyfin's ApiClient: (calls) => methods
+    delete extra.__api;
     Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
     Object.assign(routes, extra);
     const parse = url => {
@@ -143,6 +145,9 @@ async function setup(hash, overrides) {
             return Promise.resolve({});
         }
     };
+    if (apiExtra) {
+        Object.assign(w.ApiClient, apiExtra(calls));
+    }
     const handlers = {};
     Object.defineProperty(w.navigator, 'mediaSession', { value: { setActionHandler: (a, h) => { handlers[a] = h; } }, configurable: true });
     const listeners = [];
@@ -1194,6 +1199,172 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await wait(16500);
         check('casting: not sent again', pm.plays.length === 1);
         check('casting: nothing reported', !calls.some(c => c.path === 'Audiobooks/Diagnostics') && !/didn't start/.test(doc.body.textContent));
+        w.close();
+    }
+
+    // ---------------- Cast to device: DogEar on both ends talk through Jellyfin's SendKey commands, session to session
+    // A message as jellyfin-web 12 hands it out (ApiClient.subscribe), and those sent to a session, decoded.
+    const castApi = (subs, device, session) => () => ({
+        deviceId: () => device,
+        getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session }] : []),
+        subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; }
+    });
+    const castSend = (subs, from, to, op, data, user = 'user1') => subs.filter(s => s.types.includes('GeneralCommand')).forEach(s =>
+        s.fn({ MessageType: 'GeneralCommand', Data: { Name: 'SendKey', ControllingUserId: user, Arguments: { Abp: op, From: from, To: to, Json: JSON.stringify(data || {}) } } }));
+    const castSent = (calls, to) => calls.filter(c => c.type === 'POST' && c.path === 'Sessions/' + to + '/Command' && c.body.Name === 'SendKey')
+        .map(c => Object.assign({ op: c.body.Arguments.Abp, from: c.body.Arguments.From }, JSON.parse(c.body.Arguments.Json)));
+
+    // ---------------- ... on the device that controls: its player and now-playing bar are the other device's
+    {
+        const subs = [];
+        const { w, calls, doc } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const away = { isLocalPlayer: false, id: 'remoteplayer' }, here = { isLocalPlayer: true }, cast = { isLocalPlayer: false, id: 'chromecast' };
+        let current = away;
+        // As jellyfin-web's playbackManager gives them: a session's commands come from the server, Chromecast's are its own.
+        const pm = { plays: [], play(o) { this.plays.push(o); return Promise.resolve(); }, nextTrack() {}, previousTrack() {}, seekPercent() {},
+            getCurrentPlayer: () => current,
+            getPlayerInfo: () => current === away ? { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey', 'SendString', 'DisplayMessage'] }
+                : current === cast ? { id: 'Chromecast', name: 'Chromecast', supportedCommands: ['VolumeUp', 'SetVolume', 'SetRepeatMode'] } : { id: 'local', name: 'My device' } };
+        w.NavigationHelper = { playbackManager: pm };
+        const sent = () => castSent(calls, 'sessB');
+        const report = (r, from = 'sessB', user) => castSend(subs, from, 'sessA', 'state', r, user);
+        await wait(1300);
+        check('cast: a hello to the device Jellyfin controls, signed with this session', sent().some(m => m.op === 'hello' && m.from === 'sessA'), JSON.stringify(sent()));
+        await openQueue(w);
+        check('cast: no answer, no player (Jellyfin\'s remote page stays)', !doc.querySelector('.abp-player'));
+        report({ book: 'book1', file: 0, pos: 12 * MIN, paused: false, rate: 1.5, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const q = sel => doc.querySelector('.abp-player ' + sel);
+        const el = () => q('.abp-t-el').textContent;
+        check('cast: its book in the player', !!q('.abp-chapter-name') && q('.abp-chapter-name').textContent.startsWith('Chapter 2'));
+        check('cast: on which device', !!q('.abp-remote') && q('.abp-remote').textContent === 'Chrome' && !!q('.abp-remote .material-icons.cast') && q('.abp-remote').title === 'Playing on Chrome', q('.abp-remote') && q('.abp-remote').textContent);
+        check('cast: at its speed', q('.abp-speed-label').textContent === '1.5×' && /at 1\.5×/.test(q('.abp-book-left').textContent), q('.abp-book-left').textContent);
+        check('cast: where it is', el() === '2:00', el());
+        await wait(2100);
+        const moved = parseInt(el().split(':')[1], 10);
+        check('cast: and moves on at its speed between reports', moved >= 2 && moved <= 3, el());
+        q('[data-act="next"]').click();
+        await wait(50);
+        let m = sent().pop();
+        check('cast: next chapter is sent', m.op === 'chapter' && m.n === 2, JSON.stringify(m));
+        check('cast: and shown at once', q('.abp-chapter-name').textContent.startsWith('Chapter 3') && el() === '0:00', el());
+        q('[data-act="fwd"]').click();
+        await wait(50);
+        m = sent().pop();
+        check('cast: a skip is sent as one (from where it is there)', m.op === 'skip' && m.n === 30 && el() === '0:30', JSON.stringify(m) + ' ' + el());
+        q('[data-act="play"]').click();
+        await wait(50);
+        m = sent().pop();
+        check('cast: pause', m.op === 'playpause' && /play_circle_filled/.test(q('[data-act="play"] .material-icons').className));
+        q('[data-act="speed"]').click();
+        await wait(30);
+        await pick(doc, '2');
+        m = sent().pop();
+        check('cast: speed', m.op === 'speed' && m.n === 2 && q('.abp-speed-label').textContent === '2×', JSON.stringify(m));
+        await setSleep(doc, '30');
+        m = sent().pop();
+        check('cast: sleep timer, to run there', m.op === 'sleep' && m.option === '30' && /^(30:00|29:5\d)$/.test(q('.abp-sleep-label').textContent), JSON.stringify(m) + ' ' + q('.abp-sleep-label').textContent);
+        check('cast: settings are saved there, not from here', !calls.some(c => /\/Settings$/.test(c.path)));
+        report({ book: 'book1', file: 0, pos: 25 * MIN, paused: false, rate: 2, boost: false, boostOk: true, sleep: { mode: 'time', left: 50000, paused: false } });
+        await wait(1100);
+        check('cast: its timer\'s last minute offers +5', !q('[data-act="sleepmore"]').classList.contains('hide') && /^0:4\d$/.test(q('.abp-sleep-label').textContent), q('.abp-sleep-label').textContent);
+        q('[data-act="sleepmore"]').click();
+        await wait(50);
+        check('cast: +5 is sent', sent().pop().op === 'sleepmore' && /^5:4\d$/.test(q('.abp-sleep-label').textContent), q('.abp-sleep-label').textContent);
+        q('[data-act="boost"]').click();
+        await wait(50);
+        m = sent().pop();
+        check('cast: voice boost, switched there', m.op === 'boost' && m.on === true && q('[data-act="boost"]').classList.contains('abp-active'), JSON.stringify(m));
+        // Jellyfin's bar moves only at the device's reports: DogEar writes the chapter's position each second.
+        const jf = jellyfinBar(w, pm, away);
+        jf.update(25 * 60, 30 * 60);
+        await wait(1100);
+        const v = parseFloat(jf.slider.value);
+        check('cast: the now-playing bar shows its chapter, moving', v > 50 && v < 56 && /^5:\d\d \/ 10:00$/.test(jf.time.textContent), v + ' ' + jf.time.textContent);
+        jf.drag(25);
+        await wait(50);
+        m = sent().pop();
+        check('cast: and seeks in it there', m.op === 'seek' && m.n === 22.5 * MIN, JSON.stringify(m));
+        // A report from a device controlled before, or for another user: not this one's.
+        report({ book: 'book2', file: 1, pos: 0, paused: false, rate: 1 }, 'sessOld');
+        report({ book: 'book2', file: 1, pos: 0, paused: false, rate: 1 }, 'sessB', 'someone-else');
+        await wait(200);
+        check('cast: other devices\' and users\' reports are ignored', q('.abp-title').textContent === 'Project Hail Mary');
+        // Stopped there.
+        report({ book: null });
+        await wait(100);
+        check('cast: stopped there, so nothing plays', /play_circle_filled/.test(q('[data-act="play"] .material-icons').className) && !q('.abp-remote'));
+        q('[data-act="play"]').click();
+        await wait(100);
+        m = sent().pop();
+        check('cast: Play starts it there, through DogEar there', m.op === 'play' && m.book === 'book1' && pm.plays.length === 0 && !calls.some(c => /Books\/book1\/Play$/.test(c.path)), JSON.stringify(m));
+        // Back to this device in Jellyfin's cast menu.
+        current = here;
+        await wait(1100);
+        check('cast: back to this device, a goodbye there', sent().pop().op === 'bye');
+        // A Chromecast can't take SendKey: nothing is sent to it, and Jellyfin's remote page stays.
+        current = cast;
+        await wait(1100);
+        check('cast: no hello to a device that can\'t take one (Chromecast)', !calls.some(c => c.path === 'Sessions/Chromecast/Command'));
+        w.close();
+    }
+
+    // ---------------- ... on the playing device: DogEar does what the remote sends, and reports back
+    {
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        const pm = { plays: [], stops: 0, play(o) { this.plays.push(o); return Promise.resolve(); }, stop() { this.stops++; }, nextTrack() {}, previousTrack() {}, seekPercent() {}, getCurrentPlayer: () => ({ isLocalPlayer: true }) };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('live updates through jellyfin-web 12\'s subscribe', subs.some(s => s.types.includes('UserDataChanged')));
+        const reports = () => castSent(calls, 'sessA');
+        const send = (op, data, user) => castSend(subs, 'sessA', 'sessB', op, data, user);
+        check('cast there: no reports before a remote says hello', reports().length === 0);
+        send('hello');
+        await wait(50);
+        let r = reports().pop();
+        check('cast there: a hello is answered at once, with the id the remote used', r && r.op === 'state' && r.from === 'sessB' && r.book === 'book1' && r.file === 0 && Math.abs(r.pos - 12 * MIN) < TICKS && r.paused === false && r.rate === 1, JSON.stringify(r));
+        send('seek', { n: 15 * MIN });
+        await wait(500);
+        r = reports().pop();
+        check('cast there: a seek', a.currentTime === 15 * 60 && Math.abs(r.pos - 15 * MIN) < TICKS, a.currentTime + ' ' + JSON.stringify(r));
+        send('speed', { n: 1.5 });
+        await wait(500);
+        check('cast there: speed, set here and saved for the book', a.playbackRate === 1.5 && calls.some(c => /book1\/Settings$/.test(c.path) && c.body.Speed === 1.5) && reports().pop().rate === 1.5);
+        send('sleep', { option: '30' });
+        await wait(500);
+        r = reports().pop();
+        check('cast there: the sleep timer runs here', r.sleep && r.sleep.mode === 'time' && Math.abs(r.sleep.left - 30 * 60000) < 2000 && !r.sleep.paused, JSON.stringify(r.sleep));
+        send('chapter', { n: 2 });
+        await wait(500);
+        check('cast there: a chapter', a.currentTime === 20 * 60, a.currentTime);
+        send('skip', { n: -30 });
+        await wait(500);
+        check('cast there: a skip', a.currentTime === 19.5 * 60, a.currentTime);
+        send('seek', { n: 1 * MIN }, 'someone-else');
+        await wait(300);
+        check('cast there: another user\'s message is ignored', a.currentTime === 19.5 * 60, a.currentTime);
+        const before = reports().length;
+        await wait(1200);
+        check('cast there: no report while nothing changes', reports().length === before, reports().length - before);
+        send('playpause');
+        await wait(500);
+        check('cast there: pause', a.paused && reports().pop().paused === true);
+        send('bye');
+        await wait(50);
+        const after = reports().length;
+        a.currentTime = 100;
+        a.dispatchEvent(new w.Event('seeked'));
+        await wait(300);
+        check('cast there: no reports after a goodbye', reports().length === after);
+        send('stop');
+        await wait(100);
+        check('cast there: stop', pm.stops === 1);
+        send('play', { book: 'book2', opts: { fromStart: true } });
+        await wait(300);
+        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
+        check('cast there: Play from the remote starts the book here', play && play.query.fromStart === 'true' && pm.plays.length === 1 && pm.plays[0].ids.length === 3, JSON.stringify(play && play.query));
         w.close();
     }
 
