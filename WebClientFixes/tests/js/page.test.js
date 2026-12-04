@@ -15,9 +15,9 @@ function check(name, ok, detail) {
 // What a check needs comes from the server (CleanNeeded, DaysNeeded, DevicesNeeded): not 5, 2 and 2 here, to show the
 // page reads them.
 const STATUS = [
-    { Id: 'native-subtitles', Name: 'Subtitles vanishing in fullscreen (Chromium)', Enabled: true, Mode: 'Checking', Checks: 'evidence', Waiting: 'a video with subtitles in a Chromium browser on a computer', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, CleanDevices: 0, CleanNeeded: 5, DaysNeeded: 2, DevicesNeeded: 2, Count: 0, VersionCount: 0, JellyfinVersion: '12.5.0' },
-    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, CleanNeeded: 6, DaysNeeded: 3, DevicesNeeded: 4, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
-    { Id: 'stale-player', Enabled: true, Mode: 'Retired', Checks: 'evidence', Count: 0, VersionCount: 0, Reason: '<b>not markup</b>' }
+    { Id: 'native-subtitles', Name: 'Subtitles vanishing in fullscreen (Chromium)', Enabled: true, Mode: 'Checking', Waiting: 'a video with subtitles in a Chromium browser on a computer', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, CleanDevices: 0, CleanNeeded: 5, DaysNeeded: 2, DevicesNeeded: 2, Count: 0, VersionCount: 0, JellyfinVersion: '12.5.0' },
+    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, CleanNeeded: 6, DaysNeeded: 3, DevicesNeeded: 4, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
+    { Id: 'stale-player', Enabled: true, Mode: 'Retired', Count: 0, VersionCount: 0, Reason: '<b>not markup</b>' }
 ];
 
 // status / config: 'ok' or 'fail'

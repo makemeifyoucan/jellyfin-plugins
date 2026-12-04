@@ -166,7 +166,6 @@ public sealed class FixLog : IDisposable
                 return new FixStatus(f.Id, f.IsOn(config), e?.Count ?? 0, e?.LastUtc, e?.Device, e?.Client, e?.Detail)
                 {
                     Name = f.Name,
-                    Checks = f.Checks,
                     Waiting = f.Waiting,
                     CountSince = _data.Since,
                     CountVersion = version,

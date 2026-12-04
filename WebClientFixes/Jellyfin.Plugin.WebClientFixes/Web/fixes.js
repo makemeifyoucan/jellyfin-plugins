@@ -2456,7 +2456,7 @@
         }
         probed = true;
         if (result === 'bug') {
-            evidence('native-subtitles', 'bug', 'subtitle styling Auto: the browser\'s text track (' + browserName() + ')');
+            bug('native-subtitles', 'subtitle styling Auto: the browser\'s text track (' + browserName() + ')');
         } else {
             fixed('native-subtitles', 'subtitle styling Auto: Jellyfin\'s subtitle element (' + browserName() + ')');
         }

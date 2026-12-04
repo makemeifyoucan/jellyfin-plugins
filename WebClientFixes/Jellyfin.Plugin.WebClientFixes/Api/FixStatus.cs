@@ -46,9 +46,6 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
     /// <summary>Gets what the settings page calls the fix.</summary>
     public string? Name { get; init; }
 
-    /// <summary>Gets how devices check the fix after an upgrade: "evidence" or "none".</summary>
-    public string? Checks { get; init; }
-
     /// <summary>Gets what the check of a fix one look settles waits for (<see cref="FixInfo.Waiting"/>).</summary>
     public string? Waiting { get; init; }
 
