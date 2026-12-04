@@ -3864,6 +3864,235 @@ function fakePm(extra = {}) {
         runs.forEach(n => n.s.w.close());
     });
 
+    // ================================================================ ui-language (jellyfin #18516, jellyfin-web #8708)
+    // A browser in English (navigator.languages en-US, en) whose Jellyfin display language is another (opts.lang, put on
+    // <html lang> as globalize does; null: not set yet). The server socket is @jellyfin/sdk 1.0.2's WebSocketService
+    // (jellyfin-web 12.x), cut down to its socket's life and run in the page, so `WebSocket` there is the page's, as in a
+    // browser: initSocket opens ws(s)://<server>/socket?ApiKey=<token>, and updateUrl (what Api.update runs when
+    // jellyfin-web's LANGUAGE_CHANGE updates the SDK) closes it and opens it again. The API client's requests go through
+    // fetch with its own headers (Authorization: MediaBrowser ...). opts.server: the API client's serverAddress();
+    // opts.api: more of the API client.
+    const MB_AUTH = 'MediaBrowser Client="Jellyfin Web", Device="Firefox", DeviceId="d1", Version="12.4.0", Token="token"';
+    async function uiPage(fixes, opts = {}) {
+        const sockets = [], requests = [];
+        let SocketStub = null, fetchStub = null;
+        const s = await setup(fixes, {
+            before: win => {
+                Object.defineProperty(win.navigator, 'languages', { get: () => opts.browser || ['en-US', 'en'], configurable: true });
+                Object.defineProperty(win.navigator, 'language', { get: () => (opts.browser || ['en-US'])[0], configurable: true });
+                SocketStub = class WebSocket {
+                    constructor(url, protocols) { this.url = url; this.protocols = protocols; this.readyState = 0; sockets.push(this); }
+                    close() { this.readyState = 3; }
+                };
+                Object.assign(SocketStub, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+                win.WebSocket = SocketStub;
+                fetchStub = win.fetch = (input, init) => { requests.push({ input, init }); return Promise.resolve({ ok: true, status: 200 }); };
+                if (opts.server) { win.ApiClient.serverAddress = () => opts.server; }
+                Object.assign(win.ApiClient, opts.api || {});
+                if (opts.lang !== null) { win.document.documentElement.setAttribute('lang', opts.lang || 'fr'); }
+            }
+        });
+        s.w.eval(`window.__sdkSocket = function (uri) {
+            var svc = { url: new URL(uri.replace(/^http/, 'ws')) };
+            svc.initSocket = function () {
+                svc.socket = new WebSocket(svc.url.toString());
+                svc.sawConstants = svc.socket.readyState === WebSocket.CONNECTING && WebSocket.OPEN === 1 && WebSocket.CLOSED === 3;
+                svc.isSocket = svc.socket instanceof WebSocket;
+            };
+            svc.updateUrl = function (u) {
+                if (svc.socket) { svc.socket.close(); }
+                svc.url = new URL(u.replace(/^http/, 'ws'));
+                svc.initSocket();
+            };
+            return svc;
+        };`);
+        const server = opts.server || 'http://srv';
+        // The SDK's socket, opened (as a subscribe does once a token is set).
+        const sdkSocket = () => { const svc = s.w.__sdkSocket(server + '/socket?ApiKey=token'); svc.initSocket(); return svc; };
+        // The API client's fetch: a plain object of headers, Authorization first (setRequestHeaders), then accept.
+        const apiFetch = (path, extra) => {
+            const headers = Object.assign({ Authorization: MB_AUTH, accept: 'application/json' }, extra || {});
+            return s.w.fetch(server + path, { headers, method: 'GET', credentials: 'same-origin' }).then(() => headers);
+        };
+        const sentLanguage = r => (r.init && r.init.headers ? (typeof r.init.headers.get === 'function' ? r.init.headers.get('accept-language')
+            : (Array.isArray(r.init.headers) ? r.init.headers : Object.entries(r.init.headers)).filter(p => p[0].toLowerCase() === 'accept-language').map(p => p[1])[0]) : undefined) || null;
+        const setLang = lang => s.doc.documentElement.setAttribute('lang', lang);
+        return Object.assign(s, { sockets, requests, SocketStub, fetchStub, sdkSocket, apiFetch, sentLanguage, setLang, count: () => appliedCount(s.w, 'ui-language') });
+    }
+    test('ui-language', async check => {
+        const p = await uiPage(['ui-language']);
+        const svc = p.sdkSocket();
+        check('0.16 ui-language: the SDK\'s socket opens in the display language', p.sockets.length === 1 && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr', p.sockets.map(x => x.url).join());
+        check('0.16 ui-language: ...still the page\'s WebSocket: instanceof, its constants and prototype', svc.isSocket && svc.sawConstants && p.w.WebSocket !== p.SocketStub &&
+            p.w.WebSocket.prototype === p.SocketStub.prototype && p.w.WebSocket.OPEN === 1 && p.sockets[0] instanceof p.w.WebSocket && p.w.WebSocket.name === 'WebSocket');
+        const own = await p.apiFetch('/Users/u1/Items/i1');
+        await p.apiFetch('/Items/i1/PlaybackInfo');
+        check('0.16 ui-language: the API client\'s requests carry the display language, as the SDK\'s do', p.requests.length === 2 && p.requests.every(r => p.sentLanguage(r) === 'fr'), p.requests.map(p.sentLanguage).join());
+        check('0.16 ui-language: ...in a copy: the API client\'s headers left as they were, the rest sent as given', !('Accept-Language' in own) && p.requests[0].init.headers !== own &&
+            p.requests[0].init.headers.Authorization === MB_AUTH && p.requests[0].init.headers.accept === 'application/json' && p.requests[0].init.method === 'GET' && p.requests[0].init.credentials === 'same-origin');
+        check('0.16 ui-language: counted for the socket, and once for the page\'s requests', p.count() === 2 && /server socket in the display language \(fr\)/.test(p.w.__webClientFixes.log[0].detail) &&
+            /requests in the display language \(fr\)/.test(p.w.__webClientFixes.log[1].detail), JSON.stringify(p.w.__webClientFixes.log));
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // A display language with a region: Accept-Language as the SDK writes it; headers given as Headers, as pairs, or none.
+        const p = await uiPage(['ui-language'], { lang: 'pt-br' });
+        await p.w.fetch('http://srv/Items/i1', { headers: new p.w.Headers({ Authorization: MB_AUTH }) });
+        await p.w.fetch('http://srv/Items/i2', { headers: [['Authorization', MB_AUTH]] });
+        await p.w.fetch(new p.w.URL('http://srv/Items/i3'));
+        await p.w.fetch('/Items/i4');
+        check('0.16 ui-language: "pt-br,pt", whatever form the headers come in (Headers, pairs, none, a URL object, a relative address)', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'pt-br,pt'),
+            p.requests.map(p.sentLanguage).join(' | '));
+        check('0.16 ui-language: ...the other headers kept', p.requests[0].init.headers.get('authorization') === MB_AUTH && p.requests[1].init.headers.length === 2 && p.requests[1].init.headers[0][1] === MB_AUTH);
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        const p = await uiPage(['ui-language']);
+        const inits = [{ headers: { 'accept-language': 'de' } }, { headers: { Authorization: MB_AUTH } }, { headers: { Authorization: MB_AUTH } }, undefined];
+        await p.w.fetch('http://srv/Items/i1', inits[0]); // the SDK's own, or a page's that chose one
+        await p.w.fetch('config.json', inits[1]); // the web client's own files
+        await p.w.fetch('http://elsewhere/Items', inits[2]); // another server
+        const req = new Request('http://srv/Items/i2'); // jsdom has no Request: Node's
+        await p.w.fetch(req);
+        check('0.16 ui-language: left alone: a request with a language, the web client\'s files, another server, a Request object', p.requests.length === 4 &&
+            p.requests[0].init === inits[0] && p.requests[1].init === inits[1] && p.requests[2].init === inits[2] && p.requests[3].input === req && p.requests[3].init === undefined && p.count() === 0,
+            p.requests.map(r => r.input + ' ' + p.sentLanguage(r)).join(' | '));
+        p.w.eval('new WebSocket("ws://srv/socket?ApiKey=token&ui-culture=de"); new WebSocket("ws://elsewhere/socket?ApiKey=t"); new WebSocket("ws://srv/web/socket")');
+        check('0.16 ui-language: ...and a socket with a culture, elsewhere, or not the server\'s /socket', p.sockets.map(x => x.url).join() === 'ws://srv/socket?ApiKey=token&ui-culture=de,ws://elsewhere/socket?ApiKey=t,ws://srv/web/socket' && p.count() === 0);
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // The browser's own language, as for everyone who hasn't picked one (globalize's default is navigator.language),
+        // and the moment before jellyfin-web has set one: nothing touched.
+        const runs = await Promise.all([uiPage(['ui-language'], { lang: 'en-us' }), uiPage(['ui-language'], { lang: 'de-de', browser: ['de-DE', 'de', 'en'] }), uiPage(['ui-language'], { lang: null })]);
+        for (const p of runs) {
+            p.sdkSocket();
+            const init = { headers: { Authorization: MB_AUTH } };
+            await p.w.fetch('http://srv/Items/i1', init);
+            p.ok = p.sockets[0].url === 'ws://srv/socket?ApiKey=token' && p.requests[0].init === init && p.count() === 0;
+        }
+        check('0.16 ui-language: the display language the browser\'s own (en-us; de-de in German): socket and requests as they were', runs[0].ok && runs[1].ok, runs.map(p => p.sockets[0].url).join());
+        check('0.16 ui-language: no display language set yet: as they were', runs[2].ok);
+        runs.forEach(p => p.w.close());
+    });
+    test('ui-language', async check => {
+        const p = await uiPage([]);
+        p.sdkSocket();
+        await p.apiFetch('/Items/i1');
+        check('0.16 ui-language: off: WebSocket and fetch left alone, the socket in the browser\'s language (the bug)', p.w.WebSocket === p.SocketStub && p.w.fetch === p.fetchStub &&
+            p.sockets[0].url === 'ws://srv/socket?ApiKey=token' && p.sentLanguage(p.requests[0]) === null);
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // The display language changed in Settings: globalize sets <html lang>, then LANGUAGE_CHANGE updates the SDK, whose
+        // update() reopens the socket (updateUrl). The new one is in the new language; back to the browser's, it has none.
+        const p = await uiPage(['ui-language']);
+        const svc = p.sdkSocket();
+        p.setLang('de');
+        svc.updateUrl('http://srv/socket?ApiKey=token');
+        p.setLang('en-us');
+        svc.updateUrl('http://srv/socket?ApiKey=token');
+        p.setLang('ja');
+        svc.initSocket(); // a reconnect after the connection dropped
+        check('0.16 ui-language: each socket jellyfin-web opens is in the display language of that moment', p.sockets.map(x => x.url.replace('ws://srv/socket?ApiKey=token', '')).join() === '&ui-culture=fr,&ui-culture=de,,&ui-culture=ja' &&
+            p.sockets.slice(0, 2).every(x => x.readyState === 3), p.sockets.map(x => x.url).join(' | '));
+        await p.apiFetch('/Items/i1');
+        p.setLang('fr');
+        await p.apiFetch('/Items/i1');
+        await p.apiFetch('/Items/i2');
+        check('0.16 ui-language: requests follow it too, counted once a page for each language', p.requests.map(p.sentLanguage).join() === 'ja,fr,fr' && p.count() === 5, p.count());
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // A server with a base URL (the API client's address), and jellyfin-apiclient's own socket form.
+        const p = await uiPage(['ui-language'], { server: 'http://srv/jellyfin/' });
+        p.w.eval('new WebSocket("ws://srv/jellyfin/socket?api_key=token&deviceId=d1"); new WebSocket("ws://srv/socket?ApiKey=token"); new WebSocket("ws://srv/jellyfin/socket")');
+        check('0.16 ui-language: under the server\'s base URL, in either form (?api_key=&deviceId=, none); outside it left alone',
+            p.sockets.map(x => x.url).join() === 'ws://srv/jellyfin/socket?api_key=token&deviceId=d1&ui-culture=fr,ws://srv/socket?ApiKey=token,ws://srv/jellyfin/socket?ui-culture=fr', p.sockets.map(x => x.url).join(' | '));
+        await p.apiFetch('/Items/i1');
+        await p.w.fetch('http://srv/jellyfin/web/ConfigurationPage?name=x', { headers: { Authorization: MB_AUTH } });
+        check('0.16 ui-language: ...and its API requests, not its /web/ files', p.sentLanguage(p.requests[0]) === 'fr' && p.sentLanguage(p.requests[1]) === null);
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // Checking: 12.4 (no language on the socket or the API client's requests) is the bug, and repaired.
+        const p = await uiPage('f=&c=ui-language');
+        p.sdkSocket();
+        await p.apiFetch('/Items/i1');
+        await wait(0);
+        check('0.16 ui-language check: 12.4: the bug, told once, and repaired', checks(p.posts).join() === 'ui-language:bug' && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' &&
+            p.sentLanguage(p.requests[0]) === 'fr', checks(p.posts).join());
+        p.w.close();
+        // A Jellyfin that sends the language itself: a clean pass, and left as it is.
+        const fixed = await uiPage('f=&c=ui-language');
+        fixed.w.eval('new WebSocket("ws://srv/socket?ApiKey=token&ui-culture=fr")');
+        const init = { headers: { Authorization: MB_AUTH, 'Accept-Language': 'fr' } };
+        await fixed.w.fetch('http://srv/Items/i1', init);
+        await wait(0);
+        check('0.16 ui-language check: a Jellyfin sending the display language: a clean pass, nothing changed', checks(fixed.posts).join() === 'ui-language:clean' && fixed.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' &&
+            fixed.requests[0].init === init && fixed.count() === 0, checks(fixed.posts).join());
+        fixed.w.close();
+    });
+    test('ui-language', async check => {
+        // Checking: requests that aren't the API client's (no MediaBrowser Authorization: a plugin page's own fetch) are
+        // repaired but tell nothing; nor does anything while the two languages agree.
+        const p = await uiPage('f=&c=ui-language');
+        await p.w.fetch('http://srv/Plugins/x/Configuration');
+        const same = await uiPage('f=&c=ui-language', { lang: 'en-us' });
+        same.sdkSocket();
+        await same.apiFetch('/Items/i1');
+        await wait(0);
+        check('0.16 ui-language check: another request: repaired, nothing told', checks(p.posts).join() === '' && p.sentLanguage(p.requests[0]) === 'fr' && p.count() === 1);
+        check('0.16 ui-language check: the languages agree: nothing told or changed', checks(same.posts).join() === '' && same.sockets[0].url === 'ws://srv/socket?ApiKey=token' && same.count() === 0);
+        p.w.close();
+        same.w.close();
+    });
+    test('ui-language', async check => {
+        // Watching (off): a Jellyfin that sends the language: nothing told or changed, still watching; another request
+        // isn't touched either until the bug shows.
+        const fixed = await uiPage('f=&w=ui-language');
+        fixed.w.eval('new WebSocket("ws://srv/socket?ApiKey=token&culture=fr")');
+        await fixed.apiFetch('/Items/i1', { 'Accept-Language': 'fr' });
+        const init = {};
+        await fixed.w.fetch('http://srv/Plugins/x/Configuration', init);
+        await wait(0);
+        check('0.16 ui-language watch: a Jellyfin without the bug: nothing told or changed, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['ui-language'] === 'watch' &&
+            fixed.sockets[0].url === 'ws://srv/socket?ApiKey=token&culture=fr' && fixed.requests[1].init === init && fixed.count() === 0);
+        fixed.w.close();
+        // 12.4: the socket without a language is the bug: told, the fix back on, and that very socket repaired.
+        const p = await uiPage('f=&w=ui-language');
+        p.sdkSocket();
+        await p.apiFetch('/Items/i1');
+        await wait(0);
+        check('0.16 ui-language watch: the bug told, the fix back on, that socket and later requests in the display language', checks(p.posts).join() === 'ui-language:bug' && p.w.__webClientFixes.modes['ui-language'] === 'fix' &&
+            p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' && p.sentLanguage(p.requests[0]) === 'fr' && p.count() === 2, checks(p.posts).join());
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // One fetch wrapper for every fix: with playing-favorite on too, its requests get the language and it still hears
+        // them (a favourite the stop report undid is sent again).
+        const server = { fav: false };
+        const p = await uiPage(['playing-favorite', 'ui-language'], {
+            api: {
+                getCurrentUserId: () => 'u1',
+                getJSON: () => Promise.resolve({ IsFavorite: server.fav }),
+                updateFavoriteStatus(user, id, fav) { return this.fetchFavourite(fav); }
+            }
+        });
+        p.w.ApiClient.fetchFavourite = fav => p.w.fetch('http://srv/Users/u1/FavoriteItems/i1', { method: fav ? 'POST' : 'DELETE', headers: { Authorization: MB_AUTH } });
+        const report = kind => p.w.fetch('http://srv/Sessions/Playing' + kind, { method: 'POST', body: JSON.stringify({ ItemId: 'i1' }), headers: { Authorization: MB_AUTH, 'Content-Type': 'application/json' } });
+        await report('');
+        await wait(5);
+        await p.w.ApiClient.fetchFavourite(true);
+        await wait(5);
+        await report('/Stopped'); // the server's stop report undid it (server.fav stays false)
+        await wait(20);
+        const favs = p.requests.filter(r => /FavoriteItems/.test(r.input));
+        check('0.16 ui-language: one fetch wrapper: playing-favorite still hears the requests and sends the favourite again', favs.length === 2 && appliedCount(p.w, 'playing-favorite') === 1, p.requests.map(r => r.input).join(' | '));
+        check('0.16 ui-language: ...and every request, the stop report\'s body intact, in the display language', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'fr') && p.requests[2].init.body === '{"ItemId":"i1"}');
+        p.w.close();
+    });
+
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {
         fail++;
         console.log('FAIL [' + t.name + '] threw: ' + ((e && e.stack) || e));
