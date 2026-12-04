@@ -97,6 +97,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.16.1.0",
+        "changelog": "with \"Play next episode automatically\" on, the next episode plays again instead of stopping with \"There was an error processing the request\" (broken since 0.15.0.0 by the stuck now-playing bar fix's check); a fix that fails while Jellyfin sends one of its events now hands the event back to Jellyfin as if the plugin weren't there. With DogEar installed, the KDE Plasma media keys fix no longer takes every browser for one with Plasma's browser integration (it stepped in and counted where nothing needed fixing). Every web client on jellyfin-web's development version: Continue Watching, Next Up and Recently Added are fresh after a reload again (jellyfin-web #8862 changed how they load).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.16.1.0/webclientfixes_0.16.1.0.zip",
+        "checksum": "6c2ee14888a77f5df0fa38b41d7122ef",
+        "timestamp": "2026-12-04T08:42:14Z"
+      },
+      {
         "version": "0.16.0.0",
         "changelog": "four new fixes, each with its own switch, on by default and checked after each Jellyfin upgrade. TVs (LG's webOS app, Xbox, PlayStation, TV browsers): with the display mode on Auto, saving Settings › Display no longer makes the header (logo, Home, search, the user button, the menu) disappear until the app restarts (jellyfin-web #8868). Computers with KDE Plasma's browser integration: Next and Previous in Plasma's media controls and the media keys no longer grey out once Jellyfin changes page (jellyfin-web #5208). Every device: in Dashboard › Users, saving a user's Profile tab after their Access or Parental Control tab no longer quietly puts the old libraries, devices and parental limits back on the server; after signing out and back in, the top bar and the menu show the server's name again instead of \"Jellyfin\", and the dashboard its name and version (jellyfin-web #8753). The checks after upgrades now also see Jellyfin fixing the server name the way its own code means to. The edited web page is sent with a weak ETag, since Jellyfin's Brotli, gzip and plain copies of it share the tag.",
         "targetAbi": "12.0.0.0",
