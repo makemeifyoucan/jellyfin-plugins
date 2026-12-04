@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading.Tasks;
 using Jellyfin.Data;
@@ -30,7 +31,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// response costs a look at its status as it starts, and only a 403 is looked at further (the user is looked up last).
 /// Checking: a schedule refusal without the code is the bug (and it is added, as always); one Jellyfin marked itself
 /// is a clean pass. Watching (off): the bug brings the fix back for every device, and this refusal gets the code.
-/// Both recorded here, with the device from the session's sign-in, as a device's report would be.
+/// Both recorded here, with the device from the session's sign-in, as a device's report would be. Stepped in counts a
+/// device's refusals once a minute: one refused page sends a dozen requests, and its device signs out at the first.
 /// </summary>
 public sealed class ParentalRefusalStartupFilter : IStartupFilter
 {
@@ -40,6 +42,15 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
     // Jellyfin.Api's UserRoles.Administrator, the role its authentication gives administrators and API keys.
     private const string Administrator = "Administrator";
+
+    // Stepped in: a device's refusals count once in this long (the refused requests of a page, its reloads).
+    private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
+
+    // Above this many devices remembered, those last counted longer ago than CountEvery are dropped.
+    private const int CountedDevicesKept = 1000;
+
+    // When each device's refusals were last counted.
+    private static readonly ConcurrentDictionary<string, DateTimeOffset> Counted = new(StringComparer.Ordinal);
 
     private readonly ILogger<ParentalRefusalStartupFilter> _logger;
     private readonly Func<object, Task> _onStarting;
@@ -130,7 +141,35 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
         }
 
         headers[ErrorCodeHeader] = ParentalControl;
-        context.RequestServices.GetService<FixLog>()?.Record(FixId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl);
+        var log = context.RequestServices.GetService<FixLog>();
+        if (log is not null && CountNow(context, deviceId ?? device ?? string.Empty))
+        {
+            log.Record(FixId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl);
+        }
+    }
+
+    // Whether a refusal to this device counts now: its first in CountEvery.
+    private static bool CountNow(HttpContext context, string key)
+    {
+        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+        if (Counted.TryGetValue(key, out var last) && now - last < CountEvery && now >= last)
+        {
+            return false;
+        }
+
+        Counted[key] = now;
+        if (Counted.Count > CountedDevicesKept)
+        {
+            foreach (var entry in Counted)
+            {
+                if (now - entry.Value >= CountEvery)
+                {
+                    Counted.TryRemove(entry);
+                }
+            }
+        }
+
+        return true;
     }
 
     // Jellyfin's authorization refused it: the endpoint asks for authorization. Sign-in asks for none (it refuses a

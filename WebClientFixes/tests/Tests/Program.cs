@@ -823,6 +823,8 @@ parentalBuilder.Services.AddTransient<IStartupFilter, ParentalRefusalStartupFilt
 parentalBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
 parentalBuilder.Services.AddSingleton(parentalLog);
 parentalBuilder.Services.AddSingleton(world);
+var parentalClock = new ManualClock();
+parentalBuilder.Services.AddSingleton<TimeProvider>(parentalClock);
 parentalBuilder.Services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? world.Lookup((Guid)a![0]!) : null));
 parentalBuilder.Services.AddSingleton(Fake<INetworkManager>.Of((m, a) => m.Name == nameof(INetworkManager.IsInLocalNetwork) ? !world.Remote : null));
 parentalBuilder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
@@ -860,8 +862,10 @@ parentalRetire.OnStartup(new Version(12, 4, 0), cfg);
 cfg.FixParentalRefusal = true;
 using (var parentalHttp = new HttpClient())
 {
-    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet")
+    // Each a minute after the last (a device's refusals count once a minute), unless soon.
+    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet", bool soon = false)
     {
+        parentalClock.Now += soon ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(61);
         var req = new HttpRequestMessage(path == "/Users/AuthenticateByName" ? HttpMethod.Post : HttpMethod.Get, parentalBase + path);
         req.Headers.Add("X-Test-User", user.Id.ToString("N"));
         req.Headers.Add("X-Test-Device", device);
@@ -910,16 +914,22 @@ using (var parentalHttp = new HttpClient())
     var marked = await Ask(kid, code: "ParentalControl");
     var otherCode = await Ask(kid, code: "SomethingElse");
     Check("0.16 parental: a code Jellyfin gave is kept as it is (ParentalControl once, another code untouched), not counted", marked == refused && otherCode == (HttpStatusCode.Forbidden, "SomethingElse") && Stepped() == 3, $"{marked} {otherCode}");
+    // A refused page: a dozen requests from one device within the minute count once; another device's count too.
+    var page = new[] { await Ask(kid), await Ask(kid, soon: true), await Ask(kid, soon: true) };
+    var otherDevice = await Ask(kid, device: "kid-phone", soon: true);
+    var steppedPage = Stepped();
+    var nextMinute = await Ask(kid);
+    Check("0.17 parental: a device's refusals counted once a minute (all marked), another device's apart, the next minute's again", page.All(r => r == refused) && otherDevice == refused && nextMinute == refused && steppedPage == 5 && Stepped() == 6, $"stepped {steppedPage} then {Stepped()}");
 
     // Checking, after a Jellyfin upgrade: Jellyfin's own code a clean pass; a refusal without it the bug, and it is added.
     parentalRetire.OnStartup(new Version(12, 5, 0), cfg);
     var checkingModes = parentalRetire.Modes(cfg).Check.Contains("parental-refusal");
     var cleanPass = await Ask(kid, code: "ParentalControl");
     var cleanState = S(parentalRetire, "parental-refusal");
-    Check("0.16 parental: checking, a refusal Jellyfin marked itself: a clean pass, from the device of the sign-in", checkingModes && cleanPass == refused && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && Stepped() == 3, $"{cleanState.Mode} {cleanState.Clean}");
+    Check("0.16 parental: checking, a refusal Jellyfin marked itself: a clean pass, from the device of the sign-in", checkingModes && cleanPass == refused && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && Stepped() == 6, $"{cleanState.Mode} {cleanState.Clean}");
     var checkedBug = await Ask(kid);
     var bugState = S(parentalRetire, "parental-refusal");
-    Check("0.16 parental: checking, a bare refusal: the bug (on until the next upgrade), and marked all the same", checkedBug == refused && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on kid-tablet: the access schedule refused GET /Users/Me without X-Application-Error-Code", StringComparison.Ordinal) && Stepped() == 4, bugState.Reason);
+    Check("0.16 parental: checking, a bare refusal: the bug (on until the next upgrade), and marked all the same", checkedBug == refused && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on kid-tablet: the access schedule refused GET /Users/Me without X-Application-Error-Code", StringComparison.Ordinal) && Stepped() == 7, bugState.Reason);
 
     // Watching (off, after clean passes): a bare refusal brings it back, and is marked.
     parentalRetire.OnStartup(new Version(12, 6, 0), cfg);
@@ -933,14 +943,14 @@ using (var parentalHttp = new HttpClient())
     var watched = S(parentalRetire, "parental-refusal").Mode == FixMode.Watching && parentalRetire.Modes(cfg).Watch.Contains("parental-refusal");
     var cameBack = await Ask(kid);
     var backState = S(parentalRetire, "parental-refusal");
-    Check("0.16 parental: watched after clean passes; then a bare refusal: back on, and marked", watched && cameBack == refused && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && Stepped() == 5, $"{watched} {cameBack} {backState.Mode} {backState.Reason}");
+    Check("0.16 parental: watched after clean passes; then a bare refusal: back on, and marked", watched && cameBack == refused && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && Stepped() == 8, $"{watched} {cameBack} {backState.Mode} {backState.Reason}");
 
     // Retired (a Jellyfin listed as having fixed it): left alone.
     var fixedCatalog = FixCatalog.All.Select(f => f.Id == "parental-refusal" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
     var retiredRetire = new FixRetirement(Path.Combine(dir, "parental-retired", "retirement.json"), rlog, () => now, fixedCatalog);
     retiredRetire.OnStartup(new Version(12, 12, 0), cfg);
     var retired = await Ask(kid);
-    Check("0.16 parental: retired: left alone", S(retiredRetire, "parental-refusal").Mode == FixMode.Retired && retired == bare && Stepped() == 5, retired.ToString());
+    Check("0.16 parental: retired: left alone", S(retiredRetire, "parental-refusal").Mode == FixMode.Retired && retired == bare && Stepped() == 8, retired.ToString());
 }
 
 await parentalApp.StopAsync();
@@ -995,6 +1005,13 @@ sealed class StripsLikeAnOuterPlugin : IStartupFilter
 
 // 0.16: the Jellyfin of the parental-refusal test: its users, whether requests come from outside the network, and how
 // many times the plugin looked a user up.
+sealed class ManualClock : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = new(2026, 12, 4, 20, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
 sealed class ParentalWorld
 {
     private int _lookups;

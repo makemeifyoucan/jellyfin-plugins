@@ -293,9 +293,9 @@ One fix also has a part on the server: `parental-refusal`'s `Web/ParentalRefusal
 each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:
 a refusal by Jellyfin's authorization of a user who isn't an administrator, whose access schedule rules now out and
 who isn't refused for being remote, gets `X-Application-Error-Code: ParentalControl`. The user is looked up only for
-such a 403. It counts in *Stepped in* and records its checks itself, with the device from the session's sign-in. The
-report endpoints (`Applied`, `Checked`) take reports from users outside their access schedule, so a refused device can
-still report.
+such a 403. It counts in *Stepped in* (a device's refusals once a minute: one refused page sends a dozen requests) and
+records its checks itself, with the device from the session's sign-in. The report endpoints (`Applied`, `Checked`) take
+reports from users outside their access schedule, so a refused device can still report.
 
 ## Adding a fix for a new Jellyfin bug
 
