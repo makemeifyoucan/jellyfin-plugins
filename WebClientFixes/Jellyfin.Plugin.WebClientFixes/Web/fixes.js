@@ -275,6 +275,26 @@
         visibleFns.push(fn);
     }
 
+    // One listener for jellyfin-web's video page (#videoOsdPage, video/index.js) starting to close, however it is left
+    // (the router's pushState or replaceState, Back, a link): viewManager fires viewbeforehide, which bubbles, on the
+    // view it leaves, for the next of its own views (viewContainer's onBeforeChange) and for a React page alike
+    // (Page.tsx, through viewManager.hideView()); viewhide follows it on the same view. The page's own handlers hang on
+    // it too, among them onViewHideStopPlayback (a video still playing: fullscreen given back, the player stopped).
+    // Captured on the document, so each fn runs ahead of them.
+    var videoClosingFns = null;
+
+    function onVideoPageClosing(fn) {
+        if (!videoClosingFns) {
+            videoClosingFns = [];
+            document.addEventListener('viewbeforehide', function (e) {
+                if (e.target && e.target.id === 'videoOsdPage') {
+                    callEach(videoClosingFns, []);
+                }
+            }, true);
+        }
+        videoClosingFns.push(fn);
+    }
+
     // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
     // rules under a class of its own on <html>, there while it repairs, so its check can see Jellyfin's own layout by
     // taking that class off for a moment (withoutClass).
@@ -1389,35 +1409,19 @@
     // step before leaving, and a cast keeps the page open with nothing playing here. Here, once the page that asked has
     // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
     // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
-    // stops the cast, as Jellyfin does. Pages change through the router's history.pushState as well as Back (popstate,
-    // hashchange), so all three are watched. Only the video page's request is this bug's: the book reader asks for
-    // fullscreen too where the browser can't give it (BookOsd), and gives it back itself.
+    // stops the cast, as Jellyfin does. The page counts as left as it starts to close (onVideoPageClosing: the same
+    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left. Only the video
+    // page's request is this bug's: the page asks as viewManager makes its controller, its view already in the document
+    // and not hidden. The book reader asks for fullscreen too where the browser can't give it (BookOsd, in a dialog over
+    // another page, no view of viewManager's), and gives it back itself.
     // Checking: Jellyfin giving it back by itself is a clean pass; not doing so is the bug (and it's given back, as the
     // fix always does). Watching (off): staying fullscreen is reported, and the fix is back on.
-    var VIDEO_ROUTE = '/video';
-    var appFullscreen = null; // { route, video }: the page that asked, while the app is fullscreen
-    var routesWatched = false;
+    var appFullscreen = null; // { video }: while the app is fullscreen, whether the video page asked for it
 
-    function videoPageLeft() {
-        if (appFullscreen && appFullscreen.video && routeOf(location.hash) !== appFullscreen.route) {
-            stillFullscreen('the video page was left');
-        }
-    }
-
-    // Every change of page: Back and Forward (popstate, and hashchange with it), and the router's own navigation
-    // (history.pushState and replaceState, which fire neither).
-    function watchRoutes() {
-        if (routesWatched) {
-            return;
-        }
-        routesWatched = true;
-        window.addEventListener('hashchange', videoPageLeft);
-        window.addEventListener('popstate', videoPageLeft);
-        ['pushState', 'replaceState'].forEach(function (name) {
-            afterMethod(window.history, name, null, function () {
-                videoPageLeft();
-            });
-        });
+    // The video page's view as it is made or shown, or null: viewManager keeps up to three views in the document, the
+    // ones not shown hidden (class 'hide'), an earlier video page's among them.
+    function shownVideoPage() {
+        return document.querySelector('#videoOsdPage:not(.hide)');
     }
 
     function hookAppShell(shell) {
@@ -1427,15 +1431,19 @@
         shell.__wcfFullscreen = true;
         var enable = shell.enableFullscreen, disable = shell.disableFullscreen;
         shell.enableFullscreen = function () {
-            var route = routeOf(location.hash);
-            appFullscreen = { route: route, video: route === VIDEO_ROUTE };
+            appFullscreen = { video: !!shownVideoPage() };
             return enable.apply(this, arguments);
         };
         shell.disableFullscreen = function () {
             appFullscreen = null;
             return disable.apply(this, arguments);
         };
-        watchRoutes();
+    }
+
+    function videoPageLeft() {
+        if (appFullscreen && appFullscreen.video) {
+            stillFullscreen('the video page was left');
+        }
     }
 
     function hookPlayerChanges(pm) {
@@ -1471,6 +1479,7 @@
         // The Android app only: LG's webOS app has a NativeShell with the same two functions, without this bug.
         if (androidApp()) {
             whenSet('NativeShell', hookAppShell); // the app's native shell (nativeshell.js)
+            onVideoPageClosing(videoPageLeft);
             withPlaybackManager(hookPlayerChanges);
         }
     };
@@ -2761,10 +2770,10 @@
         }
     }
 
-    // The video page starting to close (viewbeforehide, captured: ahead of the page's own handler).
-    function onVideoPageClosing(e) {
+    // The video page starting to close (onVideoPageClosing: ahead of the page's own handler).
+    function episodePageClosing() {
         var ended = endedEpisode;
-        if (!ended || !e.target || e.target.id !== 'videoOsdPage') {
+        if (!ended) {
             return;
         }
         var seenPlaying = false;
@@ -2836,7 +2845,7 @@
                 }
             });
         });
-        document.addEventListener('viewbeforehide', onVideoPageClosing, true);
+        onVideoPageClosing(episodePageClosing);
     };
 
     // ################################################################## fixes for every device
