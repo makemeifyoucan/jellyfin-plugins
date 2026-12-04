@@ -129,6 +129,10 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   says them to screen readers. No second axis, no legend for a single series.
 - **Badges:** a short word ("New") in the accent with `--jf-palette-primary-contrastText`, 0.75em semibold, 4px
   radius, after the title it marks.
+- **Playing on another device:** while a player controls a book on another device (Jellyfin's *Cast to device*), a
+  line of the player's own text names it: Jellyfin's Material `cast` icon at 1.3em in `--jf-palette-text-secondary`,
+  then the device's name as Jellyfin's cast menu gives it ("Chrome"), with "Playing on Chrome" as its tooltip. No
+  colour of its own: Jellyfin's cast button in the header already shows the connection in the accent.
 
 ## Licence
 
