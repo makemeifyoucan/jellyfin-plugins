@@ -70,6 +70,7 @@ public sealed class ClientController : AudiobooksControllerBase
             AutoPlayNextInSeries = c.AutoPlayNextInSeries,
             AutoPlayCountdownSeconds = Math.Clamp(c.AutoPlayCountdownSeconds, 0, 60),
             EnableVoiceBoost = c.EnableVoiceBoost,
+            NowPlayingBarChapters = c.NowPlayingBarChapters,
             HideNativeContinueListening = c.HideNativeContinueListening,
             OpenLibrariesInBrowser = c.OpenLibrariesInBrowser,
             LibraryIds = libraries.Select(l => l.Id).ToArray(),

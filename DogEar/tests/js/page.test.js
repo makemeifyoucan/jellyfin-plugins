@@ -15,13 +15,13 @@ function check(name, ok, detail) {
 const BOOLS = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
     'ShowNewInSeriesShelf', 'ShowListenAgainShelf', 'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons', 'AlwaysShowNativeStopButton',
     'FetchMetadataAfterScan', 'OverwriteExistingMetadata', 'UseOnlineTitles', 'ReadSidecarChapters', 'UseAudibleChapters', 'SmartRewind',
-    'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost'];
+    'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost', 'NowPlayingBarChapters'];
 const CONFIG = {
     AutoResumeSingleFile: true, AutoResumeMultiFile: false, InjectWebClient: true, ShowHomeShelf: true, ShowRecentlyAddedShelf: false,
     ShowNextInSeries: true, ShowNewInSeriesShelf: true, ShowListenAgainShelf: false, HideNativeContinueListening: true, HideNativeRecentlyAdded: false, OpenLibrariesInBrowser: true,
     ShowDetailButtons: true, AlwaysShowNativeStopButton: false, FetchMetadataAfterScan: true, OverwriteExistingMetadata: false,
     UseOnlineTitles: false, ReadSidecarChapters: true, UseAudibleChapters: false, SmartRewind: true, SkipCredits: false,
-    AutoPlayNextInSeries: true, EnableVoiceBoost: true,
+    AutoPlayNextInSeries: true, EnableVoiceBoost: true, NowPlayingBarChapters: false,
     SkipBackSeconds: 15, SkipForwardSeconds: 45, ResumeRewindSeconds: 5, PreviousChapterThresholdSeconds: 3, HomeShelfLimit: 8, AutoPlayCountdownSeconds: 10,
     MatchThreshold: 0.8, MetadataSources: ['Audible', 'iTunes'], AudibleRegion: 'uk', CardSize: 'large', TextSize: 'jellyfin', CreditsPattern: '',
     LibraryIds: ['AAAA-1111'], Other: 'kept'

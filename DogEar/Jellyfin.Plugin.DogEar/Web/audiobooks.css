@@ -359,6 +359,7 @@ button.abp-card {
 .abp-range {
     -webkit-appearance: none;
     appearance: none;
+    display: block; /* no line box around it: its row is its own height, centred on the times beside it */
     width: 100%;
     height: 1.6em;
     margin: 0;
@@ -403,9 +404,37 @@ button.abp-card {
     background: var(--abp-accent);
 }
 
+/* The whole book under the chapter's slider: Jellyfin's resume bar (itemProgressBar), just below the slider without
+   moving the times beside it, which stay centred on the slider's track. It reaches a pixel into the buttons' row:
+   taps go through it. */
+.abp-player .nowPlayingPositionSliderContainer {
+    position: relative;
+}
+
+.abp-player .abp-book-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    pointer-events: none;
+}
+
 .abp-player .positionTime,
 .abp-player .runtime {
     font-variant-numeric: tabular-nums;
+}
+
+/* Playing on another device: the cast icon and its name, a line of the player's text like the ones above it. The
+   icon as the design system has them: Jellyfin's Material icon at 1.3em, in its secondary text colour. */
+.abp-player .abp-remote {
+    display: flex;
+    align-items: center;
+    gap: 0.35em;
+}
+
+.abp-player .abp-remote-icon {
+    font-size: 1.3em;
+    color: var(--jf-palette-text-secondary, rgba(255, 255, 255, 0.6));
 }
 
 /* Skip lengths without a Material icon of their own: the plain arrow with the seconds inside. */
