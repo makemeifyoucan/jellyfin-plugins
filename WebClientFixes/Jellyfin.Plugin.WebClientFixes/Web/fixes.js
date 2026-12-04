@@ -3136,29 +3136,36 @@
     // ================================================================== fix: home-rows: jellyfin-web #8498, #8543
     //
     // Jellyfin 12.x loads the home screen's Continue Watching, Next Up and Recently Added through its query cache
-    // (queryClient.fetchQuery in 12.4, queryClient.query on master since jellyfin-web #8862: TanStack Query's newer name,
-    // which doesn't go through fetchQuery, so each is wrapped where the client has it; keys
-    // ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer
-    // as fresh for a minute and keeps it across reloads (saved to IndexedDB). A watch-status change (UserDataChanged, or
-    // marking something played here) marks only ['User', id, 'Items'] stale, so for up to a minute, even after a
-    // refresh, a finished episode stays in Continue Watching and a watched one in Recently Added. Here, when Jellyfin
-    // marks ['User', id, 'Items'] stale, that user's cached home rows are marked stale with it, so the home screen
-    // fetches them anew the next time it loads them. And each row's first fetch after the page loads is fresh: an answer
-    // saved before the reload may predate a change no handler was there to hear. Otherwise the rows keep Jellyfin's
-    // cache. It counts as stepping in when the cached answer Jellyfin would have shown turns out out of date.
-    // Checking: a watch-status change after which Jellyfin leaves the rows' cached answers valid is the bug; Jellyfin
-    // marking them stale itself, or fetching them with a staleTime of its own, is a clean pass. A watch-status change is
-    // a UserDataChanged message (heard on jellyfin-web's own websocket subscription, apiClient.subscribe) that changes
-    // an item's Played or PlaybackPositionTicks from what was last heard or cached: a favourite (whose button marks
-    // ['User', id, 'Items'] stale itself, and whose message changes neither) isn't one. Jellyfin gets 1.5 s from the
-    // message; only rows it would still have served as they were just before count (an answer younger than its minute
-    // for the whole wait, not marked stale: the image editor and the home screen settings mark every query stale, which
-    // says nothing about watch-status changes). Checking still marks the rows stale as when on, once judged, or at once
-    // for any other ['User', id, 'Items'] mark. Watching (off): the cache runs as Jellyfin has it until that bug is seen.
+    // (queryClient.fetchQuery in 12.4, queryClient.query on master since jellyfin-web #8862, TanStack Query's newer name,
+    // which doesn't go through fetchQuery; the useQuery hooks for them, useResumeItems and the like, aren't used yet;
+    // keys ['User', id, 'ResumeItems' | 'NextUp' | 'LatestMedia', ...]), which counts an answer as fresh for a minute
+    // (staleTime) and keeps it across reloads: saved to IndexedDB, and restored as the page loads (the persister's
+    // hydrate builds each saved query with its answer and the time it came, dataUpdatedAt). A watch-status change (UserDataChanged, or marking something played here) marks only ['User', id, 'Items'] stale,
+    // so for up to a minute, even after a refresh, a finished episode stays in Continue Watching and a watched one in
+    // Recently Added. Here, when Jellyfin marks ['User', id, 'Items'] stale (its invalidateQueries, wrapped), that
+    // user's cached home rows are marked stale with it, so the home screen fetches them anew the next time it loads
+    // them. And each row restored with an answer from before the page loaded is marked stale as it is restored
+    // (Query.invalidate: nothing is fetched then), heard on the query cache's own events: 'added' as hydrate builds it,
+    // or 'updated' with setState where a useQuery built it first, and looked for once when the cache is found. That
+    // answer may predate a change no handler was there to hear. Marked stale, a row is fetched anew however Jellyfin
+    // loads it (fetchQuery, query, a useQuery mounting), unless its staleTime is 'static'. Otherwise the rows keep
+    // Jellyfin's cache. It counts as stepping in when the answer Jellyfin would still have shown (younger than the
+    // row's staleTime as its fetch begins) turns out out of date as the fetch ends.
+    // Checking: a watch-status change after which Jellyfin leaves the rows' cached answers valid is the bug, and so is
+    // a restored answer it would have shown that turns out out of date; Jellyfin marking the rows stale itself, or
+    // fetching them with a staleTime of its own (the query's options as its fetch begins, unlike the client's
+    // defaults), is a clean pass. A watch-status change is a UserDataChanged message (heard on jellyfin-web's own
+    // websocket subscription, apiClient.subscribe) that changes an item's Played or PlaybackPositionTicks from what was
+    // last heard or cached: a favourite (whose button marks ['User', id, 'Items'] stale itself, and whose message
+    // changes neither) isn't one. Jellyfin gets 1.5 s from the message; only rows it would still have served as they
+    // were just before count (an answer younger than its staleTime for the whole wait, not marked stale: the image
+    // editor and the home screen settings mark every query stale, which says nothing about watch-status changes).
+    // Checking still marks the rows stale as when on, once judged, or at once for any other ['User', id, 'Items']
+    // mark. Watching (off): the cache runs as Jellyfin has it until the watch-status bug is seen.
     var HOME_ROWS = { ResumeItems: 'Continue Watching', NextUp: 'Next Up', LatestMedia: 'Recently Added' };
-    var JELLYFIN_STALE_TIME = 60000; // jellyfin-web's queryClient default
+    var JELLYFIN_STALE_TIME = 60000; // jellyfin-web's queryClient default, where the client or the query doesn't say
     var JUDGE_AFTER = 1500; // Jellyfin's time to mark the rows stale after a watch-status change
-    var homeRowsFetched = {}; // query key -> true, for each row fetched since the page loaded
+    var PAGE_LOADED = Date.now(); // an answer from before this was saved before the page loaded (this script runs first)
     var watchStates = {}; // item id -> { state, at }: its watch state as last heard in a UserDataChanged message
     var judging = false; // a watch-status change is being judged
 
@@ -3172,6 +3179,42 @@
         return items.map(function (i) {
             return (i && i.Id) + ':' + watchStateOf(i && i.UserData);
         }).join(',');
+    }
+
+    // How long Jellyfin counts a row's answer fresh: the staleTime in the query's options (the client's defaults under
+    // the row's own, as the query has them once fetched or watched), worked out where it is a function.
+    function staleTimeOf(q) {
+        var t = q.options ? q.options.staleTime : undefined;
+        if (typeof t === 'function') {
+            try {
+                t = t(q);
+            } catch (e) {
+                t = undefined;
+            }
+        }
+        return t === undefined || t === null ? JELLYFIN_STALE_TIME : t;
+    }
+
+    // Whether Jellyfin would still serve the row's answer as it is at the time at ('static': it never goes stale).
+    function servedAt(q, at) {
+        var t = staleTimeOf(q);
+        return t === 'static' || q.state.dataUpdatedAt + t > at;
+    }
+
+    // Whether Jellyfin fetches the row with a staleTime of its own, not the client's default.
+    function ownStaleTime(client, q) {
+        var t = q.options ? q.options.staleTime : undefined, byDefault = JELLYFIN_STALE_TIME;
+        try {
+            byDefault = client.getDefaultOptions().queries.staleTime;
+        } catch (e) { /* jellyfin-web's, then */ }
+        return t !== undefined && t !== byDefault;
+    }
+
+    // Notes what a row showed as this fix marks it stale, for its next fetch (rowFetched); restored: an answer saved
+    // before the page loaded.
+    function noteShown(q, restored) {
+        q.__wcfShowed = rowSignature(q.state.data);
+        q.__wcfRestored = restored;
     }
 
     // The user's home rows that have an answer cached, and of those the ones Jellyfin left valid (still valid, or
@@ -3199,17 +3242,73 @@
             return;
         }
         marking.forEach(function (q) {
-            q.__wcfShowed = rowSignature(q.state.data);
+            noteShown(q, false);
         });
         try {
             ignoreFailure(invalidate.call(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } }));
         } catch (e) { /* the rows keep their answers */ }
     }
 
-    // A row's query as fetchQuery and query find it: by its hash, where the client can say what the hash is.
-    function cachedRow(client, queryKey) {
-        var hash = typeof client.defaultQueryOptions === 'function' ? client.defaultQueryOptions({ queryKey: queryKey }).queryHash : undefined;
-        return cachedQuery(client.getQueryCache(), hash, queryKey);
+    // A row restored with an answer saved before the page loaded, which Jellyfin would serve as it is (a success not
+    // marked stale, not being fetched anew), is marked stale for its next load. Restored before the page loaded means
+    // its own answer: one fetched since is newer than the page, and hydrate gives a cached query a saved answer only
+    // where it has none newer.
+    function staleRestored(q) {
+        var st = q.state;
+        if (q.__wcfShowed !== undefined || !st || st.status !== 'success' || st.isInvalidated || st.fetchStatus === 'fetching' || !(st.dataUpdatedAt < PAGE_LOADED) || typeof q.invalidate !== 'function') {
+            return;
+        }
+        q.invalidate();
+        noteShown(q, true);
+    }
+
+    // A row's fetch begins, its options set as Jellyfin asks: a staleTime of Jellyfin's own is a clean pass; for a row
+    // this fix marked stale, whether Jellyfin would have shown the answer it had instead.
+    function rowFetching(client, q) {
+        if (ownStaleTime(client, q)) {
+            evidence('home-rows', 'clean', 'Jellyfin sets how long ' + HOME_ROWS[q.queryKey[2]] + ' stays fresh');
+        }
+        if (q.__wcfShowed !== undefined) {
+            q.__wcfServed = servedAt(q, Date.now());
+        }
+    }
+
+    // A row's fetch ended. For a row this fix marked stale whose answer Jellyfin would have shown, an answer that shows
+    // something else is the fix stepping in, and for a restored one the bug too. Failed: Jellyfin shows its own error.
+    function rowFetched(q, succeeded) {
+        var showed = q.__wcfShowed, served = q.__wcfServed, restored = q.__wcfRestored;
+        if (showed === undefined) {
+            return;
+        }
+        delete q.__wcfShowed;
+        delete q.__wcfServed;
+        delete q.__wcfRestored;
+        if (!succeeded || !served || rowSignature(q.state.data) === showed) {
+            return;
+        }
+        var row = HOME_ROWS[q.queryKey[2]];
+        if (restored) {
+            evidence('home-rows', 'bug', row + ': the answer saved before the page loaded was out of date');
+        }
+        applied('home-rows', row + ': the cached row was out of date');
+    }
+
+    // The query cache's events for a home row: one restored marked stale (repairing), and each fetch looked at (a
+    // success that is the fetch's, not setQueryData's).
+    function rowEvent(client, event) {
+        var q = event && event.query, action = event && event.type === 'updated' ? event.action : null;
+        if (!q || !q.state || !homeRowOf(q.queryKey)) {
+            return;
+        }
+        if (event.type === 'added' || (action && action.type === 'setState')) {
+            if (repairing('home-rows')) {
+                staleRestored(q);
+            }
+        } else if (action && action.type === 'fetch') {
+            rowFetching(client, q);
+        } else if (action && (action.type === 'error' || (action.type === 'success' && !action.manual))) {
+            rowFetched(q, action.type === 'success');
+        }
     }
 
     // Every home row with an answer cached (of one user, given their id).
@@ -3263,12 +3362,12 @@
     }
 
     // The user's rows as Jellyfin's cache had them just before a watch-status change: answers it would still serve as
-    // they are by the judgement (younger than its minute until then), not marked stale, or marked stale by a call of
-    // Jellyfin's within the last second (the message's own handlers may have run before this one). Rows marked stale
-    // here, or by anything else before, tell nothing.
+    // they are by the judgement (younger than their staleTime until then), not marked stale, or marked stale by a call
+    // of Jellyfin's within the last second (the message's own handlers may have run before this one). Rows marked
+    // stale here, or by anything else before, tell nothing.
     function rowsBefore(client, userId, at) {
         return homeRowsOf(client, userId).filter(function (q) {
-            if (q.__wcfShowed !== undefined || at + JUDGE_AFTER - q.state.dataUpdatedAt >= JELLYFIN_STALE_TIME) {
+            if (q.__wcfShowed !== undefined || !servedAt(q, at + JUDGE_AFTER)) {
                 return false;
             }
             return !q.state.isInvalidated || (q.__wcfStaleAt !== undefined && at - q.__wcfStaleAt <= 1000);
@@ -3292,26 +3391,23 @@
         judging = true;
         setTimeout(function () {
             judging = false;
-            judgeHomeRows(client, invalidate, rows, answers, now);
+            judgeHomeRows(client, invalidate, rows, answers);
         }, JUDGE_AFTER);
     }
 
     // Did Jellyfin leave the rows' answers valid? Marked stale (not here) or fetched anew since is Jellyfin handling it;
-    // still the same answer, not marked stale, is the bug. A fetch this fix made fresh itself tells nothing.
-    function judgeHomeRows(client, invalidate, rows, answers, at) {
-        var told = rows.filter(function (q) { return !(q.__wcfForced >= at); });
-        if (!told.length) {
-            return;
-        }
-        var kept = told.filter(function (q) {
-            return q.__wcfShowed !== undefined || (!q.state.isInvalidated && q.state.dataUpdatedAt === answers[rows.indexOf(q)]);
+    // still the same answer, not marked stale, is the bug. (Restored rows this fix marked stale aren't among them: they
+    // were marked stale as they were restored.)
+    function judgeHomeRows(client, invalidate, rows, answers) {
+        var kept = rows.filter(function (q, i) {
+            return q.__wcfShowed !== undefined || (!q.state.isInvalidated && q.state.dataUpdatedAt === answers[i]);
         });
         if (!kept.length) {
             evidence('home-rows', 'clean', 'Jellyfin marked the home rows stale after a watch-status change');
             return;
         }
-        var rows = kept.map(function (q) { return HOME_ROWS[q.queryKey[2]]; }).join(', ');
-        if (bug('home-rows', 'a watch-status change left ' + rows + ' cached')) {
+        var names = kept.map(function (q) { return HOME_ROWS[q.queryKey[2]]; }).join(', ');
+        if (bug('home-rows', 'a watch-status change left ' + names + ' cached')) {
             staleHomeRows(client, invalidate, kept[0].queryKey[1], kept);
         }
     }
@@ -3331,64 +3427,20 @@
         });
     }
 
-    // A row fetch through fetch (the client's fetchQuery or query): the first one after the page loads made fresh, and
-    // counted when the answer Jellyfin would have shown turns out out of date.
-    function rowFetcher(client, fetch) {
-        var fetchRow = function (options) {
-            var row = options && homeRowOf(options.queryKey);
-            if (!row) {
-                return fetch.apply(this, arguments);
-            }
-            if (options.staleTime !== undefined && options.staleTime !== null) {
-                evidence('home-rows', 'clean', 'Jellyfin sets how long ' + HOME_ROWS[row] + ' stays fresh');
-                return fetch.apply(this, arguments);
-            }
-            var hash = JSON.stringify(options.queryKey), first = !homeRowsFetched[hash];
-            homeRowsFetched[hash] = true;
-            if (!repairing('home-rows')) {
-                return fetch.apply(this, arguments);
-            }
-            var showed, args = arguments;
-            try {
-                var q = cachedRow(client, options.queryKey);
-                if (q && q.__wcfShowed !== undefined) {
-                    showed = q.state.isInvalidated ? q.__wcfShowed : undefined; // marked stale here: Jellyfin fetches it anew
-                    delete q.__wcfShowed;
-                } else if (first && q && q.state && q.state.status === 'success' && !q.state.isInvalidated && Date.now() - q.state.dataUpdatedAt < JELLYFIN_STALE_TIME) {
-                    // Saved before the page loaded, and fresh by Jellyfin's minute: fetched anew this once.
-                    showed = rowSignature(q.state.data);
-                    q.__wcfForced = Date.now();
-                    var fresh = copyOf(options);
-                    fresh.staleTime = 0;
-                    args = Array.prototype.slice.call(arguments);
-                    args[0] = fresh;
-                }
-            } catch (e) { /* no cache to look at: as Jellyfin asks */ }
-            var result = fetch.apply(this, args);
-            if (showed !== undefined && result && typeof result.then === 'function') {
-                result.then(function (data) {
-                    if (options.select) { // query() answers with what select made of the data: the cache has the data
-                        var cached = cachedRow(client, options.queryKey);
-                        data = cached && cached.state && cached.state.data;
-                    }
-                    if (data !== undefined && rowSignature(data) !== showed) {
-                        applied('home-rows', HOME_ROWS[row] + ': the cached row was out of date');
-                    }
-                // failed: Jellyfin shows its own error
-                }, noop);
-            }
-            return result;
-        };
-        fetchRow.__wcfHomeRows = true;
-        return fetchRow;
-    }
-
     function hookHomeRows(client) {
-        ['fetchQuery', 'query'].forEach(function (name) {
-            if (typeof client[name] === 'function') {
-                client[name] = rowFetcher(client, client[name]);
-            }
-        });
+        var cache = client.getQueryCache();
+        if (cache && typeof cache.subscribe === 'function') {
+            cache.subscribe(function (event) {
+                try {
+                    rowEvent(client, event);
+                } catch (e) { /* jellyfin-web's own handling goes on */ }
+            });
+        }
+        if (repairing('home-rows')) {
+            try {
+                homeRowsOf(client).forEach(staleRestored); // restored before the cache was found
+            } catch (e) { /* they keep their answers */ }
+        }
         var invalidateQueries = client.invalidateQueries;
         client.invalidateQueries = function (filters) {
             // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
