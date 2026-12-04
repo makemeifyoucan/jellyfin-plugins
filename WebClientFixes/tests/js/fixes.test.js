@@ -2997,7 +2997,7 @@ function fakePm(extra = {}) {
         check('subs check: the first video reads Jellyfin\'s own Auto', s.styling() === 'Auto' && s.styling() === 'Auto' && !appliedCount(s.w, 'native-subtitles'));
         tracks.push({ label: 'manualTrack', mode: 'showing' }); // jellyfin-web's native path
         await wait(400);
-        check('subs check: the browser\'s text track: told "native"', checks(s.posts).join() === 'native-subtitles:native' && /\(Chrome 157\)/.test(s.posts.find(p => p.body.Result).body.Detail), checks(s.posts).join());
+        check('subs check: the browser\'s text track: told "bug"', checks(s.posts).join() === 'native-subtitles:bug' && /\(Chrome 157\)/.test(s.posts.find(p => p.body.Result).body.Detail), checks(s.posts).join());
         check('subs check: then the fix is back: Custom', s.styling() === 'Custom' && appliedCount(s.w, 'native-subtitles') === 1);
         player.remove();
         s.openPlayer();
@@ -3014,7 +3014,9 @@ function fakePm(extra = {}) {
         box.innerHTML = '<div class="videoSubtitlesInner"></div>';
         player.appendChild(box); // jellyfin-web's own subtitle element
         await wait(400);
-        check('subs check: Jellyfin\'s own element: told "jellyfin-own", and the fix stands down', checks(s.posts).join() === 'native-subtitles:jellyfin-own' && s.w.__webClientFixes.modes['native-subtitles'] === 'off', checks(s.posts).join());
+        check('subs check: Jellyfin\'s own element: told "fixed", and the fix stands down', checks(s.posts).join() === 'native-subtitles:fixed' && s.w.__webClientFixes.modes['native-subtitles'] === 'off', checks(s.posts).join());
+        const W = s.w.__webClientFixes;
+        check('0.17.1 subs check: ...through the shared fixed(), listed in the device\'s checks with what it saw', W.checks.length === 1 && W.checks[0].result === 'fixed' && /Jellyfin's subtitle element \(Chrome 157\)/.test(W.checks[0].detail), JSON.stringify(W.checks));
         check('subs check: ...reads as stored from then on', s.read() === null);
         const qs = s.doc.querySelector;
         let looks = 0;
@@ -3036,7 +3038,7 @@ function fakePm(extra = {}) {
         await wait(400);
         tracks.push({ label: 'manualTrack', mode: 'showing' });
         await wait(400);
-        check('subs check: an element already there doesn\'t count; the browser\'s track then does', checks(s.posts).join() === 'native-subtitles:native', checks(s.posts).join());
+        check('subs check: an element already there doesn\'t count; the browser\'s track then does', checks(s.posts).join() === 'native-subtitles:bug', checks(s.posts).join());
         s.w.close();
     });
     test('native-subtitles', async check => {

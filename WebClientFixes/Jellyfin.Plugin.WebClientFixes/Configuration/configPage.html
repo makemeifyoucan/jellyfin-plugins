@@ -444,9 +444,10 @@
             function state(f) {
                 switch (kind(f)) {
                     case 'off': return '<span class="secondaryText">Off</span>';
-                    case 'checking': return DOT + 'On, checking until ' + esc(day(f.Until)) + small(f.Checks === 'probe'
-                        ? 'Waiting for a video with subtitles in a Chromium browser on a computer'
-                        : 'Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days, on ' + f.CleanDevices + ' of 2 devices');
+                    case 'checking': return DOT + 'On, checking until ' + esc(day(f.Until)) + small(f.Waiting
+                        ? 'Waiting for ' + esc(f.Waiting)
+                        : 'Jellyfin handled it ' + f.Clean + ' of ' + f.CleanNeeded + ' times, on ' + f.CleanDays + ' of ' + f.DaysNeeded +
+                            ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices');
                     case 'watching': return DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
                     case 'retired': return '<span class="secondaryText">Retired</span>';
                     default: return 'On';

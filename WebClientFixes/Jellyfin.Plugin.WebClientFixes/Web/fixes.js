@@ -5,7 +5,8 @@
  * which fixes run, and how, comes in the script tag's data attributes:
  *   data-f  repair, as always;
  *   data-c  repair, and report to the server when the situation behind the bug came up and Jellyfin handled it by itself
- *           ("clean"), or when the bug happened ("bug"): checking whether Jellyfin still needs the fix, after an upgrade;
+ *           ("clean"), or when the bug happened ("bug"): checking whether Jellyfin still needs the fix, after an upgrade.
+ *           Where one look settles it, Jellyfin handling the bug is "fixed": the fix stands down, and the server retires it;
  *   data-w  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
  *           back on, on this device at once and on the server for every device.
  *
@@ -51,7 +52,8 @@
 
     // ================================================================== shared: modes, the console, small helpers
 
-    // Repairs: switched on, or being checked. Watching: off, looking out for the bug.
+    // Repairs: switched on, or being checked. Watching: off, looking out for the bug. A check that saw Jellyfin fix the
+    // bug (fixed) leaves the mode 'off' for the rest of the page, which none of these answers to, as for a fix not on.
     function repairing(fix) {
         return mode[fix] === 'fix' || mode[fix] === 'check';
     }
@@ -149,11 +151,11 @@
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
-    // counts no more) or "bug", "native", "jellyfin-own" (once a page). Nothing is sent for fixes that are simply on.
-    // Anything but a clean pass, seen while watching, also brings the fix back on (comeBack).
+    // counts no more), "bug" or "fixed" (once a page). Nothing is sent for fixes that are simply on. Watching, only the
+    // bug is sent, and it also brings the fix back on (comeBack): "fixed" is a check's word alone.
     function evidence(fix, result, detail) {
         var key = fix + '|' + result, now = Date.now();
-        var told = checking(fix) || (watching(fix) && result !== 'clean');
+        var told = checking(fix) || (watching(fix) && result === 'bug');
         if (told && !(lastEvidence[key] && (result !== 'clean' || now - lastEvidence[key] < CLEAN_EVERY))) {
             lastEvidence[key] = now;
             W.checks.push({ at: new Date(now).toISOString(), fix: fix, result: result, detail: detail || '' });
@@ -163,7 +165,7 @@
             say('check ' + fix + ': ' + result + (detail ? ' (' + detail + ')' : ''));
             post('WebClientFixes/Checked', { Fix: fix, Result: result, Detail: detail || null }, 0);
         }
-        if (result !== 'clean') {
+        if (result === 'bug') {
             comeBack(fix);
         }
     }
@@ -172,6 +174,15 @@
     function bug(fix, detail) {
         evidence(fix, 'bug', detail);
         return repairing(fix);
+    }
+
+    // Checking, one look settled that Jellyfin handles the bug by itself: reported (the server retires the fix at once,
+    // for a fix with a Waiting in Fixes.cs), and the fix stands down on this page from now on.
+    function fixed(fix, detail) {
+        if (checking(fix)) {
+            evidence(fix, 'fixed', detail);
+            mode[fix] = 'off';
+        }
     }
 
     // Watching, the bug showed up: the fix is back on here from now on (the server switches it on for every device).
@@ -2386,9 +2397,9 @@
     // during playback would stick for the rest of the page and show on the subtitle settings page. Outside the player a
     // missing styling therefore reads as an explicit "Auto", which is what missing means.
     // Checking: once a page, the styling reads as Jellyfin's own "Auto" for one video, to see what Jellyfin picks by
-    // itself: the browser's text track ("native": the fix is still needed, and it's back from the next subtitle track
-    // on) or its own subtitle element ("jellyfin-own": Jellyfin fixed it, and the fix stands down). Only outside
-    // fullscreen, and three tries a page at most.
+    // itself: the browser's text track (the bug: the fix is still needed, and it's back from the next subtitle track on)
+    // or its own subtitle element (fixed: Jellyfin fixed it, and the fix stands down). Only outside fullscreen, and three
+    // tries a page at most.
     var SUBTITLE_KEY = 'localplayersubtitleappearance3';
     var USER_SUBTITLE_KEY = '-' + SUBTITLE_KEY; // the end of a user's own: '<user id>-' + SUBTITLE_KEY
     var probe = null, probes = 0, probed = false;
@@ -2467,9 +2478,9 @@
         p.timer = setInterval(function () {
             var inner = document.querySelector('.videoSubtitlesInner');
             if (inner && inner !== p.inner) {
-                endProbe(p, 'jellyfin-own');
+                endProbe(p, 'fixed');
             } else if (manualTracksShowing(video).some(function (t) { return p.shown.indexOf(t) < 0; })) {
-                endProbe(p, 'native');
+                endProbe(p, 'bug');
             } else if (++p.tries >= 40 || !video.isConnected) {
                 endProbe(p, null); // no subtitles in 10 s, or the video closed: next video, or next subtitle track
             }
@@ -2486,11 +2497,10 @@
             return;
         }
         probed = true;
-        if (result === 'native') {
-            evidence('native-subtitles', 'native', 'subtitle styling Auto: the browser\'s text track (' + browserName() + ')');
+        if (result === 'bug') {
+            bug('native-subtitles', 'subtitle styling Auto: the browser\'s text track (' + browserName() + ')');
         } else {
-            evidence('native-subtitles', 'jellyfin-own', 'subtitle styling Auto: Jellyfin\'s subtitle element (' + browserName() + ')');
-            mode['native-subtitles'] = 'off';
+            fixed('native-subtitles', 'subtitle styling Auto: Jellyfin\'s subtitle element (' + browserName() + ')');
         }
     }
 

@@ -233,7 +233,7 @@ public sealed class CheckedReport
 {
     public string Fix { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets one of clean, bug, native, jellyfin-own.</summary>
+    /// <summary>Gets or sets one of clean, bug, fixed (or an older script's native, jellyfin-own).</summary>
     public string Result { get; set; } = string.Empty;
 
     public string? Detail { get; set; }
