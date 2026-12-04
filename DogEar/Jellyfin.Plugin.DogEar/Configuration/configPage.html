@@ -92,6 +92,10 @@
                         <input is="emby-input" type="number" id="PreviousChapterThresholdSeconds" min="0" max="60" label="Previous chapter restarts the current one if more than this many seconds in">
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="NowPlayingBarChapters"><span>Chapter progress in the now-playing bar</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">The bar at the bottom of the screen shows and seeks the chapter playing, as the player does, instead of the whole file. Books with one file per chapter look the same either way.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="SmartRewind"><span>Smart rewind</span></label>
                         <div class="fieldDescription checkboxFieldDescription">Steps back more the longer you were away: 2 s after a short pause, up to 30 s after a day.</div>
                     </div>
@@ -241,7 +245,7 @@
             var bools = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
                 'ShowNewInSeriesShelf', 'ShowListenAgainShelf', 'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons',
                 'AlwaysShowNativeStopButton', 'FetchMetadataAfterScan', 'OverwriteExistingMetadata', 'UseOnlineTitles', 'ReadSidecarChapters', 'UseAudibleChapters',
-                'SmartRewind', 'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost'];
+                'SmartRewind', 'SkipCredits', 'AutoPlayNextInSeries', 'EnableVoiceBoost', 'NowPlayingBarChapters'];
             var ints = ['SkipBackSeconds', 'SkipForwardSeconds', 'ResumeRewindSeconds', 'PreviousChapterThresholdSeconds', 'HomeShelfLimit', 'AutoPlayCountdownSeconds'];
             var kinds = { layout: 'Folder layout', duplicate: 'Duplicates', gap: 'Missing parts', unprobed: 'Not measured yet', nomatch: 'No metadata match', nocover: 'No cover', nochapters: 'No chapters' };
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }

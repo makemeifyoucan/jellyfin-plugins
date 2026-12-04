@@ -12,7 +12,7 @@ Turns a Jellyfin **Books** library into a proper audiobook player:
 - **A dedicated player** in the web client and the Android app, on Jellyfin's own Now Playing page (it opens wherever Now Playing does, such as a tap on the now-playing bar):
   - previous/next chapter
   - skip back/forward (30 s by default)
-  - chapter scrubber, plus book progress and time left (adjusted for speed)
+  - chapter scrubber with the whole book's progress under it, plus percent and time left (adjusted for speed)
   - speed 0.75×–3×, remembered per book and the same on every device (a book without its own plays at the last speed you picked)
   - sleep timer (minutes or end of chapter, with a fade-out). It waits while the book is paused and is over after
     a 15-minute pause. Your last choice comes first in its menu, on every device. In its last minute, a **+5** button
@@ -30,6 +30,7 @@ Turns a Jellyfin **Books** library into a proper audiobook player:
   - the library page opens from the audiobook library in the header or sidebar, or from the home rows' titles. It looks like Jellyfin's library page: pick authors, series, narrators, genres or books from the title menu, search (narrators too), filter by progress, and fold groups (remembered, with expand/collapse all)
   - with the plugin's pages off, Listen and Chapters buttons on Jellyfin's own book pages
   - a Stop button that always shows in Jellyfin's now-playing bar
+  - Jellyfin's now-playing bar follows the chapter in a book with chapters inside its files: its slider, its time ("2:52 / 29:16") and the time shown while dragging are the chapter's, and a drag seeks within it (a switch in the Player settings, on by default). Whatever the switch, its Previous restarts the chapter, or goes to the one before near its start, instead of going back to the start of the file
 - **Lock screen and media keys.** On Android (notification/lock screen) and for desktop media keys, next/previous skip **chapters** inside a single-file book.
 - **Home rows**, each optional, made of Jellyfin's own row and card markup (a click on the cover opens the book; hover for play, played, favourite and more; on phones Jellyfin's play button on the cover and a long-press for the menu); empty rows are hidden:
   - **Continue Listening:** books in progress (a re-listen counts), plus an **Up next** card for the next book of a series you're part-way through. A series only ever has one card. Finished books and finished series drop off.

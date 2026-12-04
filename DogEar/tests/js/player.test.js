@@ -209,6 +209,44 @@ function loadEvents(w, a) {
     return fire;
 }
 
+// Jellyfin's now-playing bar as nowPlayingBar.js and emby-slider drive it: the slider sends valueset for each value set
+// by script (not for a drag), its change seeks by percent (playbackManager.seekPercent), getBubbleText gives the time
+// shown while dragging, setBufferedRanges paints what is buffered, and Previous more than 5 s in goes back to 0 %.
+// update(seconds, runtimeSeconds) is Jellyfin's timer writing the file's position.
+function jellyfinBar(w, pm, player) {
+    const doc = w.document;
+    doc.querySelectorAll('.nowPlayingBar').forEach(e => e.remove());
+    const bar = doc.createElement('div');
+    bar.className = 'nowPlayingBar';
+    bar.innerHTML = '<button type="button" class="previousTrackButton"></button><div class="nowPlayingBarCurrentTime"></div>' +
+        '<input type="range" class="nowPlayingBarPositionSlider" min="0" max="100" step=".01" value="0">';
+    const slider = bar.querySelector('.nowPlayingBarPositionSlider'), time = bar.querySelector('.nowPlayingBarCurrentTime');
+    const raw = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value');
+    Object.defineProperty(slider, 'value', { configurable: true, get() { return raw.get.call(this); }, set(v) { raw.set.call(this, v); this.dispatchEvent(new w.CustomEvent('valueset')); } });
+    const fmtS = t => { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); };
+    let runtime = 0, position = 0;
+    slider.getBubbleText = v => 'file ' + fmtS(runtime * v / 100);
+    slider.setBufferedRanges = (ranges, rt, pos) => { slider.__buffered = { ranges, runtime: rt, position: pos }; };
+    slider.addEventListener('change', () => pm.seekPercent(parseFloat(slider.value), player));
+    bar.querySelector('.previousTrackButton').addEventListener('click', e => {
+        if (e.detail > 1) { return; }
+        if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
+        pm.previousTrack(player);
+    });
+    doc.body.appendChild(bar);
+    return {
+        bar, slider, time,
+        drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('change')); }, // a drag sends no valueset
+        update(seconds, runtimeSeconds) {
+            position = seconds;
+            runtime = runtimeSeconds;
+            slider.value = 100 * seconds / runtimeSeconds;
+            slider.setBufferedRanges([{ start: 0, end: 15 * MIN }], runtimeSeconds * 1e7, seconds * 1e7);
+            time.innerHTML = fmtS(seconds) + ' / ' + fmtS(runtimeSeconds);
+        }
+    };
+}
+
 function addAudio(w, itemId, seconds, opts = {}) {
     const a = w.document.createElement('audio');
     a.className = 'mediaPlayerAudio hide';
@@ -2021,6 +2059,65 @@ function addAudio(w, itemId, seconds, opts = {}) {
         a.currentTime = 2;
         await wait(300);
         check('chapter ticks: and still once it plays on', rows() === 'x--', rows());
+        w.close();
+    }
+
+    // ---------------- Jellyfin's now-playing bar follows the chapter
+    {
+        const { w, doc } = await setup('#/home');
+        const seeks = [];
+        const here = { isLocalPlayer: true }, away = { isLocalPlayer: false };
+        let current = here;
+        const pm = { play() {}, nextTrack() {}, previousTrack() {}, seekPercent: (p, player) => { seeks.push(p); }, getCurrentPlayer: () => current };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // 2 min into chapter 2 (10:00-20:00) of 30 min
+        const jf = jellyfinBar(w, pm, here);
+        await wait(1300);
+        jf.update(12 * 60, 30 * 60);
+        await wait(30);
+        check('now-playing bar: the slider is the chapter\'s', Math.abs(parseFloat(jf.slider.value) - 20) < 0.05, jf.slider.value);
+        check('now-playing bar: so is its time', jf.time.textContent === '2:00 / 10:00', jf.time.textContent);
+        check('now-playing bar: and the time while dragging', jf.slider.getBubbleText(50) === '5:00', jf.slider.getBubbleText(50));
+        const buf = jf.slider.__buffered || {};
+        check('now-playing bar: what is buffered, in the chapter', buf.runtime === 10 * MIN && buf.position === 2 * MIN && JSON.stringify(buf.ranges) === JSON.stringify([{ start: 0, end: 5 * MIN }]), JSON.stringify(buf));
+        jf.drag(75);
+        await wait(50);
+        check('now-playing bar: a drag seeks in the chapter', a.currentTime === 17.5 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
+        jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
+        await wait(50);
+        check('now-playing bar: Previous restarts the chapter (not the file)', a.currentTime === 10 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
+        a.currentTime = 10 * 60 + 1;
+        await wait(50);
+        jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
+        await wait(50);
+        check('now-playing bar: and near its start goes to the one before', a.currentTime === 0 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
+        // Another device controlled from here: Jellyfin's bar is that device's.
+        current = away;
+        jf.update(12 * 60, 30 * 60);
+        await wait(30);
+        check('now-playing bar: left to Jellyfin while another device is controlled', jf.slider.value === '40' && jf.time.textContent === '12:00 / 30:00' && jf.slider.getBubbleText(50) === 'file 15:00', jf.slider.value + ' ' + jf.time.textContent);
+        jf.drag(75);
+        check('now-playing bar: and so is its seeking', seeks.length === 1 && seeks[0] === 75, JSON.stringify(seeks));
+        w.close();
+    }
+    {
+        // The switch off: the bar is the file's, as in Jellyfin; Previous still goes by chapter.
+        const { w } = await setup('#/home', { __cfg: { NowPlayingBarChapters: false } });
+        const seeks = [];
+        const here = { isLocalPlayer: true };
+        const pm = { play() {}, nextTrack() {}, previousTrack() {}, seekPercent: p => { seeks.push(p); }, getCurrentPlayer: () => here };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        const jf = jellyfinBar(w, pm, here);
+        await wait(1300);
+        jf.update(12 * 60, 30 * 60);
+        await wait(30);
+        check('now-playing bar off: the file\'s position, as Jellyfin shows it', jf.slider.value === '40' && jf.time.textContent === '12:00 / 30:00', jf.slider.value + ' ' + jf.time.textContent);
+        jf.drag(75);
+        check('now-playing bar off: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 75, JSON.stringify(seeks));
+        jf.bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 }));
+        await wait(50);
+        check('now-playing bar off: Previous still restarts the chapter', a.currentTime === 10 * 60 && seeks.length === 1, a.currentTime + ' ' + JSON.stringify(seeks));
         w.close();
     }
 

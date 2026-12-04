@@ -431,6 +431,8 @@ public sealed class ClientConfigDto
 
     public bool EnableVoiceBoost { get; set; }
 
+    public bool NowPlayingBarChapters { get; set; }
+
     public bool HideNativeContinueListening { get; set; }
 
     public bool OpenLibrariesInBrowser { get; set; }

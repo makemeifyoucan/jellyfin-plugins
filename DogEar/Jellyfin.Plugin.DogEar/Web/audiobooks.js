@@ -379,7 +379,7 @@
             if (!pm || typeof pm[method] !== 'function') {
                 return null;
             }
-            var player = typeof pm.getCurrentPlayer === 'function' ? pm.getCurrentPlayer() : pm._currentPlayer;
+            var player = currentPlayer(pm);
             if (player && player.isLocalPlayer === false) {
                 return null; // another device is being controlled: not what this page's element plays
             }
@@ -387,6 +387,16 @@
         } catch (e) {
             return null;
         }
+    }
+
+    function currentPlayer(pm) {
+        return typeof pm.getCurrentPlayer === 'function' ? pm.getCurrentPlayer() : pm._currentPlayer;
+    }
+
+    // Jellyfin's player is this device's, not another device's that this page controls.
+    function playingHere() {
+        var pm = localPlayer(), player = pm && currentPlayer(pm);
+        return !(player && player.isLocalPlayer === false);
     }
 
     // The StartTimeTicks a transcoded stream was started at (0 for direct play / HLS / copied timestamps).
@@ -1811,6 +1821,17 @@
             return;
         }
         pm.__abpHooked = true;
+        // Seeking to a percentage (the now-playing bar's slider) seeks in the chapter while the bar shows the chapter.
+        var seekPercent = pm.seekPercent;
+        if (typeof seekPercent === 'function') {
+            pm.seekPercent = function (percent, player) {
+                var b = barChapters() && !(player && player.isLocalPlayer === false) && barChapter();
+                if (b) {
+                    return seekBook(b.c.BookStartTicks + Math.floor(b.c.DurationTicks * Math.max(0, Math.min(100, percent)) / 100));
+                }
+                return seekPercent.apply(pm, arguments);
+            };
+        }
         ['nextTrack', 'previousTrack'].forEach(function (name) {
             var orig = pm[name];
             if (typeof orig !== 'function') {
@@ -4351,6 +4372,7 @@
     // Jellyfin's now-playing bar opens Now Playing (its own route), where the plugin's player stands in while a book
     // plays. The tooltip says so.
     function updateBar() {
+        hookBarPosition();
         var info = document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer');
         if (!info) {
             return;
@@ -4362,6 +4384,87 @@
             info.removeAttribute('title');
         }
     }
+
+    // The bar's position is the chapter's while a book with chapters inside its files plays here (NowPlayingBarChapters):
+    // its slider, its time ("2:52 / 29:16"), the time over the slider while it is dragged, and where a drag or Previous
+    // seeks to (seekPercent, see hookAndroid). A book of one file per chapter is the same either way, and what Jellyfin
+    // shows while another device is controlled is left alone.
+    function barChapters() {
+        return !!(cfg && cfg.NowPlayingBarChapters !== false && chapterNavActive() && playingHere());
+    }
+
+    // The chapter playing and how far into it, read from the element now (Jellyfin's bar is ahead of the plugin's
+    // event-driven position away from the player).
+    function barChapter() {
+        syncNow();
+        var c = currentChapter();
+        return c ? { c: c, into: Math.max(0, Math.min(c.DurationTicks, bookPos() - c.BookStartTicks)) } : null;
+    }
+
+    // Jellyfin writes the file's position into its bar on its own timer; each write is put right at once, before it is
+    // drawn (emby-slider draws a value on the next frame; a MutationObserver runs before that).
+    function hookBarPosition() {
+        var slider = document.querySelector('.nowPlayingBar .nowPlayingBarPositionSlider');
+        if (slider && !slider.__abpChapters) {
+            slider.__abpChapters = true;
+            // emby-slider sends valueset for every value Jellyfin sets (not for a drag): the chapter's replaces the file's.
+            slider.addEventListener('valueset', function () {
+                var b = barChapters() && barChapter();
+                var v = b && (b.c.DurationTicks > 0 ? 100 * b.into / b.c.DurationTicks : 0);
+                if (b && Math.abs(parseFloat(slider.value) - v) > 0.02) {
+                    slider.value = v; // sends valueset again, then within a step of it
+                }
+            });
+            var fileBubble = slider.getBubbleText;
+            var chapterBubble = function (percent) {
+                var c = barChapters() && currentChapter();
+                return c ? fmt(c.DurationTicks * percent / 100) : fileBubble ? fileBubble.apply(this, arguments) : String(percent);
+            };
+            Object.defineProperty(slider, 'getBubbleText', {
+                configurable: true,
+                get: function () { return chapterBubble; },
+                set: function (f) { fileBubble = f; }
+            });
+            var fileBuffered = slider.setBufferedRanges;
+            if (typeof fileBuffered === 'function') {
+                // What is buffered, in the chapter's time: the file's ranges moved to it and cut to its length.
+                slider.setBufferedRanges = function (ranges, runtime, position) {
+                    var c = barChapters() && currentChapter();
+                    if (!c || !ranges || runtime == null || !(c.DurationTicks > 0)) {
+                        return fileBuffered.apply(this, arguments);
+                    }
+                    var shift = fileStart(state.fileIndex) - c.BookStartTicks, len = c.DurationTicks;
+                    var cut = function (t) { return Math.max(0, Math.min(len, t + shift)); };
+                    return fileBuffered.call(this, ranges.map(function (r) { return { start: cut(r.start), end: cut(r.end) }; })
+                        .filter(function (r) { return r.end > r.start; }), len, position == null ? position : cut(position));
+                };
+            }
+        }
+        var time = document.querySelector('.nowPlayingBar .nowPlayingBarCurrentTime');
+        if (time && !time.__abpChapters) {
+            time.__abpChapters = true;
+            new MutationObserver(function () {
+                var b = barChapters() && barChapter();
+                var text = b && fmt(b.into) + ' / ' + fmt(b.c.DurationTicks);
+                if (b && time.textContent !== text) {
+                    time.textContent = text;
+                }
+            }).observe(time, { childList: true, characterData: true, subtree: true });
+        }
+    }
+
+    // The bar's Previous goes back to the start of the file once more than 5 s into it (seekPercent(0)), which in a
+    // book of one file is the start of the book: it restarts the chapter, or goes to the one before, as the player's.
+    // A double click is Jellyfin's previous track (previousTrack, a chapter here).
+    document.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest && e.target.closest('.nowPlayingBar .previousTrackButton');
+        if (!btn || e.detail > 1 || !chapterNavActive() || !playingHere()) {
+            return;
+        }
+        e.stopPropagation();
+        syncNow();
+        prevChapter();
+    }, true);
 
     // ------------------------------------------------------------------ up next (Jellyfin's "Up next" card)
 
