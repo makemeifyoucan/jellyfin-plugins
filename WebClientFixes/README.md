@@ -298,7 +298,7 @@ each response as it starts while the fix's switch is on (read on every request, 
 a refusal of an endpoint whose authorization looks at the access schedule (its policy, as ASP.NET Core combines it,
 has a requirement with `ValidateParentalSchedule` on: Jellyfin's default and permission policies, not its
 administrator-only ones or `IgnoreParentalControl`; worked out once an endpoint), to a user who isn't an administrator,
-whose schedule rules now out and who isn't refused for being remote, gets `X-Application-Error-Code: ParentalControl`. The user is looked up only for
+whose schedule rules now out and who isn't refused for being remote, gets `X-Application-Error-Code: ParentalControl`, exposed to a request from another origin (`Access-Control-Expose-Headers`: Jellyfin's CORS lets any origin in and exposes no header, so a jellyfin-web hosted elsewhere couldn't read the code). The user is looked up only for
 such a 403. It counts in *Stepped in* (a device's refusals once a minute: one refused page sends a dozen requests) and
 records its checks itself, with the device from the session's sign-in. The report endpoints (`Applied`, `Checked`) take
 reports from users outside their access schedule, so a refused device can still report.

@@ -837,7 +837,8 @@ cfg.FixParentalRefusal = true;
 using (var parentalHttp = new HttpClient())
 {
     // Each a minute after the last (a device's refusals count once a minute), unless soon.
-    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet", bool soon = false)
+    var exposed = string.Empty; // the last answer's Access-Control-Expose-Headers
+    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet", bool soon = false, string? origin = null)
     {
         parentalClock.Now += soon ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(61);
         var req = new HttpRequestMessage(path == "/Users/AuthenticateByName" ? HttpMethod.Post : HttpMethod.Get, parentalBase + path);
@@ -853,7 +854,13 @@ using (var parentalHttp = new HttpClient())
             req.Headers.Add("X-Test-Code", code);
         }
 
+        if (origin is not null)
+        {
+            req.Headers.Add("Origin", origin);
+        }
+
         using var resp = await parentalHttp.SendAsync(req);
+        exposed = resp.Headers.TryGetValues("Access-Control-Expose-Headers", out var exposedHeaders) ? string.Join(",", exposedHeaders) : string.Empty;
         return (resp.StatusCode, resp.Headers.TryGetValues(ParentalRefusalStartupFilter.ErrorCodeHeader, out var codes) ? string.Join("|", codes) : string.Empty);
     }
 
@@ -863,6 +870,12 @@ using (var parentalHttp = new HttpClient())
 
     var outside = await Ask(kid);
     Check("0.17 parental: a user outside their access schedule: the 403 says ParentalControl, looked up once, counted, logged with the issue", outside == refused && world.Lookups == 1 && Stepped() == 1 && parentalLogger.Lines.Count == 1 && parentalLogger.Lines[0].Contains("#17740", StringComparison.Ordinal) && parentalLogger.Lines[0].Contains("kid-tablet", StringComparison.Ordinal), $"{outside} lookups {world.Lookups} {string.Join(" | ", parentalLogger.Lines)}");
+    // 0.17.1: a jellyfin-web on another origin can read the code only if the refusal exposes it (Jellyfin's CORS exposes
+    // no header). Within the minute, so not counted again.
+    var crossOrigin = await Ask(kid, origin: "https://web.example", soon: true);
+    var crossExposed = exposed;
+    var sameOrigin = await Ask(kid, soon: true);
+    Check("0.17.1 parental: from another origin, the code exposed to it; from the server's own page, nothing added", crossOrigin == refused && crossExposed == ParentalRefusalStartupFilter.ErrorCodeHeader && sameOrigin == refused && exposed.Length == 0 && Stepped() == 1, $"{crossOrigin} '{crossExposed}' {sameOrigin} '{exposed}' {Stepped()}");
     var lookups = world.Lookups;
     var inside = await Ask(allowedKid);
     Check("0.17 parental: inside the schedule: 200, no code, nobody looked up", inside == (HttpStatusCode.OK, string.Empty) && world.Lookups == lookups, $"{inside} lookups {world.Lookups - lookups}");

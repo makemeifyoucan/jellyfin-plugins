@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
 
@@ -139,6 +140,14 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
         }
 
         headers[ErrorCodeHeader] = ParentalControl;
+        if (context.Request.Headers.ContainsKey(HeaderNames.Origin))
+        {
+            // A web client on another origin reads the code only if the response exposes it, which Jellyfin's CORS
+            // doesn't (it lets any origin in and exposes no header). Without CORS letting the origin in, this changes
+            // nothing: the browser shows that client nothing of the response either way.
+            headers.Append(HeaderNames.AccessControlExposeHeaders, ErrorCodeHeader);
+        }
+
         var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
         context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirstValue(Claims.Client), what + ": the access schedule's refusal marked " + ParentalControl, CountEvery, now);
     }
