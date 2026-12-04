@@ -69,6 +69,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether jellyfin-web's page-change pagehide event is kept from the window, where the Plasma Browser Integration takes it for the page closing and greys out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208, #5087).</summary>
     public bool FixKdeMediaKeys { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in Jellyfin Desktop, the player an episode left behind when it ended with the next one queued and autoplay off is stopped once the video page closes, instead of keeping the window black (jellyfin-desktop #634).</summary>
+    public bool FixEpisodeEnd { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
 

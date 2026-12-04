@@ -52,6 +52,7 @@ public static class FixCatalog
         new FixInfo("letter-bar", "Letter bar running off short windows", "kept the library's letter bar on screen (jellyfin-web #8562)", c => c.FixLetterBar, Evidence),
         new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
         new FixInfo("kde-media-keys", "Next and Previous greyed out in media controls (KDE Plasma)", "kept a page change from greying out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208)", c => c.FixKdeMediaKeys, Evidence),
+        new FixInfo("episode-end", "Black screen left after an episode ends (Jellyfin Desktop)", "stopped the player an episode left behind when it ended with autoplay off, which kept the window black (jellyfin-desktop #634)", c => c.FixEpisodeEnd, Evidence),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("user-policy", "Access and parental settings undone by Profile (dashboard)", "reloaded a user the dashboard kept from before an Access or Parental Control save (which saving Profile would have undone)", c => c.FixUserPolicy, Evidence),
