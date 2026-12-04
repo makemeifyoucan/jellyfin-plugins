@@ -16,6 +16,10 @@ const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '.
 // blocks run at once a bare 20 ms wait could end before a 0 ms timer set ahead of it.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const wait = ms => sleep(0).then(() => sleep(ms)).then(() => sleep(0));
+// After a chain of 0 ms timers, each setting the next (a cast reconnect: send, initialize, playbackstop): a wait can come
+// back ahead of its last steps while the blocks run at once, another block's timer of the same delay running its sleep
+// early; 0 ms timers keep their order with the chain's.
+const settle = async () => { for (let i = 0; i < 8; i++) { await sleep(0); } };
 let pass = 0, fail = 0;
 const tests = [], inGroup = {};
 function test(group, fn) {
@@ -152,6 +156,16 @@ function fakeRequests(win, answer) {
     }
     win.XMLHttpRequest = FakeXhr;
     return { fetchStub: win.fetch, openStub: FakeXhr.prototype.open };
+}
+
+// jellyfin-web's fetch polyfill for browsers without fetch (whatwg-fetch): an XMLHttpRequest, opened inside fetch.
+function xhrFetch(win) {
+    return (url, init = {}) => new Promise(resolve => {
+        const x = new win.XMLHttpRequest();
+        x.open(init.method || 'GET', url);
+        x.addEventListener('load', () => resolve({ status: x.status, ok: x.status >= 200 && x.status < 300, headers: { get: n => x.getResponseHeader(n) } }));
+        x.send(init.body);
+    });
 }
 
 // TanStack Query 5's QueryClient as jellyfin-web 12.x uses it (@tanstack/query-core): each query is kept, for its whole
@@ -1667,7 +1681,7 @@ function fakePm(extra = {}) {
             world: c, receiver, player, pm, cast: player._castPlayer,
             pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
             // picked, then the episode plays on the Chromecast (its PLAYING sets the cast player up again)
-            playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); },
+            playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); await settle(); },
             disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
             // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
             endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
@@ -1683,6 +1697,7 @@ function fakePm(extra = {}) {
         check('0.17 cast-rejoin: picked: the Chromecast is the player, Jellyfin identified itself once', c.pm.getCurrentPlayer() === c.player && c.identifies() === 1 && c.world.requests === 1);
         c.receiver.play(EPISODE);
         await wait(10);
+        await settle();
         check('0.17 cast-rejoin: playing: Jellyfin set up again, and the app\'s bridge handed it the same session as a new Session', c.world.initializes === 2 && c.world.sessions.length === 2 && c.world.sessions[1].sessionId === 's1' && c.cast.session === c.world.sessions[1]);
         check('0.17 cast-rejoin: ...the playing bar stays and Remote Control stays open', c.world.bar === 'Episode 1' && c.world.closed === 0, c.world.bar + ' ' + c.world.closed);
         check('0.17 cast-rejoin: ...no second Identify (which the receiver answers with playbackstop), the Chromecast not made the player again', c.identifies() === 1 && c.world.activations === 0);
@@ -1693,6 +1708,7 @@ function fakePm(extra = {}) {
         check('0.17 cast-rejoin: Jellyfin\'s listeners are on the new Session: progress still heard', c.world.timeupdates === 1 && c.player.currentTime() === 42000, c.world.timeupdates + ' ' + c.player.currentTime());
         c.receiver.play(EPISODE); // playing again, after a pause or buffering
         await wait(10);
+        await settle();
         check('0.17 cast-rejoin: each reconnect (after a pause, after buffering) is held back the same way', c.world.sessions.length === 3 && c.count('cast-rejoin') === 2 && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.identifies() === 1);
         c.player.seek(c.player.currentTime() * 10000 + 300000000);
         await wait(5);
@@ -1771,6 +1787,44 @@ function fakePm(extra = {}) {
         c.world.looks[0].fn();
         await wait(5);
         check('0.17 cast-rejoin check: ...none 10 s later is a clean pass', checks(c.posts).join() === 'cast-rejoin:clean' && c.count('cast-rejoin') === 0, checks(c.posts).join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        // the cast stopped on the TV before the app reconnected (so no reconnect), and another started within the 10 s
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        await c.playing();
+        c.cast.onSessionConnected({ sessionId: 'another', media: [], receiver: { friendlyName: 'TV' }, addMessageListener() {}, addMediaListener() {}, addUpdateListener() {}, sendMessage() {} });
+        c.world.looks[0].fn();
+        await wait(5);
+        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass', c.world.looks.length === 1 && checks(c.posts).join() === '', checks(c.posts).join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        // A reconnect is the same session again while connected: another session (another Chromecast, the receiver
+        // started again) is a connection of its own; the same one after the cast ended connects anew.
+        const runs = await Promise.all([castWorld(['cast-rejoin']), castWorld(['cast-rejoin'])]);
+        const [other, again] = runs;
+        for (const c of runs) { await c.playing(); }
+        const session = (c, id) => new c.world.sessions[0].constructor(id); // the world's own Session: what it sends is noted there
+        const otherIds = other.identifies(), otherHeld = other.count('cast-rejoin');
+        other.cast.sessionListener(session(other, 's9'));
+        again.endOnTv();
+        await wait(5);
+        const againIds = again.identifies(), againHeld = again.count('cast-rejoin');
+        again.cast.sessionListener(session(again, again.world.sessions[0].sessionId));
+        await wait(10);
+        check('0.17 cast-rejoin: another session while connected: Jellyfin\'s own connect and Identify', other.identifies() === otherIds + 1 && other.count('cast-rejoin') === otherHeld, `${other.identifies()} ${other.count('cast-rejoin')}`);
+        check('0.17 cast-rejoin: the same session after the cast ended: connected anew (Identify, the Chromecast the player)', again.identifies() === againIds + 1 && again.pm.getCurrentPlayer() === again.player && again.count('cast-rejoin') === againHeld, `${again.identifies()} ${again.count('cast-rejoin')}`);
+        runs.forEach(c => c.w.close());
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        await c.playing();
+        c.endOnTv();
+        await wait(5);
+        c.world.looks[0].fn();
+        await wait(5);
+        check('0.17 cast-rejoin check: the cast ended before the 10 s were up: nothing said', checks(c.posts).join() === '', checks(c.posts).join());
         c.w.close();
     });
     test('cast-rejoin', async check => {
@@ -2550,6 +2604,15 @@ function fakePm(extra = {}) {
     test('tv-guide-scroll', async check => {
         const t = await guideSetup(['tv-guide-scroll']);
         t.focus(0);
+        await t.press('down');
+        const hooked = t.el.toCenter;
+        await t.press('down', 10);
+        check('0.17 tv-guide-scroll: the guide\'s scroller hooked once, however often the focus moves in it', t.el.toCenter === hooked);
+        t.w.close();
+    });
+    test('tv-guide-scroll', async check => {
+        const t = await guideSetup(['tv-guide-scroll']);
+        t.focus(0);
         const down = await t.press('down', 20);
         check('tv-guide-scroll: 20 Downs through 24 channels: the focused row always in view', down.length === 20 && down.every(v => v.inView), t.list(down));
         check('tv-guide-scroll: ...the first rows where they are (no scroll due), centred from the 5th on', down.slice(0, 3).every(v => v.top === v.row * ROW) && down.slice(3).every(v => v.centred), t.list(down));
@@ -3246,9 +3309,9 @@ function fakePm(extra = {}) {
             player.src = 'http://srv/Videos/' + item.Id + '/stream';
             player.element = true;
         };
-        player.ended = () => { // onEndedInternal
+        player.ended = () => { // onEndedInternal (opts.keepsSrc: an mpv player that keeps currentSrc, as the html player does)
             Ev.trigger(player, 'stopped', [{ src: player.src }]);
-            if (!html) { player.src = null; }
+            if (!html && !opts.keepsSrc) { player.src = null; }
         };
         player.stop = destroy => {
             if (!html || player.element) { player.ended(); }
@@ -3312,6 +3375,8 @@ function fakePm(extra = {}) {
         pm.play = o => startItem((o && o.startIndex) || 0);
         pm.nextTrack = () => (EPISODES[pm.index + 1] ? startItem(pm.index + 1) : undefined);
         pm.previousTrack = () => (pm.index > 0 ? startItem(pm.index - 1) : undefined);
+        pm.getCurrentPlaylistIndex = () => pm.index;
+        pm._playQueueManager = { getNextItemInfo: () => (EPISODES[pm.index + 1] ? { item: EPISODES[pm.index + 1], index: pm.index + 1 } : null) };
         s.original = { nextTrack: pm.nextTrack, previousTrack: pm.previousTrack };
         Ev.on(pm, 'playerchange', () => {}); // a component of jellyfin-web's subscribing as the page shows
         // The video page.
@@ -3359,6 +3424,8 @@ function fakePm(extra = {}) {
         s.end = () => player.ended();
         s.leftovers = () => [doc.querySelector('.videoPlayerContainer') ? 'container' : '', doc.body.classList.contains('hide-scroll') ? 'hide-scroll' : '', pm._currentPlayer === player ? 'current' : ''].filter(Boolean).join();
         s.count = () => appliedCount(w, 'episode-end');
+        // another page of viewManager's, in the document
+        s.otherPage = () => { const page = doc.createElement('div'); page.className = 'page'; doc.body.appendChild(page); return page; };
         await pm.play({ startIndex: opts.start || 0 });
         return s;
     };
@@ -3373,7 +3440,7 @@ function fakePm(extra = {}) {
         check('episode-end: Back: the player is stopped, destroyed and dropped, as in browsers', e.leftovers() === '' && e.player.destroys >= 1 && e.pm._currentPlayer === null, e.leftovers());
         check('episode-end: ...through playbackManager.stop (its second stop report, as jellyfin-web\'s own stop sends in browsers)', e.pm.reports.join() === 'ep1,ep1' && e.pm._playNextAfterEnded === false, e.pm.reports.join());
         check('episode-end: ...counted once', e.count() === 1 && e.w.__webClientFixes.log[0].detail === 'stopped the player an ended episode left behind after the video page closed', JSON.stringify(e.w.__webClientFixes.log));
-        e.leave(e.doc.createElement('div'));
+        e.leave(e.otherPage());
         await wait(10);
         check('episode-end: ...and that is all: nothing more on later page changes', e.count() === 1);
         e.w.close();
@@ -3423,6 +3490,28 @@ function fakePm(extra = {}) {
         await wait(10);
         check('episode-end: Previous, then Back before it has started: left alone too', prev.count() === 0 && prev.pm.currentItem(prev.player).Id === 'ep1' && prev.player.destroys === 0, String(prev.pm.index));
         prev.w.close();
+        // Previous on the first episode plays nothing (playbackManager has none before it): Back still stops the player.
+        const first = await episodeSetup(['episode-end']);
+        first.end();
+        first.pm.previousTrack(first.player);
+        first.leave();
+        await wait(10);
+        check('episode-end: Previous on the first episode (nothing plays), then Back: the ended player still stopped', first.leftovers() === '' && first.count() === 1, first.leftovers());
+        first.w.close();
+    });
+    test('episode-end', async check => {
+        const runs = await Promise.all([episodeSetup('f=&c=episode-end', { keepsSrc: true }), episodeSetup('f=&c=episode-end')]);
+        const [fixedApp, dropped] = runs;
+        fixedApp.end();
+        fixedApp.leave();
+        // Jellyfin drops the ended player as the page closes, but leaves its container and hide-scroll
+        dropped.end();
+        dropped.doc.getElementById('videoOsdPage').addEventListener('viewbeforehide', () => { dropped.pm._currentPlayer = null; });
+        dropped.leave();
+        await wait(10);
+        check('episode-end check: the app\'s player keeping its source at the end (jellyfin-web stops it itself): a clean pass', checks(fixedApp.posts).join() === 'episode-end:clean' && fixedApp.leftovers() === '' && fixedApp.count() === 0, checks(fixedApp.posts).join() + ' ' + fixedApp.leftovers());
+        check('episode-end check: the player dropped with its container left: no clean pass', !checks(dropped.posts).includes('episode-end:clean'), checks(dropped.posts).join() + ' ' + dropped.leftovers());
+        runs.forEach(e => e.w.close());
     });
     test('episode-end', async check => {
         const e = await episodeSetup(['episode-end'], { start: 2 });
@@ -3432,7 +3521,7 @@ function fakePm(extra = {}) {
         e.w.close();
         const other = await episodeSetup(['episode-end']);
         other.end();
-        other.leave(other.doc.createElement('div'));
+        other.leave(other.otherPage());
         await wait(10);
         check('episode-end: another page closing leaves the ended player alone', other.leftovers() === 'container,hide-scroll,current' && other.count() === 0);
         other.leave();
@@ -3758,8 +3847,10 @@ function fakePm(extra = {}) {
             before: win => {
                 win.document.body.innerHTML = '<div id="reactRoot"></div>';
                 ({ fetchStub, openStub } = fakeRequests(win, answer));
+                if (opts.polyfill) { delete win.fetch; }
             }
         });
+        if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
         const client = fakeQueryClient(() => Date.now());
         const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
         await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: the user loaded once
@@ -3892,6 +3983,17 @@ function fakePm(extra = {}) {
         check('user-policy check: Jellyfin marking it stale after a Parental Control save is a clean pass, nothing done', checks(fixed.posts).join() === 'user-policy:clean' && fixed.marked() === 0, checks(fixed.posts).join());
         await buggy.profileSave();
         check('user-policy check: ...the repaired one keeps the Access change through a Profile save', buggy.server.policy.EnableAllDevices === false);
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        // No fetch when the script starts (old TVs' Chrome): jellyfin-web's polyfill, set later, sends each save through
+        // an XMLHttpRequest of its own, which isn't heard a second time.
+        const runs = await Promise.all([userPage('f=&c=user-policy', { polyfill: true }), userPage('f=&c=user-policy', { polyfill: true, fixed: 0 })]);
+        const [buggy, fixed] = runs;
+        await buggy.accessSave();
+        await fixed.accessSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy check: through a fetch polyfill set after the script, each save heard once (the bug; a clean pass)', checks(buggy.posts).join() === 'user-policy:bug' && checks(fixed.posts).join() === 'user-policy:clean', `${checks(buggy.posts)} | ${checks(fixed.posts)}`);
         runs.forEach(p => p.w.close());
     });
     test('user-policy', async check => {
@@ -4455,6 +4557,7 @@ function fakePm(extra = {}) {
         const s = await setup(fixes, {
             before: win => {
                 ({ fetchStub, openStub } = fakeRequests(win, (method, url, body) => answer(url, { method, body })));
+                if (opts.polyfill) { delete win.fetch; }
                 Object.assign(win.ApiClient, {
                     getCurrentUserId: () => 'u1',
                     getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(q) : ''),
@@ -4470,6 +4573,7 @@ function fakePm(extra = {}) {
                 });
             }
         });
+        if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
         const report = async (kind, id = ITEM_DASHED) => { await s.w.fetch('http://srv/Sessions/Playing' + kind, { method: 'POST', body: JSON.stringify({ ItemId: id, PositionTicks: 0 }), headers: {} }); await wait(5); };
         const favourite = async (id, on) => { await s.w.fetch('http://srv/Users/u1/FavoriteItems/' + id, { method: on ? 'POST' : 'DELETE' }); await wait(5); };
         const sdkFavourite = async (id, on) => {
@@ -4495,6 +4599,17 @@ function fakePm(extra = {}) {
         await f.report('/Stopped', OTHER);
         await wait(20);
         check('0.15 playing-favorite: once: its own re-send, and the next item, start nothing', f.server.reads === 1 && f.server.updates === 1 && f.server.fav[ITEM] === true);
+        f.w.close();
+    });
+    test('playing-favorite', async check => {
+        // No fetch when the script starts (old TVs' Chrome): jellyfin-web's polyfill, set later, is wrapped; its own
+        // XMLHttpRequest isn't heard a second time.
+        const f = await favorites(['playing-favorite', 'ui-language'], { polyfill: true });
+        await f.report('');
+        await f.favourite(ITEM, true);
+        await f.report('/Stopped');
+        await wait(20);
+        check('0.17 playing-favorite: a fetch polyfill set after the script: wrapped, each request heard once (sent again once)', f.w.fetch !== f.fetchStub && f.server.fav[ITEM] === true && f.server.updates === 1 && f.count() === 1, `${JSON.stringify(f.server)} ${f.count()}`);
         f.w.close();
     });
     test('playing-favorite', async check => {
@@ -4860,6 +4975,14 @@ function fakePm(extra = {}) {
     }
     test('ui-language', async check => {
         const p = await uiPage(['ui-language']);
+        const h = new p.w.Headers({ Authorization: MB_AUTH }), pairs = [['Authorization', MB_AUTH]];
+        await p.w.fetch('http://srv/Items/i1', { headers: h });
+        await p.w.fetch('http://srv/Items/i2', { headers: pairs });
+        check('0.17 ui-language: the caller\'s Headers object and pairs left as they were, copies sent in the display language', !h.has('accept-language') && pairs.length === 1 && p.sentLanguage(p.requests[0]) === 'fr' && p.sentLanguage(p.requests[1]) === 'fr');
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        const p = await uiPage(['ui-language']);
         const svc = p.sdkSocket();
         check('0.17 ui-language: the SDK\'s socket opens in the display language', p.sockets.length === 1 && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr', p.sockets.map(x => x.url).join());
         check('0.17 ui-language: ...still the page\'s WebSocket: instanceof, its constants and prototype', svc.isSocket && svc.sawConstants && p.w.WebSocket !== p.SocketStub &&
@@ -4871,6 +4994,22 @@ function fakePm(extra = {}) {
             p.requests[0].init.headers.Authorization === MB_AUTH && p.requests[0].init.headers.accept === 'application/json' && p.requests[0].init.method === 'GET' && p.requests[0].init.credentials === 'same-origin');
         check('0.17 ui-language: counted for the socket, and once for the page\'s requests', p.count() === 2 && /server socket in the display language \(fr\)/.test(p.w.__webClientFixes.log[0].detail) &&
             /requests in the display language \(fr\)/.test(p.w.__webClientFixes.log[1].detail), JSON.stringify(p.w.__webClientFixes.log));
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        // The server's address typed in with its default port: the SDK's socket address has it without (new URL), the API
+        // client's requests with it.
+        const p = await uiPage(['ui-language'], { server: 'http://srv:80' });
+        p.sdkSocket();
+        await p.apiFetch('/Items/i1');
+        check('0.17 ui-language: the server\'s address with its default port: the socket and the requests still in the display language', p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' && p.sentLanguage(p.requests[0]) === 'fr', `${p.sockets[0].url} ${p.sentLanguage(p.requests[0])}`);
+        p.w.close();
+    });
+    test('ui-language', async check => {
+        const p = await uiPage(['ui-language']);
+        const odd = { headers: new p.w.Set([['Authorization', MB_AUTH]]) };
+        await p.w.fetch('http://srv/Items/i2', odd);
+        check('0.17 ui-language: headers of a kind a copy would lose (a Set of pairs): the request sent as it is', p.requests[0].init === odd);
         p.w.close();
     });
     test('ui-language', async check => {
@@ -5103,6 +5242,7 @@ function fakePm(extra = {}) {
         check('0.17 cast-repair check: ...nor one with the Chromecast the player already: Jellyfin\'s refusal left alone', checks(c.posts).join() === '' && c.world.pairErrors === 1 && c.count('cast-repair') === 0 && c.pm.getCurrentPlayer() === c.player);
         c.receiver.play(EPISODE);
         await wait(10);
+        await settle();
         c.disconnect();
         await c.pick();
         check('0.17 cast-repair check: 12.4 refusing the pick after Disconnect is the bug (and answered)', checks(c.posts).join() === 'cast-repair:bug' && c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1', checks(c.posts).join());
@@ -5144,34 +5284,43 @@ function fakePm(extra = {}) {
         const closed = off.world.closed;
         off.receiver.play(EPISODE);
         await wait(10);
+        await settle();
         check('0.17 cast fixes: off, in the app: a reconnect after Disconnect takes the Chromecast back as the player, with no playing bar', off.pm.getCurrentPlayer() === off.player && off.world.bar === null && off.world.closed === closed + 1, closed + ' ' + off.world.closed);
         off.w.close();
         const c = await castDisconnected(['cast-rejoin', 'cast-repair'], { app: true });
         c.receiver.play(EPISODE); // a pause and resume on the TV, after Disconnect
         await wait(10);
+        await settle();
         check('0.17 cast fixes: both, in the app: a reconnect after Disconnect leaves Disconnect be', c.pm.getCurrentPlayer() === null && c.count('cast-rejoin') === 2 && c.world.closed === 0);
         await c.pick();
         check('0.17 cast fixes: ...picking the Chromecast takes it back, with the playing bar', c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1' && c.count('cast-repair') === 1);
         c.receiver.play(EPISODE);
         await wait(10);
+        await settle();
         check('0.17 cast fixes: ...and the next reconnect keeps it', c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.count('cast-rejoin') === 3 && c.identifies() === 1);
         c.w.close();
     });
     test('cast-repair', async check => {
         const c = await castWorld(['cast-repair'], { app: false });
-        let threw = null;
-        try {
-            c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded'));
-            c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: { tryPair() {} } } }));
-        } catch (e) {
-            threw = e;
-        }
-        check('0.17 cast-repair: a chromecastloaded without a cast player: nothing thrown, nothing hooked', !threw && Object.prototype.hasOwnProperty.call(c.player, 'tryPair') && c.w.__webClientFixes.found.castPlayer === true, String(threw));
+        const wrapped = c.player.tryPair;
+        const bare = { tryPair() {} }, bareTry = bare.tryPair;
+        const errors = []; // a listener's failure doesn't reach dispatchEvent's caller: the window's error event hears it
+        c.w.addEventListener('error', e => errors.push(String(e.error || e.message)));
+        c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded'));
+        c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: bare } }));
+        check('0.17 cast-repair: a chromecastloaded without a cast player: nothing failed, nothing hooked', errors.length === 0 && bare.tryPair === bareTry && !('__wcfRepair' in bare) && c.w.__webClientFixes.found.castPlayer === true, errors.join());
         const second = { _castPlayer: { deviceState: 0 }, tryPair: () => Promise.resolve() };
         c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: second } }));
         c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: c.player } }));
-        const wrapped = c.player.tryPair;
         check('0.17 cast-repair: each cast player (one a sign-in) hooked once', Object.prototype.hasOwnProperty.call(second, '__wcfRepair') && c.player.tryPair === wrapped && c.player.__wcfRepair === true);
+        c.w.close();
+    });
+
+    test('cast-repair', async check => {
+        const c = await castDisconnected('f=&c=cast-repair', { jellyfin: { pair: 'asks' } });
+        c.world.noChoice = true;
+        await c.pick();
+        check('0.17 cast-repair check: Jellyfin asks for a Chromecast, the list closed with none picked: a clean pass, its refusal left alone', checks(c.posts).join() === 'cast-repair:clean' && c.count('cast-repair') === 0 && c.pm.getCurrentPlayer() === null, `${checks(c.posts)} ${c.count('cast-repair')}`);
         c.w.close();
     });
 
@@ -5191,11 +5340,27 @@ function fakePm(extra = {}) {
         const s = await setup(fixes, {
             hash: opts.hash || '#/movies',
             before: win => {
+                // The page's timers of 100 ms or more (the router's message, the fix's look for it) run in the order they
+                // fall due, as a browser runs them: Node runs its timers by delay, so after a stall a 250 ms timer of
+                // another block's could take the fix's ahead of the router's 100 ms one.
+                const later = win.setTimeout.bind(win), clear = win.clearTimeout.bind(win), due = [];
+                let ids = 1e6;
+                win.setTimeout = (fn, ms, ...args) => {
+                    if (!(ms >= 100)) { return later(fn, ms, ...args); }
+                    due.push({ id: ++ids, at: Date.now() + ms, fn, args });
+                    return ids;
+                };
+                win.clearTimeout = id => { const i = due.findIndex(d => d.id === id); if (i >= 0) { due.splice(i, 1); } else { clear(id); } };
+                later(function tick() {
+                    due.sort((x, y) => x.at - y.at || x.id - y.id);
+                    while (due.length && due[0].at <= Date.now()) { const d = due.shift(); d.fn(...d.args); }
+                    later(tick, 5);
+                }, 5);
                 stubs = fakeRequests(win, (method, url) => {
                     if (/\/WebClientFixes\//.test(url) || opts.allowed) { return { ok: true, status: 204 }; }
                     return { ok: false, status: 403, headers: opts.code === null ? {} : coded };
                 });
-                Object.assign(win.ApiClient, { serverAddress: () => 'http://srv', serverId: () => 'srv1' });
+                Object.assign(win.ApiClient, { serverAddress: () => opts.server || 'http://srv', serverId: () => 'srv1' });
             }
         });
         const w = s.w;
@@ -5252,6 +5417,15 @@ function fakePm(extra = {}) {
         await wait(300);
         check('0.17 parental-refusal: ...then jellyfin-web\'s message, through its own function', k.alerts.join() === ACCESS_RESTRICTED && k.w.Emby.Page.forcedLogoutMsg === null, k.alerts.join());
         check('0.17 parental-refusal: counted twice, saying what', k.count() === 2 && k.details()[0] === 'signed out: the access schedule refused GET /Items' && /message, which it never showed$/.test(k.details()[1]), JSON.stringify(k.details()));
+        k.w.close();
+    });
+    test('parental-refusal', async check => {
+        // The server's address typed in with its port (connectionManager keeps an address with a protocol as it is), and
+        // the SDK's request to it (axios: baseURL and the path, as strings).
+        const k = await refusedKid(['parental-refusal'], { server: 'http://SRV:80' });
+        k.sdkRequest('http://SRV:80/Items?ParentId=films');
+        await wait(20);
+        check('0.17 parental-refusal: the server\'s address with its default port: still this server\'s refusal, told', k.told === 1 && k.route() === '/login', `${k.told} ${k.route()}`);
         k.w.close();
     });
     test('parental-refusal', async check => {

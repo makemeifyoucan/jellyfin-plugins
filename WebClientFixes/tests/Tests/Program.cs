@@ -816,7 +816,13 @@ parentalBuilder.Services.AddSingleton<TimeProvider>(parentalClock);
 parentalBuilder.Services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? world.Lookup((Guid)a![0]!) : null));
 parentalBuilder.Services.AddSingleton(Fake<INetworkManager>.Of((m, a) => m.Name == nameof(INetworkManager.IsInLocalNetwork) ? !world.Remote : null));
 parentalBuilder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
-parentalBuilder.Services.AddAuthorization(o => o.DefaultPolicy = new AuthorizationPolicyBuilder("Test").RequireAuthenticatedUser().AddRequirements(new ScheduleRequirement()).Build());
+parentalBuilder.Services.AddAuthorization(o =>
+{
+    o.DefaultPolicy = new AuthorizationPolicyBuilder("Test").RequireAuthenticatedUser().AddRequirements(new ScheduleRequirement()).Build();
+    // As Jellyfin's: administrators only, by their role alone; and the schedule ignored (the plugin's reports)
+    o.AddPolicy("RequiresElevation", p => p.AddAuthenticationSchemes("Test").RequireClaim(ClaimTypes.Role, "Administrator"));
+    o.AddPolicy("IgnoreParentalControl", p => p.AddAuthenticationSchemes("Test").AddRequirements(new ScheduleRequirement { ValidateParentalSchedule = false }));
+});
 parentalBuilder.Services.AddSingleton<IAuthorizationHandler, ScheduleAuthorization>();
 var parentalApp = parentalBuilder.Build();
 parentalApp.UseRouting();
@@ -843,6 +849,8 @@ parentalApp.UseAuthorization();
 parentalApp.MapGet("/Users/Me", () => "me").RequireAuthorization();
 parentalApp.MapGet("/System/Configuration", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization(); // a refusal of the endpoint's own
 parentalApp.MapPost("/Users/AuthenticateByName", () => Results.StatusCode(StatusCodes.Status403Forbidden)); // sign-in asks for no authorization
+parentalApp.MapGet("/Plugins/Configuration", () => "config").RequireAuthorization("RequiresElevation");
+parentalApp.MapGet("/WebClientFixes/Refused", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization("IgnoreParentalControl"); // a refusal of its own
 await parentalApp.StartAsync();
 var parentalBase = parentalApp.Urls.First();
 var parentalRetire = new FixRetirement(Path.Combine(dir, "parental", "retirement.json"), rlog, () => now);
@@ -890,34 +898,41 @@ using (var parentalHttp = new HttpClient())
     var remoteRefused = await Ask(homeKid);
     var remoteAllowed = await Ask(kid);
     world.Remote = false;
-    Check("0.17 parental: from outside the network, refused for having no remote access: left alone (Jellyfin checks that first); with remote access: ParentalControl", remoteRefused == bare && remoteAllowed == refused && Stepped() == 2, $"{remoteRefused} {remoteAllowed}");
+    var atHome = await Ask(homeKid, device: "home-tablet");
+    Check("0.17 parental: from outside the network, refused for having no remote access: left alone (Jellyfin checks that first); with remote access, or without it at home: ParentalControl", remoteRefused == bare && remoteAllowed == refused && atHome == refused && Stepped() == 3, $"{remoteRefused} {remoteAllowed} {atHome}");
     var signIn = await Ask(kid, "/Users/AuthenticateByName");
-    Check("0.17 parental: sign-in's own 403 (no authorization asked): left alone", signIn == bare && Stepped() == 2, signIn.ToString());
+    Check("0.17 parental: sign-in's own 403 (no authorization asked): left alone", signIn == bare && Stepped() == 3, signIn.ToString());
+    var elevation = await Ask(kid, "/Plugins/Configuration");
+    var ignoring = await Ask(kid, "/WebClientFixes/Refused");
+    Check("0.17 parental: refusals by a policy that doesn't look at the schedule (administrators only; the schedule ignored, the endpoint's own 403): left alone, not counted", elevation == bare && ignoring == bare && Stepped() == 3, $"{elevation} {ignoring}");
     cfg.FixParentalRefusal = false;
     lookups = world.Lookups;
     var switchedOff = await Ask(kid);
     cfg.FixParentalRefusal = true;
     var switchedOn = await Ask(kid);
-    Check("0.17 parental: switched off: a bare 403, nobody looked up; back on, no restart: ParentalControl", switchedOff == bare && world.Lookups == lookups + 1 && switchedOn == refused && Stepped() == 3, $"{switchedOff} {switchedOn}");
+    Check("0.17 parental: switched off: a bare 403, nobody looked up; back on, no restart: ParentalControl", switchedOff == bare && world.Lookups == lookups + 1 && switchedOn == refused && Stepped() == 4, $"{switchedOff} {switchedOn}");
     var marked = await Ask(kid, code: "ParentalControl");
     var otherCode = await Ask(kid, code: "SomethingElse");
-    Check("0.17 parental: a code Jellyfin gave is kept as it is (ParentalControl once, another code untouched), not counted", marked == refused && otherCode == (HttpStatusCode.Forbidden, "SomethingElse") && Stepped() == 3, $"{marked} {otherCode}");
+    Check("0.17 parental: a code Jellyfin gave is kept as it is (ParentalControl once, another code untouched), not counted", marked == refused && otherCode == (HttpStatusCode.Forbidden, "SomethingElse") && Stepped() == 4, $"{marked} {otherCode}");
     // A refused page: a dozen requests from one device within the minute count once; another device's count too.
     var page = new[] { await Ask(kid), await Ask(kid, soon: true), await Ask(kid, soon: true) };
     var otherDevice = await Ask(kid, device: "kid-phone", soon: true);
     var steppedPage = Stepped();
     var nextMinute = await Ask(kid);
-    Check("0.17 parental: a device's refusals counted once a minute (all marked), another device's apart, the next minute's again", page.All(r => r == refused) && otherDevice == refused && nextMinute == refused && steppedPage == 5 && Stepped() == 6, $"stepped {steppedPage} then {Stepped()}");
+    Check("0.17 parental: a device's refusals counted once a minute (all marked), another device's apart, the next minute's again", page.All(r => r == refused) && otherDevice == refused && nextMinute == refused && steppedPage == 6 && Stepped() == 7, $"stepped {steppedPage} then {Stepped()}");
 
     // Checking, after a Jellyfin upgrade: Jellyfin's own code a clean pass; a refusal without it the bug, and it is added.
     parentalRetire.OnStartup(new Version(12, 5, 0), cfg);
     var checkingModes = parentalRetire.Modes(cfg).Check.Contains("parental-refusal");
     var cleanPass = await Ask(kid, code: "ParentalControl");
     var cleanState = S(parentalRetire, "parental-refusal");
-    Check("0.17 parental: checking, a refusal Jellyfin marked itself: a clean pass, from the device of the sign-in", checkingModes && cleanPass == refused && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && Stepped() == 6, $"{cleanState.Mode} {cleanState.Clean}");
+    Check("0.17 parental: checking, a refusal Jellyfin marked itself: a clean pass, from the device of the sign-in", checkingModes && cleanPass == refused && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && Stepped() == 7, $"{cleanState.Mode} {cleanState.Clean}");
+    var elevationChecked = await Ask(kid, "/Plugins/Configuration");
+    var stillChecking = S(parentalRetire, "parental-refusal").Mode == FixMode.Checking;
+    Check("0.17 parental: checking, an administrator-only endpoint's refusal: neither the bug nor marked", elevationChecked == bare && stillChecking && Stepped() == 7, elevationChecked.ToString());
     var checkedBug = await Ask(kid);
     var bugState = S(parentalRetire, "parental-refusal");
-    Check("0.17 parental: checking, a bare refusal: the bug (on until the next upgrade), and marked all the same", checkedBug == refused && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on kid-tablet: the access schedule refused GET /Users/Me without X-Application-Error-Code", StringComparison.Ordinal) && Stepped() == 7, bugState.Reason);
+    Check("0.17 parental: checking, a bare refusal: the bug (on until the next upgrade), and marked all the same", checkedBug == refused && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on kid-tablet: the access schedule refused GET /Users/Me without X-Application-Error-Code", StringComparison.Ordinal) && Stepped() == 8, bugState.Reason);
 
     // Watching (off, after clean passes): a bare refusal brings it back, and is marked.
     parentalRetire.OnStartup(new Version(12, 6, 0), cfg);
@@ -931,14 +946,14 @@ using (var parentalHttp = new HttpClient())
     var watched = S(parentalRetire, "parental-refusal").Mode == FixMode.Watching && parentalRetire.Modes(cfg).Watch.Contains("parental-refusal");
     var cameBack = await Ask(kid);
     var backState = S(parentalRetire, "parental-refusal");
-    Check("0.17 parental: watched after clean passes; then a bare refusal: back on, and marked", watched && cameBack == refused && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && Stepped() == 8, $"{watched} {cameBack} {backState.Mode} {backState.Reason}");
+    Check("0.17 parental: watched after clean passes; then a bare refusal: back on, and marked", watched && cameBack == refused && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && Stepped() == 9, $"{watched} {cameBack} {backState.Mode} {backState.Reason}");
 
     // Retired (a Jellyfin listed as having fixed it): left alone.
     var fixedCatalog = FixCatalog.All.Select(f => f.Id == "parental-refusal" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
     var retiredRetire = new FixRetirement(Path.Combine(dir, "parental-retired", "retirement.json"), rlog, () => now, fixedCatalog);
     retiredRetire.OnStartup(new Version(12, 12, 0), cfg);
     var retired = await Ask(kid);
-    Check("0.17 parental: retired: left alone", S(retiredRetire, "parental-refusal").Mode == FixMode.Retired && retired == bare && Stepped() == 8, retired.ToString());
+    Check("0.17 parental: retired: left alone", S(retiredRetire, "parental-refusal").Mode == FixMode.Retired && retired == bare && Stepped() == 9, retired.ToString());
 }
 
 await parentalApp.StopAsync();
@@ -1064,8 +1079,10 @@ sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
     }
 }
 
+// As Jellyfin's DefaultAuthorizationRequirement: the schedule looked at unless ValidateParentalSchedule is false.
 sealed class ScheduleRequirement : IAuthorizationRequirement
 {
+    public bool ValidateParentalSchedule { get; init; } = true;
 }
 
 // As Jellyfin's DefaultAuthorizationHandler decides: refused from outside the network without remote access, then
@@ -1084,7 +1101,7 @@ sealed class ScheduleAuthorization : AuthorizationHandler<ScheduleRequirement>
             {
                 context.Fail();
             }
-            else if (context.User.IsInRole("Administrator") || user.IsParentalScheduleAllowed())
+            else if (context.User.IsInRole("Administrator") || !requirement.ValidateParentalSchedule || user.IsParentalScheduleAllowed())
             {
                 context.Succeed(requirement);
             }

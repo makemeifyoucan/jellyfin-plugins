@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading.Tasks;
 using Jellyfin.Data;
@@ -23,10 +24,10 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// (DefaultAuthorizationHandler: context.Fail()), though jellyfin-web signs the user out with "Access restricted, try
 /// again later" only for a 403 carrying X-Application-Error-Code: ParentalControl (appRouter.onRequestFail); so its
 /// pages come up empty. Here such a refusal gets that header as it goes out; the device script does the rest.
-/// A refusal is the schedule's when Jellyfin's authorization refused it (the endpoint asks for it: sign-in, which
-/// answers outside the schedule with a 403 of its own, is left alone) and Jellyfin would have: a user who isn't an
-/// administrator, whose schedule rules now out, and who isn't refused for being remote without remote access, which
-/// Jellyfin checks first. The switch is read on every request, as the page injection reads it; while it is on, each
+/// A refusal is the schedule's when the endpoint's authorization looks at the schedule (sign-in, which answers outside
+/// the schedule with a 403 of its own, asks for none; administrator-only endpoints look at the role alone) and Jellyfin
+/// would have refused: a user who isn't an administrator, whose schedule rules now out, and who isn't refused for being
+/// remote without remote access, which Jellyfin checks first. The switch is read on every request, as the page injection reads it; while it is on, each
 /// response costs a look at its status as it starts, and only a 403 is looked at further (the user is looked up last).
 /// Checking: a schedule refusal without the code is the bug (and it is added, as always); one Jellyfin marked itself
 /// is a clean pass. Watching (off): the bug brings the fix back for every device, and this refusal gets the code.
@@ -47,6 +48,9 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
     private readonly ILogger<ParentalRefusalStartupFilter> _logger;
     private readonly Func<object, Task> _onStarting;
+
+    // Whether each endpoint's authorization looks at the access schedule, worked out at its first 403.
+    private readonly ConcurrentDictionary<Endpoint, bool> _asksSchedule = new();
 
     public ParentalRefusalStartupFilter(ILogger<ParentalRefusalStartupFilter> logger)
     {
@@ -77,29 +81,29 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
     private Task OnStarting(object state)
     {
         var context = (HttpContext)state;
-        if (context.Response.StatusCode == StatusCodes.Status403Forbidden)
-        {
-            try
-            {
-                Answer(context);
-            }
-            catch (Exception ex)
-            {
-                // The refusal goes out as Jellyfin made it.
-                _logger.LogError(ex, "Web Client Fixes: could not look at a refusal of {Path}", context.Request.Path);
-            }
-        }
-
-        return Task.CompletedTask;
+        return context.Response.StatusCode == StatusCodes.Status403Forbidden ? Refused(context) : Task.CompletedTask;
     }
 
-    private static void Answer(HttpContext context)
+    private async Task Refused(HttpContext context)
+    {
+        try
+        {
+            await Answer(context).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The refusal goes out as Jellyfin made it.
+            _logger.LogError(ex, "Web Client Fixes: could not look at a refusal of {Path}", context.Request.Path);
+        }
+    }
+
+    private async Task Answer(HttpContext context)
     {
         var headers = context.Response.Headers;
         var code = headers[ErrorCodeHeader].ToString();
-        if ((code.Length > 0 && code != ParentalControl) || !RefusedByAuthorization(context))
+        if ((code.Length > 0 && code != ParentalControl) || !await AsksSchedule(context).ConfigureAwait(false))
         {
-            return; // another code, someone else's to give; or not a refusal of Jellyfin's authorization
+            return; // another code, someone else's to give; or an endpoint whose authorization doesn't look at the schedule
         }
 
         var mode = ModeOf(FixId);
@@ -138,12 +142,34 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
         context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl, CountEvery, now);
     }
 
-    // Jellyfin's authorization refused it: the endpoint asks for authorization. Sign-in asks for none (it refuses a
-    // user outside the schedule itself, and the sign-in page already says why), nor does anything anonymous.
-    private static bool RefusedByAuthorization(HttpContext context)
+    // Whether the endpoint's authorization looks at the access schedule: its policy (as ASP.NET Core combines it) has a
+    // requirement whose ValidateParentalSchedule is true, Jellyfin's DefaultAuthorizationRequirement and those built on
+    // it ([Authorize], the permission and SyncPlay policies). Sign-in asks for no authorization (it refuses a user
+    // outside the schedule itself, and the sign-in page already says why), nor does anything anonymous; administrator-
+    // only endpoints (RequiresElevation) look at the role alone, and IgnoreParentalControl (the plugin's reports) not
+    // at the schedule: their refusals are their own. Worked out once an endpoint.
+    private async ValueTask<bool> AsksSchedule(HttpContext context)
     {
-        var metadata = context.GetEndpoint()?.Metadata;
-        return metadata?.GetMetadata<IAuthorizeData>() is not null && metadata.GetMetadata<IAllowAnonymous>() is null;
+        var endpoint = context.GetEndpoint();
+        if (endpoint is null)
+        {
+            return false;
+        }
+
+        if (_asksSchedule.TryGetValue(endpoint, out var asks))
+        {
+            return asks;
+        }
+
+        var metadata = endpoint.Metadata;
+        var provider = context.RequestServices.GetService<IAuthorizationPolicyProvider>();
+        if (provider is not null && metadata.GetMetadata<IAllowAnonymous>() is null)
+        {
+            var policy = await AuthorizationPolicy.CombineAsync(provider, metadata.GetOrderedMetadata<IAuthorizeData>(), metadata.GetOrderedMetadata<AuthorizationPolicy>()).ConfigureAwait(false);
+            asks = policy is not null && policy.Requirements.Any(r => r.GetType().GetProperty("ValidateParentalSchedule")?.GetValue(r) is true);
+        }
+
+        return _asksSchedule.GetOrAdd(endpoint, asks);
     }
 
     // As DefaultAuthorizationHandler decides it: a signed-in user who isn't an administrator (API keys count as

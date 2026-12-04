@@ -345,15 +345,27 @@
 
     // jellyfin-web's fetches, through one wrapper of fetch put in place by the first fix that needs it: each
     // fn(input, init) of onFetchSend's runs as a request is made and may return the init to send instead (a copy: the
-    // caller's own is left as it was); then onResponse's fixes hear of it. Whether fetch is wrapped.
-    var fetchSendFns = null;
+    // caller's own is left as it was); then onResponse's fixes hear of it. On a browser without fetch (old TVs' Chrome),
+    // jellyfin-web's polyfill is wrapped once it is set; it sends through XMLHttpRequest, whose open() inside the
+    // wrapper (fetching) onResponse's listener leaves to the wrapper.
+    var fetchSendFns = null, fetching = false;
 
     function wrapFetch() {
-        var f = window.fetch;
-        if (fetchSendFns || typeof f !== 'function') {
-            return !!fetchSendFns;
+        if (!fetchSendFns) {
+            fetchSendFns = [];
+            if (typeof window.fetch === 'function') {
+                fetchWrapper(window.fetch);
+            } else {
+                whenSet('fetch', function (f) {
+                    if (typeof f === 'function') {
+                        fetchWrapper(f);
+                    }
+                });
+            }
         }
-        fetchSendFns = [];
+    }
+
+    function fetchWrapper(f) {
         window.fetch = function (input, init) {
             var args = arguments;
             for (var i = 0; i < fetchSendFns.length; i++) {
@@ -365,7 +377,13 @@
                     }
                 } catch (e) { /* sent as it was */ }
             }
-            var result = f.apply(window, args);
+            var result;
+            fetching = true;
+            try {
+                result = f.apply(window, args);
+            } finally {
+                fetching = false;
+            }
             try {
                 var noted = responseFns && result && typeof result.then === 'function' && notedBy(
                     String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase(),
@@ -383,15 +401,11 @@
             } catch (e) { /* the request goes on as it was */ }
             return result;
         };
-        return true;
     }
 
     function onFetchSend(fn) {
-        if (!wrapFetch()) {
-            return false;
-        }
+        wrapFetch();
         fetchSendFns.push(fn);
-        return true;
     }
 
     // An XMLHttpRequest's load, for the fixes that noted it as it was opened.
@@ -409,7 +423,7 @@
             responseFns = [];
             wrapFetch();
             onXhrOpen(function (xhr, method, url) {
-                xhr.__wcfNoted = notedBy(method, url, null);
+                xhr.__wcfNoted = fetching ? null : notedBy(method, url, null);
                 if (xhr.__wcfNoted && !xhr.__wcfHeard) {
                     xhr.__wcfHeard = true;
                     xhr.addEventListener('load', xhrLoaded);
@@ -1719,14 +1733,17 @@
         }
     }
 
-    // The receiver started playing, while checking: no reconnect 10 s later is a clean pass (one clears this look).
-    function lookForRejoin(cast) {
+    // The receiver started playing, while checking: no reconnect 10 s later, still in the same session, is a clean
+    // pass (one clears this look; a cast stopped and a new one started meanwhile says nothing). sessionId() is the
+    // session the cast player was last handed.
+    function lookForRejoin(cast, sessionId) {
         if (!checking('cast-rejoin') || rejoinLook || cast.deviceState !== CAST_ACTIVE) {
             return;
         }
+        var id = sessionId();
         rejoinLook = setTimeout(function () {
             rejoinLook = null;
-            if (cast.deviceState === CAST_ACTIVE) {
+            if (cast.deviceState === CAST_ACTIVE && sessionId() === id) {
                 evidence('cast-rejoin', 'clean', 'the app didn\'t reconnect to the Chromecast when it started playing');
             }
         }, REJOIN_WAIT);
@@ -1743,7 +1760,9 @@
             };
             if (checking('cast-rejoin')) {
                 onPlaybackEvent(cast, 'playbackstart', function () {
-                    lookForRejoin(cast);
+                    lookForRejoin(cast, function () {
+                        return lastId;
+                    });
                 });
             }
         }
@@ -2643,18 +2662,22 @@
     // Here, when the video page starts closing (its viewbeforehide, heard on the document ahead of the page's own
     // handler) after such an end, the player is looked at once jellyfin-web has had its turn: still playbackManager's
     // current player on the ended episode, it gets the call the page makes for a video that plays,
-    // playbackManager.stop(player). Not when jellyfin-web's own test sees it playing (it stops it itself then: the
-    // episode started again, its html player), nor once the next or previous item was asked for (nextTrack,
-    // previousTrack: the up-next prompt, the page's buttons, autoplay), which may still be on its way. The page staying
+    // playbackManager.stop(player). Not when jellyfin-web's own test sees it playing (it stops it itself then: its html
+    // player), nor once something started playing, or the next or previous item was asked for (nextTrack,
+    // previousTrack: the up-next prompt, the page's buttons, autoplay, when playbackManager has one to play), which may
+    // still be on its way. The page staying
     // open at the end is left as Jellyfin has it (its Next button still plays the next episode there). Only in the
     // desktop app (window.jmpInfo, set by its script as each page is created, ahead of this one).
     // Checking: the video page closing after such an end, with jellyfin-web's own test missing the ended player (or the
     // player let go already), is the situation; the player let go with nothing of it left (no .videoPlayerContainer, no
     // hide-scroll) is a clean pass, still current on the ended episode is the bug. jellyfin-web's html player (mpv
-    // turned off in the app) passes that test and is stopped by jellyfin-web, which says nothing about this bug.
+    // turned off in the app) passes that test and is stopped by jellyfin-web, which says nothing about this bug; the
+    // app's mpv player passing it (keeping its currentSrc at the end, as the html player does) is the app without the
+    // bug, a clean pass once jellyfin-web has let it go.
     // Watching (off): the leftover is reported, and stopped.
-    // { pm, player, id }: an episode that ended with the next video queued, until the next stop, Next or Previous
+    // { pm, player, id }: an episode that ended with the next video queued, until the next start, stop, Next or Previous
     var endedEpisode = null;
+    var MPV_PLAYER = 'mpvvideoplayer'; // the app's player (its mpvVideoPlayer.js)
 
     // Jellyfin Desktop: its script, run as each page is created (ahead of this one), sets window.jmpInfo.
     function desktopApp() {
@@ -2685,26 +2708,43 @@
             ? { pm: pm, player: player, id: idOf(item.Id) } : null;
     }
 
+    // Whether playbackManager's nextTrack or previousTrack plays another item, as they work it out (Previous on the
+    // first item does nothing); where that can't be told, that it does.
+    function playsAnother(pm, name, player) {
+        try {
+            if (name === 'previousTrack') {
+                return typeof pm.getCurrentPlaylistIndex !== 'function' || pm.getCurrentPlaylistIndex(player) > 0;
+            }
+            var queue = pm._playQueueManager;
+            return !queue || typeof queue.getNextItemInfo !== 'function' || !!queue.getNextItemInfo();
+        } catch (e) {
+            return true;
+        }
+    }
+
     // The video page starting to close (viewbeforehide, captured: ahead of the page's own handler).
     function onVideoPageClosing(e) {
         var ended = endedEpisode;
         if (!ended || !e.target || e.target.id !== 'videoOsdPage') {
             return;
         }
+        var seenPlaying = false;
         try {
             var current = ended.pm.getCurrentPlayer();
-            if (current === ended.player ? ended.pm.isPlayingVideo() : current) {
+            seenPlaying = current === ended.player && ended.pm.isPlayingVideo();
+            if (seenPlaying ? ended.player.id !== MPV_PLAYER : current && current !== ended.player) {
                 return; // jellyfin-web sees it playing and stops it itself (its html player), or another player is on
             }
         } catch (e2) {
             return;
         }
         setTimeout(function () { // after jellyfin-web's own handlers
-            judgeEpisodeEnd(ended);
+            judgeEpisodeEnd(ended, seenPlaying);
         }, 0);
     }
 
-    function judgeEpisodeEnd(ended) {
+    // seenPlaying: jellyfin-web's own test saw the app's mpv player playing, so stopped it itself: only a clean pass to tell.
+    function judgeEpisodeEnd(ended, seenPlaying) {
         if (endedEpisode === ended) {
             endedEpisode = null;
         }
@@ -2717,7 +2757,7 @@
                 }
                 return;
             }
-            if (currentId(pm, player) !== ended.id) {
+            if (seenPlaying || currentId(pm, player) !== ended.id) {
                 return; // something else on it by now
             }
         } catch (e) {
@@ -2744,12 +2784,15 @@
         }
         withPlaybackManager(function (pm) {
             onPlaybackEvent(pm, 'playbackstop', function (e, info) { onEpisodeStop(pm, info); });
+            onPlaybackEvent(pm, 'playbackstart', function () { endedEpisode = null; });
             // instance methods, which playbackManager's own autoplay calls through `self` too
             ['nextTrack', 'previousTrack'].forEach(function (name) {
                 var fn = pm[name];
                 if (typeof fn === 'function') {
-                    pm[name] = function () {
-                        endedEpisode = null;
+                    pm[name] = function (player) {
+                        if (endedEpisode && playsAnother(pm, name, player)) {
+                            endedEpisode = null;
+                        }
                         return fn.apply(this, arguments);
                     };
                 }
@@ -3850,13 +3893,32 @@
             var loc = window.location, base = /^(.*?)\/web(?:\/|$)/i.exec(loc.pathname);
             address = (loc.origin || loc.protocol + '//' + loc.host) + (base ? base[1] : '');
         }
-        return String(address).replace(/\/+$/, '').toLowerCase();
+        if (address !== addressSeen) {
+            addressSeen = address;
+            addressWritten = written(address, false).replace(/\/+$/, '');
+        }
+        return addressWritten;
+    }
+
+    var addressSeen = null, addressWritten = ''; // the last address serverAddress was given, and as written()
+
+    // An address as the URL parser writes it, which is how the SDK and the requests below have it (a default port left
+    // out, the host in punycode, the path escaped), lower case: the server's as typed in (connectionManager connects to an
+    // address with a protocol as it is) may differ. Whole, or without its query and fragment; as it is where it doesn't
+    // parse (a browser without URL).
+    function written(address, whole) {
+        var a = String(address);
+        try {
+            var u = new URL(a);
+            a = whole ? u.href : u.protocol + '//' + u.host + u.pathname;
+        } catch (e) { /* as it is */ }
+        return a.toLowerCase();
     }
 
     // The part of an address after the server's (lower case, from its first '/'), or null for one elsewhere. A WebSocket
     // address counts as the http(s) one.
     function serverPath(url) {
-        var base = serverAddress(), u = String(url).replace(/^ws(s?):/i, 'http$1:').toLowerCase();
+        var base = serverAddress(), u = written(String(url).replace(/^ws(s?):/i, 'http$1:'), true);
         return base && u.indexOf(base + '/') === 0 ? u.slice(base.length) : null;
     }
 
@@ -3929,6 +3991,15 @@
         return true;
     }
 
+    // Whether fetch's headers are of a kind headerOf and withHeader read: none, a Headers object, [name, value] pairs or a
+    // plain object (another sequence of pairs, a Set say, would lose its members in the copy).
+    function readableHeaders(h) {
+        if (h === undefined || Array.isArray(h) || (h && typeof h.get === 'function')) {
+            return true;
+        }
+        return Object.prototype.toString.call(h) === '[object Object]' && !(typeof Symbol === 'function' && Symbol.iterator && h[Symbol.iterator]);
+    }
+
     // fetch's init to send instead, with the display language, or null to send the request as it is.
     function languageRequest(input, init) {
         var url = typeof input === 'string' ? input : input && input.href; // a URL object; a Request has none
@@ -3938,7 +4009,7 @@
                 path = serverPath(new URL(url, document.baseURI || window.location.href).href);
             } catch (e) { /* not an address */ }
         }
-        if (path === null || path.indexOf('/web/') === 0 || (init && (typeof init !== 'object' || !allOwn(init)))) {
+        if (path === null || path.indexOf('/web/') === 0 || (init && (typeof init !== 'object' || !allOwn(init) || !readableHeaders(init.headers)))) {
             return null; // elsewhere, the web client's own files, or an init a copy would lose members of
         }
         var headers = init && init.headers;
