@@ -25,37 +25,48 @@ void Check(string name, bool ok, string? detail = null)
 
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
-Check("config: all on by default", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
+// Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
+const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name";
+string AllBut(params string[] off) => string.Join(",", AllIds.Split(',').Where(id => !off.Contains(id)));
+string Enabled() => string.Join(",", cfg.EnabledFixes());
+Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 cfg.FixNowPlayingStop = false;
-Check("config: one off", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
+Check("config: one off", Enabled() == AllBut("nowplaying-stop"));
 cfg.FixNowPlayingStop = true;
 cfg.FixNativeSubtitles = false;
-Check("0.10: native-subtitles has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
+Check("0.10: native-subtitles has its own switch", Enabled() == AllBut("native-subtitles"));
 cfg.FixNativeSubtitles = true;
 cfg.FixPauseKey = false;
-Check("0.11: pause-key has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
+Check("0.11: pause-key has its own switch", Enabled() == AllBut("pause-key"));
 cfg.FixPauseKey = true;
 cfg.FixBitrateCap = false;
-Check("0.12: bitrate-cap has its own switch", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
+Check("0.12: bitrate-cap has its own switch", Enabled() == AllBut("bitrate-cap"));
 cfg.FixBitrateCap = true;
 cfg.FixSubtitleOffset = false;
 cfg.FixDashboardPages = false;
-Check("0.13: subtitle-offset and dashboard-pages have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,home-rows,shuffle-order,stream-position,playing-favorite");
+Check("0.13: subtitle-offset and dashboard-pages have their own switches", Enabled() == AllBut("subtitle-offset", "dashboard-pages"));
 cfg.FixSubtitleOffset = true;
 cfg.FixDashboardPages = true;
 cfg.FixHomeRefresh = false;
 cfg.FixAppFullscreen = false;
-Check("0.14: home-refresh and app-fullscreen have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
+Check("0.14: home-refresh and app-fullscreen have their own switches", Enabled() == AllBut("home-refresh", "app-fullscreen"));
 cfg.FixHomeRefresh = true;
 cfg.FixAppFullscreen = true;
 cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = false;
-Check("0.15: the five new fixes have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,playing-favorite");
+Check("0.15: the five new fixes have their own switches", Enabled() == AllBut("home-rows", "shuffle-order", "app-links", "stream-position"));
 cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = true;
 cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = false;
-Check("0.15: the six newer fixes have their own switches", string.Join(",", cfg.EnabledFixes()) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,nowplaying-stop,pause-key,native-subtitles,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position");
+Check("0.15: the six newer fixes have their own switches", Enabled() == AllBut("app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite"));
 cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = true;
-Check("0.15: the six newer fixes are evidence-checked, named and logged with their issues, in catalogue order", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => FixCatalog.Find(id) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Contains('#')) && string.Join(",", FixCatalog.All.Select(f => f.Id)) == "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite");
-
+Check("0.15: the six newer fixes are evidence-checked, named and logged with their issues", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => FixCatalog.Find(id) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Contains('#')));
+foreach (var (id, set) in new (string, Action<bool>)[] { ("tv-header", v => cfg.FixTvHeader = v), ("kde-media-keys", v => cfg.FixKdeMediaKeys = v), ("user-policy", v => cfg.FixUserPolicy = v), ("server-name", v => cfg.FixServerName = v) })
+{
+    set(false);
+    Check($"0.16: {id} has its own switch", Enabled() == AllBut(id), Enabled());
+    set(true);
+}
+// user-policy wasn't reported to Jellyfin: no issue to name.
+Check("0.16: the four new fixes are evidence-checked, named and logged with their issues", new[] { ("tv-header", "#8868"), ("kde-media-keys", "#5208"), ("user-policy", ""), ("server-name", "#8753") }.All(t => FixCatalog.Find(t.Item1) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Length > 0 && f.Logged.Contains(t.Item2, StringComparison.Ordinal)));
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
 var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", new[] { "stale-player", "wake-audio" });
@@ -79,7 +90,7 @@ Check("log: one server log line per device and fix per 10 minutes", logger.Lines
 log.Record("stale-player", "tablet", "Jellyfin Android", null, t0.AddMinutes(3));
 log.Record("stale-player", "phone", "Jellyfin Android", null, t0.AddMinutes(11));
 Check("log: another device, or 10 minutes later, logs again", logger.Lines.Count == 3);
-Check("log: every fix listed, untouched ones with no time", log.Status().Count == 20 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
+Check("log: every fix listed, untouched ones with no time", log.Status().Count == 24 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
 var subsLogger = new ListLogger();
 Check("0.10: native-subtitles reports are kept and logged with its issue", new FixLog(subsLogger).Record("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", t0) && subsLogger.Lines.Count == 1 && subsLogger.Lines[0].Contains("#6728", StringComparison.Ordinal), string.Join(" | ", subsLogger.Lines));
 var countLog = new FixLog(NullLogger<FixLog>.Instance);
@@ -137,6 +148,8 @@ var androidLog = new FixLog(androidLogger);
 Check("0.14: home-refresh and app-fullscreen reports are kept and logged with their issues", androidLog.Record("home-refresh", "Pixel 8", "Jellyfin Android", "announced the end of \"Episode 1\"", t0) && androidLog.Record("app-fullscreen", "Pixel 8", "Jellyfin Android", "left fullscreen: playback moved to Chromecast", t0) && androidLogger.Lines.Count == 2 && androidLogger.Lines[0].Contains("#822", StringComparison.Ordinal) && androidLogger.Lines[1].Contains("#1133", StringComparison.Ordinal), string.Join(" | ", androidLogger.Lines));
 var pauseLogger = new ListLogger();
 Check("0.11: pause-key reports are kept and logged with its issue", new FixLog(pauseLogger).Record("pause-key", "Living Room TV", "Jellyfin for webOS", "the remote's Pause key (keyCode 19, no code) passed on as Pause", t0) && pauseLogger.Lines.Count == 1 && pauseLogger.Lines[0].Contains("#8484", StringComparison.Ordinal), string.Join(" | ", pauseLogger.Lines));
+var tvHeaderLogger = new ListLogger();
+Check("0.16: tv-header reports are kept and logged with its issue", new FixLog(tvHeaderLogger).Record("tv-header", "Living Room TV", "Jellyfin for webOS", "kept the TV layout's header after Settings › Display was saved on Auto", t0) && tvHeaderLogger.Lines.Count == 1 && tvHeaderLogger.Lines[0].Contains("#8868", StringComparison.Ordinal), string.Join(" | ", tvHeaderLogger.Lines));
 log.Record("wake-audio", "phone", null, new string('x', 500), t0);
 Check("log: long details trimmed", log.Status().Single(s => s.Id == "wake-audio").LastDetail!.Length == 200);
 log.Record("wake-audio", "phone\nINFO forged", "app", "line one\r\nline two", t0.AddHours(1));
@@ -183,7 +196,8 @@ string Modes(FixRetirement x, PluginConfiguration c)
 
 const string All4 = "stale-player,wake-audio,nowplaying-stop,native-subtitles";
 // The walkthrough below spells out the first four fixes' modes, so it runs with the later fixes switched off.
-var conf = new PluginConfiguration { FixPauseKey = false, FixBitrateCap = false, FixSubtitleOffset = false, FixDashboardPages = false, FixHomeRefresh = false, FixAppFullscreen = false, FixHomeRows = false, FixShuffleOrder = false, FixAppLinks = false, FixStreamPosition = false, FixAppAutoplay = false, FixAppBitrate = false, FixMouseCursor = false, FixLetterBar = false, FixCardOverlay = false, FixPlayingFavorite = false };
+var conf = new PluginConfiguration();
+Switches(conf, false, nameof(conf.FixStalePlayer), nameof(conf.WakeAudio), nameof(conf.FixNowPlayingStop), nameof(conf.FixNativeSubtitles));
 var r = R();
 r.OnStartup(new Version(12, 4, 0, 0), conf);
 Check("retire: first run only notes the version", r.Snapshot().Values.All(s => s.Mode == FixMode.Active) && r.JellyfinVersion == "12.4.0" && File.Exists(file));
@@ -361,6 +375,7 @@ Check("0.13 retire: an upgrade checks subtitle-offset", S(pr, "subtitle-offset")
 Check("0.14 retire: an upgrade checks home-refresh and app-fullscreen", S(pr, "home-refresh").Mode == FixMode.Checking && S(pr, "app-fullscreen").Mode == FixMode.Checking);
 Check("0.15 retire: an upgrade checks home-rows, shuffle-order and stream-position", new[] { "home-rows", "shuffle-order", "stream-position" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.15 retire: an upgrade checks the six newer fixes too", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
+Check("0.16 retire: an upgrade checks the four new fixes too", new[] { "tv-header", "kde-media-keys", "user-policy", "server-name" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.15 retire: ...but not app-links (checking would mean trapping the app): it simply stays on", S(pr, "app-links").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("app-links") && !pr.Modes(pconf).Check.Contains("app-links"));
 Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
 var knownPages = FixCatalog.All.Select(f => f.Id == "dashboard-pages" ? f with { FixedIn = new Version(12, 9) } : f).ToList();
@@ -447,7 +462,7 @@ Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s
 Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing", Count = 3 });
 Check("0.11 api: a report's count is added", log2.Status().Single(s => s.Id == "nowplaying-stop").Count == 4);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
-Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 20);
+Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 24);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
@@ -609,13 +624,13 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,native-subtitles,letter-bar,card-overlay,subtitle-offset,dashboard-pages,home-rows,shuffle-order,stream-position,playing-favorite\"></script>", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,letter-bar,card-overlay,subtitle-offset,home-rows,shuffle-order,stream-position,playing-favorite\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,letter-bar,card-overlay,kde-media-keys,subtitle-offset,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -637,8 +652,9 @@ await app.StopAsync();
 // index.html. A request marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for DogEar or Home Load Probe
 // wrapping Web Client Fixes: they take off Accept-Encoding and If-None-Match before it sees them.
 var someTag = FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
-Check("0.15 page: the ETag is strong, \"wcf-\" and 16 hex digits of the page's SHA-256, and another page has another", System.Text.RegularExpressions.Regex.IsMatch(someTag, "^\"wcf-[0-9a-f]{16}\"$") && someTag == FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
-Check("0.15 page: If-None-Match parsed with care: tabs and a comma inside a tag are read right; junk, an unclosed quote or a bare tag match nothing (the page goes out in full)", FixesInjectionStartupFilter.NoneMatchHas("\t\"a,b\" ,\t" + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"a," + someTag.Trim('"') + "\"", someTag) && !FixesInjectionStartupFilter.NoneMatchHas("junk, " + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"open", someTag) && !FixesInjectionStartupFilter.NoneMatchHas(someTag.Trim('"'), someTag) && !FixesInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && FixesInjectionStartupFilter.NoneMatchHas(" W/" + someTag, someTag));
+var someStrong = someTag.Substring(2); // the same tag without W/, as a device or proxy may send it back
+Check("0.15 page: the ETag is weak (Brotli, gzip and plain share it), \"wcf-\" and 16 hex digits of the page's SHA-256, and another page has another", System.Text.RegularExpressions.Regex.IsMatch(someTag, "^W/\"wcf-[0-9a-f]{16}\"$") && someTag == FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != FixesInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
+Check("0.15 page: If-None-Match parsed with care: tabs and a comma inside a tag are read right; junk, an unclosed quote or a bare tag match nothing (the page goes out in full)", FixesInjectionStartupFilter.NoneMatchHas("\t\"a,b\" ,\t" + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"a," + someStrong.Trim('"') + "\"", someTag) && !FixesInjectionStartupFilter.NoneMatchHas("junk, " + someTag, someTag) && !FixesInjectionStartupFilter.NoneMatchHas("\"open", someTag) && !FixesInjectionStartupFilter.NoneMatchHas(someStrong.Trim('"'), someTag) && !FixesInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && FixesInjectionStartupFilter.NoneMatchHas(" " + someTag, someTag) && FixesInjectionStartupFilter.NoneMatchHas(someStrong, someTag));
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
 var pageRoot = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
@@ -688,8 +704,8 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
 
     var brPage = await Load("gzip, deflate, br, zstd");
     var etag = TagOf(brPage.Resp);
-    var hasTag = brPage.Resp.Headers.ETag is { IsWeak: false } && etag.Length > 2;
-    Check("0.15 page: Brotli where the device takes br, compressed once (Jellyfin's compression inside doesn't again), the edited page inside, a strong ETag, Vary", brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(FixesInjectionStartupFilter.ScriptPath, StringComparison.Ordinal) && hasTag && Varies(brPage.Resp) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
+    var hasTag = brPage.Resp.Headers.ETag is { IsWeak: true } && etag.Length > 4;
+    Check("0.15 page: Brotli where the device takes br, compressed once (Jellyfin's compression inside doesn't again), the edited page inside, a weak ETag, Vary", brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(FixesInjectionStartupFilter.ScriptPath, StringComparison.Ordinal) && hasTag && Varies(brPage.Resp) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
     var gzPage = await Load("gzip, deflate");
     Check("0.15 page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
     var plainPage = await Load("deflate");
@@ -718,9 +734,9 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     var reload = await Load("gzip, deflate, br, zstd", etag);
     Check("0.15 page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp) && reload.Resp.Headers.CacheControl?.NoCache == true && hasTag, $"{reload.Resp.StatusCode} {reload.Raw.Length} B {reload.Resp.Headers.CacheControl}");
     var listed = await Load("br", "\"older\", " + etag);
-    var weak = await Load("br", "W/" + etag);
+    var strong = await Load("br", etag.Substring(2));
     var any = await Load(string.Empty, "*");
-    Check("0.15 page: If-None-Match read as a list, weakly, and \"*\"", new[] { listed, weak, any }.All(p => p.Resp.StatusCode == HttpStatusCode.NotModified && p.Raw.Length == 0) && hasTag, $"{listed.Resp.StatusCode} {weak.Resp.StatusCode} {any.Resp.StatusCode}");
+    Check("0.15 page: If-None-Match read as a list, weakly (the tag without W/ matches too), and \"*\"", new[] { listed, strong, any }.All(p => p.Resp.StatusCode == HttpStatusCode.NotModified && p.Raw.Length == 0) && hasTag, $"{listed.Resp.StatusCode} {strong.Resp.StatusCode} {any.Resp.StatusCode}");
     var other = await Load("br", "\"wcf-0000000000000000\", W/\"x\"");
     Check("0.15 page: another ETag: the page in full", other.Resp.StatusCode == HttpStatusCode.OK && CodingOf(other.Resp) == "br" && Unbrotli(other.Raw) == edited && TagOf(other.Resp) == etag && hasTag, other.Resp.StatusCode.ToString());
     var wrapped = await Load("gzip, deflate, br", etag, outer: true);

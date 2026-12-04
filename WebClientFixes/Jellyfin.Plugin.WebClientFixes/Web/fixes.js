@@ -162,11 +162,15 @@
             return;
         }
         try {
-            var p = c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' });
-            if (p && p.catch) {
-                p.catch(function () { /* the fix worked either way */ });
-            }
+            ignoreFailure(c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' }));
         } catch (e) { /* the fix worked either way */ }
+    }
+
+    // A promise whose failure is Jellyfin's to show, or doesn't matter: not left unhandled.
+    function ignoreFailure(p) {
+        if (p && typeof p.catch === 'function') {
+            p.catch(function () { /* as it is */ });
+        }
     }
 
     // ================================================================== shared: the page
@@ -292,6 +296,71 @@
         return true;
     }
 
+    // Requests the server accepted, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
+    // (XMLHttpRequest: master's, and the newer pages'): match(method, url, body) runs as each request other than a GET is
+    // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted) runs on a 2xx answer,
+    // ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns; XMLHttpRequest's load comes before
+    // the SDK, axios, settles on loadend). One fetch wrapper and one open() listener for every fix that watches requests.
+    var requestFns = null; // [{ match, done }]
+
+    function notedBy(method, url, body) {
+        var noted = [];
+        for (var i = 0; i < requestFns.length; i++) {
+            try {
+                var value = requestFns[i].match(method, url, body);
+                if (value) {
+                    noted.push({ done: requestFns[i].done, value: value });
+                }
+            } catch (e) { /* not noted */ }
+        }
+        return noted.length ? noted : null;
+    }
+
+    function accepted(noted) {
+        noted.forEach(function (n) {
+            try {
+                n.done(n.value);
+            } catch (e) { /* the other fixes still hear of it */ }
+        });
+    }
+
+    function onRequestDone(match, done) {
+        if (!requestFns) {
+            requestFns = [];
+            var f = window.fetch;
+            if (typeof f === 'function') {
+                window.fetch = function (input, init) {
+                    var result = f.apply(window, arguments);
+                    try {
+                        var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+                        var noted = method !== 'GET' && result && typeof result.then === 'function' &&
+                            notedBy(method, typeof input === 'string' ? input : String((input && input.url) || input), init && typeof init.body === 'string' ? init.body : null);
+                        if (noted) {
+                            result.then(function (response) {
+                                if (response && response.ok) {
+                                    accepted(noted);
+                                }
+                            }, function () { /* failed: nothing changed on the server */ });
+                        }
+                    } catch (e) { /* the request goes on as it was */ }
+                    return result;
+                };
+            }
+            onXhrOpen(function (xhr, method, url) {
+                xhr.__wcfNoted = method !== 'GET' ? notedBy(method, url, null) : null;
+                if (xhr.__wcfNoted && !xhr.__wcfHeard) {
+                    xhr.__wcfHeard = true;
+                    xhr.addEventListener('load', function () {
+                        if (xhr.__wcfNoted && xhr.status >= 200 && xhr.status < 300) {
+                            accepted(xhr.__wcfNoted);
+                        }
+                    });
+                }
+            });
+        }
+        requestFns.push({ match: match, done: done });
+    }
+
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
     // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
     var waiting = {}; // name -> callbacks waiting for it (several fixes may wait for the same global)
@@ -395,6 +464,36 @@
                 ev.on(pm, type, fn);
             }
         });
+    }
+
+    // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
+    // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
+    // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
+    // that type, dispatch() being Jellyfin's own trigger for that very call, and every other event goes to Jellyfin's
+    // trigger unchanged. ev is window.Events (from whenSet). The wrapper, or null where Events has no trigger. A second
+    // handler for a type runs first, its dispatch() going on to the one before.
+    var triggerHandlers = Object.create(null), triggerWrapper = null;
+
+    function onTrigger(ev, type, handler) {
+        if (!ev || typeof ev.trigger !== 'function') {
+            return null;
+        }
+        if (!triggerWrapper) {
+            var original = ev.trigger;
+            triggerWrapper = ev.trigger = function (obj, eventType, args) {
+                var handle = triggerHandlers[eventType];
+                if (!handle) {
+                    return original.apply(this, arguments);
+                }
+                var self = this, call = arguments;
+                return handle(obj, args, function () { return original.apply(self, call); });
+            };
+        }
+        var before = triggerHandlers[type];
+        triggerHandlers[type] = !before ? handler : function (obj, args, dispatch) {
+            return handler(obj, args, function () { return before(obj, args, dispatch); });
+        };
+        return triggerWrapper;
     }
 
     // jellyfin-web's query cache (TanStack Query, 12.x). Not a global: it is the `client` prop of the provider at the top
@@ -1443,96 +1542,92 @@
         return situation && !!e && e.name === 'TypeError';
     }
 
-    function mobileLayout() {
-        return document.documentElement.classList.contains('layout-mobile');
+    // The layout jellyfin-web laid the page out in ('mobile', 'tv', ...), as the class it puts on <html>.
+    function layoutIs(name) {
+        return document.documentElement.classList.contains('layout-' + name);
     }
 
     function nowPlayingOpen() {
         return /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
     }
 
-    function guardStopEvents() {
-        var ev = window.Events;
-        if (!ev || typeof ev.trigger !== 'function') {
-            return false;
+    // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is Jellyfin's own trigger.
+    function onStopEvent(obj, args, dispatch) {
+        var type = 'playbackstop';
+        var list = obj && obj._callbacks && obj._callbacks[type];
+        if (!Array.isArray(list)) {
+            return dispatch();
         }
-        if (ev.trigger.__wcfGuarded) {
-            return true;
-        }
-        var original = ev.trigger;
-        var guarded = function (obj, type, args) {
-            var list = type === 'playbackstop' && obj && obj._callbacks && obj._callbacks[type];
-            if (!Array.isArray(list)) {
-                return original.apply(this, arguments);
-            }
-            var state = (args && args[0]) || {};
-            // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
-            // NowPlayingItem.Type, in the phone layout.
-            // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
-            // can't throw there, so it says nothing either way.
-            var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
-                (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
-            var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && mobileLayout() && nowPlayingOpen();
-            if (watching('nowplaying-stop')) {
-                try {
-                    return original.apply(this, arguments);
-                } catch (e) {
-                    if (nowPlayingFailure(e, situation)) {
-                        evidence('nowplaying-stop', 'bug', message(e));
-                    }
-                    throw e;
-                }
-            }
-            var eventArgs = [{ type: type }].concat(args || []);
-            var router = window.Emby && window.Emby.Page;
-            var back = router && typeof router.back === 'function' ? router.back : null;
-            var askedBack = false, failed = null;
-            if (back) {
-                router.back = function () {
-                    askedBack = true;
-                    return back.apply(this, arguments);
-                };
-            }
+        var state = (args && args[0]) || {};
+        // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
+        // NowPlayingItem.Type, in the phone layout.
+        // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
+        // can't throw there, so it says nothing either way.
+        var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
+            (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
+        var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && layoutIs('mobile') && nowPlayingOpen();
+        if (watching('nowplaying-stop')) {
             try {
-                list.slice(0).forEach(function (fn) {
-                    try {
-                        fn.apply(obj, eventArgs);
-                    } catch (e) {
-                        failed = e;
-                        try {
-                            console.error('[Web Client Fixes] a playbackstop listener failed (Jellyfin bug, contained):', e);
-                        } catch (x) { /* no console */ }
-                    }
-                });
-            } finally {
-                if (back) {
-                    router.back = back;
+                return dispatch();
+            } catch (e) {
+                if (nowPlayingFailure(e, situation)) {
+                    evidence('nowplaying-stop', 'bug', message(e));
                 }
+                throw e;
             }
-            if (failed) {
-                var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
-                var leave = !askedBack && !next && back && nowPlayingOpen();
-                if (nowPlayingFailure(failed, situation)) {
-                    evidence('nowplaying-stop', 'bug', message(failed));
-                }
-                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
-                if (leave) {
+        }
+        var eventArgs = [{ type: type }].concat(args || []);
+        var router = window.Emby && window.Emby.Page;
+        var back = router && typeof router.back === 'function' ? router.back : null;
+        var askedBack = false, failed = null;
+        if (back) {
+            router.back = function () {
+                askedBack = true;
+                return back.apply(this, arguments);
+            };
+        }
+        try {
+            list.slice(0).forEach(function (fn) {
+                try {
+                    fn.apply(obj, eventArgs);
+                } catch (e) {
+                    failed = e;
                     try {
-                        back.call(router);
-                    } catch (e) { /* stay */ }
+                        console.error('[Web Client Fixes] a playbackstop listener failed (Jellyfin bug, contained):', e);
+                    } catch (x) { /* no console */ }
                 }
-            } else if (situation) {
-                evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
+            });
+        } finally {
+            if (back) {
+                router.back = back;
             }
-        };
-        guarded.__wcfGuarded = true;
-        guarded.__abpGuarded = true; // DogEar before 1.8 carried its own copy of this guard: it sees this one and stands down
-        ev.trigger = guarded;
-        return true;
+        }
+        if (failed) {
+            var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
+            var leave = !askedBack && !next && back && nowPlayingOpen();
+            if (nowPlayingFailure(failed, situation)) {
+                evidence('nowplaying-stop', 'bug', message(failed));
+            }
+            applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
+            if (leave) {
+                try {
+                    back.call(router);
+                } catch (e) { /* stay */ }
+            }
+        } else if (situation) {
+            evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
+        }
     }
 
     FIXES['nowplaying-stop'] = function () {
-        whenSet('Events', guardStopEvents); // jellyfin-web sets window.Events as it starts
+        // jellyfin-web sets window.Events as it starts
+        whenSet('Events', function (ev) {
+            var wrapper = onTrigger(ev, 'playbackstop', onStopEvent);
+            if (wrapper) {
+                // DogEar before 1.8 carried its own copy of this guard: it sees this one and stands down
+                wrapper.__abpGuarded = true;
+            }
+        });
         withPlaybackManager(function (pm) { stopPm = pm; });
     };
 
@@ -1576,7 +1671,7 @@
             cursorLook = false;
             var body = document.body;
             listenForMouse(false); // looked (or the layout changed meanwhile, which says nothing): until the next fade
-            if (!mobileLayout()) {
+            if (!layoutIs('mobile')) {
                 return;
             }
             if (!body.classList.contains('mouseIdle')) {
@@ -1610,7 +1705,7 @@
         // The controls fading out (hideOsd, just before it hides the pointer): the mouse is listened for, and the pointer
         // is hidden again if this fix showed it.
         onPlaybackEvent(document, 'SHOW_VIDEO_OSD', function (e, shown) {
-            if (shown !== false || !mobileLayout() || !document.body) {
+            if (shown !== false || !layoutIs('mobile') || !document.body) {
                 return;
             }
             listenForMouse(true);
@@ -1677,6 +1772,119 @@
 
     FIXES['pause-key'] = function () {
         window.addEventListener('keydown', onPauseKey, true);
+    };
+
+    // ================================================================== fix: tv-header: jellyfin-web #8868
+    //
+    // TVs that load the server's web client (LG's webOS app, Xbox, PlayStation, TV browsers; not Samsung's Tizen app,
+    // which bundles its own copy): with the display mode on Auto (the default; LG's app doesn't show the setting),
+    // pressing Save in Settings › Display hides the header (logo, Home and Favourites, search, the user button, the
+    // menu) from the next page on, until the app restarts. Save calls layoutManager.setLayout('') every time, the field
+    // shown or not (displaySettings.js saveUser; useDisplaySettings.ts too). For Auto, setLayout (layoutManager.js) runs
+    // autoLayout(), which lays out for the TV with setLayout('tv', false) and announces it ('modechange') with `modern`
+    // false, the TV being a legacy layout (LegacyLayoutModes); back in the outer call, `this.modern = !isLegacyLayout`
+    // with '' (not in that set) turns it true, and announces again. The legacy app hides its header while `modern` is
+    // true (RootAppRouter.tsx: <AppHeader isHidden={layoutManager.modern || ...}>, drawn again at each navigation), and
+    // appRouter.js sends book libraries to a page only the modern app has. At start-up init() calls autoLayout()
+    // directly, so a restart puts it right.
+    // Here, at that second announcement (in Events.trigger, before any listener), with Auto saved: when the one just
+    // before it, in the same script step, was the TV's layout with `modern` false, and this one is the same layout with
+    // only `modern` turned true, `modern` goes back to false. A Jellyfin that keeps autoLayout's choice never turns it,
+    // and a TV layout of the modern app, should one come, would be announced modern by autoLayout itself: neither is
+    // touched. Installed where Jellyfin laid the page out for a TV as it started (layoutManager does so as its module
+    // loads, before jellyfin-web sets window.Events), or where a layout other than Auto is saved, from which a switch to
+    // Auto can bring the TV's.
+    // Checking: once the step with the announcements is over (a microtask later), the TV's layout with Auto saved is
+    // the situation; `modern` turned true by the outer call is the bug (repaired at once, as always), left false a
+    // clean pass. Watching (off): Jellyfin's code runs as it is; the turn is reported at the end of the step, and
+    // `modern` put back then, before the next page is drawn.
+    // this step's layout announcements: { lm, last (what the latest said), turned }
+    var layoutStep = null;
+
+    function isLayoutManager(o) {
+        return !!o && typeof o.setLayout === 'function' && typeof o.autoLayout === 'function' && typeof o.getSavedLayout === 'function';
+    }
+
+    // The display mode on Auto, as Jellyfin reads it: Save stores '' for it.
+    function autoLayoutSaved(lm) {
+        try {
+            var saved = lm.getSavedLayout();
+            return !saved || saved === 'auto';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function tvLayout(lm) {
+        return lm.tv === true && layoutIs('tv');
+    }
+
+    function keepTvHeader(lm) {
+        lm.modern = false;
+        applied('tv-header', 'kept the TV layout\'s header after Settings › Display was saved on Auto');
+    }
+
+    function layoutFlags(lm) {
+        return { tv: lm.tv === true, mobile: lm.mobile === true, desktop: lm.desktop === true, modern: lm.modern === true };
+    }
+
+    // A layout other than Auto saved on this device (appSettings keeps it in localStorage as 'layout').
+    function layoutChosen() {
+        try {
+            var saved = window.localStorage.getItem('layout');
+            return !!saved && saved !== 'auto';
+        } catch (e) {
+            return true; // can't tell: hooked
+        }
+    }
+
+    function onLayoutChange(lm, args, dispatch) {
+        if (!isLayoutManager(lm)) {
+            return dispatch();
+        }
+        var step = layoutStep;
+        if (!step || step.lm !== lm) {
+            step = layoutStep = { lm: lm, last: null, turned: false };
+            Promise.resolve().then(function () { endLayoutStep(step); });
+        }
+        var last = step.last, now = layoutFlags(lm);
+        if (last && last.tv && !last.modern && now.modern && now.mobile === last.mobile && now.desktop === last.desktop &&
+            tvLayout(lm) && autoLayoutSaved(lm)) {
+            step.turned = true;
+            if (repairing('tv-header')) {
+                keepTvHeader(lm);
+            }
+        }
+        step.last = layoutFlags(lm);
+        return dispatch();
+    }
+
+    function endLayoutStep(step) {
+        if (layoutStep === step) {
+            layoutStep = null;
+        }
+        var lm = step.lm;
+        if (!tvLayout(lm) || !autoLayoutSaved(lm)) {
+            // not the TV's layout on Auto: the bug can't happen
+            return;
+        }
+        if (step.turned) {
+            evidence('tv-header', 'bug', 'Settings › Display saved on Auto: Jellyfin marked the TV layout as the modern one');
+            // was watching: put back before the next page is drawn
+            if (lm.modern === true && repairing('tv-header')) {
+                keepTvHeader(lm);
+            }
+        } else if (lm.modern === false) {
+            evidence('tv-header', 'clean', 'Jellyfin kept the TV layout after Settings › Display was saved on Auto');
+        }
+    }
+
+    FIXES['tv-header'] = function () {
+        whenSet('Events', function (ev) {
+            if (layoutIs('tv') || layoutChosen()) {
+                onTrigger(ev, 'modechange', onLayoutChange);
+            }
+        });
     };
 
     // ################################################################## fixes for computers
@@ -1963,6 +2171,79 @@
         document.addEventListener('click', cardClicked, true);
     };
 
+    // ================================================================== fix: kde-media-keys: jellyfin-web #5208, #5087
+    //
+    // KDE Plasma with the Plasma Browser Integration extension (Firefox, Chrome and other Chromium browsers): once
+    // Jellyfin has changed page, Plasma's media widget and the media keys still show the track and Play/Pause works, but
+    // Next and Previous are greyed out until the page is reloaded. viewManager.js (dispatchViewEvent) sends "pagehide"
+    // from the old view on every change of view (legacy pages as they change, React pages through Page.tsx's hideView())
+    // as a CustomEvent with bubbles: true, so it reaches window. The extension's content script listens for pagehide on
+    // window, the browser's sign of the page going away: it tells Plasma the player is gone and empties its list of the
+    // page's media session actions. Its page script sends that list again only when navigator.mediaSession's
+    // setActionHandler changes it, and jellyfin-web sets its handlers once, at start-up (mediaSessionSubscriber.ts), so
+    // Next and Previous stay gone. Here a pagehide from one of the page's elements stops at the document, short of
+    // window: jellyfin-web listens for its page events only on the document (pageClassOn, pageIdOn, jQuery's delegation),
+    // plugin pages on their views, and those listeners still hear it. The browser's real pagehide is fired on window
+    // alone, so this never sees it. Only where the extension's media session shim is on the page: its page script
+    // replaces setActionHandler with its own, an own property of navigator.mediaSession (a browser's own is on
+    // MediaSession's prototype). The extension listens for none of jellyfin-web's other page events (pagebeforehide,
+    // pageshow), and they are left as they are.
+    // Checking: a page change (jellyfin-web's viewhide, sent just before its pagehide) with the shim on the page is the
+    // situation; its pagehide reaching the document on its way to window is the bug (and it stops there, as the fix
+    // always does), none on its way there a clean pass. Watching (off): the bug is caught at the document as well, so it
+    // is reported, and the fix is back on, before window hears that pagehide.
+    // checking: a page change being looked at, until its pagehide or a moment without one
+    var pageChange = null;
+
+    // The Plasma Browser Integration's shim of the media session, on this page.
+    function mediaSessionShim() {
+        var session = navigator.mediaSession;
+        return !!session && Object.prototype.hasOwnProperty.call(session, 'setActionHandler');
+    }
+
+    // jellyfin-web's page-change pagehide (a CustomEvent from a view), on its way to window.
+    function onPageHide(e) {
+        if (!(e instanceof CustomEvent) || e.target.nodeType !== 1 || !mediaSessionShim()) {
+            return;
+        }
+        if (pageChange) {
+            pageChange.reached = true;
+        }
+        evidence('kde-media-keys', 'bug', 'a page change sent pagehide on to the window, where the Plasma Browser Integration takes it for the page closing');
+        if (!repairing('kde-media-keys')) {
+            return;
+        }
+        // the document's other listeners still hear it, window's don't
+        e.stopPropagation();
+        applied('kde-media-keys', 'kept a page change\'s pagehide from the window, so the Plasma Browser Integration keeps Next and Previous');
+    }
+
+    // A page change (checking): judged once its pagehide, sent in the same step, has had its turn.
+    function onViewHide() {
+        if (pageChange || !mediaSessionShim()) {
+            return;
+        }
+        var look = pageChange = { reached: false };
+        setTimeout(function () {
+            pageChange = null;
+            if (!look.reached) {
+                evidence('kde-media-keys', 'clean', 'a page change sent no pagehide on to the window');
+            }
+        }, 0);
+    }
+
+    FIXES['kde-media-keys'] = function () {
+        if (androidApp()) {
+            return; // no browser extensions in the app
+        }
+        // as it bubbles: listeners on the views have heard it
+        document.addEventListener('pagehide', onPageHide);
+        if (checking('kde-media-keys')) {
+            // capturing: heard however Jellyfin sends it
+            document.addEventListener('viewhide', onViewHide, true);
+        }
+    };
+
     // ################################################################## fixes for every device
 
     // ================================================================== fix: subtitle-offset: jellyfin-web #3783
@@ -2163,6 +2444,104 @@
         }
     };
 
+    // ================================================================== fix: user-policy
+    //
+    // Dashboard › Users › a user: after the Access tab (libraries, channels, devices) or the Parental Control tab
+    // (maximum rating, tags, schedules) is saved, saving the Profile tab in the same visit silently puts those settings
+    // back on the server, parental limits included. The user page (routes/users/edit.tsx) loads the user once through
+    // the query cache (useUser, key ['User', id]); its tabs are one route (users/:userId/:tab), so it stays mounted and
+    // doesn't fetch the user again. Profile (Profile.tsx) saves that cached user with its whole Policy (POST /Users/<id>,
+    // then /Users/<id>/Policy). Access and Parental Control read the user afresh and save its policy (12.4:
+    // ApiClient.updateUserPolicy, through fetch; master: the SDK's updateUserPolicy, through XMLHttpRequest) without
+    // marking ['User', id] stale, so Profile sends back the policy from before. The cache keeps an answer a minute and
+    // across reloads, so coming back to the user within that does the same. Not reported to Jellyfin.
+    // Here a policy save the server accepted is looked at again half a second after its answer: the user's cached answer
+    // still the one it was when the answer came, not marked stale and not being fetched, is marked stale (Jellyfin's own
+    // invalidateQueries, that query only), so the page, while it shows, fetches the user again and Profile saves what
+    // the server has. A user not cached, or one Jellyfin was already fetching anew or had marked stale when the answer
+    // came (Profile's own save, whose first request does that), is left alone and tells nothing.
+    // Checking: a policy save from the Access or Parental Control tab (the page's address says which) is the situation;
+    // Jellyfin marking the user stale, fetching it or changing it within that half second is a clean pass. The answer
+    // from before still cached is the bug (and it is marked stale, as the fix always does), after a policy save from
+    // anywhere. Watching (off): the bug is reported and repaired, and the fix is on from then on.
+    var POLICY_URL = /\/Users\/([^/?#]+)\/Policy(?:[?#]|$)/i;
+    // after the save's answer: Jellyfin's own refresh comes within it (microtasks)
+    var POLICY_JUDGE_AFTER = 500;
+    // The user page's tabs that save policies (the address's last part), as their buttons name them.
+    var POLICY_TABS = { access: 'Access', parentalcontrol: 'Parental Control' };
+
+    // The user's own query (['User', id]) with an answer cached, or null.
+    function cachedUser(client, userId) {
+        return userQueries(client, userId, function (key) {
+            return Array.isArray(key) && key.length === 2;
+        }).filter(function (q) { return q.state.data; })[0] || null;
+    }
+
+    // Jellyfin is getting the query anew, or has marked it stale for that.
+    function refreshing(q) {
+        return q.state.isInvalidated || q.state.fetchStatus === 'fetching';
+    }
+
+    // A request being sent, if it saves a user's policy: whose, and the name of the user page's tab it is sent from (''
+    // from anywhere else). Null for any other request.
+    function policySave(method, url) {
+        var m = method === 'POST' && POLICY_URL.exec(url);
+        if (!m) {
+            return null;
+        }
+        var id = m[1], tab = /#\/dashboard\/users\/[^/?#]+\/([^/?#]+)/i.exec(window.location.hash || '');
+        try {
+            id = decodeURIComponent(id);
+        } catch (e) { /* as it is */ }
+        tab = tab && tab[1].toLowerCase();
+        return { user: idOf(id), tab: (tab && Object.prototype.hasOwnProperty.call(POLICY_TABS, tab) && POLICY_TABS[tab]) || '' };
+    }
+
+    // The server accepted a policy save: the user's cached answer is noted as it is now, before Jellyfin hears of it,
+    // and judged POLICY_JUDGE_AFTER on.
+    function policySaved(client, save) {
+        var q = cachedUser(client, save.user);
+        if (!q || refreshing(q)) {
+            // nothing cached, or Jellyfin is getting it anew already
+            return;
+        }
+        var answer = q.state.dataUpdatedAt;
+        setTimeout(function () {
+            judgePolicySave(client, save, answer);
+        }, POLICY_JUDGE_AFTER);
+    }
+
+    function judgePolicySave(client, save, answer) {
+        var q = cachedUser(client, save.user), tab = save.tab;
+        if (!q) {
+            return;
+        }
+        if (refreshing(q) || q.state.dataUpdatedAt !== answer) {
+            if (tab) {
+                evidence('user-policy', 'clean', 'Jellyfin refreshed the user after a save on the ' + tab + ' tab');
+            }
+            return;
+        }
+        evidence('user-policy', 'bug', 'a policy save' + (tab ? ' on the ' + tab + ' tab' : '') + ' left the user cached as before it');
+        if (!repairing('user-policy')) {
+            return;
+        }
+        try {
+            ignoreFailure(client.invalidateQueries({ queryKey: q.queryKey, exact: true }));
+        } catch (e) {
+            return;
+        }
+        applied('user-policy', (tab ? tab + ' tab saved' : 'a policy saved') + ': the user loaded again, so saving Profile won\'t undo it');
+    }
+
+    // Policy saves come from jellyfin-web's API client (fetch: 12.4's Access and Parental Control tabs) and from its SDK
+    // (XMLHttpRequest: Profile, and the other tabs on master).
+    FIXES['user-policy'] = function () {
+        withQueryClient(function (client) {
+            onRequestDone(policySave, function (save) { policySaved(client, save); });
+        });
+    };
+
     // ================================================================== fix: home-rows: jellyfin-web #8498, #8543
     //
     // Jellyfin 12.x loads the home screen's Continue Watching, Next Up and Recently Added through its query cache
@@ -2231,10 +2610,7 @@
             q.__wcfShowed = rowSignature(q.state.data);
         });
         try {
-            var p = invalidate.call(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } });
-            if (p && typeof p.catch === 'function') {
-                p.catch(function () { /* a refetch Jellyfin shows its own error for */ });
-            }
+            ignoreFailure(invalidate.call(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } }));
         } catch (e) { /* the rows keep their answers */ }
     }
 
@@ -2248,15 +2624,20 @@
         return cache.find({ queryKey: queryKey, exact: true });
     }
 
-    // Every home row with an answer cached (of one user, given their id).
-    function homeRowsOf(client, userId) {
+    // The user-scoped queries (['User', id, ...]) with an answer cached that test(key) picks: of one user, given their id.
+    function userQueries(client, userId, test) {
         try {
             return client.getQueryCache().findAll({ queryKey: ['User'] }).filter(function (q) {
-                return homeRowOf(q.queryKey) && q.state && q.state.status === 'success' && (userId === undefined || idOf(q.queryKey[1]) === idOf(userId));
+                return test(q.queryKey) && q.state && q.state.status === 'success' && (userId === undefined || idOf(q.queryKey[1]) === idOf(userId));
             });
         } catch (e) {
             return [];
         }
+    }
+
+    // Every home row with an answer cached (of one user, given their id).
+    function homeRowsOf(client, userId) {
+        return userQueries(client, userId, homeRowOf);
     }
 
     function watchStateOf(userData) {
@@ -2773,61 +3154,114 @@
         }, function () { /* couldn't read it back: as it is */ });
     }
 
-    // Requests from jellyfin-web's API client (fetch: favourites, playback reports) and from its SDK (XMLHttpRequest:
-    // the newer pages' favourite buttons); only those that went through are looked at.
-    function fetchSeen(input, init, result) {
-        var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+    // Requests from jellyfin-web's API client (fetch: favourites, and playback reports, whose body it reads) and from its
+    // SDK (XMLHttpRequest: the newer pages' favourite buttons).
+    function favoriteRequest(method, url, body) {
         if (method !== 'POST' && method !== 'DELETE') {
-            return;
+            return null;
         }
-        var url = typeof input === 'string' ? input : String((input && input.url) || input);
-        var report = method === 'POST' && PLAYING_URL.exec(url), body = init && typeof init.body === 'string' ? init.body : null;
-        if (!(report && body) && !FAVORITE_URL.test(url)) {
-            return;
+        var report = method === 'POST' && PLAYING_URL.exec(url);
+        if (report && body) {
+            return { stopped: /stopped/i.test(report[1] || ''), body: body };
         }
-        result.then(function (response) {
-            if (response && response.ok) {
-                if (report) {
-                    playingReported(/stopped/i.test(report[1] || ''), body);
-                } else {
-                    favoriteChanged(method, url);
-                }
-            }
-        }, function () { /* failed: nothing changed on the server */ });
+        return FAVORITE_URL.test(url) ? { method: method, url: url } : null;
     }
 
-    function hookFavoriteRequests() {
-        var f = window.fetch;
-        if (typeof f === 'function' && !f.__wcfFavorite) {
-            var wrapped = function (input, init) {
-                var result = f.apply(window, arguments);
-                try {
-                    if (result && typeof result.then === 'function') {
-                        fetchSeen(input, init, result);
-                    }
-                } catch (e) { /* the request goes on as it was */ }
-                return result;
-            };
-            wrapped.__wcfFavorite = true;
-            window.fetch = wrapped;
+    function favoriteRequestDone(r) {
+        if (r.body) {
+            playingReported(r.stopped, r.body);
+        } else {
+            favoriteChanged(r.method, r.url);
         }
-        onXhrOpen(function (xhr, method, url) {
-            var change = (method === 'POST' || method === 'DELETE') && FAVORITE_URL.test(url) ? { method: method, url: url } : null;
-            xhr.__wcfFavorite = change;
-            if (change && !xhr.__wcfFavoriteHeard) {
-                xhr.__wcfFavoriteHeard = true;
-                xhr.addEventListener('load', function () {
-                    var c = xhr.__wcfFavorite;
-                    if (c && xhr.status >= 200 && xhr.status < 300) {
-                        favoriteChanged(c.method, c.url);
-                    }
-                });
-            }
-        });
     }
 
     FIXES['playing-favorite'] = function () {
-        hookFavoriteRequests(); // before jellyfin-web's first request
+        onRequestDone(favoriteRequest, favoriteRequestDone); // before jellyfin-web's first request
+    };
+
+    // ================================================================== fix: server-name: jellyfin-web #8753
+    //
+    // Every web client on 12.x: after signing out and back in (as the same user or another), the top bar and the menu
+    // show "Jellyfin" instead of the server's name, and the dashboard's server name and version are blank, for a minute
+    // or longer, even after a reload. Signing out (Dashboard.logout) revokes the token, then clears the query cache; a
+    // component that renders meanwhile fetches ['SystemInfo'] again with the revoked token, and the server answers 401.
+    // The query cache's onError (utils/query/queryClient.ts) answers a 401 with setQueryData(key, null): that turns the
+    // refused query, which TanStack Query had marked stale as it does any failed one, into an answer of null counted
+    // fresh for jellyfin-web's minute and saved to IndexedDB. So the next sign-in (or a reload within the minute) has
+    // nothing to fetch, and ServerButton.tsx and DrawerHeaderLink.tsx show `systemInfo?.ServerName || 'Jellyfin'`. Any
+    // query refused with 401 gets the same fresh null (UserViews and SyncPlay's group list were refused too while
+    // signing out, before the cache was cleared), and a refusal is never an answer to keep, so every key is looked
+    // after. Here, once jellyfin-web's handler has run, a refused query it left as a fresh answer is marked stale
+    // (Query.invalidate: marked only, nothing is fetched now, so a revoked token isn't tried again): the null stays, as
+    // Jellyfin means, but the next sign-in, page or reload fetches it anew. Heard on the query cache's own events (an
+    // error with HTTP 401), looked at a microtask later, after the cache's onError; nothing of jellyfin-web's is wrapped.
+    // Checking: a refused query left as a fresh answer is the bug (and marked stale, as the fix always does); one left
+    // stale (still failed, marked stale, fetching again) is a clean pass, and so is one jellyfin-web's handler removed
+    // (in the cache when refused, gone once the handler has run: nothing else runs in between, and signing out's clear()
+    // cancels queries silently, with no refusal heard). One not in the cache when refused tells nothing. Watching (off):
+    // the fresh answer is left until that bug is seen.
+    function unauthorized(error) {
+        return (error && ((error.response && error.response.status) || error.status || error.statusCode)) === 401;
+    }
+
+    // A query's key as the server log names it: its words, without the user and item ids.
+    function keyWords(key) {
+        return (Array.isArray(key) ? key : [key]).filter(function (k) {
+            return typeof k === 'string' && !/^[0-9a-f]{32}$/.test(idOf(k));
+        }).join(' ') || 'a query';
+    }
+
+    // Whether the refused query was given an answer counted fresh: a success written since the refusal (setQueryData
+    // stamps it now), not marked stale.
+    function answeredFresh(q, refusedAt) {
+        var st = q && q.state;
+        return !!st && st.status === 'success' && !st.isInvalidated && st.dataUpdatedAt >= refusedAt;
+    }
+
+    // The query the cache holds under the refused one's key now, if any.
+    function cachedNow(cache, query) {
+        return typeof cache.get === 'function' ? cache.get(query.queryHash) : cache.find({ queryKey: query.queryKey, exact: true });
+    }
+
+    function judgeRefused(cache, query, refusedAt, wasCached) {
+        var now = cachedNow(cache, query);
+        var fresh = answeredFresh(now, refusedAt);
+        if (fresh || answeredFresh(query, refusedAt)) {
+            var what = keyWords(query.queryKey);
+            evidence('server-name', 'bug', what + ': a request refused with 401 was left as a fresh answer');
+            if (repairing('server-name') && fresh && typeof now.invalidate === 'function') {
+                now.invalidate();
+                applied('server-name', what + ': marked the empty answer Jellyfin keeps for a refused request stale, so it is fetched again');
+            }
+        } else if (now === query) {
+            evidence('server-name', 'clean', keyWords(query.queryKey) + ': Jellyfin left a request refused with 401 stale');
+        } else if (wasCached) {
+            evidence('server-name', 'clean', keyWords(query.queryKey) + ': Jellyfin removed a request refused with 401');
+        }
+    }
+
+    function hookRefusedQueries(client) {
+        var cache = client.getQueryCache();
+        if (!cache || typeof cache.subscribe !== 'function') {
+            return;
+        }
+        cache.subscribe(function (event) {
+            try {
+                var action = event && event.type === 'updated' ? event.action : null, query = event && event.query;
+                if (!action || action.type !== 'error' || !query || !unauthorized(action.error)) {
+                    return;
+                }
+                var refusedAt = (query.state && query.state.errorUpdatedAt) || Date.now(), wasCached = cachedNow(cache, query) === query;
+                // The cache calls jellyfin-web's onError right after telling its listeners: looked at once that has run.
+                Promise.resolve().then(function () {
+                    judgeRefused(cache, query, refusedAt, wasCached);
+                }).catch(function () { /* the query stays as Jellyfin left it */ });
+            } catch (e) { /* jellyfin-web's own handling goes on */ }
+        });
+    }
+
+    FIXES['server-name'] = function () {
+        withQueryClient(hookRefusedQueries);
     };
 
     // ================================================================== start

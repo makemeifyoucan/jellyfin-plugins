@@ -47,15 +47,19 @@ public static class FixCatalog
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
         new FixInfo("mouse-cursor", "Mouse pointer gone in the video player (phone layout)", "showed the mouse pointer again over the video player in the phone layout (jellyfin-web #8716)", c => c.FixMouseCursor, Evidence),
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
+        new FixInfo("tv-header", "Header gone after saving Display settings (TVs)", "kept the TV layout's header, which jellyfin-web hides after Display settings are saved on Auto (jellyfin-web #8868)", c => c.FixTvHeader, Evidence),
         new FixInfo("native-subtitles", "Subtitles vanishing in fullscreen (Chromium)", "used Jellyfin's subtitle element instead of the browser's, whose subtitles vanish in fullscreen (jellyfin-web #6728)", c => c.FixNativeSubtitles, Probe),
         new FixInfo("letter-bar", "Letter bar running off short windows", "kept the library's letter bar on screen (jellyfin-web #8562)", c => c.FixLetterBar, Evidence),
         new FixInfo("card-overlay", "Card stays dark after a click (computers)", "hid the overlay a mouse click left on a card (jellyfin-web #8542)", c => c.FixCardOverlay, Evidence),
+        new FixInfo("kde-media-keys", "Next and Previous greyed out in media controls (KDE Plasma)", "kept a page change from greying out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208)", c => c.FixKdeMediaKeys, Evidence),
         new FixInfo("subtitle-offset", "Subtitle offset stuck at 30 s", "kept a subtitle offset beyond the slider's 30 s (jellyfin-web #3783)", c => c.FixSubtitleOffset, Evidence),
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
+        new FixInfo("user-policy", "Access and parental settings undone by Profile (dashboard)", "reloaded a user the dashboard kept from before an Access or Parental Control save (which saving Profile would have undone)", c => c.FixUserPolicy, Evidence),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("stream-position", "Video restarting at 0:00 after a quick quality, audio or subtitle change", "kept the position when quality, audio or subtitles changed while the video was loading (jellyfin-web #8725)", c => c.FixStreamPosition, Evidence),
-        new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence)
+        new FixInfo("playing-favorite", "Favourite undone while playing", "sent a favourite again that the server undid at the end of playback (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
+        new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);

@@ -125,6 +125,24 @@ function buggyPm() {
     };
 }
 
+// Requests as jellyfin-web sends them: fetch (12.4's API client) and XMLHttpRequest (the SDK; its load listeners hear the
+// answer a moment after send). answer(method, url, body) gives the response ({ ok, status }). The stubs are returned, to
+// tell whether they were wrapped.
+function fakeRequests(win, answer) {
+    win.fetch = (url, init = {}) => Promise.resolve(answer(String(init.method || 'GET').toUpperCase(), String(url), init.body));
+    class FakeXhr {
+        constructor() { this.listeners = {}; this.status = 0; }
+        open(method, url) { this.method = String(method).toUpperCase(); this.url = url; }
+        addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+        send(body) {
+            const r = answer(this.method, this.url, body);
+            setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
+        }
+    }
+    win.XMLHttpRequest = FakeXhr;
+    return { fetchStub: win.fetch, openStub: FakeXhr.prototype.open };
+}
+
 // TanStack Query 5's QueryClient as jellyfin-web 12.x uses it (@tanstack/query-core): each query is kept, for its whole
 // life, under the hash of its key (hashKey: the key as JSON, object keys sorted), which defaultQueryOptions works out
 // and queryCache.get looks up; fetchQuery serves a cached answer younger than its staleTime (jellyfin-web's default:
@@ -239,7 +257,7 @@ function fakePm(extra = {}) {
         await wait(300);
         check('0.13 timer: every fix on: no polling timer', t.started === 0);
         w.Events = jellyfinEvents();
-        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__wcfGuarded === true);
+        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__abpGuarded === true);
         w.close();
     });
 
@@ -1488,7 +1506,7 @@ function fakePm(extra = {}) {
         s.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         let otherThrew = false;
         try { s.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
-        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger.__wcfGuarded && otherThrew);
+        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger.__abpGuarded && otherThrew);
         const okPlayer = {}, seen = [];
         s.events.on(okPlayer, 'playbackstop', (e, st) => seen.push(e.type + ':' + st.x));
         s.events.trigger(okPlayer, 'playbackstop', [{ x: 1 }]);
@@ -1498,7 +1516,7 @@ function fakePm(extra = {}) {
     });
     test('nowplaying-stop', async check => {
         const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = jellyfinEvents(); } });
-        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__wcfGuarded === true);
+        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__abpGuarded === true);
         w.close();
     });
     test('nowplaying-stop', async check => {
@@ -1879,6 +1897,147 @@ function fakePm(extra = {}) {
         s.w.close();
     });
 
+    // ================================================================ tv-header (#8868)
+    // jellyfin-web's layoutManager (layoutManager.js) on a TV (browser.tv): setLayout('') runs autoLayout(), which lays
+    // out for the TV with setLayout('tv', false) and announces it; back in the outer call, modern = !isLegacyLayout with
+    // '' (true), saved, announced again. The legacy app's header is hidden while modern is true. opts.fixed: a Jellyfin
+    // that keeps autoLayout's modern for Auto; opts.modernTv: one whose TV layout is a modern one (not legacy);
+    // opts.defaultLayout: what autoLayout picks (the TV's here; 'modern' in a computer's browser).
+    const LAYOUTS = ['auto', 'desktop', 'desktop-legacy', 'modern', 'mobile', 'mobile-legacy', 'tv'];
+    const fakeLayoutManager = (w, events, opts = {}) => {
+        const legacy = new Set(opts.modernTv ? ['desktop-legacy', 'mobile-legacy'] : ['desktop-legacy', 'mobile-legacy', 'tv']);
+        const mark = (lm, layout, selected) => { lm[layout] = layout === selected; w.document.documentElement.classList.toggle('layout-' + layout, layout === selected); };
+        return {
+            tv: false, mobile: false, desktop: false, modern: false,
+            setLayout(layout = '', save = true) {
+                const value = (!layout || layout === 'auto') ? '' : layout;
+                const normalized = value.split('-')[0];
+                if (!value) {
+                    this.autoLayout();
+                } else {
+                    mark(this, 'mobile', normalized); mark(this, 'tv', normalized); mark(this, 'desktop', normalized);
+                }
+                if (value || !opts.fixed) { this.modern = !legacy.has(value); }
+                if (value === 'modern') { mark(this, 'desktop', 'desktop'); }
+                if (save) { w.localStorage.setItem('layout', value); }
+                events.trigger(this, 'modechange');
+            },
+            getSavedLayout() { const s = w.localStorage.getItem('layout'); return s && LAYOUTS.includes(s) ? s : undefined; },
+            autoLayout() { this.setLayout(opts.defaultLayout || 'tv', false); },
+            init() { const saved = this.getSavedLayout(); if (saved) { this.setLayout(saved, false); } else { this.autoLayout(); } }
+        };
+    };
+    // The page as jellyfin-web starts it: layoutManager lays out as its module loads (Events not yet on window), then
+    // jellyfin-web sets window.Events. seen: modern as each later modechange listener saw it (mouseManager's, say).
+    // save(): Settings › Display's Save, the field showing the saved layout ('' for Auto) unless another is chosen.
+    const tvSetup = async (query, opts = {}) => {
+        const s = await setup(query, { before: win => { if (opts.saved) { win.localStorage.setItem('layout', opts.saved); } } });
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
+        const lm = fakeLayoutManager(s.w, events, opts);
+        lm.init();
+        const seen = [];
+        events.on(lm, 'modechange', () => seen.push(lm.modern));
+        s.w.Events = events;
+        const save = async layout => { lm.setLayout(layout === undefined ? (lm.getSavedLayout() || '') : layout); await wait(20); };
+        const hooked = () => s.w.Events.trigger !== jellyfinTrigger;
+        return Object.assign(s, { events, lm, seen, save, hooked, count: () => appliedCount(s.w, 'tv-header') });
+    };
+    test('tv-header', async check => {
+        const t = await tvSetup(['tv-header']);
+        check('0.16 tv-header: the TV laid out as the page starts, header showing; Events hooked', t.lm.tv && !t.lm.modern && t.doc.documentElement.classList.contains('layout-tv') && t.hooked());
+        await t.save();
+        check('0.16 tv-header: Save on Auto: the TV layout stays legacy, so the header stays', t.lm.tv && t.lm.modern === false && t.count() === 1, JSON.stringify(t.lm));
+        check('0.16 tv-header: ...put right before any listener saw the outer announcement', t.seen.join() === 'false,false', t.seen.join());
+        check('0.16 tv-header: ...Auto still saved, and reported to the server', t.w.localStorage.getItem('layout') === '' && t.posts.some(p => p.body.Fix === 'tv-header' && /Settings › Display/.test(p.body.Detail)), JSON.stringify(t.posts));
+        await t.save();
+        check('0.16 tv-header: every Save, not only the first', t.lm.modern === false && t.count() === 2);
+        t.w.close();
+    });
+    test('tv-header', async check => {
+        const t = await tvSetup([]);
+        await t.save();
+        check('0.16 tv-header: off: the header hidden after Save (the bug), Events left alone', t.lm.modern === true && t.count() === 0 && !t.hooked());
+        t.w.close();
+    });
+    test('tv-header', async check => {
+        const runs = await Promise.all([tvSetup(['tv-header'], { fixed: true }), tvSetup(['tv-header'], { modernTv: true }), tvSetup(['tv-header'], { saved: 'tv' })]);
+        const [fixed, modernTv, chosen] = runs;
+        await Promise.all(runs.map(t => t.save()));
+        check('0.16 tv-header: a Jellyfin that keeps autoLayout\'s choice: nothing done', fixed.lm.modern === false && fixed.count() === 0);
+        check('0.16 tv-header: a TV layout autoLayout itself announces as modern: left modern', modernTv.lm.tv && modernTv.lm.modern === true && modernTv.count() === 0);
+        check('0.16 tv-header: TV chosen in the settings: Jellyfin keeps it legacy, nothing done', chosen.lm.modern === false && chosen.count() === 0 && chosen.seen.join() === 'false');
+        await chosen.save('');
+        check('0.16 tv-header: ...switched back to Auto: put right', chosen.lm.modern === false && chosen.count() === 1 && chosen.w.localStorage.getItem('layout') === '');
+        runs.forEach(t => t.w.close());
+    });
+    test('tv-header', async check => {
+        // A computer's browser on Auto (autoLayout picks the modern layout): the bug can't happen, nothing is hooked.
+        const desk = await tvSetup(['tv-header'], { defaultLayout: 'modern' });
+        check('0.16 tv-header: not laid out for a TV, Auto saved: Events left alone', !desk.hooked());
+        await desk.save();
+        check('0.16 tv-header: ...and Save works as Jellyfin\'s', desk.lm.modern === true && desk.lm.desktop && !desk.lm.tv && desk.count() === 0);
+        desk.w.close();
+        // A TV with another layout chosen (laid out for a computer as it starts): switching to Auto brings the TV's.
+        const tv = await tvSetup(['tv-header'], { saved: 'desktop-legacy' });
+        check('0.16 tv-header: a TV with another layout chosen: hooked', tv.lm.desktop && !tv.lm.modern && tv.hooked());
+        await tv.save('');
+        check('0.16 tv-header: ...switched to Auto: the TV layout, header kept', tv.lm.tv && !tv.lm.desktop && tv.lm.modern === false && tv.count() === 1, JSON.stringify(tv.lm));
+        tv.w.close();
+    });
+    test('tv-header', async check => {
+        // nowplaying-stop's guard and this fix share one wrapper of Events.trigger; each works without the other.
+        const alone = await tvSetup(['tv-header']);
+        const player = {};
+        alone.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
+        let threw = false;
+        try { alone.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threw = true; }
+        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on), DogEar\'s old guard not told to stand down', threw && !alone.w.Events.trigger.__abpGuarded);
+        alone.w.close();
+        const both = await tvSetup(['nowplaying-stop', 'tv-header'], { saved: '' });
+        both.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
+        let threwBoth = false;
+        try { both.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threwBoth = true; }
+        await both.save();
+        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one guarded wrapper', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.w.Events.trigger.__abpGuarded);
+        let otherThrew = false;
+        both.events.on(player, 'timeupdate', () => { throw new Error('x'); });
+        try { both.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
+        check('0.16 tv-header with nowplaying-stop: other events dispatched as Jellyfin does', otherThrew);
+        both.w.close();
+    });
+    test('tv-header', async check => {
+        const runs = await Promise.all([tvSetup('f=&c=tv-header'), tvSetup('f=&c=tv-header', { fixed: true }), tvSetup('f=&c=tv-header', { saved: 'tv' }), tvSetup('f=&c=tv-header', { modernTv: true })]);
+        const [bug, fixed, chosen, modernTv] = runs;
+        await Promise.all(runs.map(t => t.save()));
+        await wait(30);
+        check('0.16 tv-header check: Jellyfin marking the TV layout modern: "bug" told, and put right at once', checks(bug.posts).join() === 'tv-header:bug' && bug.lm.modern === false && bug.seen.join() === 'false,false' && bug.count() === 1, checks(bug.posts).join());
+        check('0.16 tv-header check: Jellyfin keeping it: a clean pass', checks(fixed.posts).join() === 'tv-header:clean' && fixed.count() === 0, checks(fixed.posts).join());
+        check('0.16 tv-header check: TV chosen in the settings, or a TV layout autoLayout announces modern: nothing told', checks(chosen.posts).length === 0 && checks(modernTv.posts).length === 0, checks(chosen.posts).join() + ' / ' + checks(modernTv.posts).join());
+        await fixed.save();
+        await wait(30);
+        check('0.16 tv-header check: a second clean Save within the hour isn\'t sent', checks(fixed.posts).join() === 'tv-header:clean', checks(fixed.posts).join());
+        runs.forEach(t => t.w.close());
+    });
+    test('tv-header', async check => {
+        const t = await tvSetup('f=&w=tv-header');
+        t.lm.setLayout(t.lm.getSavedLayout() || '');
+        check('0.16 tv-header watch: Jellyfin\'s code runs as it is (its listeners see modern true)', t.lm.modern === true && t.seen.join() === 'false,true' && t.count() === 0);
+        await Promise.resolve();
+        check('0.16 tv-header watch: ...put right at the end of the step, before the next page is drawn', t.lm.modern === false && t.count() === 1 && t.w.__webClientFixes.modes['tv-header'] === 'fix');
+        await wait(30);
+        check('0.16 tv-header watch: the bug told, and the fix is on here from then on', checks(t.posts).join() === 'tv-header:bug', checks(t.posts).join());
+        await t.save();
+        check('0.16 tv-header watch: ...repairing the next Save before its listeners', t.lm.modern === false && t.seen.slice(2).join() === 'false,false' && t.count() === 2, t.seen.join());
+        t.w.close();
+    });
+    test('tv-header', async check => {
+        const t = await tvSetup('f=&w=tv-header', { fixed: true });
+        await t.save();
+        await wait(30);
+        check('0.16 tv-header watch: Jellyfin keeping the TV layout: nothing told or done', t.posts.length === 0 && t.lm.modern === false && t.count() === 0 && t.w.__webClientFixes.modes['tv-header'] === 'watch');
+        t.w.close();
+    });
+
     // ================================================================ native-subtitles (#6728, #8621)
     const KEY = 'u1-localplayersubtitleappearance3';
     const subsSetup = async (ua, fixes = ['native-subtitles']) => {
@@ -2254,6 +2413,156 @@ function fakePm(extra = {}) {
         c.w.close();
     });
 
+    // ================================================================ kde-media-keys (jellyfin-web #5208, #5087)
+    // KDE's Plasma Browser Integration as its scripts work: its content script empties its list of the page's media
+    // session actions on a pagehide at window (content-script.js sendPlayerGone); its page script replaces
+    // navigator.mediaSession.setActionHandler with its own (an own property) and hands the content script that list
+    // whenever it changes (page-script.js). Both run as the page starts; opts.late: the shim comes after this script
+    // (the extension reads its settings first), still before jellyfin-web sets its handlers. opts.shim false: a browser
+    // without the extension (its own media session; a window listener stands in for any other); opts.session false: no
+    // media session at all. jellyfin-web sets its eight handlers once, at start-up (mediaSessionSubscriber.ts), and on
+    // each change of view sends the view events and their page twins as CustomEvents with bubbles: true, the old view's
+    // hide events around the new one's show (viewManager.js); opts.fixed: a Jellyfin whose page events don't bubble.
+    // heard: what jellyfin-web's own pagehide listeners (one on the document, as pageClassOn adds, one on each view) got.
+    const MEDIA_ACTIONS = ['pause', 'play', 'previoustrack', 'nexttrack', 'stop', 'seekto', 'seekbackward', 'seekforward'];
+    const kdeSetup = async (fixes, opts = {}) => {
+        const ext = { actions: [], gone: 0 };
+        const shim = win => {
+            const session = win.navigator.mediaSession, native = session.setActionHandler, handlers = {};
+            session.setActionHandler = function (name, cb) {
+                const before = Object.keys(handlers).sort().join();
+                if (cb) { handlers[name] = cb; } else { delete handlers[name]; }
+                if (Object.keys(handlers).sort().join() !== before) { ext.actions = Object.keys(handlers); }
+                return native.call(session, name, cb);
+            };
+        };
+        const s = await setup(fixes, {
+            before: win => {
+                if (opts.app) { win.NativeInterface = {}; }
+                if (opts.session !== false) {
+                    class MediaSession { setActionHandler() {} }
+                    win.navigator.mediaSession = new MediaSession();
+                }
+                win.addEventListener('pagehide', () => { ext.gone++; ext.actions = []; });
+                if (opts.shim !== false && opts.session !== false && !opts.late) { shim(win); }
+            }
+        });
+        const { w, doc } = s;
+        if (opts.late) { shim(w); }
+        if (opts.session !== false) { MEDIA_ACTIONS.forEach(a => w.navigator.mediaSession.setActionHandler(a, () => {})); }
+        const heard = { doc: 0, view: 0 };
+        doc.addEventListener('pagehide', e => { if (e.target.classList && e.target.classList.contains('page')) { heard.doc++; } });
+        const send = (view, name) => {
+            const info = { detail: { type: null, properties: [] }, bubbles: !opts.fixed, cancelable: false };
+            view.dispatchEvent(new w.CustomEvent(name, info));
+            view.dispatchEvent(new w.CustomEvent(name.replace('view', 'page'), info));
+        };
+        let current = null;
+        const change = () => {
+            const view = doc.createElement('div');
+            view.className = 'page';
+            view.setAttribute('data-role', 'page');
+            view.addEventListener('pagehide', () => { heard.view++; });
+            doc.body.appendChild(view);
+            if (current) { send(current, 'viewbeforehide'); }
+            send(view, 'viewbeforeshow');
+            if (current) { send(current, 'viewhide'); }
+            send(view, 'viewshow');
+            current = view;
+        };
+        change(); // the page Jellyfin opens on: nothing hidden
+        const keeps = () => ext.actions.includes('nexttrack') && ext.actions.includes('previoustrack');
+        return Object.assign(s, { ext, heard, change, keeps, count: () => appliedCount(w, 'kde-media-keys') });
+    };
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup(['kde-media-keys']);
+        check('kde-media-keys: the extension has Jellyfin\'s actions from the start', k.ext.actions.length === 8 && k.keeps(), k.ext.actions.join());
+        k.change();
+        k.change();
+        await wait(10);
+        check('kde-media-keys: page changes: Next and Previous kept, the player not gone', k.keeps() && k.ext.gone === 0, JSON.stringify(k.ext));
+        check('kde-media-keys: ...counted each time', k.count() === 2 && k.w.__webClientFixes.log[0].detail === 'kept a page change\'s pagehide from the window, so the Plasma Browser Integration keeps Next and Previous', JSON.stringify(k.w.__webClientFixes.log));
+        check('kde-media-keys: Jellyfin\'s own listeners (the document\'s and the views\') still hear its pagehide', k.heard.doc === 2 && k.heard.view === 2, JSON.stringify(k.heard));
+        k.w.dispatchEvent(new k.w.PageTransitionEvent('pagehide', { persisted: false }));
+        check('kde-media-keys: the browser\'s real pagehide (on window) still reaches the extension, and isn\'t counted', k.ext.gone === 1 && k.count() === 2);
+        k.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup(['kde-media-keys']);
+        const view = k.doc.querySelector('.page');
+        view.dispatchEvent(new k.w.Event('pagehide', { bubbles: true }));
+        k.doc.dispatchEvent(new k.w.CustomEvent('pagehide', { bubbles: true }));
+        view.dispatchEvent(new k.w.CustomEvent('pagebeforehide', { bubbles: true }));
+        check('kde-media-keys: a pagehide that isn\'t jellyfin-web\'s page change (a plain Event, one sent on the document), and pagebeforehide: left alone', k.ext.gone === 2 && k.count() === 0, JSON.stringify(k.ext));
+        k.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup(['kde-media-keys'], { late: true });
+        k.change();
+        check('kde-media-keys: the shim coming after this script (before Jellyfin\'s handlers): kept all the same', k.keeps() && k.ext.gone === 0 && k.count() === 1, JSON.stringify(k.ext));
+        k.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup(['kde-media-keys'], { shim: false });
+        k.change();
+        check('kde-media-keys: no extension (the browser\'s own media session): the page change goes on to window, as Jellyfin sends it', k.ext.gone === 1 && k.count() === 0 && k.heard.doc === 1);
+        k.w.close();
+        const none = await kdeSetup(['kde-media-keys'], { session: false });
+        none.change();
+        check('kde-media-keys: no media session at all: the same', none.ext.gone === 1 && none.count() === 0);
+        none.w.close();
+        const app = await kdeSetup(['kde-media-keys'], { app: true });
+        app.change();
+        check('kde-media-keys: the Android app (no browser extensions): nothing installed', app.ext.gone === 1 && app.count() === 0);
+        app.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup([]);
+        k.change();
+        check('kde-media-keys: off: a page change empties the extension\'s actions (the bug)', !k.keeps() && k.ext.actions.length === 0 && k.ext.gone === 1 && k.count() === 0);
+        k.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup('f=&c=kde-media-keys');
+        k.change();
+        k.change();
+        await wait(10);
+        check('kde-media-keys check: the page change\'s pagehide on its way to window is the bug (once a page), and repaired', checks(k.posts).join() === 'kde-media-keys:bug' && k.keeps() && k.ext.gone === 0 && k.count() === 2, checks(k.posts).join());
+        k.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup('f=&c=kde-media-keys', { fixed: true });
+        k.change();
+        k.change();
+        await wait(10);
+        check('kde-media-keys check: a page change sending no pagehide on to window is a clean pass (once an hour)', checks(k.posts).join() === 'kde-media-keys:clean' && k.keeps() && k.count() === 0, checks(k.posts).join());
+        k.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup('f=&c=kde-media-keys', { shim: false });
+        k.change();
+        await wait(10);
+        const fixed = await kdeSetup('f=&c=kde-media-keys', { shim: false, fixed: true });
+        fixed.change();
+        await wait(10);
+        check('kde-media-keys check: without the extension a page change tells nothing either way', checks(k.posts).length === 0 && checks(fixed.posts).length === 0 && k.ext.gone === 1, checks(k.posts).join());
+        k.w.close();
+        fixed.w.close();
+    });
+    test('kde-media-keys', async check => {
+        const k = await kdeSetup('f=&w=kde-media-keys');
+        k.change();
+        check('kde-media-keys watch: the bug reported and the fix back on, before the extension heard that pagehide', checks(k.posts).join() === 'kde-media-keys:bug' && k.w.__webClientFixes.modes['kde-media-keys'] === 'fix' && k.keeps() && k.ext.gone === 0 && k.count() === 1, checks(k.posts).join() + ' ' + JSON.stringify(k.ext));
+        k.change();
+        check('kde-media-keys watch: ...and kept from then on', k.keeps() && k.count() === 2 && checks(k.posts).length === 1);
+        k.w.close();
+        const fixed = await kdeSetup('f=&w=kde-media-keys', { fixed: true });
+        fixed.change();
+        await wait(10);
+        check('kde-media-keys watch: a Jellyfin whose page events stay in the page: nothing reported or done', checks(fixed.posts).length === 0 && fixed.w.__webClientFixes.modes['kde-media-keys'] === 'watch' && fixed.count() === 0);
+        fixed.w.close();
+    });
+
     // ================================================================ subtitle-offset (#3783)
     // jellyfin-web's subtitle offset (subtitlesync.js + template): a box, and a range slider of -30..+30 s whose
     // updateOffset sets its value (the browser clamps it), the player's offset, and the box. Enter in the box hands the
@@ -2477,6 +2786,210 @@ function fakePm(extra = {}) {
         await idb.idle();
         check('0.15 dashboard: storage blocked: looked through at every page load, and the bad list dropped', idb.opens === 1 && s.w.__webClientFixes.applied['dashboard-pages'] === 1);
         s.w.close();
+    });
+
+    // ================================================================ user-policy
+    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page loads the user once into the query cache
+    // (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
+    // (fetch, 12.4) or the SDK (XMLHttpRequest, master), and don't mark the cached user stale. Profile saves the cached
+    // user's policy through the SDK, Jellyfin's own mutations marking the user stale after each request (useUpdateUser,
+    // useUpdateUserPolicy). The page's observer fetches a user marked stale at once: here as Profile reads it.
+    // opts.fixed: a Jellyfin whose Access and Parental Control tabs mark the user stale themselves, that many ms after
+    // the server's answer.
+    async function userPage(fixes, opts = {}) {
+        const server = { policy: { EnableAllDevices: true, MaxParentalRating: null, IsAdministrator: false }, saves: 0, refuse: false };
+        const getUser = () => Promise.resolve({ Id: 'u1', Name: 'bob', Policy: JSON.parse(JSON.stringify(server.policy)) });
+        const answer = (method, url, body) => {
+            if (method === 'POST' && /\/Users\/[^/]+\/Policy$/.test(url)) {
+                if (server.refuse) { return { ok: false, status: 500 }; }
+                server.saves++;
+                if (/\/Users\/u1\//.test(url)) { server.policy = JSON.parse(body); }
+            }
+            return { ok: true, status: 204 };
+        };
+        let fetchStub = null, openStub = null;
+        const s = await setup(fixes, {
+            hash: '#/dashboard/users/u1/profile',
+            before: win => {
+                win.document.body.innerHTML = '<div id="reactRoot"></div>';
+                ({ fetchStub, openStub } = fakeRequests(win, answer));
+            }
+        });
+        const client = fakeQueryClient(() => Date.now());
+        const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
+        await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: the user loaded once
+        renderReact(s.w, client);
+        await wait(20);
+        const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
+        const refreshed = () => { if (opts.fixed !== undefined) { setTimeout(() => client.invalidateQueries({ queryKey: ['User', 'u1'] }), opts.fixed); } };
+        // The SDK's request (axios): its own handler (on loadend) comes after the load listeners added as it opened.
+        const sdkPost = (url, body) => new Promise(resolve => {
+            const x = new s.w.XMLHttpRequest();
+            x.open('POST', url);
+            x.addEventListener('load', () => resolve(x.status));
+            x.send(body);
+        });
+        // 12.4's Access tab: ApiClient.getUser, then ApiClient.updateUserPolicy (ajax, through fetch).
+        // Each save makes the same change: the user kept to chosen devices (Access), a maximum rating (Parental Control).
+        const accessSave = async (user = 'u1') => {
+            tab('access');
+            const u = await getUser();
+            u.Policy.EnableAllDevices = false;
+            const r = await s.w.fetch('http://srv/Users/' + user + '/Policy', { method: 'POST', body: JSON.stringify(u.Policy), headers: { 'Content-Type': 'application/json' } });
+            if (r.ok) { refreshed(); }
+        };
+        // master's Parental Control tab: the SDK's getUserById, then its updateUserPolicy.
+        const parentalSave = async () => {
+            tab('parentalcontrol');
+            const u = await getUser();
+            u.Policy.MaxParentalRating = 7;
+            if (await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy)) === 204) { refreshed(); }
+        };
+        const userQuery = () => client.getQueryCache().find({ queryKey: ['User', 'u1'] });
+        // Profile: the cached user (fetched anew first if marked stale, as the page's observer does at once).
+        const profileSave = async () => {
+            tab('profile');
+            if (userQuery().state.isInvalidated) { await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); }
+            const u = userQuery().state.data;
+            await sdkPost('http://srv/Users/u1', JSON.stringify(u));
+            client.invalidateQueries({ queryKey: ['User', 'u1'] }); // useUpdateUser
+            await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy));
+            client.invalidateQueries({ queryKey: ['User', 'u1'] }); // useUpdateUserPolicy
+        };
+        // The fix's own marks: that query only (exact).
+        const marked = () => client.invalidations.filter(f => f.exact && JSON.stringify(f.queryKey) === '["User","u1"]').length;
+        const untouched = () => [client.fetchQuery, client.invalidateQueries, client.getQueryCache].every((f, i) => f === jellyfins[i]);
+        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, count: () => appliedCount(s.w, 'user-policy') });
+    }
+    const POLICY_JUDGED = 600; // judged half a second after the server's answer
+    test('user-policy', async check => {
+        const p = await userPage(['user-policy']);
+        await p.accessSave();
+        check('user-policy: 12.4\'s Access tab (the API client, fetch) saved to the server', p.server.policy.EnableAllDevices === false);
+        await wait(POLICY_JUDGED);
+        check('user-policy: ...and left the user cached as before: marked stale, that query only', p.marked() === 1 && p.userQuery().state.isInvalidated, JSON.stringify(p.client.invalidations));
+        await p.profileSave();
+        check('user-policy: ...so saving Profile afterwards keeps the Access change', p.server.policy.EnableAllDevices === false && p.server.saves === 2);
+        check('user-policy: counted, naming the tab', p.count() === 1 && /^Access tab saved: /.test(p.w.__webClientFixes.log[0].detail), JSON.stringify(p.w.__webClientFixes.log));
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const p = await userPage(['user-policy']);
+        await p.parentalSave();
+        await wait(POLICY_JUDGED);
+        await p.profileSave();
+        check('user-policy: master\'s Parental Control tab (the SDK, XMLHttpRequest): saving Profile afterwards keeps the maximum rating', p.server.policy.MaxParentalRating === 7 && p.marked() === 1 && p.count() === 1 && /^Parental Control tab saved/.test(p.w.__webClientFixes.log[0].detail), JSON.stringify(p.server.policy));
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const p = await userPage([]);
+        check('user-policy: off: fetch and XMLHttpRequest left alone', p.w.fetch === p.fetchStub && p.w.XMLHttpRequest.prototype.open === p.openStub);
+        await p.accessSave();
+        await p.parentalSave();
+        await wait(POLICY_JUDGED);
+        await p.profileSave();
+        check('user-policy: off: saving Profile puts the old access and parental settings back (the bug the fix is for)', p.server.policy.EnableAllDevices === true && p.server.policy.MaxParentalRating === null && p.marked() === 0);
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        // playing-favorite watches requests through the same hook, and registers first (user-policy waits for the
+        // query client): each save still reaches user-policy, through fetch and through XMLHttpRequest.
+        const [viaFetch, viaXhr] = await Promise.all([userPage(['playing-favorite', 'user-policy']), userPage(['playing-favorite', 'user-policy'])]);
+        await viaFetch.w.fetch('http://srv/Users/u1/FavoriteItems/item1', { method: 'POST' });
+        await viaFetch.accessSave();
+        await viaXhr.parentalSave();
+        await wait(POLICY_JUDGED);
+        await viaFetch.profileSave();
+        await viaXhr.profileSave();
+        check('user-policy: with playing-favorite on too: the Access save (fetch) is kept', viaFetch.server.policy.EnableAllDevices === false && viaFetch.marked() === 1 && viaFetch.count() === 1, JSON.stringify(viaFetch.server.policy));
+        check('user-policy: ...and the Parental Control save (XMLHttpRequest)', viaXhr.server.policy.MaxParentalRating === 7 && viaXhr.marked() === 1 && viaXhr.count() === 1, JSON.stringify(viaXhr.server.policy));
+        viaFetch.w.close();
+        viaXhr.w.close();
+    });
+    test('user-policy', async check => {
+        // A Jellyfin that marks the user stale itself after the save, a moment later (the fix waits for it).
+        const runs = await Promise.all([userPage(['user-policy'], { fixed: 0 }), userPage(['user-policy'], { fixed: 100 })]);
+        for (const p of runs) {
+            await p.accessSave();
+            await wait(POLICY_JUDGED);
+            await p.profileSave();
+        }
+        check('user-policy: Jellyfin marking the user stale itself: nothing done', runs.every(p => p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === false), runs.map(p => p.marked() + '/' + p.count()).join(' '));
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        const p = await userPage(['user-policy']);
+        await p.accessSave('u2');
+        await wait(POLICY_JUDGED);
+        check('user-policy: another user\'s policy, not cached: nothing done', p.marked() === 0 && p.count() === 0 && p.server.saves === 1);
+        p.server.refuse = true;
+        await p.accessSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy: a save the server refused: nothing done', p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === true);
+        p.server.refuse = false;
+        p.userQuery().state.fetchStatus = 'fetching'; // the page fetching the user anew as the answer comes
+        await p.accessSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy: Jellyfin fetching the user anew already: nothing done', p.marked() === 0 && p.count() === 0 && p.server.policy.EnableAllDevices === false);
+        p.userQuery().state.fetchStatus = 'idle';
+        await p.profileSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy: Profile\'s own save (Jellyfin marks the user stale before and after it): nothing done', p.marked() === 0 && p.count() === 0 && p.server.saves === 3);
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const runs = await Promise.all([userPage('f=&c=user-policy'), userPage('f=&c=user-policy', { fixed: 0 })]);
+        const [buggy, fixed] = runs;
+        await buggy.accessSave();
+        await fixed.parentalSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy check: the user left cached after an Access save is the bug (and repaired)', checks(buggy.posts).join() === 'user-policy:bug' && buggy.marked() === 1, checks(buggy.posts).join());
+        check('user-policy check: Jellyfin marking it stale after a Parental Control save is a clean pass, nothing done', checks(fixed.posts).join() === 'user-policy:clean' && fixed.marked() === 0, checks(fixed.posts).join());
+        await buggy.profileSave();
+        check('user-policy check: ...the repaired one keeps the Access change through a Profile save', buggy.server.policy.EnableAllDevices === false);
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        // Profile's own save isn't the situation; nor is a policy save from anywhere else, but leaving the user cached
+        // after one is still the bug.
+        const runs = await Promise.all([userPage('f=&c=user-policy'), userPage('f=&c=user-policy', { fixed: 0 }), userPage('f=&c=user-policy')]);
+        const [profile, elsewhereFixed, elsewhereBuggy] = runs;
+        await profile.profileSave();
+        for (const p of [elsewhereFixed, elsewhereBuggy]) {
+            p.w.location.hash = '#/dashboard/users';
+            const r = await p.w.fetch('http://srv/Users/u1/Policy', { method: 'POST', body: JSON.stringify(Object.assign({}, p.server.policy, { EnableAllDevices: false })) });
+            if (r.ok && p === elsewhereFixed) { p.client.invalidateQueries({ queryKey: ['User', 'u1'] }); }
+        }
+        await wait(POLICY_JUDGED);
+        check('user-policy check: Profile\'s own save: nothing told', !checks(profile.posts).length, checks(profile.posts).join());
+        check('user-policy check: a save from another page that Jellyfin followed with a refresh: no clean pass', !checks(elsewhereFixed.posts).length, checks(elsewhereFixed.posts).join());
+        check('user-policy check: ...one it didn\'t: the bug', checks(elsewhereBuggy.posts).join() === 'user-policy:bug' && elsewhereBuggy.marked() === 1, checks(elsewhereBuggy.posts).join());
+        runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        // The page was fetching the user anew already (the window got the focus back) as the save's answer came, and
+        // that fetch lands within the half second: what it brought can't be told from Jellyfin refreshing the user
+        // after the save, so it isn't a clean pass.
+        const p = await userPage('f=&c=user-policy');
+        p.userQuery().state.fetchStatus = 'fetching';
+        await p.accessSave();
+        Object.assign(p.userQuery().state, { fetchStatus: 'idle', dataUpdatedAt: Date.now() + 1 });
+        await wait(POLICY_JUDGED);
+        check('user-policy check: a fetch under way as the answer came: nothing told', !checks(p.posts).length && p.marked() === 0, checks(p.posts).join());
+        p.w.close();
+    });
+    test('user-policy', async check => {
+        const runs = await Promise.all([userPage('f=&w=user-policy'), userPage('f=&w=user-policy', { fixed: 0 })]);
+        const [buggy, fixed] = runs;
+        check('user-policy watch: saves looked at, Jellyfin\'s query cache left as it is', buggy.w.fetch !== buggy.fetchStub && buggy.untouched());
+        await fixed.accessSave();
+        await buggy.accessSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy watch: Jellyfin refreshing the user itself: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['user-policy'] === 'watch' && fixed.marked() === 0);
+        check('user-policy watch: the bug reported, the fix back on, the user marked stale', checks(buggy.posts).join() === 'user-policy:bug' && buggy.w.__webClientFixes.modes['user-policy'] === 'fix' && buggy.marked() === 1 && buggy.count() === 1, checks(buggy.posts).join());
+        await buggy.profileSave();
+        check('user-policy watch: ...so saving Profile keeps the change', buggy.server.policy.EnableAllDevices === false);
+        runs.forEach(p => p.w.close());
     });
 
     // ================================================================ 0.15: home-rows (#8498, #8543)
@@ -2947,18 +3460,7 @@ function fakePm(extra = {}) {
         let fetchStub = null, openStub = null;
         const s = await setup(fixes, {
             before: win => {
-                fetchStub = win.fetch = (url, init) => Promise.resolve(answer(String(url), init));
-                class FakeXhr {
-                    constructor() { this.listeners = {}; this.status = 0; }
-                    open(method, url) { this.method = method; this.url = url; }
-                    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
-                    send() {
-                        const r = answer(this.url, { method: this.method });
-                        setTimeout(() => { this.status = r.status; (this.listeners.load || []).forEach(fn => fn({ type: 'load' })); }, 0);
-                    }
-                }
-                openStub = FakeXhr.prototype.open;
-                win.XMLHttpRequest = FakeXhr;
+                ({ fetchStub, openStub } = fakeRequests(win, (method, url, body) => answer(url, { method, body })));
                 Object.assign(win.ApiClient, {
                     getCurrentUserId: () => 'u1',
                     getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(q) : ''),
@@ -3079,6 +3581,232 @@ function fakePm(extra = {}) {
         await wait(20);
         check('0.15 playing-favorite watch: the bug reported, the fix back on, the favourite sent again', checks(f.posts).join() === 'playing-favorite:bug' && f.w.__webClientFixes.modes['playing-favorite'] === 'fix' && f.server.fav[ITEM] === true && f.count() === 1, checks(f.posts).join());
         f.w.close();
+    });
+
+    // ================================================================ 0.16: server-name (jellyfin-web #8753)
+    // jellyfin-web 12.4's query cache (TanStack Query 5.91) as far as a refused request goes. A fetch that fails
+    // dispatches 'error' (status 'error', marked stale), tells the cache's listeners, then calls the cache's onError:
+    // jellyfin-web's (utils/query/queryClient.ts) answers a 401 with cancelQueries and setQueryData(key, null), a manual
+    // 'success' stamped now and no longer marked stale (opts.jellyfin(client, key): what a Jellyfin with another handler
+    // does instead). saved(): what the persister writes to IndexedDB (successes, state as it is, isInvalidated
+    // included), which hydrate() restores after a reload.
+    function jellyfin12Cache(now, opts = {}) {
+        const queries = new Map(), listeners = [], hashKey = key => JSON.stringify(key);
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const dispatch = (q, action) => {
+            const s = q.state;
+            if (action.type === 'fetch') { q.state = Object.assign({}, s, { fetchStatus: 'fetching' }); }
+            if (action.type === 'success') { q.state = Object.assign({}, s, { data: action.data, dataUpdatedAt: action.dataUpdatedAt !== undefined ? action.dataUpdatedAt : now(), error: null, isInvalidated: false, status: 'success' }, action.manual ? {} : { fetchStatus: 'idle' }); }
+            if (action.type === 'error') { q.state = Object.assign({}, s, { error: action.error, errorUpdatedAt: now(), fetchStatus: 'idle', status: 'error', isInvalidated: true }); }
+            if (action.type === 'invalidate') { q.state = Object.assign({}, s, { isInvalidated: true }); }
+            notify({ type: 'updated', query: q, action });
+        };
+        const build = key => {
+            let q = queries.get(hashKey(key));
+            if (!q) {
+                q = { queryKey: key, queryHash: hashKey(key), state: { data: undefined, dataUpdatedAt: 0, error: null, errorUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
+                q.invalidate = () => { if (!q.state.isInvalidated) { dispatch(q, { type: 'invalidate' }); } };
+                queries.set(q.queryHash, q);
+                notify({ type: 'added', query: q });
+            }
+            return q;
+        };
+        const remove = q => { if (queries.get(q.queryHash) === q) { queries.delete(q.queryHash); notify({ type: 'removed', query: q }); } };
+        const cache = {
+            listeners,
+            get: hash => queries.get(hash),
+            find: f => queries.get(hashKey(f.queryKey)),
+            findAll: () => [...queries.values()],
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
+        };
+        const client = {
+            getQueryCache: () => cache,
+            fetchQuery: () => Promise.resolve(null), // (findQueryClient knows the client by these)
+            invalidateQueries: () => Promise.resolve(),
+            cancelQueries: () => Promise.resolve(),
+            setQueryData(key, data, o = {}) {
+                if (data === undefined) { return undefined; }
+                dispatch(build(key), { type: 'success', data, manual: true, dataUpdatedAt: o.updatedAt });
+                return data;
+            },
+            removeQueries(f) { const q = queries.get(hashKey(f.queryKey)); if (q) { remove(q); } },
+            clear() { [...queries.values()].forEach(remove); },
+            // How an observer (useQuery) or fetchQuery decides to fetch: no data, marked stale, or older than the minute.
+            stale(key) { const q = queries.get(hashKey(key)); return !q || q.state.data === undefined || q.state.isInvalidated || now() - q.state.dataUpdatedAt >= 60000; },
+            async fetch(key, queryFn) {
+                const q = build(key);
+                dispatch(q, { type: 'fetch' });
+                let data;
+                try {
+                    data = await queryFn();
+                } catch (error) {
+                    dispatch(q, { type: 'error', error });
+                    onError(error, q);
+                    throw error;
+                }
+                dispatch(q, { type: 'success', data });
+                return data;
+            },
+            saved: () => [...queries.values()].filter(q => q.state.status === 'success').map(q => ({ queryKey: q.queryKey, state: Object.assign({}, q.state) })),
+            hydrate(saved) { saved.forEach(d => { build(d.queryKey).state = Object.assign({}, d.state, { fetchStatus: 'idle' }); }); }
+        };
+        const onError = (error, q) => {
+            const status = (error && error.response && error.response.status) || (error && error.status) || (error && error.statusCode);
+            if (status !== 401) { return; }
+            if (opts.jellyfin) { opts.jellyfin(client, q.queryKey); return; }
+            void client.cancelQueries({ queryKey: q.queryKey });
+            client.setQueryData(q.queryKey, null);
+        };
+        return client;
+    }
+    // Signing out and back in with the modern layout's toolbar mounted throughout. show(): ServerButton.tsx with
+    // useSystemInfo, enabled while there's an api (its token), fetching ['SystemInfo'] when stale, showing
+    // `systemInfo?.ServerName || 'Jellyfin'`; the server answers GET /System/Info for the token it holds, and refuses
+    // others with opts.refusal (401). signOut(): Dashboard.logout: the server revokes the token, the cache is cleared,
+    // and the toolbar renders once more with the old api (the query it builds anew is fetched) before it is disabled.
+    const SYSTEM_INFO = ['SystemInfo'];
+    async function signInAgain(fixes, opts = {}) {
+        let clock = 5000000;
+        const s = await setup(fixes, { before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; win.Date.now = () => clock; } });
+        const client = jellyfin12Cache(() => clock, opts);
+        const original = { setQueryData: client.setQueryData, fetchQuery: client.fetchQuery, invalidateQueries: client.invalidateQueries, cancelQueries: client.cancelQueries };
+        renderReact(s.w, client);
+        await wait(20);
+        const server = { token: null, requests: 0 };
+        let api = null;
+        const getInfo = token => () => {
+            server.requests++;
+            return token === server.token ? Promise.resolve({ ServerName: 'Living Room', Version: '12.4.0' }) : Promise.reject({ response: { status: opts.refusal || 401 } });
+        };
+        const show = async (c = client, token = api) => {
+            if (token && c.stale(SYSTEM_INFO)) { await c.fetch(SYSTEM_INFO, getInfo(token)).catch(() => {}); }
+            await wait(0);
+            const q = c.getQueryCache().find({ queryKey: SYSTEM_INFO });
+            return (q && q.state.data && q.state.data.ServerName) || 'Jellyfin';
+        };
+        const signIn = token => { server.token = api = token; return show(); };
+        const signOut = async () => {
+            server.token = null;
+            client.clear();
+            await show();
+            api = null;
+        };
+        const systemInfo = () => client.getQueryCache().find({ queryKey: SYSTEM_INFO });
+        const reload = token => { // the page reloaded: the cache as saved, the toolbar mounting signed in
+            const c = jellyfin12Cache(() => clock);
+            c.hydrate(client.saved());
+            server.token = token;
+            return show(c, token);
+        };
+        // Signed in, signed out, and in again 5 s later: the name the toolbar shows then.
+        const cycle = async () => {
+            await signIn('t1');
+            await signOut();
+            await wait(0);
+            clock += 5000;
+            return signIn('t2');
+        };
+        return { s, client, original, server, signIn, signOut, show, reload, systemInfo, cycle, tick: ms => { clock += ms; } };
+    }
+    // Jellyfins that handle a refused query their own way, and another refusal than 401.
+    const REFUSALS = {
+        'left failed': { jellyfin: () => {} },
+        'null marked stale by Jellyfin': { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
+        'null stamped old': { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) },
+        'removed': { jellyfin: (c, key) => c.removeQueries({ queryKey: key }) },
+        'refused with 500': { refusal: 500 }
+    };
+    test('server-name', async check => {
+        const n = await signInAgain(['server-name']);
+        check('0.16 server-name: signed in, the toolbar shows the server\'s name', await n.signIn('t1') === 'Living Room' && n.server.requests === 1);
+        n.tick(1000);
+        await n.signOut();
+        await wait(0);
+        const q = n.systemInfo();
+        check('0.16 server-name: signing out: the toolbar\'s fetch with the revoked token is refused (401)', n.server.requests === 2 && q.state.errorUpdatedAt > 0);
+        check('0.16 server-name: ...Jellyfin\'s null stays, marked stale', q.state.status === 'success' && q.state.data === null && q.state.isInvalidated === true, JSON.stringify(q.state));
+        check('0.16 server-name: ...counted, naming the query', appliedCount(n.s.w, 'server-name') === 1 && /^SystemInfo: /.test(n.s.w.__webClientFixes.log[0].detail), JSON.stringify(n.s.w.__webClientFixes.log));
+        check('0.16 server-name: ...saved stale, so a reload within the minute fetches it', n.client.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && d.state.isInvalidated) && await n.reload('t2') === 'Living Room');
+        n.tick(5000);
+        check('0.16 server-name: signing back in within the minute fetches the server\'s name again', await n.signIn('t3') === 'Living Room' && n.server.requests === 4, String(n.server.requests));
+        check('0.16 server-name: nothing of jellyfin-web\'s wrapped: the query cache\'s events are listened to', Object.keys(n.original).every(k => n.client[k] === n.original[k]) && n.client.getQueryCache().listeners.length === 1);
+        n.s.w.close();
+    });
+    test('server-name', async check => {
+        const n = await signInAgain([]);
+        await n.signIn('t1');
+        n.tick(1000);
+        await n.signOut();
+        await wait(0);
+        check('0.16 server-name: off: the query cache isn\'t listened to', n.client.getQueryCache().listeners.length === 0);
+        check('0.16 server-name: off: the null is saved as a fresh answer, and a reload within the minute shows "Jellyfin" (the bug the fix is for)', n.client.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && !d.state.isInvalidated) && await n.reload('t2') === 'Jellyfin');
+        n.tick(5000);
+        check('0.16 server-name: off: signing back in shows "Jellyfin", nothing fetched (the bug)', await n.signIn('t3') === 'Jellyfin' && n.server.requests === 2, String(n.server.requests));
+        n.s.w.close();
+    });
+    test('server-name', async check => {
+        // No bug to repair: another refusal (500); a Jellyfin that leaves the refused query failed, or writes its null
+        // and marks it stale itself, or stamps it old. Each still fetches the name at the next sign-in.
+        const runs = await Promise.all(['refused with 500', 'left failed', 'null marked stale by Jellyfin', 'null stamped old'].map(async name => {
+            const n = await signInAgain(['server-name'], REFUSALS[name]);
+            n.name = await n.cycle();
+            return n;
+        }));
+        check('0.16 server-name: without the bug: nothing done', runs.every(n => appliedCount(n.s.w, 'server-name') === 0), runs.map(n => appliedCount(n.s.w, 'server-name')).join());
+        check('0.16 server-name: ...and the name comes back by itself', runs.every(n => n.name === 'Living Room'), runs.map(n => n.name).join());
+        runs.forEach(n => n.s.w.close());
+    });
+    test('server-name', async check => {
+        // Any query refused while signing out, not only SystemInfo: the user's libraries (/UserViews) too. A successful
+        // fetch, and a malformed event, are let be.
+        const n = await signInAgain(['server-name']);
+        const views = ['User', 'f00d0000-0000-0000-0000-000000000001', 'Views'];
+        await n.client.fetch(views, () => Promise.resolve({ Items: [{ Id: 'films' }] }));
+        await n.client.fetch(views, () => Promise.reject({ status: 401 })).catch(() => {});
+        await wait(0);
+        const q = n.client.getQueryCache().find({ queryKey: views });
+        check('0.16 server-name: a user-scoped query refused (401 in .status): marked stale too, named without the id', q.state.data === null && q.state.isInvalidated && /^User Views: /.test(n.s.w.__webClientFixes.log[0].detail), JSON.stringify(n.s.w.__webClientFixes.log));
+        let threw = null;
+        try {
+            n.client.getQueryCache().listeners.forEach(l => l({ type: 'updated', action: { type: 'error', error: { statusCode: 401 } }, query: {} }));
+            n.client.getQueryCache().listeners.forEach(l => l(null));
+            await wait(0);
+        } catch (e) { threw = e; }
+        check('0.16 server-name: a malformed event: nothing thrown into jellyfin-web, nothing done', !threw && appliedCount(n.s.w, 'server-name') === 1, String(threw));
+        n.s.w.close();
+    });
+    test('server-name', async check => {
+        // Checking after an upgrade: jellyfin-web 12.4, and Jellyfins that handle the refusal differently.
+        const variants = Object.assign({ '12.4': {} }, REFUSALS);
+        const names = Object.keys(variants);
+        const runs = await Promise.all(names.map(async name => {
+            const n = await signInAgain('f=&c=server-name', variants[name]);
+            n.name = await n.cycle();
+            return n;
+        }));
+        const told = runs.map(n => checks(n.s.posts).join());
+        const byName = name => told[names.indexOf(name)];
+        check('0.16 server-name check: 12.4\'s fresh null is the bug, and repaired', byName('12.4') === 'server-name:bug' && runs[names.indexOf('12.4')].name === 'Living Room' && appliedCount(runs[names.indexOf('12.4')].s.w, 'server-name') === 1, told.join(' / '));
+        check('0.16 server-name check: a refused query Jellyfin leaves stale (failed, marked stale, stamped old) is a clean pass', ['left failed', 'null marked stale by Jellyfin', 'null stamped old'].every(name => byName(name) === 'server-name:clean'), told.join(' / '));
+        check('0.16 server-name check: one Jellyfin\'s handler removes (the fix its comment intends) is a clean pass too', byName('removed') === 'server-name:clean', told.join(' / '));
+        check('0.16 server-name check: another refusal tells nothing', byName('refused with 500') === '', told.join(' / '));
+        runs.forEach(n => n.s.w.close());
+        // A refusal heard for a query the cache no longer holds (cleared before it): nothing to tell from.
+        const gone = await signInAgain('f=&c=server-name');
+        gone.client.getQueryCache().listeners.forEach(l => l({ type: 'updated', action: { type: 'error', error: { status: 401 } }, query: { queryKey: ['Gone'], queryHash: '["Gone"]', state: { status: 'error', errorUpdatedAt: 1 } } }));
+        await wait(0);
+        check('0.16 server-name check: a query refused after leaving the cache tells nothing', checks(gone.s.posts).join() === '', checks(gone.s.posts).join());
+        gone.s.w.close();
+    });
+    test('server-name', async check => {
+        const runs = await Promise.all([signInAgain('f=&w=server-name', { jellyfin: () => {} }), signInAgain('f=&w=server-name')]);
+        const [fixed, buggy] = runs;
+        for (const n of runs) {
+            n.name = await n.cycle();
+        }
+        check('0.16 server-name watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['server-name'] === 'watch' && appliedCount(fixed.s.w, 'server-name') === 0 && fixed.name === 'Living Room');
+        check('0.16 server-name watch: the bug reported, the fix back on, and the null marked stale', checks(buggy.s.posts).join() === 'server-name:bug' && buggy.s.w.__webClientFixes.modes['server-name'] === 'fix' && appliedCount(buggy.s.w, 'server-name') === 1 && buggy.name === 'Living Room', checks(buggy.s.posts).join());
+        runs.forEach(n => n.s.w.close());
     });
 
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {

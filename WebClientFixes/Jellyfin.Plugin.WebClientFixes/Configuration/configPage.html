@@ -186,6 +186,15 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8484" target="_blank" rel="noopener">jellyfin-web #8484</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixTvHeader"><span>Header disappears after saving Display settings (TVs)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you press Save in Settings › Display, the header with Home, Favourites, search and your user button disappears from every page until the app is restarted.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>With the display mode on Auto (the default; LG's app doesn't show the setting), Save works out the TV layout again, then marks it as Jellyfin's newer layout, and the TV layout's header is hidden for that one. The fix keeps the TV layout marked as it was. LG's Jellyfin app, Xbox, PlayStation and TV browsers; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8868" target="_blank" rel="noopener">jellyfin-web #8868</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -221,6 +230,16 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8542" target="_blank" rel="noopener">jellyfin-web #8542</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixKdeMediaKeys"><span>Next and Previous greyed out in KDE Plasma's media controls (Plasma Browser Integration)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Once you have moved to another page in Jellyfin, Plasma's media player widget and the keyboard's media keys can't skip to the next or previous track until the page is reloaded. Play and Pause still work.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin announces each page change with an event that reaches the whole browser tab, and the Plasma Browser Integration extension takes it for the tab closing: it forgets the controls Jellyfin set up when it started, and Jellyfin sets them up only once. The fix keeps that event inside the page, where Jellyfin's own pages still get it. Only where the extension is on the page, in Firefox, Chrome and other Chromium browsers on KDE Plasma. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5208" target="_blank" rel="noopener">jellyfin-web #5208</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5087" target="_blank" rel="noopener">#5087</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -248,6 +267,14 @@
                                 missing from its menu until the proxy answers properly). This fix isn't checked after upgrades, because checking
                                 would mean letting the dashboard crash; a plugin update turns it off once Jellyfin has fixed the bug. Jellyfin issue:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixUserPolicy"><span>Access and parental control changes undone by saving Profile (Dashboard › Users)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you save a user's Access or Parental Control tab, saving their Profile tab in the same visit quietly puts those settings back as they were, parental limits included.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The user page loads the user once, and the Profile tab saves that copy, with the access and parental settings it had then; the other two tabs save to the server without updating it. After either of them saves, the fix has the page load the user again, so Profile saves the settings as they are now. Every browser and app the dashboard is used from.</div>
                         </details>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -286,6 +313,15 @@
                             <div>Each time the player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix looks at the item once it has stopped and sets your choice again if it was undone; nothing writes over it after that. Every browser and app that uses Jellyfin's web player. Jellyfin issues:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixServerName"><span>Server name shows as "Jellyfin" after signing in again</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">After you sign out and back in, the top bar and the menu show "Jellyfin" instead of the server's name, and the dashboard's server name and version are blank, for a minute or longer, even after a refresh.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>While you sign out, Jellyfin asks the server for its name once more with the sign-in that is ending. The server refuses, and Jellyfin keeps the refusal as an empty answer for a minute, and across reloads, so signing back in doesn't ask again; anything else asked for at that moment is kept empty the same way. The fix marks such an answer out of date, so the next sign-in, page or reload asks again. Every browser and the Android app. Jellyfin issue:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8753" target="_blank" rel="noopener">jellyfin-web #8753</a>.</div>
                         </details>
                     </div>
                 </div>
