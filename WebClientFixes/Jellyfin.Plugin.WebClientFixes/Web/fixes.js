@@ -2861,16 +2861,16 @@
         return (step > 0 ? step / 2 : 0) + 1e-6;
     }
 
-    // Widens the slider's range to hold value (to whole seconds, so its 0.1 s steps from min stay on tenths); whether it
-    // had to, for a value beyond the range by more than the slider rounds.
+    // Widens the slider's range to hold value (to whole seconds, so its 0.1 s steps from min stay on tenths), for a value
+    // beyond it by more than the slider rounds: the range it had ('-30..30'), or '' where it holds value already.
     function widenOffset(slider, value) {
         var min = parseFloat(slider.min), max = parseFloat(slider.max), slack = offsetSlack(slider);
         if (isNaN(value) || isNaN(min) || isNaN(max) || (value >= min - slack && value <= max + slack)) {
-            return false;
+            return '';
         }
         slider.min = String(Math.min(min, Math.floor(value)));
         slider.max = String(Math.max(max, Math.ceil(value)));
-        return true;
+        return min + '..' + max;
     }
 
     // Jellyfin's updateOffset for one slider (update), wrapped.
@@ -2882,14 +2882,13 @@
         };
         var wrapped = function (sliderValue) {
             var asked = sliderValue === undefined ? 0 : parseFloat(sliderValue); // as Jellyfin's: none is 0
-            var range = slider.min + '..' + slider.max, result;
+            var range = '', result;
             if (fixing('subtitle-offset') || widened) {
-                var widen = false;
                 try {
-                    widen = widenOffset(slider, asked);
+                    range = widenOffset(slider, asked);
                 } catch (e) { /* Jellyfin's, as it is */ }
                 result = update.apply(this, arguments);
-                if (widen) {
+                if (range) {
                     stretched(asked, range);
                 }
                 return result;
@@ -2902,9 +2901,12 @@
                 var got = parseFloat(slider.value);
                 if (Math.abs(got - asked) <= offsetSlack(slider)) {
                     evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + asked + ' s');
-                } else if (bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s') && widenOffset(slider, asked)) {
-                    result = update.apply(this, arguments);
-                    stretched(asked, range);
+                } else if (bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s')) {
+                    range = widenOffset(slider, asked);
+                    if (range) {
+                        result = update.apply(this, arguments);
+                        stretched(asked, range);
+                    }
                 }
             } catch (e) { /* as Jellyfin left it */ }
             return result;
