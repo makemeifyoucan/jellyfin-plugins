@@ -432,8 +432,8 @@
     function look() {
         watchAudioElement();
         hookPlaybackEvents();
-        if (remoteOn()) {
-            return; // the book plays on the device controlled from here, which reports it (see "another device")
+        if (remoteOn() || (remoteDogEar() && !state.itemId)) {
+            return; // what plays is on the device controlled from here, which reports it (see "another device")
         }
         var a = audioEl();
         if (!a) {
@@ -484,6 +484,7 @@
                     return loadDetail(bookId, true).then(function (d) {
                         if (state.itemId === id) {
                             state.detail = d;
+                            state.pos = 0; // not the last book's, in a file of the same index
                             locateFile(id);
                             state.playing = true;
                             applySavedRate();
@@ -1111,8 +1112,19 @@
     function playBook(bookId, opts) {
         opts = opts || {};
         if (remoteDogEar()) {
-            // DogEar on the device controlled from here starts it, as it would from its own player.
-            sendRemote(remote.id, 'play', { book: bookId, opts: opts });
+            // DogEar on the device controlled from here starts it, as it would from its own player, and reports it.
+            var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
+            sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
+                if (s !== 'sent') {
+                    toast('Could not start playback on ' + name);
+                    return;
+                }
+                setTimeout(function () {
+                    if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
+                        toast('The book didn\'t start on ' + name);
+                    }
+                }, 15000);
+            });
             return loadDetail(bookId).then(function () {}, function () { toast('Could not start playback'); });
         }
         var switching = state.switching = { at: Date.now(), target: null }; // see look
@@ -1197,8 +1209,8 @@
         }
         var total = state.detail.Book.DurationTicks;
         targetBookTicks = Math.max(0, Math.min(targetBookTicks, total - TICKS));
-        if (remoteOn()) {
-            remoteDo('seek', { n: targetBookTicks }, remoteAt(targetBookTicks));
+        if (remoteDogEar()) {
+            remoteDo('seek', { n: targetBookTicks }, { pos: targetBookTicks });
             return;
         }
         var start = fileStart(state.fileIndex);
@@ -1224,9 +1236,9 @@
     }
 
     function skip(seconds) {
-        if (remoteOn()) {
+        if (remoteDogEar()) {
             syncNow();
-            remoteDo('skip', { n: seconds }, remoteAt(bookPos() + seconds * TICKS)); // from where it really is there
+            remoteDo('skip', { n: seconds }, { pos: Math.max(0, bookPos() + seconds * TICKS) }); // from where it really is there
             return;
         }
         seekBook(bookPos() + seconds * TICKS);
@@ -1236,6 +1248,12 @@
         if (remoteOn()) {
             remoteDo('playpause', {}, { paused: !state.paused });
             return;
+        }
+        if (remoteDogEar()) {
+            if (!remote.last.book && state.detail) {
+                playBook(state.detail.Book.Id); // nothing plays there: the book shown here starts there
+            }
+            return; // or another book does, still loading here
         }
         var a = audioEl();
         if (!a) {
@@ -1266,8 +1284,8 @@
         if (!auto && c.IsCredits) {
             state.creditsAllowed = { book: state.detail.Book.Id, index: index, at: Date.now() };
         }
-        if (remoteOn()) {
-            remoteDo('chapter', { n: index }, remoteAt(c.BookStartTicks)); // credits picked there are allowed there too
+        if (remoteDogEar()) {
+            remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
         if (c.FileIndex === state.fileIndex && audioEl()) {
@@ -1296,7 +1314,7 @@
     }
 
     function stop() {
-        if (remoteOn()) {
+        if (remoteDogEar()) {
             remoteDo('stop');
             return;
         }
@@ -1487,8 +1505,10 @@
 
     function toggleBoost() {
         var on = !boostOn(), ok = true;
-        if (remoteOn()) {
-            remoteDo('boost', { on: on }, { boost: on }); // its report says if it couldn't
+        if (remoteDogEar()) {
+            if (!remoteDo('boost', { on: on }, { boost: on })) { // its report says if it couldn't
+                return;
+            }
         } else {
             ok = applyBoost(on, true);
         }
@@ -1540,7 +1560,7 @@
     }
 
     function setRate(r, silent) {
-        if (remoteOn()) {
+        if (remoteDogEar()) {
             remoteDo('speed', { n: r }, { rate: r }); // saved for the book there
             return;
         }
@@ -1634,12 +1654,14 @@
                 return;
             }
         }
-        var there = remoteOn();
+        var there = remoteDogEar();
         if (there) {
             // The timer runs there, with its fade, and is saved there as the last one picked.
             var c = currentChapter();
-            remoteDo('sleep', { option: option }, { sleep: option === 'off' ? null : option === 'chapter' ? { mode: 'chapter', end: c.BookStartTicks + c.DurationTicks }
-                : { mode: 'time', left: option * 60000, paused: !!state.paused } });
+            if (!remoteDo('sleep', { option: option }, { sleep: option === 'off' ? null : option === 'chapter' ? { mode: 'chapter', end: c.BookStartTicks + c.DurationTicks }
+                : { mode: 'time', left: option * 60000, paused: !!state.paused } })) {
+                return;
+            }
         } else {
             clearSleep();
             if (option === 'chapter') {
@@ -1695,7 +1717,7 @@
         if (!shown || shown.mode !== 'time') {
             return;
         }
-        if (remoteOn()) {
+        if (remoteDogEar()) {
             remoteDo('sleepmore', {}, { sleep: { mode: 'time', left: Math.max(0, sleepLeft(shown)) + 5 * 60000, paused: !!shown.pausedAt } });
         } else {
             restoreSleepVolume();
@@ -1904,6 +1926,11 @@
         var seekPercent = pm.seekPercent;
         if (typeof seekPercent === 'function') {
             pm.seekPercent = function (percent, player) {
+                if (prevPress) {
+                    prevPress = false;
+                    syncNow();
+                    return prevChapter(); // the bar's Previous (see below)
+                }
                 var b = barChapters() && (remoteOn() || !(player && player.isLocalPlayer === false)) && barChapter();
                 if (b) {
                     return seekBook(b.c.BookStartTicks + Math.floor(b.c.DurationTicks * Math.max(0, Math.min(100, percent)) / 100));
@@ -1917,6 +1944,7 @@
                 return;
             }
             pm[name] = function () {
+                prevPress = false;
                 if (chapterNavActive()) {
                     syncNow();
                     return name === 'nextTrack' ? nextChapter() : prevChapter();
@@ -1936,13 +1964,25 @@
     // who it is from and for (From, To) and its data (Json). A device that can't take SendKey (Chromecast, TV apps) or
     // never answers has no DogEar and keeps Jellyfin's own remote page. Only the signed-in user's own devices are
     // listened to.
-    var REMOTE_HELLO_MS = 20000; // a remote says hello this often to the device it controls
-    var REMOTE_WATCH_MS = 60000; // the playing device reports to a remote until this long after its last message
-    var REMOTE_QUIET_MS = 45000; // a device that hasn't reported for this long has gone (it reports every REPORT_MS)
-    var REPORT_MS = 15000;
-    var remote = null;   // here, controlling another device: {id, name, helloAt, last: its report, got: when it came}
-    var watchers = {};   // there, controlled from other devices: their session id -> {until, me: what they call this one}
-    var reported = { key: null, at: 0, r: {} }; // the report last sent to them, and when
+    //
+    // Messages go only when something changes: jellyfin-web takes every command it gets as the listener's input
+    // (inputManager.notify), which puts its screensaver off, so messages on a timer would keep it away for good. The
+    // remote says hello when Jellyfin starts controlling the device, and again only when Jellyfin shows a book playing
+    // there that DogEar hasn't reported (a page reloaded there forgets its remotes). The playing device reports when the
+    // book, pause, speed, voice boost or the sleep timer change or the position jumps (a seek), and after each action,
+    // until the remote says bye (it answers a report with one if it no longer controls that device). In between, the remote moves the position on at the book's speed, and Jellyfin's own session data for the device
+    // (its progress reports to the server, about every 10 seconds) keeps that right, from file to file too. Several
+    // pages can share a session (browser tabs): each has an id (tab), and a remote follows one.
+    var JUMP_TICKS = 3 * TICKS;    // a position this far off where it was heading has jumped (a seek)
+    var SESSION_SETTLE_MS = 3000;  // Jellyfin's session data this soon after a report or an action can be from before it
+    var HELLO_WAIT_MS = 8000;      // a book playing there this long that DogEar hasn't reported: hello again
+    var REMOTE_GONE_MS = 10000;    // Jellyfin's session data showing nothing playing there this long: it stopped
+    var TAB = Math.random().toString(36).slice(2, 10);
+    var remote = null;   // here, controlling another device (see watchRemote)
+    var watchers = {};   // there, controlled from other devices: their session id -> what they call this one
+    var reported = { key: null, at: 0, owed: false }; // the report last sent to them, when, and one held back
+    var observed = null; // the position at the last look, to see a jump
+    var byeAt = {};      // devices told bye from here, and when (see fromRemote)
     var mySession = null; // this session's id, which a remote signs its messages with
 
     function hookRemote() {
@@ -1972,19 +2012,22 @@
     }
 
     // A message for DogEar on another session, signed with this session's id, or on the playing device with the id the
-    // remote knows it by (from).
+    // remote knows it by (from). Resolves to 'sent', 'failed', or 'gone' (the server has no such session).
     function sendRemote(to, op, data, from) {
         var c = client();
         if (!c || !to) {
-            return Promise.resolve();
+            return Promise.resolve('failed');
         }
         return (from ? Promise.resolve(from) : ownSessionId()).then(function (me) {
             if (!me) {
-                return null;
+                return 'failed';
             }
-            return c.sendCommand(to, { Name: 'SendKey', Arguments: { Abp: op, From: me, To: to, Json: JSON.stringify(data || {}) } });
+            return c.sendCommand(to, { Name: 'SendKey', Arguments: { Abp: op, From: me, To: to, Json: JSON.stringify(data || {}) } }).then(function () {
+                return 'sent';
+            });
         }).catch(function (e) {
             diag('remote: not sent', { op: op, e: String((e && (e.status || e.message)) || e) });
+            return e && e.status === 404 ? 'gone' : 'failed';
         });
     }
 
@@ -2003,16 +2046,22 @@
 
     // ---- on the playing device
 
+    // A remote's message: it is listened to from then on (until its bye). Actions are for one page (tab) and one book:
+    // one meant for another book (it changed meanwhile) is answered with a report at once.
     function remoteOp(from, me, op, d) {
         if (op === 'bye') {
             delete watchers[from];
             return;
         }
-        watchers[from] = { until: Date.now() + REMOTE_WATCH_MS, me: me };
-        var n = Number(d.n), at = Date.now();
+        watchers[from] = me;
+        if (d.tab && d.tab !== TAB) {
+            return; // for another page open on this session
+        }
+        var n = Number(d.n), at = Date.now(), b = state.detail;
+        var mine = op === 'play' || (op !== 'hello' && state.playing && b && playingHere() && normId(d.book) === normId(b.Book.Id));
         if (op === 'play') {
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
-        } else if (op !== 'hello' && state.playing && state.detail && !remoteOn()) {
+        } else if (mine) {
             syncNow();
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
@@ -2029,9 +2078,9 @@
                 case 'sleepmore': extendSleep(); break;
             }
         }
-        // Once it has taken effect (a seek, a new book), unless a report has gone since (the player's own events send
-        // one); straight away for a hello.
-        setTimeout(function () { reportToWatchers(op === 'hello' || reported.at < at); }, op === 'hello' ? 0 : 400);
+        // An action once it has taken effect (a seek, a new book), unless a report has gone since (the player's own
+        // events send one); a hello, or an action that doesn't apply, straight away.
+        setTimeout(function () { reportToWatchers(!mine || reported.at < at); }, mine ? 400 : 0);
     }
 
     // Whether voice boost can be switched on this device from elsewhere: on the sound path Jellyfin built.
@@ -2040,45 +2089,52 @@
         return !!(g && !g.plain && boostSupported());
     }
 
-    // What the playing device tells its remotes: the book, file and position (where a seek is going while it settles),
-    // pause, speed, voice boost and the sleep timer.
+    // What the playing device tells its remotes: which page it is, the book, the position in it (while a seek settles,
+    // where it went, moved on since: what the element will say once it has), pause, speed, voice boost and the sleep
+    // timer.
     function remoteReport() {
         var d = state.detail;
-        if (!state.playing || !d || remoteOn()) {
-            return { book: null };
+        if (!state.playing || !d || !playingHere()) {
+            return { tab: TAB, book: null };
         }
-        var at = state.seekTarget != null && Date.now() - (state.lastSeekAt || 0) < SEEK_SETTLE_MS ? remoteAt(state.seekTarget)
-            : { file: state.fileIndex, pos: state.pos };
+        var since = Date.now() - (state.lastSeekAt || 0);
+        var pos = state.seekTarget != null && since < SEEK_SETTLE_MS
+            ? state.seekTarget + (state.paused ? 0 : since * (TICKS / 1000) * rate()) : bookPos();
         return {
-            book: d.Book.Id, file: at.file, pos: Math.max(0, Math.floor(at.pos)), paused: !!state.paused, rate: rate(),
+            tab: TAB, book: d.Book.Id, pos: Math.max(0, Math.floor(pos)), paused: !!state.paused, rate: rate(),
             boost: boostOn(), boostOk: boostSwitchable(),
             sleep: !sleep ? null : sleep.mode === 'chapter' ? { mode: 'chapter', end: sleep.end || 0 }
                 : { mode: 'time', left: Math.max(0, Math.round(sleepLeft(sleep))), paused: !!sleep.pausedAt }
         };
     }
 
-    // After each look at the player: to every remote, when something changed, the position isn't where the last report
-    // put it by now (a seek), or REPORT_MS since the last.
+    // After each look at the player: to every remote, when something changed, or the position isn't where the last look
+    // had it heading (a seek; a new file isn't a change), or forced (an action). While a book switches the old file is
+    // still loaded: the report waits until it has.
     function reportToWatchers(force) {
-        var now = Date.now(), ids = Object.keys(watchers).filter(function (id) {
-            if (watchers[id].until < now) {
-                delete watchers[id];
-                return false;
-            }
-            return true;
-        });
+        var ids = Object.keys(watchers);
         if (!ids.length) {
             return;
         }
-        var r = remoteReport(), sl = r.sleep;
-        var key = JSON.stringify([r.book, r.file, r.paused, r.rate, r.boost, r.boostOk, sl && sl.mode, sl && sl.paused, sl && sl.end,
-            sl && sl.mode === 'time' ? Math.round((sl.paused ? sl.left : now + sl.left) / 2000) : 0]);
-        if (!force && key === reported.key && now - reported.at < REPORT_MS && (!r.book || Math.abs(r.pos - movedOn(reported.r, reported.at)) < 2 * TICKS)) {
+        if (state.switching) {
+            reported.owed = reported.owed || !!force;
             return;
         }
-        reported = { key: key, at: now, r: r };
+        var now = Date.now(), r = remoteReport(), sl = r.sleep, was = observed;
+        observed = r.book ? { book: r.book, pos: r.pos, paused: r.paused, rate: r.rate, at: now } : null;
+        var key = JSON.stringify([r.book, r.paused, r.rate, r.boost, r.boostOk, sl && sl.mode, sl && sl.paused, sl && sl.end,
+            sl && sl.mode === 'time' ? Math.round((sl.paused ? sl.left : now + sl.left) / 2000) : 0]);
+        var jumped = !!(was && r.book === was.book && Math.abs(r.pos - movedOn(was, was.at)) > JUMP_TICKS);
+        if (!force && !reported.owed && !jumped && key === reported.key) {
+            return;
+        }
+        reported = { key: key, at: now, owed: false };
         ids.forEach(function (id) {
-            sendRemote(id, 'state', r, watchers[id].me);
+            sendRemote(id, 'state', r, watchers[id]).then(function (s) {
+                if (s === 'gone') {
+                    delete watchers[id];
+                }
+            });
         });
     }
 
@@ -2111,7 +2167,8 @@
         return playingHere() || remoteOn();
     }
 
-    // Each second: follows Jellyfin's choice of device, says hello to DogEar there, and moves the shown position on.
+    // Each second: follows Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there,
+    // keeps its position by Jellyfin's session data, and moves the shown position on.
     function watchRemote() {
         var p = remotePlayer(), now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
@@ -2120,15 +2177,18 @@
         if (!p) {
             return;
         }
-        remote = remote || { id: p.id, name: p.name, helloAt: 0, last: null, got: 0 };
-        remote.name = p.name || remote.name;
-        if (remote.last && now - remote.got > REMOTE_QUIET_MS) {
-            mySession = null; // or this session's id changed, its reports going nowhere (a server restart): ask again
-            fromRemote(remote.id, null);
+        if (!remote) {
+            remote = { id: p.id, name: p.name, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
+                session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0 };
         }
-        if (now - remote.helloAt >= REMOTE_HELLO_MS) {
-            remote.helloAt = now;
-            sendRemote(remote.id, 'hello');
+        remote.name = p.name || remote.name;
+        store('remote.' + remote.id, now); // other pages here: this one controls it (see fromRemote)
+        if (remote.helloDue && now >= remote.helloDue) {
+            hello(remote);
+        }
+        followSession(now);
+        if (remote.last && remote.last.book && !remoteOn() && !remote.loading && now - remote.failedAt > 5000) {
+            showRemoteBook(); // its book didn't load: again
         }
         if (remoteOn()) {
             syncNow();
@@ -2141,70 +2201,200 @@
         }
     }
 
+    function hello(to) {
+        to.helloDue = 0;
+        sendRemote(to.id, 'hello').then(function (s) {
+            if (s === 'failed' && !to.last) {
+                to.helloDue = Date.now() + 10000; // this session's id not known yet, or the connection down: again
+            }
+        });
+    }
+
+    // Jellyfin's own data on the controlled device (the session player's state, as the server last sent it): the file
+    // playing there, its position and pause, and when the device last reported them. Between the device's reports
+    // Jellyfin 12's server moves the position on itself, at normal speed in whole seconds: only a new report (its time,
+    // LastPlaybackCheckIn) is news; without that time, any new position is.
+    function remoteSession() {
+        var pm = localPlayer(), player = pm && currentPlayer(pm), s = null;
+        try {
+            s = player && typeof player.getPlayerState === 'function' ? player.getPlayerState() : null;
+        } catch (e) { /* none yet */ }
+        var item = s && s.NowPlayingItem, ps = (s && s.PlayState) || {};
+        if (!item || !item.Id) {
+            return null;
+        }
+        var r = { item: normId(item.Id), pos: ps.PositionTicks || 0, paused: !!ps.IsPaused };
+        r.key = [r.item, s.LastPlaybackCheckIn || r.pos, r.paused].join();
+        return r;
+    }
+
+    // Each report in Jellyfin's session data, once settled after a report or an action here, puts the shown position and
+    // pause right when they are off (a file of the book playing there tells where in the book it is). A book playing
+    // there that DogEar hasn't reported: hello again, once until it answers. Nothing playing there for a while: it
+    // stopped (its page closed or reloaded before DogEar there could say).
+    function followSession(now) {
+        var s = remoteSession(), key = s ? s.key : '';
+        var changed = key !== remote.session, settled = now - remote.got > SESSION_SETTLE_MS;
+        if (changed) {
+            remote.session = key;
+            remote.sessionAt = now;
+        }
+        if ((s && s.item) !== remote.item) {
+            remote.item = s && s.item;
+            remote.itemAt = now;
+            remote.checked = null;
+        }
+        remote.sawItem = remote.sawItem || !!s;
+        var i = s && remoteOn() ? fileIndexOf(s.item) : -1;
+        if (i >= 0) {
+            var r = remote.last, t = fileStart(i) + s.pos;
+            if (changed && settled && (Math.abs(t - movedOn(r, remote.got)) > JUMP_TICKS || s.paused !== !!r.paused)) {
+                remote.last = Object.assign({}, r, { pos: t, paused: s.paused });
+                remote.got = now;
+            }
+        } else if (s) {
+            if (remote.checked !== s.item && now - remote.itemAt >= HELLO_WAIT_MS) {
+                var to = remote;
+                to.checked = s.item;
+                resolveItem(s.item).then(function (book) {
+                    var b = book && normId(book);
+                    if (b && remote === to && to.helloFor !== b && !(to.last && normId(to.last.book) === b)) {
+                        to.helloFor = b;
+                        hello(to);
+                    }
+                }, function () { /* not a book */ });
+            }
+        } else if (remoteOn() && remote.sawItem && settled && now - remote.sessionAt >= REMOTE_GONE_MS) {
+            fromRemote(remote.id, { tab: remote.tab, book: null });
+        }
+    }
+
     function leaveRemote() {
         var id = remote.id;
-        fromRemote(id, null); // no longer showing its book
         remote = null;
+        remoteStopped();
+        store('remote.' + id, null);
         sendRemote(id, 'bye');
     }
 
-    // A report from the controlled device (null: it went quiet).
+    // No longer showing the controlled device's book: nothing plays there, another book does, or it's no longer
+    // controlled from here.
+    function remoteStopped() {
+        if (state.playing && !state.itemId) {
+            state.playing = false;
+            state.paused = true;
+            listenForShake(false);
+            render();
+        }
+    }
+
+    // A report. From the device controlled here: shown, if it is from the page followed there, or another page there
+    // playing a book while that one doesn't. From a device no longer controlled from here (a page here that did closed
+    // or reloaded): told bye, unless another page here controls it.
     function fromRemote(from, r) {
         if (!remote || from !== remote.id) {
-            return; // a device controlled from here before
-        }
-        var showing = remoteOn();
-        remote.last = r;
-        remote.got = Date.now();
-        if (!r || !r.book) {
-            if (showing) {
-                state.playing = false;
-                state.paused = true;
-                listenForShake(false);
-                render();
+            var now = Date.now();
+            if (now - (Number(store('remote.' + from)) || 0) > 5000 && now - (byeAt[from] || 0) > 60000) {
+                byeAt[from] = now;
+                sendRemote(from, 'bye');
             }
             return;
         }
-        var id = String(r.book);
-        (state.detail && state.detail.Book.Id === id ? Promise.resolve(state.detail) : loadDetail(id)).then(function (d) {
-            if (remote && remote.last === r) {
+        if (remote.tab && r.tab !== remote.tab && !(r.book && !(remote.last && remote.last.book))) {
+            return;
+        }
+        remote.tab = r.tab || remote.tab;
+        remote.last = r;
+        remote.got = remote.sleepAt = Date.now(); // the time of its position, and of its sleep timer's time left
+        remote.helloFor = null;
+        if (remoteOn()) {
+            showRemote();
+            return;
+        }
+        remoteStopped(); // at once, while another book loads
+        if (r.book) {
+            showRemoteBook();
+        }
+    }
+
+    function showRemote() {
+        state.playing = true;
+        state.itemId = null;
+        syncNow();
+        render();
+    }
+
+    // Another book there than the one here: loaded, then shown (watchRemote tries again if it doesn't load).
+    function showRemoteBook() {
+        var to = remote, id = String(to.last.book);
+        if (to.loading === id) {
+            return;
+        }
+        to.loading = id;
+        loadDetail(id).then(function (d) {
+            to.loading = null;
+            if (remote === to && to.last && String(to.last.book) === id) {
                 state.detail = d;
-                state.playing = true;
-                state.itemId = null;
-                syncNow();
-                render();
+                showRemote();
             }
-        }, function () { /* shown with the next report */ });
+        }, function () {
+            to.loading = null;
+            to.failedAt = Date.now();
+        });
     }
 
-    // Where the book is on that device now: its last report, moved on at its speed since. And whether it's paused: look
-    // doesn't watch a player there.
+    // Where the book is on that device now: its last report (or Jellyfin's session data), moved on at its speed since.
+    // And whether it's paused: look doesn't watch a player there.
     function remoteSync() {
-        var r = remote.last;
+        var r = remote.last, at = remoteAt(movedOn(r, remote.got));
         state.paused = !!r.paused;
-        state.fileIndex = r.file >= 0 && r.file < state.detail.Files.length ? r.file : 0;
-        state.pos = inFile(movedOn(r, remote.got));
+        state.fileIndex = at.file;
+        state.pos = at.pos;
     }
 
-    // A report's position, moved on at its speed since it was made.
+    // A position, moved on at its speed since it was taken.
     function movedOn(r, since) {
         return (r.pos || 0) + (r.paused ? 0 : (Date.now() - since) * (TICKS / 1000) * (r.rate || 1));
     }
 
-    // An action for the controlled device. What it will report is shown at once (changes: the report's fields as they
-    // will be); its next report confirms or corrects it.
+    // An action for the controlled device, on the book playing there; false when none is shown here (a word if nothing
+    // plays there; another book is loading otherwise). What it will report is shown at once (changes: the report's
+    // fields as they will be); its report after the action confirms or corrects that, and it's taken back if the action
+    // couldn't be sent.
     function remoteDo(op, data, changes) {
+        var to = remote, name = to.name || 'the other device';
+        if (!remoteOn()) {
+            if (!to.last.book) {
+                toast('Nothing is playing on ' + name);
+            }
+            return false;
+        }
         syncNow();
+        var before = to.last, got = to.got, sleepAt = to.sleepAt, shown = null;
         if (changes) {
-            remote.last = Object.assign({}, remote.last, { file: state.fileIndex, pos: state.pos }, changes);
-            remote.got = Date.now();
+            shown = to.last = Object.assign({}, before, { pos: bookPos() }, changes);
+            to.got = Date.now();
+            to.sleepAt = 'sleep' in changes ? to.got : sleepAt;
             syncNow();
             render();
         }
-        sendRemote(remote.id, op, data);
+        sendRemote(to.id, op, Object.assign({ tab: to.tab, book: state.detail.Book.Id }, data)).then(function (s) {
+            if (s === 'sent') {
+                return;
+            }
+            toast('Couldn\'t reach ' + name);
+            if (shown && remote === to && to.last === shown) {
+                to.last = before;
+                to.got = got;
+                to.sleepAt = sleepAt;
+                syncNow();
+                render();
+            }
+        });
+        return true;
     }
 
-    // The file and position a book position is at, as a report gives them.
+    // The file and position a book position is at.
     function remoteAt(bookTicks) {
         var total = state.detail.Book.DurationTicks, t = Math.max(0, Math.min(bookTicks, total - TICKS)), i = indexAt(state.detail.Files, t);
         return { file: i, pos: t - fileStart(i) };
@@ -2212,17 +2402,17 @@
 
     // The sleep timer to show: this device's, or the controlled device's as it last reported it.
     function shownSleep() {
-        if (!remoteOn()) {
+        if (!remoteDogEar()) {
             return sleep;
         }
-        var s = remote.last.sleep;
+        var s = remoteOn() && remote.last.sleep;
         if (!s) {
             return null;
         }
         if (s.mode === 'chapter') {
             return { mode: 'chapter', end: s.end };
         }
-        return s.paused ? { mode: 'time', left: s.left, pausedAt: remote.got } : { mode: 'time', endAt: remote.got + s.left };
+        return s.paused ? { mode: 'time', left: s.left, pausedAt: remote.sleepAt } : { mode: 'time', endAt: remote.sleepAt + s.left };
     }
 
     // Whether voice boost is offered: where the book plays can switch it.
@@ -4884,15 +5074,16 @@
 
     // The bar's Previous goes back to the start of the file once more than 5 s into it (seekPercent(0)), which in a
     // book of one file is the start of the book: it restarts the chapter, or goes to the one before, as the player's.
-    // A double click is Jellyfin's previous track (previousTrack, a chapter here).
+    // Jellyfin's handler still runs, and the click still reaches the page (jellyfin-web counts it as input, which puts
+    // its screensaver off): what the handler asks for during this click, seekPercent(0) or previousTrack, is that (see
+    // hookAndroid). A double click is Jellyfin's previous track (previousTrack, a chapter here).
+    var prevPress = false;
     document.addEventListener('click', function (e) {
         var btn = e.target && e.target.closest && e.target.closest('.nowPlayingBar .previousTrackButton');
-        if (!btn || e.detail > 1 || !chapterNavActive() || !followsPlayer()) {
-            return;
+        if (btn && e.detail <= 1 && chapterNavActive() && followsPlayer()) {
+            prevPress = true;
+            setTimeout(function () { prevPress = false; }, 0);
         }
-        e.stopPropagation();
-        syncNow();
-        prevChapter();
     }, true);
 
     // ------------------------------------------------------------------ up next (Jellyfin's "Up next" card)
