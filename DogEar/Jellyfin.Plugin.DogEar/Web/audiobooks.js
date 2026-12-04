@@ -3977,7 +3977,10 @@
                         '</div>' +
                         '<div class="sliderContainer flex" dir="ltr">' +
                             '<div class="positionTime abp-t-el"></div>' +
-                            '<div class="nowPlayingPositionSliderContainer"><input type="range" class="nowPlayingPositionSlider abp-range" min="0" max="1000" step="1" value="0" aria-label="Position in chapter"></div>' +
+                            '<div class="nowPlayingPositionSliderContainer"><input type="range" class="nowPlayingPositionSlider abp-range" min="0" max="1000" step="1" value="0" aria-label="Position in chapter">' +
+                                // The whole book under the chapter: Jellyfin's resume bar from its cards, not seekable.
+                                '<div class="itemProgressBar abp-book-bar hide" role="progressbar" aria-label="Whole book" aria-valuemin="0" aria-valuemax="100"><div class="itemProgressBarForeground"></div></div>' +
+                            '</div>' +
                             '<div class="runtime abp-t-rem"></div>' +
                         '</div>' +
                         '<div class="nowPlayingButtonsContainer focuscontainer-x justify-content-space-between">' +
@@ -4038,6 +4041,19 @@
         range.style.setProperty('--abp-fill', (range.value / 10) + '%');
     }
 
+    // The whole book's progress under the chapter's slider (percent, to a tenth), for a book of more than one chapter:
+    // with one, the slider is the whole book.
+    function renderBookBar(bar, percent, text) {
+        bar.classList.toggle('hide', percent == null);
+        if (percent == null || bar.__abpPercent === percent) {
+            return;
+        }
+        bar.__abpPercent = percent;
+        bar.firstChild.style.width = percent + '%';
+        bar.setAttribute('aria-valuenow', String(Math.round(percent)));
+        bar.setAttribute('aria-valuetext', text);
+    }
+
     // Writes only what changed: render runs every second while the player is open.
     function setText(node, text) {
         if (node && node.textContent !== text) {
@@ -4053,6 +4069,7 @@
             elapsed: q('.abp-t-el'),
             remaining: q('.abp-t-rem'),
             left: q('.abp-book-left'),
+            bookBar: q('.abp-book-bar'),
             playIcon: q('[data-act="play"] .material-icons'),
             playBtn: q('[data-act="play"]'),
             speed: q('.abp-speed-label'),
@@ -4103,7 +4120,9 @@
             setText(parts.remaining, '-' + fmt((c.DurationTicks - into) / r));
         }
         var total = d.Book.DurationTicks || 1;
-        setText(parts.left, Math.round(100 * pos / total) + '% · ' + human((total - pos) / r) + ' left' + (Math.abs(r - 1) > 0.01 ? ' at ' + r + '×' : ''));
+        var left = Math.round(100 * pos / total) + '% · ' + human((total - pos) / r) + ' left' + (Math.abs(r - 1) > 0.01 ? ' at ' + r + '×' : '');
+        setText(parts.left, left);
+        renderBookBar(parts.bookBar, list.length > 1 ? Math.min(100, Math.round(1000 * pos / total) / 10) : null, left);
         var playing = state.playing && !state.paused;
         var iconClass = 'material-icons ' + (playing ? 'pause_circle_filled' : 'play_circle_filled');
         if (parts.playIcon.className !== iconClass) {

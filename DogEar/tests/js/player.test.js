@@ -2024,6 +2024,36 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- the whole book's progress under the chapter's slider
+    {
+        const { w, doc } = await setup('#/home');
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const bar = doc.querySelector('.abp-player .abp-book-bar');
+        const fill = () => bar.querySelector('.itemProgressBarForeground').style.width;
+        check('book bar: shown under the chapter slider, at the book\'s progress', !!bar && !bar.classList.contains('hide') && fill() === '40%'
+            && bar.getAttribute('role') === 'progressbar' && bar.getAttribute('aria-valuenow') === '40' && /^40% · 18m left$/.test(bar.getAttribute('aria-valuetext')),
+            bar && [bar.className, fill(), bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuetext')].join(' | '));
+        check('book bar: not seekable (no slider, nothing to focus)', !bar.querySelector('input') && !bar.hasAttribute('tabindex'));
+        a.currentTime = 20 * 60 + 5;
+        await wait(300);
+        check('book bar: follows the listening, to a tenth of a percent', fill() === '66.9%' && bar.getAttribute('aria-valuenow') === '67', fill() + ' ' + bar.getAttribute('aria-valuenow'));
+        w.close();
+    }
+    {
+        const one = JSON.parse(JSON.stringify(single));
+        one.Chapters = [Object.assign({}, one.Chapters[0], { Title: 'Project Hail Mary', DurationTicks: 30 * MIN })];
+        one.HasEmbeddedChapters = false;
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': one });
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const bar = doc.querySelector('.abp-player .abp-book-bar');
+        check('book bar: none for a book of one chapter (its slider is the whole book)', !!bar && bar.classList.contains('hide'), bar && bar.className);
+        w.close();
+    }
+
     // ---------------- events: a file switch lands at once; the book's speed is the element's playbackRate only
     {
         const { w, calls, doc } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });

@@ -359,6 +359,7 @@ button.abp-card {
 .abp-range {
     -webkit-appearance: none;
     appearance: none;
+    display: block; /* no line box around it: its row is its own height, centred on the times beside it */
     width: 100%;
     height: 1.6em;
     margin: 0;
@@ -401,6 +402,21 @@ button.abp-card {
     border: 0;
     border-radius: 50%;
     background: var(--abp-accent);
+}
+
+/* The whole book under the chapter's slider: Jellyfin's resume bar (itemProgressBar), just below the slider without
+   moving the times beside it, which stay centred on the slider's track. It reaches a pixel into the buttons' row:
+   taps go through it. */
+.abp-player .nowPlayingPositionSliderContainer {
+    position: relative;
+}
+
+.abp-player .abp-book-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    pointer-events: none;
 }
 
 .abp-player .positionTime,
