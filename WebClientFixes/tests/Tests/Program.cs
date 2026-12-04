@@ -12,7 +12,10 @@ using Jellyfin.Plugin.WebClientFixes.Configuration;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -25,7 +28,11 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using AccessSchedule = Jellyfin.Database.Implementations.Entities.AccessSchedule;
+using BaseItemDto = MediaBrowser.Model.Dto.BaseItemDto;
 using JfUser = Jellyfin.Database.Implementations.Entities.User;
+using SaveReason = MediaBrowser.Model.Entities.UserDataSaveReason;
+using UpdateUserItemDataDto = MediaBrowser.Model.Dto.UpdateUserItemDataDto;
+using UserItemDataDto = MediaBrowser.Model.Dto.UserItemDataDto;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -37,66 +44,38 @@ void Check(string name, bool ok, string? detail = null)
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
 const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal";
-string AllBut(params string[] off) => string.Join(",", AllIds.Split(',').Where(id => !off.Contains(id)));
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
-cfg.FixNowPlayingStop = false;
-Check("config: one off", Enabled() == AllBut("nowplaying-stop"));
-cfg.FixNowPlayingStop = true;
-cfg.FixNativeSubtitles = false;
-Check("0.10: native-subtitles has its own switch", Enabled() == AllBut("native-subtitles"));
-cfg.FixNativeSubtitles = true;
-cfg.FixPauseKey = false;
-Check("0.11: pause-key has its own switch", Enabled() == AllBut("pause-key"));
-cfg.FixPauseKey = true;
-cfg.FixBitrateCap = false;
-Check("0.12: bitrate-cap has its own switch", Enabled() == AllBut("bitrate-cap"));
-cfg.FixBitrateCap = true;
-cfg.FixSubtitleOffset = false;
-cfg.FixDashboardPages = false;
-Check("0.13: subtitle-offset and dashboard-pages have their own switches", Enabled() == AllBut("subtitle-offset", "dashboard-pages"));
-cfg.FixSubtitleOffset = true;
-cfg.FixDashboardPages = true;
-cfg.FixHomeRefresh = false;
-cfg.FixAppFullscreen = false;
-Check("0.14: home-refresh and app-fullscreen have their own switches", Enabled() == AllBut("home-refresh", "app-fullscreen"));
-cfg.FixHomeRefresh = true;
-cfg.FixAppFullscreen = true;
-cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = false;
-Check("0.15: the five new fixes have their own switches", Enabled() == AllBut("home-rows", "shuffle-order", "app-links", "stream-position"));
-cfg.FixHomeRows = cfg.FixShuffleOrder = cfg.FixAppLinks = cfg.FixStreamPosition = true;
-cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = false;
-Check("0.15: the six newer fixes have their own switches", Enabled() == AllBut("app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite"));
-cfg.FixAppAutoplay = cfg.FixAppBitrate = cfg.FixMouseCursor = cfg.FixLetterBar = cfg.FixCardOverlay = cfg.FixPlayingFavorite = true;
-Check("0.15: the six newer fixes are evidence-checked, named and logged with their issues", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => FixCatalog.Find(id) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Contains('#')));
-foreach (var (id, set) in new (string, Action<bool>)[] { ("tv-header", v => cfg.FixTvHeader = v), ("kde-media-keys", v => cfg.FixKdeMediaKeys = v), ("user-policy", v => cfg.FixUserPolicy = v), ("server-name", v => cfg.FixServerName = v) })
+// Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
+var fixesSwitched = new List<string>();
+var switchOf = new Dictionary<string, string>();
+foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool) && p.Name != nameof(PluginConfiguration.AutoRetire)))
 {
-    set(false);
-    Check($"0.16: {id} has its own switch", Enabled() == AllBut(id), Enabled());
-    set(true);
+    p.SetValue(cfg, false);
+    var off = AllIds.Split(',').Except(cfg.EnabledFixes()).ToList();
+    p.SetValue(cfg, true);
+    Check($"config: {p.Name} switches off one fix, its own", off.Count == 1 && !fixesSwitched.Contains(off[0]), string.Join(",", off));
+    fixesSwitched.AddRange(off);
+    if (off.Count == 1)
+    {
+        switchOf[off[0]] = p.Name;
+    }
 }
-// user-policy wasn't reported to Jellyfin: no issue to name.
-Check("0.16: the four new fixes are evidence-checked, named and logged with their issues", new[] { ("tv-header", "#8868"), ("kde-media-keys", "#5208"), ("user-policy", ""), ("server-name", "#8753") }.All(t => FixCatalog.Find(t.Item1) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Length > 0 && f.Logged.Contains(t.Item2, StringComparison.Ordinal)));
-// 0.17's six: each its own switch, evidence-checked, named and logged with its issue, and after the fix just before it.
-var catalogIds = FixCatalog.All.Select(f => f.Id).ToList();
-foreach (var (id, set, issue, after) in new (string, Action<bool>, string, string)[]
-{
-    ("cast-rejoin", v => cfg.FixCastRejoin = v, "#459", "app-bitrate"), ("tv-guide-scroll", v => cfg.FixTvGuideScroll = v, "#5705", "tv-header"),
-    ("episode-end", v => cfg.FixEpisodeEnd = v, "jellyfin-desktop #634", "kde-media-keys"), ("ui-language", v => cfg.FixUiLanguage = v, "#18516", "server-name"),
-    ("cast-repair", v => cfg.FixCastRepair = v, "#1842", "ui-language"), ("parental-refusal", v => cfg.FixParentalRefusal = v, "#17740", "cast-repair")
-})
-{
-    set(false);
-    Check($"0.17: {id} has its own switch", Enabled() == AllBut(id), Enabled());
-    set(true);
-    Check($"0.17: {id} is evidence-checked, named and logged with its issue, after {after}", FixCatalog.Find(id) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Contains(issue, StringComparison.Ordinal) && catalogIds.IndexOf(id) == catalogIds.IndexOf(after) + 1);
-}
+
+Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
+// Every fix is named and logged with the issue it works around (three were never reported to Jellyfin), and checked for
+// evidence before it retires but for two with nothing to watch (app-links, dashboard-pages); native-subtitles' check is
+// settled by one look, which its Waiting says it waits for.
+var unreported = new[] { "wake-audio", "nowplaying-stop", "user-policy" };
+Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
+Check("catalogue: evidence-checked but app-links and dashboard-pages (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)) == "app-links:none,dashboard-pages:none", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)));
+Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
-var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", new[] { "stale-player", "wake-audio" });
+var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", ScriptModes.AllFix(new[] { "stale-player", "wake-audio" }));
 Check("inject: tag with version and fixes", injected.Contains("<script defer src=\"../WebClientFixes/fixes.js?v=1.0.0.0\" data-f=\"stale-player,wake-audio\"></script>", StringComparison.Ordinal), injected);
 Check("inject: ahead of jellyfin-web", injected.IndexOf("fixes.js", StringComparison.Ordinal) < injected.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-Check("inject: once", FixesInjectionStartupFilter.Inject(injected, "1.0.0.0", new[] { "x" }) == injected);
+Check("inject: once", FixesInjectionStartupFilter.Inject(injected, "1.0.0.0", ScriptModes.AllFix(new[] { "x" })) == injected);
 var withModes = FixesInjectionStartupFilter.Inject(Page, "0.10.0.0", new ScriptModes(new[] { "wake-audio" }, new[] { "stale-player", "native-subtitles" }, new[] { "nowplaying-stop" }));
 Check("0.14: modes in data attributes: data-f repair, data-c check, data-w watch; the URL only the version", withModes.Contains("fixes.js?v=0.10.0.0\" data-f=\"wake-audio\" data-c=\"stale-player,native-subtitles\" data-w=\"nowplaying-stop\"></script>", StringComparison.Ordinal), withModes);
 Check("0.14: nothing checked or watched: no data-c or data-w", FixesInjectionStartupFilter.Inject(Page, "1", ScriptModes.AllFix(new[] { "wake-audio" })).Contains("fixes.js?v=1\" data-f=\"wake-audio\"></script>", StringComparison.Ordinal));
@@ -269,8 +248,8 @@ var np = S(r, "nowplaying-stop");
 Check("retire: the bug while checking: on until the next upgrade", np.Mode == FixMode.Active && np.Until is null && np.Reason!.Contains("12.5.0 still needs it (on Test Phone: Cannot read", StringComparison.Ordinal), np.Reason);
 r.Record("nowplaying-stop", "clean", "d2", "Test Tablet", null);
 Check("retire: no checks once it's on again", S(r, "nowplaying-stop").Mode == FixMode.Active && S(r, "nowplaying-stop").Clean == 0);
-r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)");
-Check("retire: Jellyfin's own subtitle element: retired at once", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.5.0");
+r.Record("native-subtitles", "fixed", "d5", "Test Desktop", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)");
+Check("retire: Jellyfin's own subtitle element (fixed): retired at once, saying what the device saw", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.5.0" && S(r, "native-subtitles").Reason == "Jellyfin 12.5.0 handled it by itself (on Test Desktop: subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)): retired", S(r, "native-subtitles").Reason);
 Check("retire: retired fixes aren't in the script at all", Modes(r, conf) == "f=nowplaying-stop c= w=stale-player", Modes(r, conf));
 
 var again = R();
@@ -333,15 +312,17 @@ Check("retire: a downgrade starts no checks", r.Snapshot().Values.All(s => s.Mod
 now = now.AddDays(1);
 r = R();
 r.OnStartup(new Version(12, 9, 0), conf);
+// A device runs the script it loaded until its page reloads: those from 0.17.0 and before sent "jellyfin-own" and "native".
 r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+Check("0.17.1 retire: an older script's 'jellyfin-own' still retires the subtitle fix at once", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.9.0", S(r, "native-subtitles").Reason);
 r.Record("nowplaying-stop", "native", "d1", "Test Phone", null);
-Check("retire: 'native' counts as the bug", S(r, "nowplaying-stop").Mode == FixMode.Active);
+Check("retire: an older script's 'native' counts as the bug", S(r, "nowplaying-stop").Mode == FixMode.Active && S(r, "nowplaying-stop").Reason!.Contains("still needs it", StringComparison.Ordinal));
 Check("retire: Restore turns a retired fix back on", r.Restore("native-subtitles") && S(r, "native-subtitles").Mode == FixMode.Active && S(r, "native-subtitles").Reason == "turned back on by an admin" && !r.Restore("made-up"));
-r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+r.Record("native-subtitles", "fixed", "d5", "Test Desktop", null);
 Check("retire: ...and isn't checked again until the next upgrade", S(r, "native-subtitles").Mode == FixMode.Active);
 r = R();
 r.OnStartup(new Version(12, 9, 1), conf);
-r.Record("native-subtitles", "jellyfin-own", "d5", "Test Desktop", null);
+r.Record("native-subtitles", "fixed", "d5", "Test Desktop", null);
 conf.FixNativeSubtitles = false;
 r.SwitchesChanged(conf);
 Check("retire: switching a retired fix off keeps it retired", S(r, "native-subtitles").Mode == FixMode.Retired);
@@ -468,6 +449,34 @@ solo.Record("wake-audio", "clean", "second-phone", "Second Phone", null);
 ws = S(solo, "wake-audio");
 Check("0.11 retire: ...a second device: off, and watched", ws.Mode == FixMode.Watching && ws.Reason!.Contains("on 2 devices", StringComparison.Ordinal), ws.Reason);
 
+// 0.17.1: "fixed" (one look settled that Jellyfin handles the bug) retires at once any fix with a Waiting, and only
+// while it is checked; from a fix checked by clean passes it changes nothing (one device alone can't retire that). A
+// one-look check that runs out says what it was still waiting for.
+var lookCatalog = FixCatalog.All.Select(f => f.Id == "pause-key" ? f with { Waiting = "a Pause press from a TV's remote" } : f).ToList();
+var oneLook = new FixRetirement(Path.Combine(dir, "onelook", "retirement.json"), rlog, () => now, lookCatalog);
+var oneConf = new PluginConfiguration();
+oneLook.OnStartup(new Version(12, 5, 0), oneConf);
+Check("0.17.1 retire: fixed while a fix is simply on: nothing", oneLook.Record("pause-key", "fixed", "tv1", "Living Room TV", null) && S(oneLook, "pause-key").Mode == FixMode.Active);
+oneLook.OnStartup(new Version(12, 6, 0), oneConf);
+oneLook.Record("pause-key", "fixed", "tv1", "Living Room TV", "Jellyfin handled the remote's Pause key");
+Check("0.17.1 retire: fixed from any fix with a Waiting: retired at once, saying what the device saw", S(oneLook, "pause-key").Mode == FixMode.Retired && S(oneLook, "pause-key").FixedOn == "12.6.0" && S(oneLook, "pause-key").Reason == "Jellyfin 12.6.0 handled it by itself (on Living Room TV: Jellyfin handled the remote's Pause key): retired", S(oneLook, "pause-key").Reason);
+Check("0.17.1 retire: fixed from a fix checked by clean passes: still checking (one device alone can't retire it)", oneLook.Record("stale-player", "fixed", "p1", "Phone", null) && S(oneLook, "stale-player").Mode == FixMode.Checking && S(oneLook, "stale-player").Clean == 0);
+oneLook.Record("native-subtitles", "clean", "p1", "Desk", null);
+now = now.AddDays(30).AddMinutes(1);
+oneLook.Expire();
+var waited = S(oneLook, "native-subtitles");
+Check("0.17.1 retire: a one-look check that runs out says what it waited for (its Waiting), not a count", waited.Mode == FixMode.Active && waited.Clean == 0 && waited.Reason!.Contains("(still waiting for a video with subtitles in a Chromium browser on a computer)", StringComparison.Ordinal), waited.Reason);
+Check("0.17.1 retire: ...and one checked by clean passes its count, of what a check needs", S(oneLook, "stale-player").Reason!.Contains($"(0 of {FixRetirement.CleanNeeded} clean passes, on 0 of {FixRetirement.DaysNeeded} days, on 0 of {FixRetirement.DevicesNeeded} devices)", StringComparison.Ordinal), S(oneLook, "stale-player").Reason);
+// A retirement.json from 0.17.0, with the subtitle fix being checked, loads, and takes an older script's reports.
+var oldDir = Path.Combine(dir, "old");
+Directory.CreateDirectory(oldDir);
+File.WriteAllText(Path.Combine(oldDir, "retirement.json"), "{\"LastJellyfinVersion\": \"12.5.0\", \"Fixes\": {\"native-subtitles\": {\"Mode\": \"Checking\", \"Since\": \"2026-12-01T10:00:00Z\", \"Until\": \"2099-12-31T10:00:00Z\", \"JellyfinVersion\": \"12.5.0\", \"Clean\": 0, \"CleanDays\": [], \"LastCleanByDevice\": {}, \"Reason\": \"Jellyfin was upgraded from 12.4.0 to 12.5.0: checking whether it still needs this fix, until 2099-12-31 at the latest\"}}, \"Switches\": {\"native-subtitles\": true, \"auto-retire\": true}}");
+var old = new FixRetirement(Path.Combine(oldDir, "retirement.json"), rlog, () => now);
+old.OnStartup(new Version(12, 5, 0), oneConf);
+Check("0.17.1 retire: a 0.17.0 retirement.json loads (the subtitle fix still checking)", S(old, "native-subtitles").Mode == FixMode.Checking && old.Modes(oneConf).Check.Contains("native-subtitles"));
+old.Record("native-subtitles", "native", "d5", "Test Desktop", "subtitle styling Auto: the browser's text track (Chrome 157)");
+Check("0.17.1 retire: ...and an older script's 'native' keeps the fix on, as the bug", S(old, "native-subtitles").Mode == FixMode.Active && S(old, "native-subtitles").Reason!.Contains("12.5.0 still needs it (on Test Desktop: subtitle styling Auto: the browser's text track", StringComparison.Ordinal), S(old, "native-subtitles").Reason);
+
 File.WriteAllText(file, "{ not json");
 var warnLog = new ListLogger();
 var unreadable = new FixRetirement(file, warnLog, () => now);
@@ -499,7 +508,8 @@ Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-aud
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
 Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
-Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "probe" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence" && status.Single(x => x.Id == "bitrate-cap").Checks == "evidence" && status.Single(x => x.Id == "dashboard-pages").Checks == "none");
+Check("0.17.1 api: status says what a one-look check waits for, and what a check needs (the page reads them)", status.Single(x => x.Id == "native-subtitles").Waiting == "a video with subtitles in a Chromium browser on a computer" && spStatus.Waiting is null && status.All(x => x.CleanNeeded == FixRetirement.CleanNeeded && x.DaysNeeded == FixRetirement.DaysNeeded && x.DevicesNeeded == FixRetirement.DevicesNeeded));
+Check("0.17.1 api: an older script's results are taken", Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "native" }) is NoContentResult && Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "jellyfin-own" }) is NoContentResult && Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "fixed" }) is NoContentResult);
 // parental-refusal: a user refused by their access schedule still reports (Jellyfin's policy for a sign-in without the schedule).
 Check("0.17 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
@@ -512,13 +522,14 @@ var gz = Controller(log2);
 gz.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
 gz.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate";
 var gzScript = gz.GetScript() as FileContentResult;
-string Gunzip(byte[] b)
+string ReadAll(Stream s)
 {
-    using var input = new MemoryStream(b);
-    using var unzip = new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress);
-    using var reader = new StreamReader(unzip);
+    using var reader = new StreamReader(s);
     return reader.ReadToEnd();
 }
+
+string Gunzip(byte[] b) => ReadAll(new System.IO.Compression.GZipStream(new MemoryStream(b), System.IO.Compression.CompressionMode.Decompress));
+string Unbrotli(byte[] b) => ReadAll(new System.IO.Compression.BrotliStream(new MemoryStream(b), System.IO.Compression.CompressionMode.Decompress));
 
 Check("0.14 api: gzipped when the device takes gzip, and the same script inside", gzScript is not null && gz.Response.Headers.ContentEncoding == "gzip" && gz.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Gunzip(gzScript.FileContents) == text && gzScript.FileContents.Length * 2 < script!.FileContents.Length, $"{gzScript?.FileContents.Length} vs {script?.FileContents.Length}");
 Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
@@ -528,14 +539,6 @@ var br = Controller(log2);
 br.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0");
 br.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate, br, zstd";
 var brScript = br.GetScript() as FileContentResult;
-string Unbrotli(byte[] b)
-{
-    using var input = new MemoryStream(b);
-    using var unzip = new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress);
-    using var reader = new StreamReader(unzip);
-    return reader.ReadToEnd();
-}
-
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
 string source;
@@ -545,11 +548,31 @@ using (var reader = new StreamReader(res))
     source = reader.ReadToEnd();
 }
 
-var sourceLines = source.Split('\n');
+string configPage;
+using (var res = typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.WebClientFixes.Configuration.configPage.html")!)
+using (var reader = new StreamReader(res))
+{
+    configPage = reader.ReadToEnd();
+}
+
+// A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
+// these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
+var serverOnly = new[] { "playing-favorite" };
+var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
+Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
+// A fix settled by one look calls fixed('<id>', ...), which stands it down on the device at once, and the server takes
+// that only from a fix with a Waiting (whose clean passes it ignores): one without a Waiting would stop repairing there
+// while the server kept checking it, and a Waiting on a fix that doesn't call fixed() would drop its clean passes.
+var oneLookInScript = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"\bfixed\('([a-z-]+)'").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal));
+Check("0.17.1 catalogue: the fixes fixes.js settles by one look (fixed) are exactly those with a Waiting", oneLookInScript.Length > 0 && oneLookInScript == string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id).Order(StringComparer.Ordinal)), oneLookInScript);
+var pageSwitches = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "type=\"checkbox\" id=\"(\\w+)\"").Select(m => m.Groups[1].Value));
+Check("catalogue: the settings page has every fix's switch once, in catalogue order, then AutoRetire", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Append("AutoRetire")), pageSwitches);
+var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
 var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
-bool IsComment(string l) => l.TrimStart().StartsWith("//", StringComparison.Ordinal);
-// Every line sent is a line of the source, in order, and every line left out is a whole-line comment or the header.
+bool Dropped(string l) => l.Length == 0 || l.StartsWith("//", StringComparison.Ordinal);
+// 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
+// whole-line comment, a blank line or the header.
 var at = 0;
 var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1;
 var onlyComments = true;
@@ -557,7 +580,7 @@ foreach (var line in sentLines)
 {
     while (at < sourceLines.Length && sourceLines[at] != line)
     {
-        onlyComments &= at < headerLines || IsComment(sourceLines[at]);
+        onlyComments &= at < headerLines || Dropped(sourceLines[at]);
         at++;
     }
 
@@ -567,12 +590,13 @@ foreach (var line in sentLines)
 
 for (; at < sourceLines.Length; at++)
 {
-    onlyComments &= IsComment(sourceLines[at]);
+    onlyComments &= Dropped(sourceLines[at]);
 }
 
-var commentLines = sourceLines.Skip(headerLines).Count(IsComment);
-Check("0.15 api: the script is sent as fixes.js less its header and whole-line comments", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - commentLines && !sentLines.Any(IsComment) && text.Length * 4 < source.Length * 3, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
-Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';\n" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
+var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
+Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
+Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
+Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
 // ...and it still parses: node --check, where node is installed (the jsdom tests run on node).
 var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
 File.WriteAllText(sentFile, text);
@@ -655,13 +679,13 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal\"></script>", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"" + AllIds + "\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
-    liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
+    liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"" + string.Join(",", AllIds.Split(',').Except(new[] { "app-links", "dashboard-pages", "native-subtitles" })) + "\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -859,7 +883,8 @@ cfg.FixParentalRefusal = true;
 using (var parentalHttp = new HttpClient())
 {
     // Each a minute after the last (a device's refusals count once a minute), unless soon.
-    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet", bool soon = false)
+    var exposed = string.Empty; // the last answer's Access-Control-Expose-Headers
+    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet", bool soon = false, string? origin = null)
     {
         parentalClock.Now += soon ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(61);
         var req = new HttpRequestMessage(path == "/Users/AuthenticateByName" ? HttpMethod.Post : HttpMethod.Get, parentalBase + path);
@@ -875,7 +900,13 @@ using (var parentalHttp = new HttpClient())
             req.Headers.Add("X-Test-Code", code);
         }
 
+        if (origin is not null)
+        {
+            req.Headers.Add("Origin", origin);
+        }
+
         using var resp = await parentalHttp.SendAsync(req);
+        exposed = resp.Headers.TryGetValues("Access-Control-Expose-Headers", out var exposedHeaders) ? string.Join(",", exposedHeaders) : string.Empty;
         return (resp.StatusCode, resp.Headers.TryGetValues(ParentalRefusalStartupFilter.ErrorCodeHeader, out var codes) ? string.Join("|", codes) : string.Empty);
     }
 
@@ -885,6 +916,12 @@ using (var parentalHttp = new HttpClient())
 
     var outside = await Ask(kid);
     Check("0.17 parental: a user outside their access schedule: the 403 says ParentalControl, looked up once, counted, logged with the issue", outside == refused && world.Lookups == 1 && Stepped() == 1 && parentalLogger.Lines.Count == 1 && parentalLogger.Lines[0].Contains("#17740", StringComparison.Ordinal) && parentalLogger.Lines[0].Contains("kid-tablet", StringComparison.Ordinal), $"{outside} lookups {world.Lookups} {string.Join(" | ", parentalLogger.Lines)}");
+    // 0.17.1: a jellyfin-web on another origin can read the code only if the refusal exposes it (Jellyfin's CORS exposes
+    // no header). Within the minute, so not counted again.
+    var crossOrigin = await Ask(kid, origin: "https://web.example", soon: true);
+    var crossExposed = exposed;
+    var sameOrigin = await Ask(kid, soon: true);
+    Check("0.17.1 parental: from another origin, the code exposed to it; from the server's own page, nothing added", crossOrigin == refused && crossExposed == ParentalRefusalStartupFilter.ErrorCodeHeader && sameOrigin == refused && exposed.Length == 0 && Stepped() == 1, $"{crossOrigin} '{crossExposed}' {sameOrigin} '{exposed}' {Stepped()}");
     var lookups = world.Lookups;
     var inside = await Ask(allowedKid);
     Check("0.17 parental: inside the schedule: 200, no code, nobody looked up", inside == (HttpStatusCode.OK, string.Empty) && world.Lookups == lookups, $"{inside} lookups {world.Lookups - lookups}");
@@ -958,6 +995,309 @@ using (var parentalHttp = new HttpClient())
 
 await parentalApp.StopAsync();
 
+// ---------------- 0.17.1: playing-favorite on the server: a favourite set while the item plays survives its reports
+// Jellyfin 12.4's user data (FavoriteWorld): each copy of an item holds the user data it was loaded with, refreshed only
+// by a save through that copy, and every save writes every field and is announced on the saving thread. A Playback is
+// SessionManager's: its session's own copy, loaded as playback starts, read for each report's save. The favourite
+// button loads a copy of its own (as for a song). After the parental test: this sets FixRetirement.Current too.
+var fav = new FavoriteWorld();
+var favUsers = new Dictionary<Guid, JfUser>();
+var favSessions = new List<SessionInfo>();
+var favSessionManager = Fake<ISessionManager>.Of((m, a) => m.Name == "get_Sessions" ? favSessions : null);
+var favUserManager = Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? favUsers.GetValueOrDefault((Guid)a![0]!) : null);
+JfUser FavUser(string name)
+{
+    var u = new JfUser(name, "test-auth", "test-reset");
+    favUsers[u.Id] = u;
+    return u;
+}
+
+SessionInfo FavSession(JfUser u, string device)
+{
+    var session = new SessionInfo(favSessionManager, NullLogger.Instance) { Id = device, UserId = u.Id, DeviceId = device + "-id", DeviceName = device, Client = "Jellyfin Android" };
+    favSessions.Add(session);
+    return session;
+}
+
+var listener = FavUser("listener");
+var otherListener = FavUser("other-listener");
+var phone = FavSession(listener, "Pixel 8");
+var favLogger = new ListLogger();
+var favLog = new FixLog(favLogger);
+var favClock = new ManualClock();
+var favRetire = new FixRetirement(Path.Combine(dir, "favorite", "retirement.json"), rlog, () => favClock.Now.UtcDateTime);
+favRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixPlayingFavorite = true;
+var favService = new PlayingFavoriteService(fav, favUserManager, favSessionManager, favLog, favLogger, favClock);
+await favService.StartAsync(CancellationToken.None);
+int FavStepped() => favLog.Status().Single(x => x.Id == "playing-favorite").Count;
+string Saves()
+{
+    var saves = string.Join(",", fav.Saves);
+    fav.Saves.Clear();
+    return saves;
+}
+
+var song = Guid.NewGuid();
+var play = new Playback(fav, listener, phone, song);
+fav.MarkFavorite(listener, song, true);
+var rememberedWhilePlaying = favService.Remembered == 1;
+Saves();
+play.Progress(10);
+Check("0.17.1 favorite: set while a song plays, undone by the progress report's save: put back at once (once, the save not heard again), counted, logged with the device and the issue",
+    fav.IsFavorite(listener, song) && rememberedWhilePlaying && Saves() == "PlaybackProgress,UpdateUserRating" && fav.MaxDepth == 2 && FavStepped() == 1 &&
+    favLogger.Lines.Count == 1 && favLogger.Lines[0].Contains("#14981", StringComparison.Ordinal) && favLogger.Lines[0].Contains("Pixel 8", StringComparison.Ordinal) && favLogger.Lines[0].Contains("progress report", StringComparison.Ordinal),
+    $"{fav.IsFavorite(listener, song)} {string.Join(" | ", favLogger.Lines)}");
+play.Progress(20);
+var keptByProgress = fav.IsFavorite(listener, song) && Saves() == "PlaybackProgress";
+play.Stop();
+Check("0.17.1 favorite: the session's copy refreshed by that save: the next report and the stop keep it, nothing more done, forgotten at the stop",
+    keptByProgress && fav.IsFavorite(listener, song) && Saves() == "PlaybackFinished" && FavStepped() == 1 && favService.Remembered == 0);
+
+// Taken off, undone by the stop report itself.
+var song2 = Guid.NewGuid();
+fav.MarkFavorite(listener, song2, true); // nothing playing: not remembered
+var notRemembered = favService.Remembered == 0;
+var play2 = new Playback(fav, listener, phone, song2);
+fav.MarkFavorite(listener, song2, false);
+Saves();
+play2.Stop();
+Check("0.17.1 favorite: taken off while playing, undone by the stop report's save: taken off again, forgotten; a favourite set while nothing plays isn't remembered",
+    notRemembered && !fav.IsFavorite(listener, song2) && Saves() == "PlaybackFinished,UpdateUserRating" && FavStepped() == 2 && favService.Remembered == 0, $"{fav.IsFavorite(listener, song2)}");
+
+// No favourite changed: a playback, and a like while it plays (a rating save carrying the favourite as it is).
+var song3 = Guid.NewGuid();
+var play3 = new Playback(fav, listener, phone, song3);
+fav.Like(listener, song3);
+play3.Progress(10);
+play3.Stop();
+Check("0.17.1 favorite: no favourite changed (a like while it plays): nothing done", !fav.IsFavorite(listener, song3) && Saves() == "PlaybackStart,UpdateUserRating,PlaybackProgress,PlaybackFinished" && FavStepped() == 2 && favService.Remembered == 0);
+
+// Changed and changed back before the next report: the report writes what the user chose last.
+var song4 = Guid.NewGuid();
+var play4 = new Playback(fav, listener, phone, song4);
+fav.MarkFavorite(listener, song4, true);
+fav.MarkFavorite(listener, song4, false);
+Saves();
+play4.Progress(10);
+play4.Stop();
+Check("0.17.1 favorite: set and taken off again before the next report: nothing done", !fav.IsFavorite(listener, song4) && Saves() == "PlaybackProgress,PlaybackFinished" && FavStepped() == 2);
+
+// Another user's playback of the song: not this user's choice to keep.
+var song5 = Guid.NewGuid();
+var tablet = FavSession(otherListener, "Galaxy Tab");
+var play5 = new Playback(fav, otherListener, tablet, song5);
+fav.MarkFavorite(listener, song5, true);
+var notTheirs = favService.Remembered == 0;
+play5.Stop();
+favSessions.Remove(tablet);
+Check("0.17.1 favorite: a favourite set for a song another user plays: not remembered, nothing done", notTheirs && fav.IsFavorite(listener, song5) && FavStepped() == 2);
+
+// Switched off: the bug (the world reproduces it); back on, no restart: put back.
+cfg.FixPlayingFavorite = false;
+var song6 = Guid.NewGuid();
+var play6 = new Playback(fav, listener, phone, song6);
+fav.MarkFavorite(listener, song6, true);
+Saves();
+play6.Progress(10);
+var undoneWhenOff = !fav.IsFavorite(listener, song6) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 2;
+cfg.FixPlayingFavorite = true;
+fav.MarkFavorite(listener, song6, true);
+Saves();
+play6.Progress(20);
+Check("0.17.1 favorite: switched off: the progress report's save undoes it, nothing remembered or done; back on, no restart: put back", undoneWhenOff && fav.IsFavorite(listener, song6) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 3, $"{undoneWhenOff}");
+play6.Stop();
+
+// A restart: nothing remembered, so nothing is put back (a guess could undo a newer choice).
+var song7 = Guid.NewGuid();
+var play7 = new Playback(fav, listener, phone, song7);
+fav.MarkFavorite(listener, song7, true);
+await favService.StopAsync(CancellationToken.None);
+favService = new PlayingFavoriteService(fav, favUserManager, favSessionManager, favLog, favLogger, favClock);
+await favService.StartAsync(CancellationToken.None);
+Saves();
+play7.Progress(10);
+Check("0.17.1 favorite: after a restart (the choice made before it): nothing remembered, nothing done", !fav.IsFavorite(listener, song7) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 3);
+play7.Stop();
+
+// A day without a report: forgotten (and pruned as another choice is remembered).
+var song8 = Guid.NewGuid();
+var play8 = new Playback(fav, listener, phone, song8);
+fav.MarkFavorite(listener, song8, true);
+favClock.Now += PlayingFavoriteService.ForgetAfter;
+var laptop = FavSession(listener, "Laptop");
+var song9 = Guid.NewGuid();
+var play9 = new Playback(fav, listener, laptop, song9);
+fav.MarkFavorite(listener, song9, true);
+var pruned = favService.Remembered == 1;
+Saves();
+play8.Progress(10);
+Check("0.17.1 favorite: remembered a day at most: a stop that never came is forgotten (and dropped as another is remembered), nothing done", pruned && !fav.IsFavorite(listener, song8) && Saves() == "PlaybackProgress" && FavStepped() == 3);
+play9.Stop();
+Check("0.17.1 favorite: ...the other choice, made since, still remembered: put back at its stop", fav.IsFavorite(listener, song9) && Saves() == "PlaybackFinished,UpdateUserRating" && FavStepped() == 4 && favService.Remembered == 0);
+play8.Stop();
+favSessions.Remove(laptop);
+
+// The same song on two devices of the user, both loaded before the choice: the first one stopping leaves the choice for
+// the other, whose report's undoing is put back, for that device.
+var song14 = Guid.NewGuid();
+var favSpeaker = FavSession(listener, "Kitchen speaker");
+var onPhone14 = new Playback(fav, listener, phone, song14);
+var onSpeaker14 = new Playback(fav, listener, favSpeaker, song14);
+fav.MarkFavorite(listener, song14, true);
+Saves();
+onPhone14.Stop();
+var leftForSpeaker = fav.IsFavorite(listener, song14) && Saves() == "PlaybackFinished,UpdateUserRating" && favService.Remembered == 1;
+onSpeaker14.Progress(10);
+Check("0.17.1 favorite: the same song on two devices: the first stop leaves the choice for the other, whose report's undoing is put back, logged for that device",
+    leftForSpeaker && fav.IsFavorite(listener, song14) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 6 && favLogger.Lines[^1].Contains("on Kitchen speaker", StringComparison.Ordinal),
+    $"{leftForSpeaker} {string.Join(" | ", favLogger.Lines)}");
+onSpeaker14.Stop();
+Check("0.17.1 favorite: ...forgotten once it has stopped on both", favService.Remembered == 0 && fav.IsFavorite(listener, song14) && Saves() == "PlaybackFinished");
+favSessions.Remove(favSpeaker);
+
+// Another plugin marking a second song from inside the fix's own save (on the same thread): that save is looked at too.
+var song15 = Guid.NewGuid();
+var song16 = Guid.NewGuid();
+var favRadio = FavSession(listener, "Radio");
+var play15 = new Playback(fav, listener, phone, song15);
+var play16 = new Playback(fav, listener, favRadio, song16);
+fav.MarkFavorite(listener, song15, true);
+void AlsoMark(object? sender, UserDataSaveEventArgs e)
+{
+    if (e.Item?.Id == song15 && e.SaveReason == SaveReason.UpdateUserRating && !fav.IsFavorite(listener, song16))
+    {
+        fav.MarkFavorite(listener, song16, true);
+    }
+}
+
+fav.UserDataSaved += AlsoMark;
+Saves();
+play15.Progress(10); // undone, and put back: AlsoMark marks song16 from inside that save
+fav.UserDataSaved -= AlsoMark;
+play16.Progress(10);
+Check("0.17.1 favorite: a save made from inside the fix's own (another plugin's, for another song playing) is looked at: its undoing is put back too",
+    fav.IsFavorite(listener, song15) && fav.IsFavorite(listener, song16) && Saves() == "PlaybackProgress,UpdateUserRating,UpdateUserRating,PlaybackProgress,UpdateUserRating" && FavStepped() == 8,
+    $"{fav.IsFavorite(listener, song16)} {FavStepped()}");
+play15.Stop();
+play16.Stop();
+favSessions.Remove(favRadio);
+
+// A failure is logged, and the save stands as Jellyfin made it.
+var brokenWorld = new FavoriteWorld();
+var brokenService = new PlayingFavoriteService(brokenWorld, Fake<IUserManager>.Of((m, a) => throw new InvalidOperationException("no users")), favSessionManager, favLog, favLogger, favClock);
+await brokenService.StartAsync(CancellationToken.None);
+var brokenSong = Guid.NewGuid();
+var brokenPlay = new Playback(brokenWorld, listener, phone, brokenSong);
+var threw = false;
+try
+{
+    brokenWorld.MarkFavorite(listener, brokenSong, true);
+    brokenPlay.Stop();
+}
+catch (Exception)
+{
+    threw = true;
+}
+
+await brokenService.StopAsync(CancellationToken.None);
+Check("0.17.1 favorite: a lookup that fails: logged, the save goes on as Jellyfin made it", !threw && !brokenWorld.IsFavorite(listener, brokenSong) && brokenWorld.Saves.Last() == SaveReason.PlaybackFinished && favLogger.Lines.Any(l => l.Contains("could not look at a user data save", StringComparison.Ordinal)), string.Join(" | ", favLogger.Lines));
+
+// Checking, after a Jellyfin upgrade.
+favRetire.OnStartup(new Version(12, 5, 0), cfg);
+var favChecking = S(favRetire, "playing-favorite").Mode == FixMode.Checking;
+// A video whose copy is the session's own (LibraryManager keeps videos): Jellyfin 12.4 keeps it, which tells nothing.
+var video = Guid.NewGuid();
+var playVideo = new Playback(fav, listener, phone, video);
+fav.MarkFavorite(listener, video, true, playVideo.Copy);
+Saves();
+playVideo.Progress(10);
+playVideo.Stop();
+Check("0.17.1 favorite check: set through the session's own copy (a kept video): kept, and no clean pass (not the situation)", favChecking && fav.IsFavorite(listener, video) && Saves() == "PlaybackProgress,PlaybackFinished" && S(favRetire, "playing-favorite").Clean == 0 && S(favRetire, "playing-favorite").Mode == FixMode.Checking);
+var song10 = Guid.NewGuid();
+var play10 = new Playback(fav, listener, phone, song10);
+fav.MarkFavorite(listener, song10, true);
+Saves();
+play10.Progress(10);
+var favBug = S(favRetire, "playing-favorite");
+Check("0.17.1 favorite check: undone by the progress report: the bug, for the device playing it (on until the next upgrade), and put back",
+    favBug.Mode == FixMode.Active && favBug.Reason!.Contains("on Pixel 8: the server's progress report undid a favourite set while the item played", StringComparison.Ordinal) && fav.IsFavorite(listener, song10) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 9, favBug.Reason);
+play10.Stop();
+
+// Checking again after the next upgrade: a video on two devices of the user, the favourite set through the TV's copy (the
+// one LibraryManager keeps), the phone's loaded before Jellyfin replaced it. The TV's report keeping it is no clean pass
+// (the save refreshed its copy: not the situation); the phone's undoing it is the bug, for the phone, and put back.
+favRetire.OnStartup(new Version(12, 5, 1), cfg);
+var video2 = Guid.NewGuid();
+var favTv = FavSession(listener, "Living Room TV");
+var onPhoneVideo = new Playback(fav, listener, phone, video2);
+var onTvVideo = new Playback(fav, listener, favTv, video2);
+fav.MarkFavorite(listener, video2, true, onTvVideo.Copy);
+Saves();
+onTvVideo.Progress(10);
+var tvTellsNothing = S(favRetire, "playing-favorite") is { Mode: FixMode.Checking, Clean: 0 };
+onPhoneVideo.Progress(10);
+var phoneBug = S(favRetire, "playing-favorite");
+Check("0.17.1 favorite check: a video on two devices, set through the TV's own copy: the TV's report is no clean pass; the phone's undoing it is the bug, for the phone, and put back",
+    tvTellsNothing && phoneBug.Mode == FixMode.Active && phoneBug.Reason!.Contains("on Pixel 8: the server's progress report undid a favourite set", StringComparison.Ordinal) && fav.IsFavorite(listener, video2) && Saves() == "PlaybackProgress,PlaybackProgress,UpdateUserRating" && FavStepped() == 10,
+    $"{tvTellsNothing} {phoneBug.Mode} {phoneBug.Reason}");
+onPhoneVideo.Stop();
+onTvVideo.Stop();
+favSessions.Remove(favTv);
+
+// A Jellyfin that reads the user data afresh for each report's save: a clean pass, once a choice, nothing done.
+favRetire.OnStartup(new Version(12, 6, 0), cfg);
+var song11 = Guid.NewGuid();
+var play11 = new Playback(fav, listener, phone, song11) { Fresh = true };
+fav.MarkFavorite(listener, song11, true);
+Saves();
+play11.Progress(10);
+play11.Stop();
+var favCleanState = S(favRetire, "playing-favorite");
+Check("0.17.1 favorite check: a Jellyfin that keeps it: a clean pass from the device playing it, once for the choice, nothing saved", favCleanState.Mode == FixMode.Checking && favCleanState.Clean == 1 && fav.IsFavorite(listener, song11) && Saves() == "PlaybackProgress,PlaybackFinished" && FavStepped() == 10, $"{favCleanState.Mode} {favCleanState.Clean}");
+
+// Watching, after clean passes from several devices on two days; then the bug: back on, and put back.
+void CleanPass(string device)
+{
+    var session = FavSession(listener, device);
+    var item = Guid.NewGuid();
+    var p = new Playback(fav, listener, session, item) { Fresh = true };
+    fav.MarkFavorite(listener, item, true);
+    p.Progress(10);
+    p.Stop();
+    favSessions.Remove(session);
+}
+
+foreach (var device in new[] { "d1", "d2", "d3" })
+{
+    CleanPass(device);
+}
+
+favClock.Now += TimeSpan.FromDays(1);
+CleanPass("d1");
+var favWatched = S(favRetire, "playing-favorite").Mode == FixMode.Watching && FixRetirement.ModeOf("playing-favorite", cfg, favRetire) == FixMode.Watching;
+var song12 = Guid.NewGuid();
+var play12 = new Playback(fav, listener, phone, song12);
+fav.MarkFavorite(listener, song12, true);
+Saves();
+play12.Progress(10);
+var backOn = S(favRetire, "playing-favorite");
+Check("0.17.1 favorite watch: watched after clean passes; then undone by a report: back on, and put back", favWatched && backOn.Mode == FixMode.Active && backOn.Reason!.Contains("came back", StringComparison.Ordinal) && fav.IsFavorite(listener, song12) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 11, $"{favWatched} {backOn.Mode} {backOn.Reason}");
+play12.Stop();
+
+// Retired (a Jellyfin listed as having fixed it): left alone.
+var favFixedCatalog = FixCatalog.All.Select(f => f.Id == "playing-favorite" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
+var favRetired = new FixRetirement(Path.Combine(dir, "favorite-retired", "retirement.json"), rlog, () => favClock.Now.UtcDateTime, favFixedCatalog);
+favRetired.OnStartup(new Version(12, 12, 0), cfg);
+var song13 = Guid.NewGuid();
+var play13 = new Playback(fav, listener, phone, song13);
+fav.MarkFavorite(listener, song13, true);
+Saves();
+play13.Progress(10);
+Check("0.17.1 favorite: retired: left alone", S(favRetired, "playing-favorite").Mode == FixMode.Retired && !fav.IsFavorite(listener, song13) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 11);
+play13.Stop();
+await favService.StopAsync(CancellationToken.None);
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
@@ -974,7 +1314,7 @@ sealed class CountingLogger : ILogger
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Interlocked.Increment(ref _count);
 }
 
-sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>
+sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<PlayingFavoriteService>
 {
     public List<string> Lines { get; } = new();
 
@@ -1112,5 +1452,132 @@ sealed class ScheduleAuthorization : AuthorizationHandler<ScheduleRequirement>
         }
 
         return Task.CompletedTask;
+    }
+}
+
+// 0.17.1: playing-favorite's Jellyfin: user data as UserDataManager 12.4 keeps it. The database holds each user's data per
+// item; each copy of an item (BaseItem) holds the user data it was loaded with (Jellyfin: BaseItem.UserData), refreshed
+// only by a save through that copy; GetUserData reads the copy; SaveUserData writes every field, refreshes the copy and
+// raises UserDataSaved on the saving thread. MaxDepth: how deep saves nested (a save from inside a save's event is 2).
+sealed class FavoriteWorld : IUserDataManager
+{
+    private readonly Dictionary<(Guid User, Guid Item), UserItemData> _db = new();
+    private readonly Dictionary<BaseItem, Dictionary<Guid, UserItemData>> _copies = new(ReferenceEqualityComparer.Instance);
+    private int _depth;
+
+    public event EventHandler<UserDataSaveEventArgs>? UserDataSaved;
+
+    public List<SaveReason> Saves { get; } = new();
+
+    public int MaxDepth { get; private set; }
+
+    public bool IsFavorite(JfUser user, Guid item) => _db.TryGetValue((user.Id, item), out var d) && d.IsFavorite;
+
+    // A copy of the item as LibraryManager loads a song: with the user data the database has now.
+    public BaseItem Load(Guid id)
+    {
+        var copy = new MediaBrowser.Controller.Entities.Audio.Audio { Id = id };
+        Refresh(copy);
+        return copy;
+    }
+
+    // The favourite button (MarkFavorite), through a copy of its own unless given the one to use.
+    public void MarkFavorite(JfUser user, Guid item, bool favorite, BaseItem? through = null)
+    {
+        var copy = through ?? Load(item);
+        var data = GetUserData(user, copy)!;
+        data.IsFavorite = favorite;
+        SaveUserData(user, copy, data, SaveReason.UpdateUserRating, CancellationToken.None);
+    }
+
+    // A like (UpdateUserItemRating): the same reason, the favourite as the copy has it.
+    public void Like(JfUser user, Guid item)
+    {
+        var copy = Load(item);
+        var data = GetUserData(user, copy)!;
+        data.Likes = true;
+        SaveUserData(user, copy, data, SaveReason.UpdateUserRating, CancellationToken.None);
+    }
+
+    public UserItemData? GetUserData(JfUser user, BaseItem item) =>
+        _copies.TryGetValue(item, out var rows) && rows.TryGetValue(user.Id, out var d) ? Copy(d) : new UserItemData { Key = item.Id.ToString("N") };
+
+    public void SaveUserData(JfUser user, BaseItem item, UserItemData userData, SaveReason reason, CancellationToken cancellationToken)
+    {
+        Saves.Add(reason);
+        MaxDepth = Math.Max(MaxDepth, ++_depth);
+        try
+        {
+            _db[(user.Id, item.Id)] = Copy(userData);
+            Refresh(item);
+            UserDataSaved?.Invoke(this, new UserDataSaveEventArgs { UserId = user.Id, Item = item, UserData = userData, SaveReason = reason, Keys = new List<string> { userData.Key } });
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    public void SaveUserData(JfUser user, BaseItem item, UpdateUserItemDataDto userDataDto, SaveReason reason) => throw new NotSupportedException();
+
+    public UserItemDataDto? GetUserDataDto(BaseItem item, JfUser user) => throw new NotSupportedException();
+
+    public Dictionary<Guid, UserItemData> GetUserDataBatch(IReadOnlyList<BaseItem> items, JfUser user) => throw new NotSupportedException();
+
+    public VersionResumeData? GetResumeUserData(JfUser user, BaseItem item) => null;
+
+    public IReadOnlyDictionary<Guid, VersionResumeData> GetResumeUserDataBatch(IReadOnlyList<BaseItem> items, JfUser user) => new Dictionary<Guid, VersionResumeData>();
+
+    public UserItemDataDto? GetUserDataDto(BaseItem item, BaseItemDto? itemDto, JfUser user, DtoOptions options) => throw new NotSupportedException();
+
+    public bool UpdatePlayState(BaseItem item, UserItemData data, long? reportedPositionTicks) => throw new NotSupportedException();
+
+    public void ResetPlaybackStreamSelections(JfUser user, BaseItem item) => throw new NotSupportedException();
+
+    private void Refresh(BaseItem item) => _copies[item] = _db.Where(p => p.Key.Item == item.Id).ToDictionary(p => p.Key.User, p => Copy(p.Value));
+
+    private static UserItemData Copy(UserItemData d) => new()
+    {
+        Key = d.Key, IsFavorite = d.IsFavorite, Likes = d.Likes, PlaybackPositionTicks = d.PlaybackPositionTicks, PlayCount = d.PlayCount,
+        Played = d.Played, LastPlayedDate = d.LastPlayedDate, AudioStreamIndex = d.AudioStreamIndex, SubtitleStreamIndex = d.SubtitleStreamIndex
+    };
+}
+
+// 0.17.1: a playback as SessionManager 12.4 runs it: the session's own copy of the item (FullNowPlayingItem), loaded as it
+// starts, read for each report's save and saved through. Fresh: a Jellyfin that reads the user data afresh instead.
+sealed class Playback
+{
+    private readonly FavoriteWorld _world;
+    private readonly JfUser _user;
+    private readonly SessionInfo _session;
+
+    public Playback(FavoriteWorld world, JfUser user, SessionInfo session, Guid item)
+    {
+        _world = world;
+        _user = user;
+        _session = session;
+        Copy = world.Load(item);
+        session.FullNowPlayingItem = Copy;
+        Save(SaveReason.PlaybackStart, d => d.PlayCount++);
+    }
+
+    public BaseItem Copy { get; }
+
+    public bool Fresh { get; init; }
+
+    public void Progress(long ticks) => Save(SaveReason.PlaybackProgress, d => d.PlaybackPositionTicks = ticks);
+
+    // RemoveNowPlayingItem comes before the stop's save.
+    public void Stop()
+    {
+        _session.FullNowPlayingItem = null;
+        Save(SaveReason.PlaybackFinished, d => d.PlaybackPositionTicks = 0);
+    }
+
+    private void Save(SaveReason reason, Action<UserItemData> change)
+    {
+        var data = _world.GetUserData(_user, Fresh ? _world.Load(Copy.Id) : Copy)!;
+        change(data);
+        _world.SaveUserData(_user, Copy, data, reason, CancellationToken.None);
     }
 }

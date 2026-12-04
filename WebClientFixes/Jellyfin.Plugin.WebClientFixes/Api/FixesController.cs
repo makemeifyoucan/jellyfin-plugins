@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Security.Claims;
 using System.Text;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Common.Api;
@@ -28,8 +29,9 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes (the fixes it runs come in the
-    /// script tag's data attributes, not the URL). Read once, without its whole-line comments, and compressed once; sent
-    /// Brotli-compressed where the device takes br, else gzipped where it takes gzip.
+    /// script tag's data attributes, not the URL). Read once, as <see cref="StripComments"/> leaves it, and compressed once
+    /// (at start-up: <see cref="PrepareScript"/>); sent Brotli-compressed where the device takes br, else gzipped where it
+    /// takes gzip.
     /// </summary>
     [HttpGet("fixes.js")]
     [AllowAnonymous]
@@ -66,9 +68,10 @@ public sealed class FixesController : ControllerBase
     public static bool AcceptsBrotli(string acceptEncoding) => Accepts(acceptEncoding, "br", false);
 
     /// <summary>
-    /// The script as sent: without its whole-line comments (lines whose first non-blank characters are //) and the
-    /// /* ... */ block it opens with; every other line exactly as it is. fixes.js is ES5 with no line continuations, so no
-    /// such line is inside a string. Pure, for tests.
+    /// The script as sent: without its whole-line comments (lines whose first non-blank characters are //), the /* ... */
+    /// block it opens with, blank lines and the spaces around each line (its indentation, a quarter of its size); every
+    /// line break of what is left stays, so automatic semicolons are as written. fixes.js is ES5 with no line
+    /// continuations, so no string spans lines and none of that is inside one. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {
@@ -83,7 +86,7 @@ public sealed class FixesController : ControllerBase
             }
         }
 
-        return string.Join('\n', lines.Skip(from).Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+        return string.Join('\n', lines.Skip(from).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
     }
 
     private static bool Accepts(string acceptEncoding, string coding, bool star)
@@ -103,6 +106,9 @@ public sealed class FixesController : ControllerBase
 
         return false;
     }
+
+    /// <summary>Reads and compresses the script now, so the first device to ask for it doesn't wait (Brotli at its smallest takes a moment on a small server).</summary>
+    public static void PrepareScript() => _ = Script.Value;
 
     private static readonly Lazy<ScriptBytes?> Script = new(() =>
     {
@@ -145,7 +151,7 @@ public sealed class FixesController : ControllerBase
         }
 
         // Device and app from the session's sign-in, not from the report.
-        var ok = _log.Record(report.Fix, User.FindFirst(Claims.Device)?.Value, User.FindFirst(Claims.Client)?.Value, report.Detail, null, report.Count ?? 1);
+        var ok = _log.Record(report.Fix, User.FindFirstValue(Claims.Device), User.FindFirstValue(Claims.Client), report.Detail, null, report.Count ?? 1);
         return ok ? NoContent() : BadRequest();
     }
 
@@ -159,7 +165,7 @@ public sealed class FixesController : ControllerBase
             return BadRequest();
         }
 
-        var ok = _retirement.Record(report.Fix, report.Result, User.FindFirst(Claims.DeviceId)?.Value, User.FindFirst(Claims.Device)?.Value, report.Detail);
+        var ok = _retirement.Record(report.Fix, report.Result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail);
         return ok ? NoContent() : BadRequest();
     }
 
@@ -184,20 +190,22 @@ public sealed class FixesController : ControllerBase
         var states = retirement.Snapshot();
         var version = retirement.JellyfinVersion;
         var auto = Plugin.Config.AutoRetire;
-        return log.Select(f => states.TryGetValue(f.Id, out var s)
-            ? f with
-            {
-                Mode = (auto ? s.Mode : FixMode.Active).ToString(),
-                Since = s.Since,
-                Until = s.Until,
-                Clean = s.Clean,
-                CleanDays = s.CleanDays.Count,
-                CleanDevices = s.LastCleanByDevice.Count,
-                Reason = s.Reason,
-                JellyfinVersion = version,
-                AutoRetire = auto
-            }
-            : f with { JellyfinVersion = version, AutoRetire = auto }).ToList();
+        return log.Select(f =>
+        {
+            f = f with { JellyfinVersion = version, AutoRetire = auto };
+            return states.TryGetValue(f.Id, out var s)
+                ? f with
+                {
+                    Mode = (auto ? s.Mode : FixMode.Active).ToString(),
+                    Since = s.Since,
+                    Until = s.Until,
+                    Clean = s.Clean,
+                    CleanDays = s.CleanDays.Count,
+                    CleanDevices = s.LastCleanByDevice.Count,
+                    Reason = s.Reason
+                }
+                : f;
+        }).ToList();
     }
 }
 
@@ -225,7 +233,7 @@ public sealed class CheckedReport
 {
     public string Fix { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets one of clean, bug, native, jellyfin-own.</summary>
+    /// <summary>Gets or sets one of clean, bug, fixed (or an older script's native, jellyfin-own).</summary>
     public string Result { get; set; } = string.Empty;
 
     public string? Detail { get; set; }

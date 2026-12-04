@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-
 namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 
 /// <summary>What a device reports when it checks a fix.</summary>
@@ -11,11 +9,18 @@ public static class CheckResult
     /// <summary>The bug happened.</summary>
     public const string Bug = "bug";
 
-    /// <summary>native-subtitles: Jellyfin's own "Auto" still picks the browser's renderer in Chromium.</summary>
-    public const string Native = "native";
+    /// <summary>One look settled it: Jellyfin handles the bug by itself, so a fix one look settles (it has a <see cref="FixInfo.Waiting"/>) retires at once.</summary>
+    public const string Fixed = "fixed";
 
-    /// <summary>native-subtitles: Jellyfin's own "Auto" now picks its subtitle element in Chromium.</summary>
-    public const string JellyfinOwn = "jellyfin-own";
-
-    public static readonly IReadOnlyList<string> All = new[] { Clean, Bug, Native, JellyfinOwn };
+    /// <summary>
+    /// A report's result as retirement takes it, or null for none it knows. A device keeps the script it loaded until
+    /// its page reloads, and scripts up to 0.17.0 sent native-subtitles' look as "native" (the bug) or "jellyfin-own" (fixed).
+    /// </summary>
+    public static string? Read(string? result) => result switch
+    {
+        Clean or Bug or Fixed => result,
+        "native" => Bug,
+        "jellyfin-own" => Fixed,
+        _ => null
+    };
 }

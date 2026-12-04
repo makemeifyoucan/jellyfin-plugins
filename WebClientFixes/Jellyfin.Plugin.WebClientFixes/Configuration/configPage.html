@@ -274,11 +274,11 @@
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="FixSubtitleOffset"><span>Subtitle offset stuck at 30 seconds</span></label>
                         <div class="fieldDescription checkboxFieldDescription">In the player's subtitle offset, a value beyond 30 seconds either way
-                            is cut back to 30 when you press Enter, so subtitles a minute out can't be fixed.</div>
+                            is cut back to 30 when you press Enter, and the G and H keys stop at 30, so subtitles a minute out can't be fixed.</div>
                         <details class="fieldDescription checkboxFieldDescription wcfMore">
                             <summary class="button-link focusable">Details</summary>
-                            <div>The slider beside the box stops at 30 seconds. The fix keeps the value you typed, and stretches the slider to
-                                it. All browsers and apps that use Jellyfin's web player. Jellyfin issue:
+                            <div>The slider beside the box stops at 30 seconds. The fix keeps the value you typed, or reached with G and H,
+                                and stretches the slider to it. All browsers and apps that use Jellyfin's web player. Jellyfin issue:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/3783" target="_blank" rel="noopener">jellyfin-web #3783</a>.</div>
                         </details>
                     </div>
@@ -337,7 +337,7 @@
                         <div class="fieldDescription checkboxFieldDescription">Marking the song or video that's playing as a favourite, or taking it off the favourites, is undone a few seconds later, or when it stops.</div>
                         <details class="fieldDescription checkboxFieldDescription wcfMore">
                             <summary class="button-link focusable">Details</summary>
-                            <div>Each time the player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix looks at the item once it has stopped and sets your choice again if it was undone; nothing writes over it after that. Every browser and app that uses Jellyfin's web player. Jellyfin issues:
+                            <div>Each time a player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix, on the server, puts your choice back as soon as a report undoes it, so it sticks and every app shows it. Every app: the web client, the Android and Android TV apps, Swiftfin, Kodi and the others. Jellyfin issues:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
                         </details>
@@ -436,23 +436,22 @@
             function small(s) { return '<br><small class="secondaryText">' + s + '</small>'; }
             var DOT = '<span class="wcfDot" aria-hidden="true"></span>';
 
-            // Words always carry the state; the dot marks a fix being checked or watched.
-            function state(f) {
-                if (!f.Enabled) {
-                    return '<span class="secondaryText">Off</span>';
-                }
-                switch (f.Mode) {
-                    case 'Checking': return DOT + 'On, checking until ' + esc(day(f.Until)) + small(f.Checks === 'probe'
-                        ? 'Waiting for a video with subtitles in a Chromium browser on a computer'
-                        : 'Jellyfin handled it ' + f.Clean + ' of 5 times, on ' + f.CleanDays + ' of 2 days, on ' + (f.CleanDevices || 0) + ' of 2 devices');
-                    case 'Watching': return DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
-                    case 'Retired': return '<span class="secondaryText">Retired</span>';
-                    default: return 'On';
-                }
-            }
-
             function kind(f) {
                 return !f.Enabled ? 'off' : f.Mode === 'Checking' ? 'checking' : f.Mode === 'Watching' ? 'watching' : f.Mode === 'Retired' ? 'retired' : 'on';
+            }
+
+            // Words always carry the state; the dot marks a fix being checked or watched.
+            function state(f) {
+                switch (kind(f)) {
+                    case 'off': return '<span class="secondaryText">Off</span>';
+                    case 'checking': return DOT + 'On, checking until ' + esc(day(f.Until)) + small(f.Waiting
+                        ? 'Waiting for ' + esc(f.Waiting)
+                        : 'Jellyfin handled it ' + f.Clean + ' of ' + f.CleanNeeded + ' times, on ' + f.CleanDays + ' of ' + f.DaysNeeded +
+                            ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices');
+                    case 'watching': return DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
+                    case 'retired': return '<span class="secondaryText">Retired</span>';
+                    default: return 'On';
+                }
             }
 
             // "Jellyfin 12.5.0 · 8 on, 1 checking, 1 retired": the State column at a glance.
@@ -468,8 +467,8 @@
 
             // On the Jellyfin version running (starts again after an upgrade), then in all since counting began.
             function stepped(f) {
-                var onThis = f.CountVersion ? f.VersionCount + ' on ' + esc(f.CountVersion) : String(f.VersionCount || 0);
-                return f.Count > (f.VersionCount || 0) && f.CountSince
+                var onThis = f.CountVersion ? f.VersionCount + ' on ' + esc(f.CountVersion) : String(f.VersionCount);
+                return f.Count > f.VersionCount && f.CountSince
                     ? onThis + small(f.Count + ' since ' + esc(day(f.CountSince)))
                     : onThis;
             }
@@ -496,7 +495,7 @@
                         ['Fix', 'State', 'Stepped in', 'Last'].map(function (h) { return '<th class="detailTableHeaderCell">' + h + '</th>'; }).join('') +
                         '</tr></thead><tbody>' +
                         list.map(function (f) {
-                            var back = f.Enabled && (f.Mode === 'Watching' || f.Mode === 'Retired')
+                            var back = kind(f) === 'watching' || kind(f) === 'retired'
                                 ? '<br><button is="emby-button" type="button" class="raised wcfRestore" data-fix="' + esc(f.Id) + '"><span>Turn back on</span></button>' : '';
                             return '<tr class="detailTableBodyRow detailTableBodyRow-shaded"><td class="detailTableBodyCell wcfName">' + esc(f.Name || f.Id) + '</td>' +
                                 cell('State', state(f) + (f.Reason && f.Enabled ? small(esc(f.Reason)) : '') + back) +
