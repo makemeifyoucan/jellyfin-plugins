@@ -34,6 +34,7 @@ public sealed class FixLog : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _logged = new(); // fix|device -> last log line, under _lock
+    private readonly Dictionary<string, DateTime> _spaced = new(); // fix|device id -> last counted by RecordSpaced, under _lock
     private readonly ILogger _logger;
     private readonly string? _path;
     private readonly Func<string?> _version;
@@ -131,6 +132,40 @@ public sealed class FixLog : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Records a fix stepping in on the server, for one device at most once in <paramref name="every"/> (a refused page is
+    /// a dozen refused requests). Returns whether it counted.
+    /// </summary>
+    public bool RecordSpaced(string fix, string? deviceId, string? device, string? client, string? detail, TimeSpan every, DateTime? now = null)
+    {
+        if (FixCatalog.Find(fix) is null)
+        {
+            return false;
+        }
+
+        var at = now ?? DateTime.UtcNow;
+        var key = fix + "|" + Clean(deviceId ?? device, 100);
+        lock (_lock)
+        {
+            if (_spaced.TryGetValue(key, out var last) && at >= last && at - last < every)
+            {
+                return false;
+            }
+
+            if (_spaced.Count > MaxLogged)
+            {
+                foreach (var old in _spaced.Where(p => at - p.Value >= every).Select(p => p.Key).ToList())
+                {
+                    _spaced.Remove(old);
+                }
+            }
+
+            _spaced[key] = at;
+        }
+
+        return Record(fix, device, client, detail, at);
     }
 
     public IReadOnlyList<FixStatus> Status()

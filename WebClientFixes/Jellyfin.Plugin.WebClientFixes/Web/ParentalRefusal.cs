@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading.Tasks;
 using Jellyfin.Data;
@@ -45,12 +44,6 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
     // Stepped in: a device's refusals count once in this long (the refused requests of a page, its reloads).
     private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
-
-    // Above this many devices remembered, those last counted longer ago than CountEvery are dropped.
-    private const int CountedDevicesKept = 1000;
-
-    // When each device's refusals were last counted.
-    private static readonly ConcurrentDictionary<string, DateTimeOffset> Counted = new(StringComparer.Ordinal);
 
     private readonly ILogger<ParentalRefusalStartupFilter> _logger;
     private readonly Func<object, Task> _onStarting;
@@ -121,7 +114,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
         var what = context.Request.Method + " " + context.Request.Path;
         if (code.Length > 0)
         {
-            if (mode == Mode.Check)
+            if (mode == FixMode.Checking)
             {
                 FixRetirement.Current?.Record(FixId, CheckResult.Clean, deviceId, device, $"Jellyfin marked a refusal of {what} {ParentalControl} itself");
             }
@@ -134,42 +127,15 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
             return;
         }
 
-        if (mode != Mode.Fix)
+        if (mode != FixMode.Active)
         {
             // Watching, this brings the fix back on, for every device and for this refusal.
             FixRetirement.Current?.Record(FixId, CheckResult.Bug, deviceId, device, $"the access schedule refused {what} without {ErrorCodeHeader}");
         }
 
         headers[ErrorCodeHeader] = ParentalControl;
-        var log = context.RequestServices.GetService<FixLog>();
-        if (log is not null && CountNow(context, deviceId ?? device ?? string.Empty))
-        {
-            log.Record(FixId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl);
-        }
-    }
-
-    // Whether a refusal to this device counts now: its first in CountEvery.
-    private static bool CountNow(HttpContext context, string key)
-    {
-        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
-        if (Counted.TryGetValue(key, out var last) && now - last < CountEvery && now >= last)
-        {
-            return false;
-        }
-
-        Counted[key] = now;
-        if (Counted.Count > CountedDevicesKept)
-        {
-            foreach (var entry in Counted)
-            {
-                if (now - entry.Value >= CountEvery)
-                {
-                    Counted.TryRemove(entry);
-                }
-            }
-        }
-
-        return true;
+        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl, CountEvery, now);
     }
 
     // Jellyfin's authorization refused it: the endpoint asks for authorization. Sign-in asks for none (it refuses a
@@ -205,17 +171,10 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
         return network is not null && network.IsInLocalNetwork(context.GetNormalizedRemoteIP());
     }
 
-    private enum Mode
-    {
-        Fix,
-        Check,
-        Watch
-    }
-
     // What the fix runs now, as the page's script gets it; null when it doesn't run (retired, or switched off).
-    private static Mode? ModeOf(string id)
+    private static FixMode? ModeOf(string id)
     {
         var modes = FixesInjectionStartupFilter.CurrentModes();
-        return modes.Fix.Contains(id) ? Mode.Fix : modes.Check.Contains(id) ? Mode.Check : modes.Watch.Contains(id) ? Mode.Watch : null;
+        return modes.Fix.Contains(id) ? FixMode.Active : modes.Check.Contains(id) ? FixMode.Checking : modes.Watch.Contains(id) ? FixMode.Watching : null;
     }
 }

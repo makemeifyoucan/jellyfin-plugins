@@ -32,6 +32,8 @@ function checker(block) {
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
 // How many times a fix stepped in on a page, and the style rules the script added to it.
 const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
+// What a fix said each time it stepped in on a page, oldest first.
+const appliedDetails = (w, fix) => w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail);
 const fixStyles = doc => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
 
 const UA = {
@@ -144,7 +146,7 @@ function fakeRequests(win, answer) {
             setTimeout(() => {
                 this.status = r.status;
                 this.r = r;
-                ['load', 'loadend'].forEach(type => (this.listeners[type] || []).forEach(fn => fn({ type })));
+                ['load', 'loadend'].forEach(type => (this.listeners[type] || []).forEach(fn => fn.call(this, { type, target: this })));
             }, 0);
         }
     }
@@ -1662,15 +1664,17 @@ function fakePm(extra = {}) {
         events.on(player._castPlayer, 'playbackprogress', (e, data) => { events.trigger(player, 'timeupdate', [player.getPlayerStateInternal(data)]); });
         await wait(5);
         return Object.assign(s, {
-            world: c, receiver, player, pm, events, cast: player._castPlayer,
+            world: c, receiver, player, pm, cast: player._castPlayer,
             pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
+            // picked, then the episode plays on the Chromecast (its PLAYING sets the cast player up again)
+            playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); },
             disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
             // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
             endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
             identifies: () => c.sent.filter(m => m.command === 'Identify').length,
             seeks: () => c.sent.filter(m => m.command === 'Seek').map(m => m.options.position),
             count: fix => appliedCount(s.w, fix),
-            details: fix => s.w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail)
+            details: fix => appliedDetails(s.w, fix)
         });
     };
     test('cast-rejoin', async check => {
@@ -1697,9 +1701,7 @@ function fakePm(extra = {}) {
     });
     test('cast-rejoin', async check => {
         const c = await castWorld([]);
-        await c.pick();
-        c.receiver.play(EPISODE);
-        await wait(10);
+        await c.playing();
         check('0.17 cast-rejoin: off: the reconnect is a new connection to Jellyfin: the Chromecast made the player again, a second Identify', c.world.activations === 1 && c.identifies() === 2);
         check('0.17 cast-rejoin: off: ...answered with playbackstop: the playing bar gone, Remote Control closed (the bug)', c.world.bar === null && c.world.closed === 1, c.world.bar + ' ' + c.world.closed);
         check('0.17 cast-rejoin: off: ...the position forgotten until the next progress', isNaN(c.player.currentTime()));
@@ -1724,9 +1726,7 @@ function fakePm(extra = {}) {
     });
     test('cast-rejoin', async check => {
         const c = await castWorld(['cast-rejoin']);
-        await c.pick();
-        c.receiver.play(EPISODE);
-        await wait(10);
+        await c.playing();
         c.endOnTv();
         await wait(5);
         check('0.17 cast-rejoin: the cast stopped on the Chromecast: Jellyfin lets it go as before', c.cast.deviceState === 0 && c.pm.getCurrentPlayer() === null);
@@ -1736,9 +1736,7 @@ function fakePm(extra = {}) {
     });
     test('cast-rejoin', async check => {
         const c = await castWorld('f=&c=cast-rejoin', { holdLooks: true });
-        await c.pick();
-        c.receiver.play(EPISODE);
-        await wait(10);
+        await c.playing();
         check('0.17 cast-rejoin check: 12.4 taking the reconnect for a new connection is the bug (and held back)', checks(c.posts).join() === 'cast-rejoin:bug' && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.identifies() === 1, checks(c.posts).join());
         check('0.17 cast-rejoin check: ...naming the first step seen', /\(connect\)$/.test(c.w.__webClientFixes.checks[0].detail), c.w.__webClientFixes.checks[0].detail);
         check('0.17 cast-rejoin check: ...the look for a reconnect after playbackstart ended by it', c.world.looks.length === 1 && c.world.looks[0].cleared);
@@ -1746,17 +1744,13 @@ function fakePm(extra = {}) {
     });
     test('cast-rejoin', async check => {
         const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { rejoin: true } });
-        await c.pick();
-        c.receiver.play(EPISODE);
-        await wait(10);
+        await c.playing();
         check('0.17 cast-rejoin check: a Jellyfin taking the reconnect as the same connection is a clean pass, left alone', checks(c.posts).join() === 'cast-rejoin:clean' && c.count('cast-rejoin') === 0 && c.world.bar === 'Episode 1' && c.identifies() === 1, checks(c.posts).join());
         c.w.close();
     });
     test('cast-rejoin', async check => {
         const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
-        await c.pick();
-        c.receiver.play(EPISODE);
-        await wait(10);
+        await c.playing();
         check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said yet', c.world.sessions.length === 1 && checks(c.posts).join() === '' && c.world.looks.length === 1 && !c.world.looks[0].cleared);
         c.world.looks[0].fn();
         await wait(5);
@@ -4851,15 +4845,15 @@ function fakePm(extra = {}) {
     test('ui-language', async check => {
         const p = await uiPage(['ui-language']);
         const svc = p.sdkSocket();
-        check('0.16 ui-language: the SDK\'s socket opens in the display language', p.sockets.length === 1 && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr', p.sockets.map(x => x.url).join());
-        check('0.16 ui-language: ...still the page\'s WebSocket: instanceof, its constants and prototype', svc.isSocket && svc.sawConstants && p.w.WebSocket !== p.SocketStub &&
+        check('0.17 ui-language: the SDK\'s socket opens in the display language', p.sockets.length === 1 && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr', p.sockets.map(x => x.url).join());
+        check('0.17 ui-language: ...still the page\'s WebSocket: instanceof, its constants and prototype', svc.isSocket && svc.sawConstants && p.w.WebSocket !== p.SocketStub &&
             p.w.WebSocket.prototype === p.SocketStub.prototype && p.w.WebSocket.OPEN === 1 && p.sockets[0] instanceof p.w.WebSocket && p.w.WebSocket.name === 'WebSocket');
         const own = await p.apiFetch('/Users/u1/Items/i1');
         await p.apiFetch('/Items/i1/PlaybackInfo');
-        check('0.16 ui-language: the API client\'s requests carry the display language, as the SDK\'s do', p.requests.length === 2 && p.requests.every(r => p.sentLanguage(r) === 'fr'), p.requests.map(p.sentLanguage).join());
-        check('0.16 ui-language: ...in a copy: the API client\'s headers left as they were, the rest sent as given', !('Accept-Language' in own) && p.requests[0].init.headers !== own &&
+        check('0.17 ui-language: the API client\'s requests carry the display language, as the SDK\'s do', p.requests.length === 2 && p.requests.every(r => p.sentLanguage(r) === 'fr'), p.requests.map(p.sentLanguage).join());
+        check('0.17 ui-language: ...in a copy: the API client\'s headers left as they were, the rest sent as given', !('Accept-Language' in own) && p.requests[0].init.headers !== own &&
             p.requests[0].init.headers.Authorization === MB_AUTH && p.requests[0].init.headers.accept === 'application/json' && p.requests[0].init.method === 'GET' && p.requests[0].init.credentials === 'same-origin');
-        check('0.16 ui-language: counted for the socket, and once for the page\'s requests', p.count() === 2 && /server socket in the display language \(fr\)/.test(p.w.__webClientFixes.log[0].detail) &&
+        check('0.17 ui-language: counted for the socket, and once for the page\'s requests', p.count() === 2 && /server socket in the display language \(fr\)/.test(p.w.__webClientFixes.log[0].detail) &&
             /requests in the display language \(fr\)/.test(p.w.__webClientFixes.log[1].detail), JSON.stringify(p.w.__webClientFixes.log));
         p.w.close();
     });
@@ -4870,9 +4864,9 @@ function fakePm(extra = {}) {
         await p.w.fetch('http://srv/Items/i2', { headers: [['Authorization', MB_AUTH]] });
         await p.w.fetch(new p.w.URL('http://srv/Items/i3'));
         await p.w.fetch('/Items/i4');
-        check('0.16 ui-language: "pt-br,pt", whatever form the headers come in (Headers, pairs, none, a URL object, a relative address)', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'pt-br,pt'),
+        check('0.17 ui-language: "pt-br,pt", whatever form the headers come in (Headers, pairs, none, a URL object, a relative address)', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'pt-br,pt'),
             p.requests.map(p.sentLanguage).join(' | '));
-        check('0.16 ui-language: ...the other headers kept', p.requests[0].init.headers.get('authorization') === MB_AUTH && p.requests[1].init.headers.length === 2 && p.requests[1].init.headers[0][1] === MB_AUTH);
+        check('0.17 ui-language: ...the other headers kept', p.requests[0].init.headers.get('authorization') === MB_AUTH && p.requests[1].init.headers.length === 2 && p.requests[1].init.headers[0][1] === MB_AUTH);
         p.w.close();
     });
     test('ui-language', async check => {
@@ -4883,11 +4877,11 @@ function fakePm(extra = {}) {
         await p.w.fetch('http://elsewhere/Items', inits[2]); // another server
         const req = new Request('http://srv/Items/i2'); // jsdom has no Request: Node's
         await p.w.fetch(req);
-        check('0.16 ui-language: left alone: a request with a language, the web client\'s files, another server, a Request object', p.requests.length === 4 &&
+        check('0.17 ui-language: left alone: a request with a language, the web client\'s files, another server, a Request object', p.requests.length === 4 &&
             p.requests[0].init === inits[0] && p.requests[1].init === inits[1] && p.requests[2].init === inits[2] && p.requests[3].input === req && p.requests[3].init === undefined && p.count() === 0,
             p.requests.map(r => r.input + ' ' + p.sentLanguage(r)).join(' | '));
         p.w.eval('new WebSocket("ws://srv/socket?ApiKey=token&ui-culture=de"); new WebSocket("ws://elsewhere/socket?ApiKey=t"); new WebSocket("ws://srv/web/socket")');
-        check('0.16 ui-language: ...and a socket with a culture, elsewhere, or not the server\'s /socket', p.sockets.map(x => x.url).join() === 'ws://srv/socket?ApiKey=token&ui-culture=de,ws://elsewhere/socket?ApiKey=t,ws://srv/web/socket' && p.count() === 0);
+        check('0.17 ui-language: ...and a socket with a culture, elsewhere, or not the server\'s /socket', p.sockets.map(x => x.url).join() === 'ws://srv/socket?ApiKey=token&ui-culture=de,ws://elsewhere/socket?ApiKey=t,ws://srv/web/socket' && p.count() === 0);
         p.w.close();
     });
     test('ui-language', async check => {
@@ -4900,15 +4894,15 @@ function fakePm(extra = {}) {
             await p.w.fetch('http://srv/Items/i1', init);
             p.ok = p.sockets[0].url === 'ws://srv/socket?ApiKey=token' && p.requests[0].init === init && p.count() === 0;
         }
-        check('0.16 ui-language: the display language the browser\'s own (en-us; de-de in German): socket and requests as they were', runs[0].ok && runs[1].ok, runs.map(p => p.sockets[0].url).join());
-        check('0.16 ui-language: no display language set yet: as they were', runs[2].ok);
+        check('0.17 ui-language: the display language the browser\'s own (en-us; de-de in German): socket and requests as they were', runs[0].ok && runs[1].ok, runs.map(p => p.sockets[0].url).join());
+        check('0.17 ui-language: no display language set yet: as they were', runs[2].ok);
         runs.forEach(p => p.w.close());
     });
     test('ui-language', async check => {
         const p = await uiPage([]);
         p.sdkSocket();
         await p.apiFetch('/Items/i1');
-        check('0.16 ui-language: off: WebSocket and fetch left alone, the socket in the browser\'s language (the bug)', p.w.WebSocket === p.SocketStub && p.w.fetch === p.fetchStub &&
+        check('0.17 ui-language: off: WebSocket and fetch left alone, the socket in the browser\'s language (the bug)', p.w.WebSocket === p.SocketStub && p.w.fetch === p.fetchStub &&
             p.sockets[0].url === 'ws://srv/socket?ApiKey=token' && p.sentLanguage(p.requests[0]) === null);
         p.w.close();
     });
@@ -4923,24 +4917,24 @@ function fakePm(extra = {}) {
         svc.updateUrl('http://srv/socket?ApiKey=token');
         p.setLang('ja');
         svc.initSocket(); // a reconnect after the connection dropped
-        check('0.16 ui-language: each socket jellyfin-web opens is in the display language of that moment', p.sockets.map(x => x.url.replace('ws://srv/socket?ApiKey=token', '')).join() === '&ui-culture=fr,&ui-culture=de,,&ui-culture=ja' &&
+        check('0.17 ui-language: each socket jellyfin-web opens is in the display language of that moment', p.sockets.map(x => x.url.replace('ws://srv/socket?ApiKey=token', '')).join() === '&ui-culture=fr,&ui-culture=de,,&ui-culture=ja' &&
             p.sockets.slice(0, 2).every(x => x.readyState === 3), p.sockets.map(x => x.url).join(' | '));
         await p.apiFetch('/Items/i1');
         p.setLang('fr');
         await p.apiFetch('/Items/i1');
         await p.apiFetch('/Items/i2');
-        check('0.16 ui-language: requests follow it too, counted once a page for each language', p.requests.map(p.sentLanguage).join() === 'ja,fr,fr' && p.count() === 5, p.count());
+        check('0.17 ui-language: requests follow it too, counted once a page for each language', p.requests.map(p.sentLanguage).join() === 'ja,fr,fr' && p.count() === 5, p.count());
         p.w.close();
     });
     test('ui-language', async check => {
         // A server with a base URL (the API client's address), and jellyfin-apiclient's own socket form.
         const p = await uiPage(['ui-language'], { server: 'http://srv/jellyfin/' });
         p.w.eval('new WebSocket("ws://srv/jellyfin/socket?api_key=token&deviceId=d1"); new WebSocket("ws://srv/socket?ApiKey=token"); new WebSocket("ws://srv/jellyfin/socket")');
-        check('0.16 ui-language: under the server\'s base URL, in either form (?api_key=&deviceId=, none); outside it left alone',
+        check('0.17 ui-language: under the server\'s base URL, in either form (?api_key=&deviceId=, none); outside it left alone',
             p.sockets.map(x => x.url).join() === 'ws://srv/jellyfin/socket?api_key=token&deviceId=d1&ui-culture=fr,ws://srv/socket?ApiKey=token,ws://srv/jellyfin/socket?ui-culture=fr', p.sockets.map(x => x.url).join(' | '));
         await p.apiFetch('/Items/i1');
         await p.w.fetch('http://srv/jellyfin/web/ConfigurationPage?name=x', { headers: { Authorization: MB_AUTH } });
-        check('0.16 ui-language: ...and its API requests, not its /web/ files', p.sentLanguage(p.requests[0]) === 'fr' && p.sentLanguage(p.requests[1]) === null);
+        check('0.17 ui-language: ...and its API requests, not its /web/ files', p.sentLanguage(p.requests[0]) === 'fr' && p.sentLanguage(p.requests[1]) === null);
         p.w.close();
     });
     test('ui-language', async check => {
@@ -4949,7 +4943,7 @@ function fakePm(extra = {}) {
         p.sdkSocket();
         await p.apiFetch('/Items/i1');
         await wait(0);
-        check('0.16 ui-language check: 12.4: the bug, told once, and repaired', checks(p.posts).join() === 'ui-language:bug' && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' &&
+        check('0.17 ui-language check: 12.4: the bug, told once, and repaired', checks(p.posts).join() === 'ui-language:bug' && p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' &&
             p.sentLanguage(p.requests[0]) === 'fr', checks(p.posts).join());
         p.w.close();
         // A Jellyfin that sends the language itself: a clean pass, and left as it is.
@@ -4958,7 +4952,7 @@ function fakePm(extra = {}) {
         const init = { headers: { Authorization: MB_AUTH, 'Accept-Language': 'fr' } };
         await fixed.w.fetch('http://srv/Items/i1', init);
         await wait(0);
-        check('0.16 ui-language check: a Jellyfin sending the display language: a clean pass, nothing changed', checks(fixed.posts).join() === 'ui-language:clean' && fixed.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' &&
+        check('0.17 ui-language check: a Jellyfin sending the display language: a clean pass, nothing changed', checks(fixed.posts).join() === 'ui-language:clean' && fixed.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' &&
             fixed.requests[0].init === init && fixed.count() === 0, checks(fixed.posts).join());
         fixed.w.close();
     });
@@ -4971,8 +4965,8 @@ function fakePm(extra = {}) {
         same.sdkSocket();
         await same.apiFetch('/Items/i1');
         await wait(0);
-        check('0.16 ui-language check: another request: repaired, nothing told', checks(p.posts).join() === '' && p.sentLanguage(p.requests[0]) === 'fr' && p.count() === 1);
-        check('0.16 ui-language check: the languages agree: nothing told or changed', checks(same.posts).join() === '' && same.sockets[0].url === 'ws://srv/socket?ApiKey=token' && same.count() === 0);
+        check('0.17 ui-language check: another request: repaired, nothing told', checks(p.posts).join() === '' && p.sentLanguage(p.requests[0]) === 'fr' && p.count() === 1);
+        check('0.17 ui-language check: the languages agree: nothing told or changed', checks(same.posts).join() === '' && same.sockets[0].url === 'ws://srv/socket?ApiKey=token' && same.count() === 0);
         p.w.close();
         same.w.close();
     });
@@ -4985,7 +4979,7 @@ function fakePm(extra = {}) {
         const init = {};
         await fixed.w.fetch('http://srv/Plugins/x/Configuration', init);
         await wait(0);
-        check('0.16 ui-language watch: a Jellyfin without the bug: nothing told or changed, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['ui-language'] === 'watch' &&
+        check('0.17 ui-language watch: a Jellyfin without the bug: nothing told or changed, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['ui-language'] === 'watch' &&
             fixed.sockets[0].url === 'ws://srv/socket?ApiKey=token&culture=fr' && fixed.requests[1].init === init && fixed.count() === 0);
         fixed.w.close();
         // 12.4: the socket without a language is the bug: told, the fix back on, and that very socket repaired.
@@ -4993,7 +4987,7 @@ function fakePm(extra = {}) {
         p.sdkSocket();
         await p.apiFetch('/Items/i1');
         await wait(0);
-        check('0.16 ui-language watch: the bug told, the fix back on, that socket and later requests in the display language', checks(p.posts).join() === 'ui-language:bug' && p.w.__webClientFixes.modes['ui-language'] === 'fix' &&
+        check('0.17 ui-language watch: the bug told, the fix back on, that socket and later requests in the display language', checks(p.posts).join() === 'ui-language:bug' && p.w.__webClientFixes.modes['ui-language'] === 'fix' &&
             p.sockets[0].url === 'ws://srv/socket?ApiKey=token&ui-culture=fr' && p.sentLanguage(p.requests[0]) === 'fr' && p.count() === 2, checks(p.posts).join());
         p.w.close();
     });
@@ -5017,19 +5011,17 @@ function fakePm(extra = {}) {
         await report('/Stopped'); // the server's stop report undid it (server.fav stays false)
         await wait(20);
         const favs = p.requests.filter(r => /FavoriteItems/.test(r.input));
-        check('0.16 ui-language: one fetch wrapper: playing-favorite still hears the requests and sends the favourite again', favs.length === 2 && appliedCount(p.w, 'playing-favorite') === 1, p.requests.map(r => r.input).join(' | '));
-        check('0.16 ui-language: ...and every request, the stop report\'s body intact, in the display language', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'fr') && p.requests[2].init.body === '{"ItemId":"i1"}');
+        check('0.17 ui-language: one fetch wrapper: playing-favorite still hears the requests and sends the favourite again', favs.length === 2 && appliedCount(p.w, 'playing-favorite') === 1, p.requests.map(r => r.input).join(' | '));
+        check('0.17 ui-language: ...and every request, the stop report\'s body intact, in the display language', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'fr') && p.requests[2].init.body === '{"ItemId":"i1"}');
         p.w.close();
     });
 
     // ================================================================ 0.17: cast-repair (jellyfin-android #1842, jellyfin-web #35)
-    // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app. playing(): picked, then something plays on
+    // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app: picked, then something plays on
     // it; then Disconnect, and the Chromecast plays on (its progress still reaches Jellyfin's cast player).
     const castDisconnected = async (fixes, opts = {}) => {
         const c = await castWorld(fixes, Object.assign({ app: false }, opts));
-        await c.pick();
-        c.receiver.play(EPISODE);
-        await wait(10);
+        await c.playing();
         c.disconnect();
         c.receiver.progress(80);
         await wait(10);
@@ -5218,30 +5210,30 @@ function fakePm(extra = {}) {
         };
         k.route = () => w.location.hash.replace(/^#!?/, '').split('?')[0];
         k.count = () => appliedCount(w, 'parental-refusal');
-        k.details = () => w.__webClientFixes.log.filter(l => l.fix === 'parental-refusal').map(l => l.detail);
+        k.details = () => appliedDetails(w, 'parental-refusal');
         return Object.assign(k, s, stubs);
     };
     test('parental-refusal', async check => {
         const k = await refusedKid(['parental-refusal']);
         k.sdkRequest('/Items?ParentId=films&Recursive=true');
         await wait(20);
-        check('0.16 parental-refusal: an SDK request refused by the schedule (ParentalControl): told to jellyfin-web, which signs out to the sign-in page', k.told === 1 && k.shown.join() === 'srv1' && k.route() === '/login', `${k.told} ${k.shown} ${k.route()}`);
-        check('0.16 parental-refusal: ...the message not shown yet (the router\'s timer has had its turn)', k.alerts.length === 0);
+        check('0.17 parental-refusal: an SDK request refused by the schedule (ParentalControl): told to jellyfin-web, which signs out to the sign-in page', k.told === 1 && k.shown.join() === 'srv1' && k.route() === '/login', `${k.told} ${k.shown} ${k.route()}`);
+        check('0.17 parental-refusal: ...the message not shown yet (the router\'s timer has had its turn)', k.alerts.length === 0);
         await wait(300);
-        check('0.16 parental-refusal: ...then jellyfin-web\'s message, through its own function', k.alerts.join() === ACCESS_RESTRICTED && k.w.Emby.Page.forcedLogoutMsg === null, k.alerts.join());
-        check('0.16 parental-refusal: counted twice, saying what', k.count() === 2 && k.details()[0] === 'signed out: the access schedule refused GET /Items' && /message, which it never showed$/.test(k.details()[1]), JSON.stringify(k.details()));
+        check('0.17 parental-refusal: ...then jellyfin-web\'s message, through its own function', k.alerts.join() === ACCESS_RESTRICTED && k.w.Emby.Page.forcedLogoutMsg === null, k.alerts.join());
+        check('0.17 parental-refusal: counted twice, saying what', k.count() === 2 && k.details()[0] === 'signed out: the access schedule refused GET /Items' && /message, which it never showed$/.test(k.details()[1]), JSON.stringify(k.details()));
         k.w.close();
     });
     test('parental-refusal', async check => {
         // Switched off: jellyfin-web 12.4 as it is. The SDK's refusal says nothing; the API client's signs out, without the message.
         const k = await refusedKid([]);
-        check('0.16 parental-refusal: off: fetch and XMLHttpRequest left alone', k.w.fetch === k.fetchStub && k.w.XMLHttpRequest.prototype.open === k.openStub);
+        check('0.17 parental-refusal: off: fetch and XMLHttpRequest left alone', k.w.fetch === k.fetchStub && k.w.XMLHttpRequest.prototype.open === k.openStub);
         k.sdkRequest('/Items');
         await wait(400);
-        check('0.16 parental-refusal: off: an SDK refusal leaves the page as it is (the bug)', k.told === 0 && k.route() === '/movies');
+        check('0.17 parental-refusal: off: an SDK refusal leaves the page as it is (the bug)', k.told === 0 && k.route() === '/movies');
         await k.apiRequest('/Sessions/Capabilities/Full');
         await wait(400);
-        check('0.16 parental-refusal: off: the API client\'s own refusal signs out, with no message (the bug)', k.told === 1 && k.route() === '/login' && k.alerts.length === 0);
+        check('0.17 parental-refusal: off: the API client\'s own refusal signs out, with no message (the bug)', k.told === 1 && k.route() === '/login' && k.alerts.length === 0);
         k.w.close();
     });
     test('parental-refusal', async check => {
@@ -5249,8 +5241,8 @@ function fakePm(extra = {}) {
         const k = await refusedKid(['parental-refusal']);
         await k.apiRequest('/Sessions/Capabilities/Full');
         await wait(400);
-        check('0.16 parental-refusal: the API client\'s own refusal: jellyfin-web signs out by itself, told once', k.told === 1 && k.shown.length === 1 && k.route() === '/login', `${k.told} ${k.shown}`);
-        check('0.16 parental-refusal: ...and its message shown, counted once', k.alerts.join() === ACCESS_RESTRICTED && k.count() === 1, `${k.alerts} ${k.count()}`);
+        check('0.17 parental-refusal: the API client\'s own refusal: jellyfin-web signs out by itself, told once', k.told === 1 && k.shown.length === 1 && k.route() === '/login', `${k.told} ${k.shown}`);
+        check('0.17 parental-refusal: ...and its message shown, counted once', k.alerts.join() === ACCESS_RESTRICTED && k.count() === 1, `${k.alerts} ${k.count()}`);
         k.w.close();
     });
     test('parental-refusal', async check => {
@@ -5261,8 +5253,8 @@ function fakePm(extra = {}) {
         ['/UserViews', '/Items'].forEach(p => mixed.sdkRequest(p));
         await mixed.apiRequest('/Sessions/Capabilities/Full');
         await wait(400);
-        check('0.16 parental-refusal: three SDK refusals at once: told once, signed out once, one message', sdkOnly.told === 1 && sdkOnly.shown.length === 1 && sdkOnly.alerts.length === 1 && sdkOnly.count() === 2, `${sdkOnly.told} ${sdkOnly.shown.length} ${sdkOnly.alerts.length} ${sdkOnly.count()}`);
-        check('0.16 parental-refusal: SDK refusals with the API client\'s own: jellyfin-web\'s telling is the one', mixed.told === 1 && mixed.shown.length === 1 && mixed.alerts.length === 1 && mixed.count() === 1, `${mixed.told} ${mixed.shown.length} ${mixed.alerts.length} ${mixed.count()}`);
+        check('0.17 parental-refusal: three SDK refusals at once: told once, signed out once, one message', sdkOnly.told === 1 && sdkOnly.shown.length === 1 && sdkOnly.alerts.length === 1 && sdkOnly.count() === 2, `${sdkOnly.told} ${sdkOnly.shown.length} ${sdkOnly.alerts.length} ${sdkOnly.count()}`);
+        check('0.17 parental-refusal: SDK refusals with the API client\'s own: jellyfin-web\'s telling is the one', mixed.told === 1 && mixed.shown.length === 1 && mixed.alerts.length === 1 && mixed.count() === 1, `${mixed.told} ${mixed.shown.length} ${mixed.alerts.length} ${mixed.count()}`);
         runs.forEach(k => k.w.close());
     });
     test('parental-refusal', async check => {
@@ -5274,10 +5266,10 @@ function fakePm(extra = {}) {
         elsewhere.sdkRequest('http://other/Items');
         await wait(400);
         const left = k => k.told === 0 && k.count() === 0 && k.alerts.length === 0;
-        check('0.16 parental-refusal: a 403 without ParentalControl, or with another code: left alone', left(plain) && left(other) && plain.route() === '/movies');
-        check('0.16 parental-refusal: another server\'s refusal: left alone', left(elsewhere) && elsewhere.route() === '/movies');
-        check('0.16 parental-refusal: an accepted request: left alone', left(allowed));
-        check('0.16 parental-refusal: on the sign-in page: not told (jellyfin-web ignores it there)', left(signIn) && signIn.route() === '/login');
+        check('0.17 parental-refusal: a 403 without ParentalControl, or with another code: left alone', left(plain) && left(other) && plain.route() === '/movies');
+        check('0.17 parental-refusal: another server\'s refusal: left alone', left(elsewhere) && elsewhere.route() === '/movies');
+        check('0.17 parental-refusal: an accepted request: left alone', left(allowed));
+        check('0.17 parental-refusal: on the sign-in page: not told (jellyfin-web ignores it there)', left(signIn) && signIn.route() === '/login');
         runs.forEach(k => k.w.close());
     });
     test('parental-refusal', async check => {
@@ -5288,11 +5280,11 @@ function fakePm(extra = {}) {
         k.w.location.hash = '#/home';
         k.sdkRequest('/Users/Me');
         await wait(20);
-        check('0.16 parental-refusal: back on a page at once: the same burst, not told again', k.told === 1 && k.route() === '/home');
+        check('0.17 parental-refusal: back on a page at once: the same burst, not told again', k.told === 1 && k.route() === '/home');
         await wait(2000);
         k.sdkRequest('/UserViews');
         await wait(400);
-        check('0.16 parental-refusal: ...2 s on: signed out again, with the message', k.told === 2 && k.shown.length === 2 && k.route() === '/login' && k.alerts.length === 2, `${k.told} ${k.shown.length} ${k.route()} ${k.alerts.length}`);
+        check('0.17 parental-refusal: ...2 s on: signed out again, with the message', k.told === 2 && k.shown.length === 2 && k.route() === '/login' && k.alerts.length === 2, `${k.told} ${k.shown.length} ${k.route()} ${k.alerts.length}`);
         k.w.close();
     });
     test('parental-refusal', async check => {
@@ -5300,7 +5292,7 @@ function fakePm(extra = {}) {
         const k = await refusedKid(['parental-refusal'], { sdkAnswers: true, boundMessage: true });
         k.sdkRequest('/Items');
         await wait(400);
-        check('0.16 parental-refusal: a jellyfin-web that answers SDK refusals and shows its message: told once (by itself), nothing done', k.told === 1 && k.shown.length === 1 && k.alerts.join() === ACCESS_RESTRICTED && k.count() === 0, `${k.told} ${k.alerts} ${k.count()}`);
+        check('0.17 parental-refusal: a jellyfin-web that answers SDK refusals and shows its message: told once (by itself), nothing done', k.told === 1 && k.shown.length === 1 && k.alerts.join() === ACCESS_RESTRICTED && k.count() === 0, `${k.told} ${k.alerts} ${k.count()}`);
         k.w.close();
     });
     test('parental-refusal', async check => {
@@ -5311,11 +5303,11 @@ function fakePm(extra = {}) {
         const [buggy, fixed, messageOnly] = runs;
         runs.forEach(k => k.sdkRequest('/Items'));
         await wait(500);
-        check('0.16 parental-refusal check: jellyfin-web gets a second to answer an SDK refusal itself', buggy.told === 0 && buggy.route() === '/movies' && !checks(buggy.posts).length);
+        check('0.17 parental-refusal check: jellyfin-web gets a second to answer an SDK refusal itself', buggy.told === 0 && buggy.route() === '/movies' && !checks(buggy.posts).length);
         await wait(1000);
-        check('0.16 parental-refusal check: 12.4: the bug (reported once), and repaired: signed out, with the message', checks(buggy.posts).join() === 'parental-refusal:bug' && buggy.told === 1 && buggy.route() === '/login' && buggy.alerts.length === 1 && buggy.count() === 2, `${checks(buggy.posts)} ${buggy.told} ${buggy.alerts.length}`);
-        check('0.16 parental-refusal check: a jellyfin-web that answers both: nothing told, nothing done (clean passes come from the server)', !checks(fixed.posts).length && fixed.told === 1 && fixed.alerts.length === 1 && fixed.count() === 0, checks(fixed.posts).join());
-        check('0.16 parental-refusal check: one that still never shows its message: the bug, and the message shown', checks(messageOnly.posts).join() === 'parental-refusal:bug' && messageOnly.told === 1 && messageOnly.alerts.length === 1 && messageOnly.count() === 1, `${checks(messageOnly.posts)} ${messageOnly.count()}`);
+        check('0.17 parental-refusal check: 12.4: the bug (reported once), and repaired: signed out, with the message', checks(buggy.posts).join() === 'parental-refusal:bug' && buggy.told === 1 && buggy.route() === '/login' && buggy.alerts.length === 1 && buggy.count() === 2, `${checks(buggy.posts)} ${buggy.told} ${buggy.alerts.length}`);
+        check('0.17 parental-refusal check: a jellyfin-web that answers both: nothing told, nothing done (clean passes come from the server)', !checks(fixed.posts).length && fixed.told === 1 && fixed.alerts.length === 1 && fixed.count() === 0, checks(fixed.posts).join());
+        check('0.17 parental-refusal check: one that still never shows its message: the bug, and the message shown', checks(messageOnly.posts).join() === 'parental-refusal:bug' && messageOnly.told === 1 && messageOnly.alerts.length === 1 && messageOnly.count() === 1, `${checks(messageOnly.posts)} ${messageOnly.count()}`);
         runs.forEach(k => k.w.close());
     });
     test('parental-refusal', async check => {
@@ -5323,8 +5315,8 @@ function fakePm(extra = {}) {
         const [buggy, fixed] = runs;
         runs.forEach(k => k.sdkRequest('/Items'));
         await wait(1500);
-        check('0.16 parental-refusal watch: a jellyfin-web without the bug: nothing reported, nothing done, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['parental-refusal'] === 'watch' && fixed.count() === 0 && fixed.told === 1 && fixed.alerts.length === 1);
-        check('0.16 parental-refusal watch: 12.4: the bug reported, the fix back on, signed out with the message', checks(buggy.posts).join() === 'parental-refusal:bug' && buggy.w.__webClientFixes.modes['parental-refusal'] === 'fix' && buggy.told === 1 && buggy.route() === '/login' && buggy.alerts.length === 1, checks(buggy.posts).join());
+        check('0.17 parental-refusal watch: a jellyfin-web without the bug: nothing reported, nothing done, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['parental-refusal'] === 'watch' && fixed.count() === 0 && fixed.told === 1 && fixed.alerts.length === 1);
+        check('0.17 parental-refusal watch: 12.4: the bug reported, the fix back on, signed out with the message', checks(buggy.posts).join() === 'parental-refusal:bug' && buggy.w.__webClientFixes.modes['parental-refusal'] === 'fix' && buggy.told === 1 && buggy.route() === '/login' && buggy.alerts.length === 1, checks(buggy.posts).join());
         runs.forEach(k => k.w.close());
     });
     test('parental-refusal', async check => {
@@ -5334,7 +5326,7 @@ function fakePm(extra = {}) {
         await f.favourite(ITEM, true);
         await f.report('/Stopped');
         await wait(20);
-        check('0.16 parental-refusal: with playing-favorite on too, its requests are still heard (the favourite sent again)', f.server.fav[ITEM] === true && f.server.updates === 1 && f.count() === 1, JSON.stringify(f.server));
+        check('0.17 parental-refusal: with playing-favorite on too, its requests are still heard (the favourite sent again)', f.server.fav[ITEM] === true && f.server.updates === 1 && f.count() === 1, JSON.stringify(f.server));
         f.w.close();
     });
 

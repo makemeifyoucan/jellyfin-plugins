@@ -231,9 +231,9 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
-server reads it once, without its whole-line comments (105 KB of `fixes.js`'s 166), compresses it once and sends it
-Brotli-compressed (about 21 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
-(about 24 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
+server reads it once, without its whole-line comments (131 KB of `fixes.js`'s 213), compresses it once and sends it
+Brotli-compressed (about 26 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped
+(about 31 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
 compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
 back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
 page, it is compressed only over plain HTTP: Jellyfin leaves compression off over HTTPS it serves itself (ASP.NET
@@ -283,11 +283,12 @@ bridge is, which the app puts in place before the page loads; so do the other fi
 `playbackstop`, `tv-header` for `modechange`, `cast-rejoin` for the cast player's `connect`) share one wrapper of
 `Events.trigger` (`onTrigger`), whichever is on; every other event goes to Jellyfin's own trigger unchanged. A fix
 failing there before it passed the event on hands it to Jellyfin's own trigger: Jellyfin fires some of these events
-inside its own promise chains, where a throw would stop playback. The fixes that watch requests the server accepted
-(`user-policy`, `playing-favorite`) share one wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open`
-(`onRequestDone`); a GET isn't looked at. `ui-language` adds its header in that same `fetch` wrapper (`onFetchSend`),
-before the request goes. `parental-refusal` hears the requests the server refused with 403, of any method, through the
-same two (`onRequestRefused`); with it off, they hear only what the other two need.
+inside its own promise chains, where a throw would stop playback. The fixes that watch the server's answers share one
+wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open` (`onResponse`): each request is shown to the fixes
+listening as it goes, and only one that some fix wants is followed to its answer. `user-policy` and `playing-favorite`
+hear the requests the server accepted (`onRequestDone`; a GET isn't looked at), `parental-refusal` those it refused
+with 403, of any method (`onRequestRefused`). `ui-language` adds its header in that same `fetch` wrapper
+(`onFetchSend`), before the request goes.
 
 One fix also has a part on the server: `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
 each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:

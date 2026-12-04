@@ -76,28 +76,20 @@ async function open(status, config) {
         // 0.16's four: the heading, the issues (user-policy wasn't reported to Jellyfin: no link), the switch just before.
         const NEW = { FixTvHeader: ['TVs', ['jellyfin-web/issues/8868'], 'FixPauseKey'], FixKdeMediaKeys: ['Computers', ['jellyfin-web/issues/5208', 'jellyfin-web/issues/5087'], 'FixCardOverlay'],
             FixUserPolicy: ['Every device', [], 'FixDashboardPages'], FixServerName: ['Every device', ['jellyfin-web/issues/8753'], 'FixPlayingFavorite'] };
-        const placed = id => fixRow(id, NEW[id][0], NEW[id][1]) && s.q(NEW[id][2]).closest('.checkboxContainer').nextElementSibling === s.q(id).closest('.checkboxContainer');
+        // Whether a switch of table (id: [heading, issues, the switch just before]) is in its place; whether one is last there.
+        const placed = (table, id) => fixRow(id, table[id][0], table[id][1]) && s.q(table[id][2]).closest('.checkboxContainer').nextElementSibling === s.q(id).closest('.checkboxContainer');
+        const lastInGroup = id => [...s.q(id).closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q(id).closest('.checkboxContainer');
+        const misplaced = table => Object.keys(table).filter(id => !placed(table, id)).join();
         check('0.16 page: the four new switches show (on by default)', Object.keys(NEW).every(id => s.q(id).checked));
-        check('0.16 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', Object.keys(NEW).every(placed), Object.keys(NEW).filter(id => !placed(id)).join());
-        check('0.16 page: ui-language shows (on by default), after server-name, with Details linking its issues', s.q('FixUiLanguage').checked &&
-            fixRow('FixUiLanguage', 'Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708']) && s.q('FixServerName').closest('.checkboxContainer').nextElementSibling === s.q('FixUiLanguage').closest('.checkboxContainer'));
-        const episode = s.q('FixEpisodeEnd');
-        check('episode-end page: its switch shows (on by default) under Computers, after the media keys fix and last there, with a description and Details linking its issue', episode.checked &&
-            fixRow('FixEpisodeEnd', 'Computers', ['jellyfin-desktop/issues/634']) && s.q('FixKdeMediaKeys').closest('.checkboxContainer').nextElementSibling === episode.closest('.checkboxContainer') &&
-            [...episode.closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === episode.closest('.checkboxContainer'));
-        check('page: the TV guide switch shows (on), under TVs after the header one, with a description and Details linking its issue', s.q('FixTvGuideScroll').checked && fixRow('FixTvGuideScroll', 'TVs', ['jellyfin-web/issues/5705']) &&
-            s.q('FixTvHeader').closest('.checkboxContainer').nextElementSibling === s.q('FixTvGuideScroll').closest('.checkboxContainer'));
-        // 0.17's two: the heading, the issues, the switch just before.
-        const CAST = { FixCastRejoin: ['Android', ['jellyfin-android/issues/459'], 'FixAppBitrate'], FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35'], 'FixUiLanguage'] };
-        const castPlaced = id => fixRow(id, CAST[id][0], CAST[id][1]) && s.q(CAST[id][2]).closest('.checkboxContainer').nextElementSibling === s.q(id).closest('.checkboxContainer');
-        check('0.17 page: cast-rejoin and cast-repair show (on by default)', Object.keys(CAST).every(id => s.q(id).checked));
-        check('0.17 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', Object.keys(CAST).every(castPlaced), Object.keys(CAST).filter(id => !castPlaced(id)).join());
-        check('0.17 page: cast-rejoin is the last switch under Android', [...s.q('FixCastRejoin').closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q('FixCastRejoin').closest('.checkboxContainer'));
-        // parental-refusal: after cast-repair, the last under Every device, linking the server's issue and jellyfin-web's.
-        const parental = s.q('FixParentalRefusal').closest('.checkboxContainer');
-        check('0.16 page: parental-refusal shows (on by default), after cast-repair, with a description and Details linking both issues', s.q('FixParentalRefusal').checked &&
-            fixRow('FixParentalRefusal', 'Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447']) && s.q('FixCastRepair').closest('.checkboxContainer').nextElementSibling === parental);
-        check('0.16 page: parental-refusal is the last switch under Every device', [...parental.closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === parental);
+        check('0.16 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', !misplaced(NEW), misplaced(NEW));
+        // 0.17's six, the same way.
+        const SEVENTEEN = { FixCastRejoin: ['Android', ['jellyfin-android/issues/459'], 'FixAppBitrate'], FixTvGuideScroll: ['TVs', ['jellyfin-web/issues/5705'], 'FixTvHeader'],
+            FixEpisodeEnd: ['Computers', ['jellyfin-desktop/issues/634'], 'FixKdeMediaKeys'], FixUiLanguage: ['Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708'], 'FixServerName'],
+            FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35'], 'FixUiLanguage'],
+            FixParentalRefusal: ['Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447'], 'FixCastRepair'] };
+        check('0.17 page: the six new switches show (on by default)', Object.keys(SEVENTEEN).every(id => s.q(id).checked));
+        check('0.17 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', !misplaced(SEVENTEEN), misplaced(SEVENTEEN));
+        check('0.17 page: cast-rejoin, episode-end and parental-refusal are the last switches under Android, Computers and Every device', ['FixCastRejoin', 'FixEpisodeEnd', 'FixParentalRefusal'].every(lastInGroup));
         s.q('FixPauseKey').checked = false;
         await s.save();
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixCastRejoin', 'FixCastRepair'].every(id => s.saved[0][id] === true));

@@ -254,6 +254,22 @@
         }
     }
 
+    // fn's result, with obj[name] answered by make(the method it had) while fn runs, put back as it was (obj's own, or
+    // the one it inherits) when fn returns or throws.
+    function whileSwapped(obj, name, make, fn) {
+        var hadOwn = Object.prototype.hasOwnProperty.call(obj, name), original = obj[name];
+        obj[name] = make(original);
+        try {
+            return fn();
+        } finally {
+            if (hadOwn) {
+                obj[name] = original;
+            } else {
+                delete obj[name];
+            }
+        }
+    }
+
     // Ids as jellyfin-web and the server write them (with or without dashes); '' for none.
     function idOf(id) {
         return String(id || '').replace(/-/g, '').toLowerCase();
@@ -296,41 +312,40 @@
         return true;
     }
 
-    // Requests the server accepted, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
-    // (XMLHttpRequest: master's, and the newer pages'): match(method, url, body) runs as each request other than a GET is
-    // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted) runs on a 2xx answer,
-    // ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns; XMLHttpRequest's load comes before
-    // the SDK, axios, settles on loadend). Answers of 403, to requests of any method, go the same way to
-    // onRequestRefused's fn(method, url, header), header(name) reading the answer's headers. One fetch wrapper
+    // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
+    // (XMLHttpRequest: master's, and the newer pages'): each match(method, url, body) of onResponse's runs as a request is
+    // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted, status, header) runs on
+    // its answer, header(name) reading the answer's headers, ahead of Jellyfin's own handlers (fetch's are added after the
+    // wrapper returns; XMLHttpRequest's load comes before the SDK, axios, settles on loadend). One fetch wrapper
     // (wrapFetch) and one open() listener for every fix that watches requests.
-    var requestFns = null; // [{ match, done }]
-    var refusedFns = null; // [fn(method, url, header)]
+    var responseFns = null; // [{ match, done }]
 
     function notedBy(method, url, body) {
-        var noted = [];
-        for (var i = 0; i < requestFns.length; i++) {
+        var noted = null;
+        for (var i = 0; i < responseFns.length; i++) {
             try {
-                var value = requestFns[i].match(method, url, body);
+                var value = responseFns[i].match(method, url, body);
                 if (value) {
-                    noted.push({ done: requestFns[i].done, value: value });
+                    (noted = noted || []).push({ done: responseFns[i].done, value: value });
                 }
             } catch (e) { /* not noted */ }
         }
-        return noted.length ? noted : null;
+        return noted;
     }
 
-    function accepted(noted) {
+    function answered(noted, status, header) {
         noted.forEach(function (n) {
             try {
-                n.done(n.value);
+                n.done(n.value, status, header);
             } catch (e) { /* the other fixes still hear of it */ }
         });
     }
 
+    function ignoreRejection() { /* failed: nothing changed on the server */ }
+
     // jellyfin-web's fetches, through one wrapper of fetch put in place by the first fix that needs it: each
     // fn(input, init) of onFetchSend's runs as a request is made and may return the init to send instead (a copy: the
-    // caller's own is left as it was); then onRequestDone's and onRequestRefused's fixes hear of it. Whether fetch is
-    // wrapped.
+    // caller's own is left as it was); then onResponse's fixes hear of it. Whether fetch is wrapped.
     var fetchSendFns = null;
 
     function wrapFetch() {
@@ -352,22 +367,18 @@
             }
             var result = f.apply(window, args);
             try {
-                var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
-                var url = typeof input === 'string' ? input : String((input && input.url) || input);
-                var noted = requestFns && method !== 'GET' && result && typeof result.then === 'function' &&
-                    notedBy(method, url, init && typeof init.body === 'string' ? init.body : null);
-                var hearRefusal = !!(refusedFns && refusedFns.length);
-                if ((noted || hearRefusal) && result && typeof result.then === 'function') {
+                var noted = responseFns && result && typeof result.then === 'function' && notedBy(
+                    String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase(),
+                    typeof input === 'string' ? input : String((input && input.url) || input),
+                    init && typeof init.body === 'string' ? init.body : null);
+                if (noted) {
                     result.then(function (response) {
-                        if (noted && response && response.ok) {
-                            accepted(noted);
-                        }
-                        if (hearRefusal && response && response.status === 403) {
-                            refused(method, url, function (name) {
+                        if (response) {
+                            answered(noted, response.status, function (name) {
                                 return response.headers && typeof response.headers.get === 'function' ? response.headers.get(name) : null;
                             });
                         }
-                    }, function () { /* failed: nothing changed on the server */ });
+                    }, ignoreRejection);
                 }
             } catch (e) { /* the request goes on as it was */ }
             return result;
@@ -383,47 +394,51 @@
         return true;
     }
 
-    function refused(method, url, header) {
-        refusedFns.forEach(function (fn) {
-            try {
-                fn(method, url, header);
-            } catch (e) { /* the other fixes still hear of it */ }
-        });
-    }
-
-    function hookRequests() {
-        if (!requestFns) {
-            requestFns = [];
-            refusedFns = [];
-            wrapFetch();
-            onXhrOpen(function (xhr, method, url) {
-                xhr.__wcfNoted = method !== 'GET' ? notedBy(method, url, null) : null;
-                xhr.__wcfRequest = refusedFns.length ? { method: method, url: url } : null;
-                if ((xhr.__wcfNoted || xhr.__wcfRequest) && !xhr.__wcfHeard) {
-                    xhr.__wcfHeard = true;
-                    xhr.addEventListener('load', function () {
-                        if (xhr.__wcfNoted && xhr.status >= 200 && xhr.status < 300) {
-                            accepted(xhr.__wcfNoted);
-                        }
-                        if (xhr.__wcfRequest && xhr.status === 403) {
-                            refused(xhr.__wcfRequest.method, xhr.__wcfRequest.url, function (name) {
-                                return typeof xhr.getResponseHeader === 'function' ? xhr.getResponseHeader(name) : null;
-                            });
-                        }
-                    });
-                }
+    // An XMLHttpRequest's load, for the fixes that noted it as it was opened.
+    function xhrLoaded() {
+        var xhr = this;
+        if (xhr.__wcfNoted) {
+            answered(xhr.__wcfNoted, xhr.status, function (name) {
+                return typeof xhr.getResponseHeader === 'function' ? xhr.getResponseHeader(name) : null;
             });
         }
     }
 
-    function onRequestDone(match, done) {
-        hookRequests();
-        requestFns.push({ match: match, done: done });
+    function onResponse(match, done) {
+        if (!responseFns) {
+            responseFns = [];
+            wrapFetch();
+            onXhrOpen(function (xhr, method, url) {
+                xhr.__wcfNoted = notedBy(method, url, null);
+                if (xhr.__wcfNoted && !xhr.__wcfHeard) {
+                    xhr.__wcfHeard = true;
+                    xhr.addEventListener('load', xhrLoaded);
+                }
+            });
+        }
+        responseFns.push({ match: match, done: done });
     }
 
+    // done(noted) on a 2xx answer to a request other than a GET that match(method, url, body) noted.
+    function onRequestDone(match, done) {
+        onResponse(function (method, url, body) {
+            return method !== 'GET' && match(method, url, body);
+        }, function (noted, status) {
+            if (status >= 200 && status < 300) {
+                done(noted);
+            }
+        });
+    }
+
+    // fn(method, url, header) on an answer of 403, to a request of any method.
     function onRequestRefused(fn) {
-        hookRequests();
-        refusedFns.push(fn);
+        onResponse(function (method, url) {
+            return { method: method, url: url };
+        }, function (request, status, header) {
+            if (status === 403) {
+                fn(request.method, request.url, header);
+            }
+        });
     }
 
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
@@ -521,8 +536,8 @@
         });
     }
 
-    // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the document), through window.Events
-    // once jellyfin-web has set it.
+    // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the API client, the document), through
+    // window.Events once jellyfin-web has set it.
     function onPlaybackEvent(pm, type, fn) {
         whenSet('Events', function (ev) {
             if (typeof ev.on === 'function') {
@@ -1598,31 +1613,25 @@
         player.__wcfBitrate = true;
         var play = player.play;
         player.play = function () {
-            var settings = this.appSettings;
+            var self = this, args = arguments, settings = this.appSettings;
             if (!settings || typeof settings.maxStreamingBitrate !== 'function' || typeof settings.get !== 'function' || typeof settings.enableAutomaticBitrateDetection !== 'function') {
                 return play.apply(this, arguments);
             }
             // play() reads both bitrates and hands them to the app before it returns (nothing in it waits): answered
             // through this for that long only.
-            var hadOwn = Object.prototype.hasOwnProperty.call(settings, 'maxStreamingBitrate'), max = settings.maxStreamingBitrate;
-            settings.maxStreamingBitrate = function (inNetwork, mediaType, val) {
-                var answer = max.apply(this, arguments);
-                if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
-                    try {
-                        return appPlayerBitrate(settings, !!inNetwork, answer);
-                    } catch (e) { /* as Jellyfin answered */ }
-                }
-                return answer;
-            };
-            try {
-                return play.apply(this, arguments);
-            } finally {
-                if (hadOwn) {
-                    settings.maxStreamingBitrate = max;
-                } else {
-                    delete settings.maxStreamingBitrate;
-                }
-            }
+            return whileSwapped(settings, 'maxStreamingBitrate', function (max) {
+                return function (inNetwork, mediaType, val) {
+                    var answer = max.apply(this, arguments);
+                    if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
+                        try {
+                            return appPlayerBitrate(settings, !!inNetwork, answer);
+                        } catch (e) { /* as Jellyfin answered */ }
+                    }
+                    return answer;
+                };
+            }, function () {
+                return play.apply(self, args);
+            });
         };
     }
 
@@ -1657,7 +1666,7 @@
     // held back from then on.
     var REJOIN_WAIT = 10000;
     var rejoining = null; // while onSessionConnected runs for a reconnect: { cast, seen, held }
-    var rejoinLook = null, rejoinTrigger = false;
+    var rejoinLook = null;
 
     // A step Jellyfin takes for a reconnect ('connect' or Identify), reported once: whether it is held back.
     function rejoinStep(what) {
@@ -1687,22 +1696,19 @@
         clearTimeout(rejoinLook);
         rejoinLook = null;
         var r = rejoining = { cast: cast, seen: false, held: [] };
-        var hadOwn = Object.prototype.hasOwnProperty.call(cast, 'sendMessage'), send = cast.sendMessage;
-        cast.sendMessage = function (msg) {
-            if (msg && msg.command === 'Identify' && rejoinStep('Identify')) {
-                return Promise.resolve();
-            }
-            return send.apply(this, arguments);
-        };
         try {
-            return connect.apply(cast, args);
+            return whileSwapped(cast, 'sendMessage', function (send) {
+                return function (msg) {
+                    if (msg && msg.command === 'Identify' && rejoinStep('Identify')) {
+                        return Promise.resolve();
+                    }
+                    return send.apply(this, arguments);
+                };
+            }, function () {
+                return connect.apply(cast, args);
+            });
         } finally {
             rejoining = null;
-            if (hadOwn) {
-                cast.sendMessage = send;
-            } else {
-                delete cast.sendMessage;
-            }
             if (r.held.length) {
                 applied('cast-rejoin', 'kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin\'s ' + r.held.join(' and ') + ')');
             } else if (!r.seen) {
@@ -1725,12 +1731,6 @@
     }
 
     function hookCastRejoin(player, cast) {
-        if (!rejoinTrigger) {
-            rejoinTrigger = true;
-            whenSet('Events', function (ev) {
-                onTrigger(ev, 'connect', onCastConnect);
-            });
-        }
         if (!cast.__wcfRejoin && typeof cast.onSessionConnected === 'function') {
             cast.__wcfRejoin = true;
             var connect = cast.onSessionConnected, lastId = null;
@@ -1739,9 +1739,11 @@
                 lastId = id;
                 return again ? rejoinSession(this, connect, arguments) : connect.apply(this, arguments);
             };
-            onPlaybackEvent(cast, 'playbackstart', function () {
-                lookForRejoin(cast);
-            });
+            if (checking('cast-rejoin')) {
+                onPlaybackEvent(cast, 'playbackstart', function () {
+                    lookForRejoin(cast);
+                });
+            }
         }
         if (!player.__wcfSeek && typeof player.seek === 'function') {
             player.__wcfSeek = true;
@@ -1759,6 +1761,9 @@
 
     FIXES['cast-rejoin'] = function () {
         if (androidApp()) {
+            whenSet('Events', function (ev) {
+                onTrigger(ev, 'connect', onCastConnect);
+            });
             withCastPlayer(hookCastRejoin);
         }
     };
@@ -3860,21 +3865,26 @@
         if (typeof headers.get === 'function') {
             return headers.get(name);
         }
-        var pairs = Array.isArray(headers) ? headers : Object.keys(headers).map(function (k) { return [k, headers[k]]; });
-        for (var i = 0; i < pairs.length; i++) {
-            if (pairs[i] && String(pairs[i][0]).toLowerCase() === name) {
-                return String(pairs[i][1]);
+        if (Array.isArray(headers)) {
+            for (var i = 0; i < headers.length; i++) {
+                if (headers[i] && String(headers[i][0]).toLowerCase() === name) {
+                    return String(headers[i][1]);
+                }
+            }
+            return null;
+        }
+        for (var key in headers) {
+            if (Object.prototype.hasOwnProperty.call(headers, key) && key.toLowerCase() === name) {
+                return String(headers[key]);
             }
         }
         return null;
     }
 
-    // Those headers, in the same form, with one more; null for a form that can't be copied here.
+    // Those headers, in the same form, with one more (a Headers object comes with the browser's, or the polyfill's,
+    // Headers).
     function withHeader(headers, name, value) {
         if (headers && typeof headers.get === 'function') {
-            if (typeof Headers !== 'function') {
-                return null;
-            }
             var h = new Headers(headers);
             h.set(name, value);
             return h;
@@ -3929,10 +3939,11 @@
         if (apiClient) {
             evidence('ui-language', 'bug', 'jellyfin-web\'s API client sent a request without the display language (' + culture + '), so in the browser\'s');
         }
-        var changed = repairing('ui-language') ? copyOf(init || {}) : null;
-        if (!changed || !(changed.headers = withHeader(headers, 'Accept-Language', acceptLanguage(culture)))) {
+        if (!repairing('ui-language')) {
             return null;
         }
+        var changed = copyOf(init || {});
+        changed.headers = withHeader(headers, 'Accept-Language', acceptLanguage(culture));
         if (uiLanguageRequests !== culture) {
             uiLanguageRequests = culture;
             applied('ui-language', 'sent jellyfin-web\'s requests in the display language (' + culture + '), not the browser\'s');
@@ -4032,21 +4043,15 @@
                 // no session from before, or the Chromecast is the player already: not this bug's
                 return pair.apply(this, args);
             }
-            var asked = false, hadOwn = Object.prototype.hasOwnProperty.call(cast, 'launchApp'), launch = cast.launchApp;
-            cast.launchApp = function () {
-                asked = true;
-                return launch.apply(this, arguments);
-            };
-            var result;
-            try {
-                result = pair.apply(this, args);
-            } finally {
-                if (hadOwn) {
-                    cast.launchApp = launch;
-                } else {
-                    delete cast.launchApp;
-                }
-            }
+            var asked = false;
+            var result = whileSwapped(cast, 'launchApp', function (launch) {
+                return function () {
+                    asked = true;
+                    return launch.apply(this, arguments);
+                };
+            }, function () {
+                return pair.apply(self, args);
+            });
             if (asked || !result || typeof result.then !== 'function') {
                 evidence('cast-repair', 'clean', 'Jellyfin asked for a Chromecast with its session from before still set');
                 return result;
@@ -4098,28 +4103,8 @@
     var REFUSAL_EVERY = 2000; // one sign-out for the refused requests of a page
     var REFUSAL_ANSWERED = 1000; // checking or watching: jellyfin-web's own time to answer an SDK refusal
     var MESSAGE_LOOK = 250; // after a refusal is told: past the router's 100 ms message timer
-    var refusalEvents = null; // window.Events, once jellyfin-web has set it
-    var refusalClients = []; // the API clients our listener is on
     var refusalToldAt = 0; // when jellyfin-web was last told of a ParentalControl refusal (by the API client or us)
     var messageLook = null;
-
-    // Whether a request went to the server the API client talks to (not to another one).
-    function serverRequest(client, url) {
-        try {
-            var base = new URL(client.serverAddress(), location.href).href.replace(/\/*$/, '/');
-            return new URL(url, location.href).href.indexOf(base) === 0;
-        } catch (e) {
-            return false;
-        }
-    }
-
-    function requestPath(url) {
-        try {
-            return new URL(url, location.href).pathname;
-        } catch (e) {
-            return 'a request';
-        }
-    }
 
     // On the API client's requestfail, from jellyfin-apiclient's own requests, jellyfin-web, or this fix.
     function refusalHeard(e, data) {
@@ -4152,18 +4137,23 @@
         }, MESSAGE_LOOK);
     }
 
-    // A 403 from the server; ours to look at when it carries ParentalControl.
+    // A 403; ours to look at when it carries ParentalControl and came from the server the API client talks to.
     function requestRefused(method, url, header) {
-        var client = window.ApiClient, ev = refusalEvents;
-        if (header('X-Application-Error-Code') !== PARENTAL_CONTROL || !client || !ev || typeof ev.on !== 'function' ||
-            typeof ev.trigger !== 'function' || typeof client.serverAddress !== 'function' || !serverRequest(client, url)) {
+        var client = window.ApiClient, ev = window.Events, address = null;
+        if (header('X-Application-Error-Code') !== PARENTAL_CONTROL || !client || !ev || typeof ev.trigger !== 'function') {
             return;
         }
-        if (refusalClients.indexOf(client) < 0) {
-            refusalClients.push(client);
-            ev.on(client, 'requestfail', refusalHeard);
+        try {
+            address = new URL(url, document.baseURI || window.location.href);
+        } catch (e) { /* not an address */ }
+        if (!address || serverPath(address.href) === null) {
+            return; // another server's
         }
-        var what = method + ' ' + requestPath(url);
+        if (!client.__wcfRefusalHeard) {
+            client.__wcfRefusalHeard = true;
+            onPlaybackEvent(client, 'requestfail', refusalHeard);
+        }
+        var what = method + ' ' + address.pathname;
         setTimeout(function () {
             judgeRefusal(client, url, what);
         }, fixing('parental-refusal') ? 0 : REFUSAL_ANSWERED);
@@ -4180,7 +4170,7 @@
             return;
         }
         try {
-            refusalEvents.trigger(client, 'requestfail', [{ url: url, status: 403, errorCode: PARENTAL_CONTROL }]);
+            window.Events.trigger(client, 'requestfail', [{ url: url, status: 403, errorCode: PARENTAL_CONTROL }]);
         } catch (e) {
             return; // a listener failed: jellyfin-web's to show
         } finally {
@@ -4190,7 +4180,6 @@
     }
 
     FIXES['parental-refusal'] = function () {
-        whenSet('Events', function (ev) { refusalEvents = ev; });
         onRequestRefused(requestRefused); // before jellyfin-web's first request
     };
 
