@@ -52,6 +52,7 @@ public sealed class RetirementService : IHostedService, IDisposable
         }
 
         _timer = new Timer(_ => Expire(), null, Every, Every);
+        _ = Task.Run(PrepareScript);
         return Task.CompletedTask;
     }
 
@@ -89,6 +90,18 @@ public sealed class RetirementService : IHostedService, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Web Client Fixes: could not note the new settings");
+        }
+    }
+
+    private void PrepareScript()
+    {
+        try
+        {
+            FixesController.PrepareScript();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not prepare the device script");
         }
     }
 

@@ -12,10 +12,12 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
 }
 
+// What a check needs comes from the server (CleanNeeded, DaysNeeded, DevicesNeeded): not 5, 2 and 2 here, to show the
+// page reads them.
 const STATUS = [
-    { Id: 'native-subtitles', Name: 'Subtitles vanishing in fullscreen (Chromium)', Enabled: true, Mode: 'Checking', Checks: 'probe', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, Count: 0, JellyfinVersion: '12.5.0' },
-    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Checks: 'evidence', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
-    { Id: 'stale-player', Enabled: true, Mode: 'Retired', Checks: 'evidence', Count: 0, Reason: '<b>not markup</b>' }
+    { Id: 'native-subtitles', Name: 'Subtitles vanishing in fullscreen (Chromium)', Enabled: true, Mode: 'Checking', Waiting: 'a video with subtitles in a Chromium browser on a computer', Until: '2026-12-31T00:00:00Z', Clean: 0, CleanDays: 0, CleanDevices: 0, CleanNeeded: 5, DaysNeeded: 2, DevicesNeeded: 2, Count: 0, VersionCount: 0, JellyfinVersion: '12.5.0' },
+    { Id: 'pause-key', Name: 'Remote\'s Pause key ignored (LG TVs)', Enabled: true, Mode: 'Checking', Until: '2026-12-31T00:00:00Z', Clean: 2, CleanDays: 1, CleanDevices: 1, CleanNeeded: 6, DaysNeeded: 3, DevicesNeeded: 4, Count: 40, VersionCount: 3, CountVersion: '12.5.0', CountSince: '2026-11-01T00:00:00Z', LastUtc: '2026-11-30T20:00:00Z', LastDevice: 'Living room', LastClient: 'Jellyfin for webOS', LastDetail: 'keyCode 19' },
+    { Id: 'stale-player', Enabled: true, Mode: 'Retired', Count: 0, VersionCount: 0, Reason: '<b>not markup</b>' }
 ];
 
 // status / config: 'ok' or 'fail'
@@ -47,8 +49,8 @@ async function open(status, config) {
     {
         const s = await open('ok', 'ok');
         check('page: switches show the stored settings (missing ones on)', s.q('FixStalePlayer').checked && !s.q('FixNowPlayingStop').checked && s.q('FixPauseKey').checked && s.q('AutoRetire').checked);
-        check('page: a fix checked by clean passes shows its count, days and devices', /handled it 2 of 5 times, on 1 of 2 days, on 1 of 2 devices/.test(s.status()), s.status());
-        check('0.11 page: the subtitle fix (checked by one look) says what it waits for, not a count', /Waiting for a video with subtitles/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
+        check('page: a fix checked by clean passes shows its count, days and devices, of what the server says a check needs', /handled it 2 of 6 times, on 1 of 3 days, on 1 of 4 devices/.test(s.status()), s.status());
+        check('0.11 page: the subtitle fix (checked by one look) says what it waits for (its Waiting, from the server), not a count', /Waiting for a video with subtitles in a Chromium browser on a computer/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
         check('0.14 page: each fix named by the server (no list of names of its own)', s.status().includes("Remote's Pause key ignored (LG TVs)") && s.status().includes('>stale-player<'), s.status());
         check('0.14 page: Stepped in on the version running, and in all since counting began', /3 on 12\.5\.0<br><small[^>]*>40 since /.test(s.status()), s.status());
@@ -61,9 +63,6 @@ async function open(status, config) {
         check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
         check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixCastRepair', 'FixUiLanguage', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
         check('0.15 page: the four new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition'].every(id => s.q(id).checked));
-        // The six fixes added later in 0.15, each under its device's heading, with a Details toggle naming its issue.
-        const SIX = { FixAppAutoplay: ['Android', 'jellyfin-android/issues/2259'], FixAppBitrate: ['Android', 'jellyfin-android/issues/2227'], FixMouseCursor: ['Phones', 'jellyfin-web/issues/8716'],
-            FixLetterBar: ['Computers', 'jellyfin-web/issues/8562'], FixCardOverlay: ['Computers', 'jellyfin-web/issues/8542'], FixPlayingFavorite: ['Every device', 'jellyfin/issues/14981'] };
         // A fix's row: under its device's heading, with a description and Details linking its issues (none: no link).
         const fixRow = (id, heading, issues) => {
             const row = s.q(id).closest('.checkboxContainer');
@@ -71,24 +70,20 @@ async function open(status, config) {
                 row.querySelector('.fieldDescription.checkboxFieldDescription') && row.querySelector('details.wcfMore > summary.button-link') &&
                 (issues.length ? issues.every(issue => row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]')) : !row.querySelector('details a'));
         };
-        check('0.15 page: the six newer switches show (on by default)', Object.keys(SIX).every(id => s.q(id).checked));
-        check('0.15 page: ...each under its device\'s heading, with a description and Details linking its issue', Object.keys(SIX).every(id => fixRow(id, SIX[id][0], [SIX[id][1]])));
-        // 0.16's four: the heading, the issues (user-policy wasn't reported to Jellyfin: no link), the switch just before.
-        const NEW = { FixTvHeader: ['TVs', ['jellyfin-web/issues/8868'], 'FixPauseKey'], FixKdeMediaKeys: ['Computers', ['jellyfin-web/issues/5208', 'jellyfin-web/issues/5087'], 'FixCardOverlay'],
-            FixUserPolicy: ['Every device', [], 'FixDashboardPages'], FixServerName: ['Every device', ['jellyfin-web/issues/8753'], 'FixPlayingFavorite'] };
-        // Whether a switch of table (id: [heading, issues, the switch just before]) is in its place; whether one is last there.
-        const placed = (table, id) => fixRow(id, table[id][0], table[id][1]) && s.q(table[id][2]).closest('.checkboxContainer').nextElementSibling === s.q(id).closest('.checkboxContainer');
+        // The switches from later in 0.15 on: heading and issues (user-policy wasn't reported to Jellyfin: no link). Their
+        // order on the page is the catalogue's (the server tests check it).
+        const ROWS = {
+            FixAppAutoplay: ['Android', ['jellyfin-android/issues/2259']], FixAppBitrate: ['Android', ['jellyfin-android/issues/2227']], FixCastRejoin: ['Android', ['jellyfin-android/issues/459']],
+            FixMouseCursor: ['Phones', ['jellyfin-web/issues/8716']], FixTvHeader: ['TVs', ['jellyfin-web/issues/8868']], FixTvGuideScroll: ['TVs', ['jellyfin-web/issues/5705']],
+            FixLetterBar: ['Computers', ['jellyfin-web/issues/8562']], FixCardOverlay: ['Computers', ['jellyfin-web/issues/8542']],
+            FixKdeMediaKeys: ['Computers', ['jellyfin-web/issues/5208', 'jellyfin-web/issues/5087']], FixEpisodeEnd: ['Computers', ['jellyfin-desktop/issues/634']],
+            FixPlayingFavorite: ['Every device', ['jellyfin/issues/14981']], FixUserPolicy: ['Every device', []], FixServerName: ['Every device', ['jellyfin-web/issues/8753']],
+            FixUiLanguage: ['Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708']], FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35']],
+            FixParentalRefusal: ['Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447']]
+        };
+        const misplaced = Object.keys(ROWS).filter(id => !s.q(id).checked || !fixRow(id, ROWS[id][0], ROWS[id][1])).join();
+        check('0.15 page: the newer switches show (on by default), each under its device\'s heading, with a description and Details linking its issues', !misplaced, misplaced);
         const lastInGroup = id => [...s.q(id).closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q(id).closest('.checkboxContainer');
-        const misplaced = table => Object.keys(table).filter(id => !placed(table, id)).join();
-        check('0.16 page: the four new switches show (on by default)', Object.keys(NEW).every(id => s.q(id).checked));
-        check('0.16 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', !misplaced(NEW), misplaced(NEW));
-        // 0.17's six, the same way.
-        const SEVENTEEN = { FixCastRejoin: ['Android', ['jellyfin-android/issues/459'], 'FixAppBitrate'], FixTvGuideScroll: ['TVs', ['jellyfin-web/issues/5705'], 'FixTvHeader'],
-            FixEpisodeEnd: ['Computers', ['jellyfin-desktop/issues/634'], 'FixKdeMediaKeys'], FixUiLanguage: ['Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708'], 'FixServerName'],
-            FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35'], 'FixUiLanguage'],
-            FixParentalRefusal: ['Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447'], 'FixCastRepair'] };
-        check('0.17 page: the six new switches show (on by default)', Object.keys(SEVENTEEN).every(id => s.q(id).checked));
-        check('0.17 page: ...each under its device\'s heading, after its neighbour, with a description and Details linking its issues', !misplaced(SEVENTEEN), misplaced(SEVENTEEN));
         check('0.17 page: cast-rejoin, episode-end and parental-refusal are the last switches under Android, Computers and Every device', ['FixCastRejoin', 'FixEpisodeEnd', 'FixParentalRefusal'].every(lastInGroup));
         s.q('FixPauseKey').checked = false;
         await s.save();

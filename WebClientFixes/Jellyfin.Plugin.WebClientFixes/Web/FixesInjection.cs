@@ -40,21 +40,23 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
     {
         return app =>
         {
-            // Jellyfin's own response compression (its providers and options), around the edit: the edit takes the
-            // device's Accept-Encoding off to get the plain page, and puts it back before writing the edited one. Inside a
-            // plugin that took it off already (DogEar, Home Load Probe), it has nothing to put back: that plugin decides.
-            if (app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null)
+            // Only for the page, worked out once a request. Jellyfin's own response compression (its providers and options)
+            // goes around the edit: the edit takes the device's Accept-Encoding off to get the plain page, and puts it back
+            // before writing the edited one. Inside a plugin that took it off already (DogEar, Home Load Probe), it has
+            // nothing to put back: that plugin decides.
+            var compress = app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null;
+            app.UseWhen(context => IsIndex(context.Request), page =>
             {
-                app.UseWhen(context => IsIndex(context.Request), page => page.UseResponseCompression());
-            }
+                if (compress)
+                {
+                    page.UseResponseCompression();
+                }
 
-            app.Use(InjectAsync);
+                page.Use(InjectAsync);
+            });
             next(app);
         };
     }
-
-    /// <summary>Puts the script in the page with every fix given as one to repair.</summary>
-    public static string Inject(string html, string version, IEnumerable<string> fixes) => Inject(html, version, ScriptModes.AllFix(fixes));
 
     /// <summary>
     /// Puts the script first among the page's scripts in &lt;head&gt;: deferred scripts run in page order, so its hooks
@@ -122,20 +124,18 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         return FixRetirement.Current?.Modes(config) ?? ScriptModes.AllFix(config.EnabledFixes());
     }
 
+    // The page only (IsIndex).
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
         ScriptModes? modes = null;
-        if (IsIndex(context.Request))
+        try
         {
-            try
-            {
-                modes = CurrentModes();
-            }
-            catch (Exception ex)
-            {
-                // The page loads as Jellyfin serves it rather than failing.
-                _logger.LogError(ex, "Web Client Fixes: could not work out which fixes to add to {Path}", context.Request.Path);
-            }
+            modes = CurrentModes();
+        }
+        catch (Exception ex)
+        {
+            // The page loads as Jellyfin serves it rather than failing.
+            _logger.LogError(ex, "Web Client Fixes: could not work out which fixes to add to {Path}", context.Request.Path);
         }
 
         if (modes is null || !modes.Any)
