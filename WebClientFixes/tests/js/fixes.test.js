@@ -1003,8 +1003,10 @@ function fakePm(extra = {}) {
     // shows again the one it kept) and viewManager fires viewbeforehide (bubbling) on the view it leaves, makes the new
     // view's controller, hides the other views (class 'hide') and fires viewhide on the one left. A React page (o.react:
     // Page.tsx) fires both through viewManager.hideView() instead, which hides the view left and keeps none current.
-    // s.openVideo(): the router's way to the video page (#videoOsdPage), whose controller calls shell.enableFullscreen()
-    // as it is made; o.playing: a video still plays as it closes, so its onViewHideStopPlayback gives fullscreen back.
+    // o.layout: a page in a layout of its own (the dashboard's), whose AppBody takes the place of the old layout's, its
+    // views going out of the document before viewManager closes the one left. s.openVideo(): the router's way to the
+    // video page (#videoOsdPage), whose controller calls shell.enableFullscreen() as it is made; o.playing: a video still
+    // plays as it closes, so its onViewHideStopPlayback (added at the start of playback, after that) gives fullscreen back.
     const shellSetup = async (query, opts = {}) => {
         const calls = [];
         const pm = fakePm();
@@ -1020,9 +1022,13 @@ function fakePm(extra = {}) {
         });
         if (opts.shellLater) { s.w.NativeShell = shell(); }
         const { w, doc } = s;
-        const pages = doc.createElement('div');
-        pages.className = 'mainAnimatedPages';
-        doc.body.appendChild(pages);
+        const newPages = () => {
+            const el = doc.createElement('div');
+            el.className = 'mainAnimatedPages';
+            doc.body.appendChild(el);
+            return el;
+        };
+        let pages = newPages();
         const newView = (o = {}) => {
             const view = doc.createElement('div');
             if (o.video) {
@@ -1041,6 +1047,11 @@ function fakePm(extra = {}) {
             if (how === 'back') { w.history.back(); }
             if (how === 'link') { w.location.hash = hash; }
             await wait(10); // React Router renders the route; the view's controller and html load
+            if (o.layout) {
+                pages.remove();
+                pages = newPages();
+                kept.length = 0;
+            }
             const last = current;
             if (o.react) {
                 if (last) {
@@ -1056,8 +1067,8 @@ function fakePm(extra = {}) {
                 if (!restored) { kept.push(view); }
                 if (last) { viewEvent(last, 'viewbeforehide'); }
                 if (!restored && o.video) { // video/index.js, as viewManager makes the page's controller
-                    if (o.playing) { view.addEventListener('viewbeforehide', () => w.NativeShell.disableFullscreen()); }
                     w.NativeShell.enableFullscreen();
+                    if (o.playing) { view.addEventListener('viewbeforehide', () => w.NativeShell.disableFullscreen()); }
                 }
                 [...pages.children].forEach(v => { v.classList.toggle('hide', v !== view); });
                 if (last) { viewEvent(last, 'viewhide'); }
@@ -1155,6 +1166,19 @@ function fakePm(extra = {}) {
         check('0.15 fullscreen check: ...and told as the bug', checks(checked.posts).join() === 'app-fullscreen:bug', checks(checked.posts).join());
         check('0.15 fullscreen: still on the video page: left alone', stay.calls.join() === 'on', stay.calls.join());
         check('fullscreen: the router\'s history.pushState and replaceState left as they are', runs.every(r => !Object.prototype.hasOwnProperty.call(r.w.history, 'pushState') && !Object.prototype.hasOwnProperty.call(r.w.history, 'replaceState')));
+        runs.forEach(r => r.w.close());
+    });
+    test('app-fullscreen', async check => {
+        // A page in a layout of its own (the dashboard's: Back to it after a video started there with "Play on", say):
+        // React takes the old layout's views, the video page among them, out of the document before viewManager closes
+        // it, so the page's viewbeforehide never reaches the document (bug review).
+        const runs = await Promise.all([shellSetup(['app-fullscreen']), shellSetup('f=&c=app-fullscreen'), shellSetup('f=&c=app-fullscreen')]);
+        const [on, checked, playing] = runs;
+        await Promise.all([on.openVideo(), checked.openVideo(), playing.openVideo({ playing: true })]);
+        await Promise.all(runs.map(r => r.go('#/dashboard', 'push', { react: true, layout: true })));
+        await wait(1100);
+        check('fullscreen: the video page closing out of the document (the dashboard\'s layout): given back', on.calls.join() === 'on,off' && appliedCount(on.w, 'app-fullscreen') === 1 && !on.doc.getElementById('videoOsdPage'), on.calls.join());
+        check('fullscreen check: ...told as the bug; Jellyfin giving it back there (a video still playing), a clean pass', checks(checked.posts).join() === 'app-fullscreen:bug' && checks(playing.posts).join() === 'app-fullscreen:clean' && playing.calls.join() === 'on,off', checks(checked.posts).join() + ' / ' + checks(playing.posts).join() + ' ' + playing.calls.join());
         runs.forEach(r => r.w.close());
     });
     test('app-fullscreen', async check => {
