@@ -2886,10 +2886,11 @@
     }
 
     // Widens the slider's range to hold value (to whole seconds, so its 0.1 s steps from min stay on tenths); whether it
-    // had to, for a value beyond the range by more than the slider rounds.
+    // had to, for a value beyond the range by more than the slider rounds. A value too large for a number (Infinity, from
+    // some 300 digits typed) is left to Jellyfin, whose slider can't hold it at any range.
     function widenOffset(slider, value) {
         var min = parseFloat(slider.min), max = parseFloat(slider.max), slack = offsetSlack(slider);
-        if (isNaN(value) || isNaN(min) || isNaN(max) || (value >= min - slack && value <= max + slack)) {
+        if (!isFinite(value) || isNaN(min) || isNaN(max) || (value >= min - slack && value <= max + slack)) {
             return false;
         }
         slider.min = String(Math.min(min, Math.floor(value)));
@@ -2899,36 +2900,36 @@
 
     // Jellyfin's updateOffset for one slider (update), wrapped.
     function offsetWrapper(slider, update) {
+        var range = slider.min + '..' + slider.max; // Jellyfin's own, as it gives the slider its updateOffset
         var widened = false; // the fix widened this slider's range: from then on it repairs it without looking
-        var stretched = function (asked, range) {
+        var stretched = function (asked) {
             widened = true;
             applied('subtitle-offset', 'subtitle offset ' + asked + ' s kept (the slider stops at ' + range + ' s)');
         };
         var wrapped = function (sliderValue) {
             var asked = sliderValue === undefined ? 0 : parseFloat(sliderValue); // as Jellyfin's: none is 0
-            var range = slider.min + '..' + slider.max, result;
+            var result, widen = false;
             if (fixing('subtitle-offset') || widened) {
-                var widen = false;
                 try {
                     widen = widenOffset(slider, asked);
                 } catch (e) { /* Jellyfin's, as it is */ }
                 result = update.apply(this, arguments);
                 if (widen) {
-                    stretched(asked, range);
+                    stretched(asked);
                 }
                 return result;
             }
             result = update.apply(this, arguments);
             try {
-                if (isNaN(asked) || Math.abs(asked) <= OFFSET_LIMIT + offsetSlack(slider)) {
-                    return result; // within Jellyfin's 30 s: nothing to see
+                if (!isFinite(asked) || Math.abs(asked) <= OFFSET_LIMIT + offsetSlack(slider)) {
+                    return result; // within Jellyfin's 30 s, or no number to keep: nothing to see
                 }
                 var got = parseFloat(slider.value);
                 if (Math.abs(got - asked) <= offsetSlack(slider)) {
                     evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + asked + ' s');
                 } else if (bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s') && widenOffset(slider, asked)) {
                     result = update.apply(this, arguments);
-                    stretched(asked, range);
+                    stretched(asked);
                 }
             } catch (e) { /* as Jellyfin left it */ }
             return result;
@@ -2947,7 +2948,12 @@
             configurable: true,
             get: function () { return undefined; },
             set: function (fn) {
-                var own = typeof fn === 'function' && this.classList && this.classList.contains('subtitleSyncSlider') ? offsetWrapper(this, fn) : fn;
+                var own = fn;
+                try {
+                    if (typeof fn === 'function' && this.classList.contains('subtitleSyncSlider')) {
+                        own = offsetWrapper(this, fn);
+                    }
+                } catch (e) { /* not an element (an object made from the prototype): as given */ }
                 Object.defineProperty(this, 'updateOffset', { value: own, writable: true, configurable: true, enumerable: true });
             }
         });
