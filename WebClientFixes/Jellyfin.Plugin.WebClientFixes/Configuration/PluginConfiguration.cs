@@ -21,6 +21,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the remote's Pause key, which LG webOS TVs send without a key code jellyfin-web 12 knows, is passed on as Pause (jellyfin-web #8484).</summary>
     public bool FixPauseKey { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, on TVs with the display mode on Auto, saving Settings › Display keeps the header, which jellyfin-web hides until the app restarts (jellyfin-web #8868).</summary>
+    public bool FixTvHeader { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether Auto quality away from home gets the cap jellyfin-web means, not one 8 times too low (Android; jellyfin-web #8554).</summary>
     public bool FixBitrateCap { get; set; } = true;
 
@@ -63,8 +66,17 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a card's overlay fades once the mouse leaves after a click on one of its buttons (jellyfin-web #8542).</summary>
     public bool FixCardOverlay { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether jellyfin-web's page-change pagehide event is kept from the window, where the Plasma Browser Integration takes it for the page closing and greys out Next and Previous in KDE Plasma's media controls (jellyfin-web #5208, #5087).</summary>
+    public bool FixKdeMediaKeys { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a query refused while signing out (401), which jellyfin-web keeps as a fresh empty answer for a minute and across reloads, is marked stale, so the server name and the rest are fetched again at the next sign-in (jellyfin-web #8753).</summary>
+    public bool FixServerName { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, in Dashboard › Users, a user saved on the Access or Parental Control tab is loaded again, so saving the Profile tab afterwards doesn't put the old access and parental settings back.</summary>
+    public bool FixUserPolicy { get; set; } = true;
 
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
