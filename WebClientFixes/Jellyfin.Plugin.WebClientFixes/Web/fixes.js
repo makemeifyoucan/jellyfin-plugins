@@ -503,6 +503,11 @@
     // that type, dispatch() being Jellyfin's own trigger for that very call, and every other event goes to Jellyfin's
     // trigger unchanged. ev is window.Events (from whenSet). The wrapper, or null where Events has no trigger. A second
     // handler for a type runs first, its dispatch() going on to the one before.
+    // A handler's own failure must never reach the code that fired the event: Jellyfin fires some of these inside its
+    // own promise chains (playbackManager moving to the next episode), where a throw rejects the play and shows "There
+    // was an error processing the request". So when a handler throws before dispatching, the event goes to Jellyfin's
+    // own trigger as if no fix were there; an error out of dispatch() (Jellyfin's own listeners) goes on as it would.
+    // A handler that runs the listeners itself, without dispatch(), must not throw after that.
     var triggerHandlers = Object.create(null), triggerWrapper = null;
 
     function onTrigger(ev, type, handler) {
@@ -516,8 +521,22 @@
                 if (!handle) {
                     return original.apply(this, arguments);
                 }
-                var self = this, call = arguments;
-                return handle(obj, args, function () { return original.apply(self, call); });
+                var self = this, call = arguments, dispatched = false;
+                var dispatch = function () {
+                    dispatched = true;
+                    return original.apply(self, call);
+                };
+                try {
+                    return handle(obj, args, dispatch);
+                } catch (e) {
+                    if (dispatched) {
+                        throw e;
+                    }
+                    try {
+                        console.error('[Web Client Fixes] a fix failed on "' + eventType + '"; passed on to Jellyfin:', e);
+                    } catch (x) { /* no console */ }
+                    return dispatch();
+                }
             };
         }
         var before = triggerHandlers[type];
@@ -1582,6 +1601,24 @@
         return /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
     }
 
+    // Whether a stop is the bug's situation: a player's own stop (playbackManager's carries .player) with nothing next,
+    // Now Playing open in the phone layout, and no video playing. remotecontrol.js reads item.Type only when no video
+    // plays (playingAudio): a video's stop (a cast's, say) can't throw there, so it says nothing either way.
+    // Never throws, and asks playbackManager last: isPlayingVideo() reads streamInfo.mediaType, which throws while
+    // playbackManager moves to the next item (its own playbackstop, fired after it cleared streamInfo), and a throw
+    // here, inside that promise chain, stopped the next episode (0.15.0.0 and 0.16.0.0).
+    function stopSituation(state, list) {
+        if (state.player || state.NextMediaType || !list.length || !layoutIs('mobile') || !nowPlayingOpen() ||
+            (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video')) {
+            return false;
+        }
+        try {
+            return !(stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
+        } catch (e) {
+            return false; // no stream to tell by: not the situation
+        }
+    }
+
     // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is Jellyfin's own trigger.
     function onStopEvent(obj, args, dispatch) {
         var type = 'playbackstop';
@@ -1590,13 +1627,7 @@
             return dispatch();
         }
         var state = (args && args[0]) || {};
-        // A player's own stop (playbackManager's carries .player) with nothing next: remotecontrol.js then reads
-        // NowPlayingItem.Type, in the phone layout.
-        // remotecontrol.js reads item.Type only when no video plays (playingAudio): a video's stop (a cast's, say)
-        // can't throw there, so it says nothing either way.
-        var videoStop = (state.NowPlayingItem && state.NowPlayingItem.MediaType === 'Video') ||
-            (stopPm && typeof stopPm.isPlayingVideo === 'function' && stopPm.isPlayingVideo());
-        var situation = !state.player && !state.NextMediaType && !videoStop && list.length > 0 && layoutIs('mobile') && nowPlayingOpen();
+        var situation = stopSituation(state, list);
         if (watching('nowplaying-stop')) {
             try {
                 return dispatch();
@@ -1633,21 +1664,21 @@
                 router.back = back;
             }
         }
-        if (failed) {
-            var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
-            var leave = !askedBack && !next && back && nowPlayingOpen();
-            if (nowPlayingFailure(failed, situation)) {
-                evidence('nowplaying-stop', 'bug', message(failed));
-            }
-            applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
-            if (leave) {
-                try {
+        try { // the listeners have run: nothing from here may throw (onTrigger would run them again)
+            if (failed) {
+                var next = state.NextMediaType || state.nextMediaType; // a player's state, or playbackManager's stop info
+                var leave = !askedBack && !next && back && nowPlayingOpen();
+                if (nowPlayingFailure(failed, situation)) {
+                    evidence('nowplaying-stop', 'bug', message(failed));
+                }
+                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
+                if (leave) {
                     back.call(router);
-                } catch (e) { /* stay */ }
+                }
+            } else if (situation) {
+                evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
-        } else if (situation) {
-            evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
-        }
+        } catch (e) { /* stay */ }
     }
 
     FIXES['nowplaying-stop'] = function () {
@@ -2216,9 +2247,11 @@
     // window: jellyfin-web listens for its page events only on the document (pageClassOn, pageIdOn, jQuery's delegation),
     // plugin pages on their views, and those listeners still hear it. The browser's real pagehide is fired on window
     // alone, so this never sees it. Only where the extension's media session shim is on the page: its page script
-    // replaces setActionHandler with its own, an own property of navigator.mediaSession (a browser's own is on
-    // MediaSession's prototype). The extension listens for none of jellyfin-web's other page events (pagebeforehide,
-    // pageshow), and they are left as they are.
+    // replaces setActionHandler with its own and defines metadata and playbackState as accessors, all own properties of
+    // navigator.mediaSession (a browser's own are on MediaSession's prototype). An own setActionHandler alone isn't
+    // the extension: DogEar wraps it too, for its chapter keys (0.16.0.0 took every browser with DogEar for Plasma's).
+    // The extension listens for none of jellyfin-web's other page events (pagebeforehide, pageshow), and they are left
+    // as they are.
     // Checking: a page change (jellyfin-web's viewhide, sent just before its pagehide) with the shim on the page is the
     // situation; its pagehide reaching the document on its way to window is the bug (and it stops there, as the fix
     // always does), none on its way there a clean pass. Watching (off): the bug is caught at the document as well, so it
@@ -2226,10 +2259,15 @@
     // checking: a page change being looked at, until its pagehide or a moment without one
     var pageChange = null;
 
-    // The Plasma Browser Integration's shim of the media session, on this page.
+    // The Plasma Browser Integration's shim of the media session, on this page: its own setActionHandler and its
+    // playbackState accessor (DogEar's wrapper, over the browser's session or over the shim, adds neither accessor).
     function mediaSessionShim() {
         var session = navigator.mediaSession;
-        return !!session && Object.prototype.hasOwnProperty.call(session, 'setActionHandler');
+        if (!session || !Object.prototype.hasOwnProperty.call(session, 'setActionHandler')) {
+            return false;
+        }
+        var state = Object.getOwnPropertyDescriptor(session, 'playbackState');
+        return !!state && typeof state.get === 'function';
     }
 
     // jellyfin-web's page-change pagehide (a CustomEvent from a view), on its way to window.
