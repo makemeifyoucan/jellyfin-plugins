@@ -70,8 +70,9 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
 Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
-(and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a fix for everyone: with a single affected device (one LG TV, say) the check simply
-ends after 30 days and the fix stays on.
+(and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a
+fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the check simply ends after 30
+days and the fix stays on. Only a fix one look settles (`native-subtitles`) retires on one device's word.
 Changes reach a device at its next page load, like a change of switches.
 
 What counts, for each fix:

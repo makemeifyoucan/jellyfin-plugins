@@ -552,6 +552,11 @@ using (var reader = new StreamReader(res))
 // these the other two, in the same order.
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order", scriptFixes == AllIds, scriptFixes);
+// A fix settled by one look calls fixed('<id>', ...), which stands it down on the device at once, and the server takes
+// that only from a fix with a Waiting (whose clean passes it ignores): one without a Waiting would stop repairing there
+// while the server kept checking it, and a Waiting on a fix that doesn't call fixed() would drop its clean passes.
+var oneLookInScript = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"\bfixed\('([a-z-]+)'").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal));
+Check("0.17.1 catalogue: the fixes fixes.js settles by one look (fixed) are exactly those with a Waiting", oneLookInScript.Length > 0 && oneLookInScript == string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id).Order(StringComparer.Ordinal)), oneLookInScript);
 var pageSwitches = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "type=\"checkbox\" id=\"(\\w+)\"").Select(m => m.Groups[1].Value));
 Check("catalogue: the settings page has every fix's switch once, in catalogue order, then AutoRetire", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Append("AutoRetire")), pageSwitches);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();

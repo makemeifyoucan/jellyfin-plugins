@@ -151,11 +151,11 @@
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
-    // counts no more), "bug" or "fixed" (once a page). Nothing is sent for fixes that are simply on. The bug, seen while
-    // watching, also brings the fix back on (comeBack).
+    // counts no more), "bug" or "fixed" (once a page). Nothing is sent for fixes that are simply on. Watching, only the
+    // bug is sent, and it also brings the fix back on (comeBack): "fixed" is a check's word alone.
     function evidence(fix, result, detail) {
         var key = fix + '|' + result, now = Date.now();
-        var told = checking(fix) || (watching(fix) && result !== 'clean');
+        var told = checking(fix) || (watching(fix) && result === 'bug');
         if (told && !(lastEvidence[key] && (result !== 'clean' || now - lastEvidence[key] < CLEAN_EVERY))) {
             lastEvidence[key] = now;
             W.checks.push({ at: new Date(now).toISOString(), fix: fix, result: result, detail: detail || '' });
@@ -165,7 +165,7 @@
             say('check ' + fix + ': ' + result + (detail ? ' (' + detail + ')' : ''));
             post('WebClientFixes/Checked', { Fix: fix, Result: result, Detail: detail || null }, 0);
         }
-        if (result !== 'clean') {
+        if (result === 'bug') {
             comeBack(fix);
         }
     }
