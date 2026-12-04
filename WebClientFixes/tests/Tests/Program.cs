@@ -3,11 +3,18 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Encodings.Web;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.WebClientFixes;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Configuration;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
+using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -16,6 +23,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using AccessSchedule = Jellyfin.Database.Implementations.Entities.AccessSchedule;
+using JfUser = Jellyfin.Database.Implementations.Entities.User;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -26,7 +36,7 @@ void Check(string name, bool ok, string? detail = null)
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair";
+const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal";
 string AllBut(params string[] off) => string.Join(",", AllIds.Split(',').Where(id => !off.Contains(id)));
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
@@ -85,6 +95,10 @@ foreach (var (id, set) in new (string, Action<bool>)[] { ("cast-rejoin", v => cf
     set(true);
 }
 Check("0.17: cast-rejoin and cast-repair are evidence-checked, named and logged with their issues", new[] { ("cast-rejoin", "#459"), ("cast-repair", "#1842") }.All(t => FixCatalog.Find(t.Item1) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Contains(t.Item2, StringComparison.Ordinal)));
+cfg.FixParentalRefusal = false;
+Check("0.16: parental-refusal has its own switch", Enabled() == AllBut("parental-refusal"), Enabled());
+cfg.FixParentalRefusal = true;
+Check("0.16: parental-refusal is evidence-checked, named and logged with its issue", FixCatalog.Find("parental-refusal") is { Checks: FixCatalog.Evidence } pf && pf.Name.Length > 0 && pf.Logged.Contains("#17740", StringComparison.Ordinal));
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
 var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", new[] { "stale-player", "wake-audio" });
@@ -402,6 +416,7 @@ Check("0.16 retire: an upgrade checks ui-language", S(pr, "ui-language").Mode ==
 Check("episode-end retire: an upgrade checks it", S(pr, "episode-end").Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains("episode-end"));
 Check("retire: an upgrade checks tv-guide-scroll too", S(pr, "tv-guide-scroll").Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains("tv-guide-scroll"));
 Check("0.17 retire: an upgrade checks cast-rejoin and cast-repair too", new[] { "cast-rejoin", "cast-repair" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
+Check("0.16 retire: ...and parental-refusal", S(pr, "parental-refusal").Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains("parental-refusal"));
 Check("0.15 retire: ...but not app-links (checking would mean trapping the app): it simply stays on", S(pr, "app-links").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("app-links") && !pr.Modes(pconf).Check.Contains("app-links"));
 Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
 var knownPages = FixCatalog.All.Select(f => f.Id == "dashboard-pages" ? f with { FixedIn = new Version(12, 9) } : f).ToList();
@@ -497,7 +512,9 @@ var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status(
 var spStatus = status.Single(x => x.Id == "stale-player");
 Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
 Check("0.11 api: status says how each fix is checked", status.Single(x => x.Id == "native-subtitles").Checks == "probe" && spStatus.Checks == "evidence" && status.Single(x => x.Id == "pause-key").Checks == "evidence" && status.Single(x => x.Id == "bitrate-cap").Checks == "evidence" && status.Single(x => x.Id == "dashboard-pages").Checks == "none");
-Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
+// parental-refusal: a user refused by their access schedule still reports (Jellyfin's policy for a sign-in without the schedule).
+Check("0.16 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
+Check("0.10 api: restore",Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
 var script = sc.GetScript() as FileContentResult;
@@ -650,13 +667,13 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair\"></script>", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
@@ -771,6 +788,163 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
 
 await pageApp.StopAsync();
 
+// ---------------- 0.16 live: parental-refusal on the server: ParentalControl on the access schedule's refusals
+// Jellyfin's authorization as its DefaultAuthorizationHandler decides (remote without remote access refused, then
+// administrators pass, then the schedule), behind a sign-in read from test headers. Its user manager and network
+// manager are fakes; the user manager counts the plugin's lookups. A request with X-Test-Code stands for a Jellyfin
+// that marks the refusal itself (the code given). Last here: it sets FixRetirement.Current to retirements of its own.
+var world = new ParentalWorld();
+JfUser NewUser(string name, AccessSchedule? schedule, bool remoteAccess)
+{
+    var u = new JfUser(name, "test-auth", "test-reset");
+    if (schedule is not null)
+    {
+        u.AccessSchedules.Add(schedule);
+    }
+
+    u.SetPermission(PermissionKind.EnableRemoteAccess, remoteAccess);
+    world.Users[u.Id] = u;
+    return u;
+}
+
+// Outside: one day of the week, two days on (not today, local time or UTC, even across midnight); inside: every day.
+var notToday = Enum.Parse<DynamicDayOfWeek>(DateTime.Now.AddDays(2).DayOfWeek.ToString());
+var kid = NewUser("kid", new AccessSchedule(notToday, 0, 24, Guid.Empty), true);
+var homeKid = NewUser("home-kid", new AccessSchedule(notToday, 0, 24, Guid.Empty), false);
+var allowedKid = NewUser("allowed-kid", new AccessSchedule(DynamicDayOfWeek.Everyday, 0, 24, Guid.Empty), true);
+var scheduledAdmin = NewUser("admin", new AccessSchedule(notToday, 0, 24, Guid.Empty), true);
+Check("0.16 parental: the test's users as Jellyfin sees them (outside, inside the schedule)", !kid.IsParentalScheduleAllowed() && !homeKid.IsParentalScheduleAllowed() && allowedKid.IsParentalScheduleAllowed() && kid.HasPermission(PermissionKind.EnableRemoteAccess) && !homeKid.HasPermission(PermissionKind.EnableRemoteAccess));
+var parentalLogger = new ListLogger();
+var parentalLog = new FixLog(parentalLogger);
+var parentalBuilder = WebApplication.CreateBuilder();
+parentalBuilder.Logging.ClearProviders();
+parentalBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+parentalBuilder.Services.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
+parentalBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+parentalBuilder.Services.AddSingleton(parentalLog);
+parentalBuilder.Services.AddSingleton(world);
+parentalBuilder.Services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? world.Lookup((Guid)a![0]!) : null));
+parentalBuilder.Services.AddSingleton(Fake<INetworkManager>.Of((m, a) => m.Name == nameof(INetworkManager.IsInLocalNetwork) ? !world.Remote : null));
+parentalBuilder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
+parentalBuilder.Services.AddAuthorization(o => o.DefaultPolicy = new AuthorizationPolicyBuilder("Test").RequireAuthenticatedUser().AddRequirements(new ScheduleRequirement()).Build());
+parentalBuilder.Services.AddSingleton<IAuthorizationHandler, ScheduleAuthorization>();
+var parentalApp = parentalBuilder.Build();
+parentalApp.UseRouting();
+parentalApp.Use((context, next) =>
+{
+    var code = context.Request.Headers["X-Test-Code"].ToString();
+    if (code.Length > 0)
+    {
+        context.Response.OnStarting(() =>
+        {
+            if (context.Response.StatusCode == StatusCodes.Status403Forbidden)
+            {
+                context.Response.Headers[ParentalRefusalStartupFilter.ErrorCodeHeader] = code;
+            }
+
+            return Task.CompletedTask;
+        });
+    }
+
+    return next();
+});
+parentalApp.UseAuthentication();
+parentalApp.UseAuthorization();
+parentalApp.MapGet("/Users/Me", () => "me").RequireAuthorization();
+parentalApp.MapGet("/System/Configuration", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization(); // a refusal of the endpoint's own
+parentalApp.MapPost("/Users/AuthenticateByName", () => Results.StatusCode(StatusCodes.Status403Forbidden)); // sign-in asks for no authorization
+await parentalApp.StartAsync();
+var parentalBase = parentalApp.Urls.First();
+var parentalRetire = new FixRetirement(Path.Combine(dir, "parental", "retirement.json"), rlog, () => now);
+parentalRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixParentalRefusal = true;
+using (var parentalHttp = new HttpClient())
+{
+    async Task<(HttpStatusCode Status, string Code)> Ask(JfUser user, string path = "/Users/Me", bool admin = false, string? code = null, string device = "kid-tablet")
+    {
+        var req = new HttpRequestMessage(path == "/Users/AuthenticateByName" ? HttpMethod.Post : HttpMethod.Get, parentalBase + path);
+        req.Headers.Add("X-Test-User", user.Id.ToString("N"));
+        req.Headers.Add("X-Test-Device", device);
+        if (admin)
+        {
+            req.Headers.Add("X-Test-Admin", "1");
+        }
+
+        if (code is not null)
+        {
+            req.Headers.Add("X-Test-Code", code);
+        }
+
+        using var resp = await parentalHttp.SendAsync(req);
+        return (resp.StatusCode, resp.Headers.TryGetValues(ParentalRefusalStartupFilter.ErrorCodeHeader, out var codes) ? string.Join("|", codes) : string.Empty);
+    }
+
+    int Stepped() => parentalLog.Status().Single(x => x.Id == "parental-refusal").Count;
+    var refused = (HttpStatusCode.Forbidden, "ParentalControl");
+    var bare = (HttpStatusCode.Forbidden, string.Empty);
+
+    var outside = await Ask(kid);
+    Check("0.16 parental: a user outside their access schedule: the 403 says ParentalControl, looked up once, counted, logged with the issue", outside == refused && world.Lookups == 1 && Stepped() == 1 && parentalLogger.Lines.Count == 1 && parentalLogger.Lines[0].Contains("#17740", StringComparison.Ordinal) && parentalLogger.Lines[0].Contains("kid-tablet", StringComparison.Ordinal), $"{outside} lookups {world.Lookups} {string.Join(" | ", parentalLogger.Lines)}");
+    var lookups = world.Lookups;
+    var inside = await Ask(allowedKid);
+    Check("0.16 parental: inside the schedule: 200, no code, nobody looked up", inside == (HttpStatusCode.OK, string.Empty) && world.Lookups == lookups, $"{inside} lookups {world.Lookups - lookups}");
+    var own = await Ask(allowedKid, "/System/Configuration");
+    Check("0.16 parental: another 403 (the endpoint's own, to a user inside the schedule): left alone", own == bare && Stepped() == 1, own.ToString());
+    lookups = world.Lookups;
+    var adminOk = await Ask(scheduledAdmin, admin: true);
+    var adminRefused = await Ask(scheduledAdmin, "/System/Configuration", admin: true);
+    Check("0.16 parental: an administrator (here with a schedule that rules now out) passes, and a 403 to one is left alone, without a lookup", adminOk == (HttpStatusCode.OK, string.Empty) && adminRefused == bare && world.Lookups == lookups && Stepped() == 1, $"{adminOk} {adminRefused} lookups {world.Lookups - lookups}");
+    world.Remote = true;
+    var remoteRefused = await Ask(homeKid);
+    var remoteAllowed = await Ask(kid);
+    world.Remote = false;
+    Check("0.16 parental: from outside the network, refused for having no remote access: left alone (Jellyfin checks that first); with remote access: ParentalControl", remoteRefused == bare && remoteAllowed == refused && Stepped() == 2, $"{remoteRefused} {remoteAllowed}");
+    var signIn = await Ask(kid, "/Users/AuthenticateByName");
+    Check("0.16 parental: sign-in's own 403 (no authorization asked): left alone", signIn == bare && Stepped() == 2, signIn.ToString());
+    cfg.FixParentalRefusal = false;
+    lookups = world.Lookups;
+    var switchedOff = await Ask(kid);
+    cfg.FixParentalRefusal = true;
+    var switchedOn = await Ask(kid);
+    Check("0.16 parental: switched off: a bare 403, nobody looked up; back on, no restart: ParentalControl", switchedOff == bare && world.Lookups == lookups + 1 && switchedOn == refused && Stepped() == 3, $"{switchedOff} {switchedOn}");
+    var marked = await Ask(kid, code: "ParentalControl");
+    var otherCode = await Ask(kid, code: "SomethingElse");
+    Check("0.16 parental: a code Jellyfin gave is kept as it is (ParentalControl once, another code untouched), not counted", marked == refused && otherCode == (HttpStatusCode.Forbidden, "SomethingElse") && Stepped() == 3, $"{marked} {otherCode}");
+
+    // Checking, after a Jellyfin upgrade: Jellyfin's own code a clean pass; a refusal without it the bug, and it is added.
+    parentalRetire.OnStartup(new Version(12, 5, 0), cfg);
+    var checkingModes = parentalRetire.Modes(cfg).Check.Contains("parental-refusal");
+    var cleanPass = await Ask(kid, code: "ParentalControl");
+    var cleanState = S(parentalRetire, "parental-refusal");
+    Check("0.16 parental: checking, a refusal Jellyfin marked itself: a clean pass, from the device of the sign-in", checkingModes && cleanPass == refused && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && Stepped() == 3, $"{cleanState.Mode} {cleanState.Clean}");
+    var checkedBug = await Ask(kid);
+    var bugState = S(parentalRetire, "parental-refusal");
+    Check("0.16 parental: checking, a bare refusal: the bug (on until the next upgrade), and marked all the same", checkedBug == refused && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on kid-tablet: the access schedule refused GET /Users/Me without X-Application-Error-Code", StringComparison.Ordinal) && Stepped() == 4, bugState.Reason);
+
+    // Watching (off, after clean passes): a bare refusal brings it back, and is marked.
+    parentalRetire.OnStartup(new Version(12, 6, 0), cfg);
+    foreach (var device in new[] { "d1", "d2", "d3", "d4" })
+    {
+        await Ask(kid, code: "ParentalControl", device: device);
+    }
+
+    now = now.AddDays(1);
+    await Ask(kid, code: "ParentalControl", device: "d1");
+    var watched = S(parentalRetire, "parental-refusal").Mode == FixMode.Watching && parentalRetire.Modes(cfg).Watch.Contains("parental-refusal");
+    var cameBack = await Ask(kid);
+    var backState = S(parentalRetire, "parental-refusal");
+    Check("0.16 parental: watched after clean passes; then a bare refusal: back on, and marked", watched && cameBack == refused && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && Stepped() == 5, $"{watched} {cameBack} {backState.Mode} {backState.Reason}");
+
+    // Retired (a Jellyfin listed as having fixed it): left alone.
+    var fixedCatalog = FixCatalog.All.Select(f => f.Id == "parental-refusal" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
+    var retiredRetire = new FixRetirement(Path.Combine(dir, "parental-retired", "retirement.json"), rlog, () => now, fixedCatalog);
+    retiredRetire.OnStartup(new Version(12, 12, 0), cfg);
+    var retired = await Ask(kid);
+    Check("0.16 parental: retired: left alone", S(retiredRetire, "parental-refusal").Mode == FixMode.Retired && retired == bare && Stepped() == 5, retired.ToString());
+}
+
+await parentalApp.StopAsync();
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
@@ -817,4 +991,103 @@ sealed class StripsLikeAnOuterPlugin : IStartupFilter
         });
         next(app);
     };
+}
+
+// 0.16: the Jellyfin of the parental-refusal test: its users, whether requests come from outside the network, and how
+// many times the plugin looked a user up.
+sealed class ParentalWorld
+{
+    private int _lookups;
+
+    public Dictionary<Guid, JfUser> Users { get; } = new();
+
+    public bool Remote { get; set; }
+
+    public int Lookups => _lookups;
+
+    public JfUser? Lookup(Guid id)
+    {
+        Interlocked.Increment(ref _lookups);
+        return Users.GetValueOrDefault(id);
+    }
+}
+
+// A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
+class Fake<T> : System.Reflection.DispatchProxy
+    where T : class
+{
+    private Func<System.Reflection.MethodInfo, object?[]?, object?> _answer = (_, _) => null;
+
+    public static T Of(Func<System.Reflection.MethodInfo, object?[]?, object?> answer)
+    {
+        var proxy = Create<T, Fake<T>>();
+        ((Fake<T>)(object)proxy)._answer = answer;
+        return proxy;
+    }
+
+    protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) => _answer(targetMethod!, args);
+}
+
+// Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
+sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
+{
+    public TestSignIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : base(options, logger, encoder)
+    {
+    }
+
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        var user = Request.Headers["X-Test-User"].ToString();
+        if (user.Length == 0)
+        {
+            return Task.FromResult(AuthenticateResult.NoResult());
+        }
+
+        var device = Request.Headers["X-Test-Device"].ToString();
+        var claims = new[]
+        {
+            new Claim(ClaimTypes.Name, user),
+            new Claim("Jellyfin-UserId", user),
+            new Claim(ClaimTypes.Role, Request.Headers.ContainsKey("X-Test-Admin") ? "Administrator" : "User"),
+            new Claim("Jellyfin-DeviceId", "id-" + device),
+            new Claim("Jellyfin-Device", device),
+            new Claim("Jellyfin-Client", "Jellyfin Web")
+        };
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
+    }
+}
+
+sealed class ScheduleRequirement : IAuthorizationRequirement
+{
+}
+
+// As Jellyfin's DefaultAuthorizationHandler decides: refused from outside the network without remote access, then
+// administrators pass, then refused outside the access schedule. It reads the users itself: only the plugin's lookups count.
+sealed class ScheduleAuthorization : AuthorizationHandler<ScheduleRequirement>
+{
+    private readonly ParentalWorld _world;
+
+    public ScheduleAuthorization(ParentalWorld world) => _world = world;
+
+    protected override Task HandleRequirementAsync(AuthorizationHandlerContext context, ScheduleRequirement requirement)
+    {
+        if (Guid.TryParse(context.User.FindFirst("Jellyfin-UserId")?.Value, out var id) && _world.Users.TryGetValue(id, out var user))
+        {
+            if (_world.Remote && !user.HasPermission(PermissionKind.EnableRemoteAccess))
+            {
+                context.Fail();
+            }
+            else if (context.User.IsInRole("Administrator") || user.IsParentalScheduleAllowed())
+            {
+                context.Succeed(requirement);
+            }
+            else
+            {
+                context.Fail();
+            }
+        }
+
+        return Task.CompletedTask;
+    }
 }

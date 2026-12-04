@@ -134,8 +134,9 @@ public sealed class FixesController : ControllerBase
     private sealed record ScriptBytes(byte[] Plain, byte[] Gzipped, byte[] Brotli);
 
     /// <summary>A device reports that a fix stepped in.</summary>
+    /// <remarks>Also from a user whose access schedule has ended: parental-refusal steps in for exactly them.</remarks>
     [HttpPost("Applied")]
-    [Authorize]
+    [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Applied([FromBody] AppliedReport report)
     {
         if (report is null || string.IsNullOrEmpty(report.Fix))
@@ -148,9 +149,9 @@ public sealed class FixesController : ControllerBase
         return ok ? NoContent() : BadRequest();
     }
 
-    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw.</summary>
+    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule).</summary>
     [HttpPost("Checked")]
-    [Authorize]
+    [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)
     {
         if (report is null || string.IsNullOrEmpty(report.Fix) || string.IsNullOrEmpty(report.Result))
@@ -203,6 +204,7 @@ public sealed class FixesController : ControllerBase
 /// <summary>Jellyfin's own claim names (Jellyfin.Api's InternalClaimTypes, which plugins don't reference).</summary>
 internal static class Claims
 {
+    public const string UserId = "Jellyfin-UserId";
     public const string DeviceId = "Jellyfin-DeviceId";
     public const string Device = "Jellyfin-Device";
     public const string Client = "Jellyfin-Client";

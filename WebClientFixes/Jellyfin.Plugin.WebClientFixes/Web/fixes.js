@@ -300,9 +300,11 @@
     // (XMLHttpRequest: master's, and the newer pages'): match(method, url, body) runs as each request other than a GET is
     // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted) runs on a 2xx answer,
     // ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns; XMLHttpRequest's load comes before
-    // the SDK, axios, settles on loadend). One fetch wrapper (wrapFetch) and one open() listener for every fix that
-    // watches requests.
+    // the SDK, axios, settles on loadend). Answers of 403, to requests of any method, go the same way to
+    // onRequestRefused's fn(method, url, header), header(name) reading the answer's headers. One fetch wrapper
+    // (wrapFetch) and one open() listener for every fix that watches requests.
     var requestFns = null; // [{ match, done }]
+    var refusedFns = null; // [fn(method, url, header)]
 
     function notedBy(method, url, body) {
         var noted = [];
@@ -327,7 +329,8 @@
 
     // jellyfin-web's fetches, through one wrapper of fetch put in place by the first fix that needs it: each
     // fn(input, init) of onFetchSend's runs as a request is made and may return the init to send instead (a copy: the
-    // caller's own is left as it was); then onRequestDone's fixes hear of it. Whether fetch is wrapped.
+    // caller's own is left as it was); then onRequestDone's and onRequestRefused's fixes hear of it. Whether fetch is
+    // wrapped.
     var fetchSendFns = null;
 
     function wrapFetch() {
@@ -350,12 +353,19 @@
             var result = f.apply(window, args);
             try {
                 var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+                var url = typeof input === 'string' ? input : String((input && input.url) || input);
                 var noted = requestFns && method !== 'GET' && result && typeof result.then === 'function' &&
-                    notedBy(method, typeof input === 'string' ? input : String((input && input.url) || input), init && typeof init.body === 'string' ? init.body : null);
-                if (noted) {
+                    notedBy(method, url, init && typeof init.body === 'string' ? init.body : null);
+                var hearRefusal = !!(refusedFns && refusedFns.length);
+                if ((noted || hearRefusal) && result && typeof result.then === 'function') {
                     result.then(function (response) {
-                        if (response && response.ok) {
+                        if (noted && response && response.ok) {
                             accepted(noted);
+                        }
+                        if (hearRefusal && response && response.status === 403) {
+                            refused(method, url, function (name) {
+                                return response.headers && typeof response.headers.get === 'function' ? response.headers.get(name) : null;
+                            });
                         }
                     }, function () { /* failed: nothing changed on the server */ });
                 }
@@ -373,23 +383,47 @@
         return true;
     }
 
-    function onRequestDone(match, done) {
+    function refused(method, url, header) {
+        refusedFns.forEach(function (fn) {
+            try {
+                fn(method, url, header);
+            } catch (e) { /* the other fixes still hear of it */ }
+        });
+    }
+
+    function hookRequests() {
         if (!requestFns) {
             requestFns = [];
+            refusedFns = [];
             wrapFetch();
             onXhrOpen(function (xhr, method, url) {
                 xhr.__wcfNoted = method !== 'GET' ? notedBy(method, url, null) : null;
-                if (xhr.__wcfNoted && !xhr.__wcfHeard) {
+                xhr.__wcfRequest = refusedFns.length ? { method: method, url: url } : null;
+                if ((xhr.__wcfNoted || xhr.__wcfRequest) && !xhr.__wcfHeard) {
                     xhr.__wcfHeard = true;
                     xhr.addEventListener('load', function () {
                         if (xhr.__wcfNoted && xhr.status >= 200 && xhr.status < 300) {
                             accepted(xhr.__wcfNoted);
                         }
+                        if (xhr.__wcfRequest && xhr.status === 403) {
+                            refused(xhr.__wcfRequest.method, xhr.__wcfRequest.url, function (name) {
+                                return typeof xhr.getResponseHeader === 'function' ? xhr.getResponseHeader(name) : null;
+                            });
+                        }
                     });
                 }
             });
         }
+    }
+
+    function onRequestDone(match, done) {
+        hookRequests();
         requestFns.push({ match: match, done: done });
+    }
+
+    function onRequestRefused(fn) {
+        hookRequests();
+        refusedFns.push(fn);
     }
 
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
@@ -4035,6 +4069,129 @@
             castPm = pm;
         });
         withCastPlayer(hookCastRepair);
+    };
+
+    // ================================================================== fix: parental-refusal: jellyfin #17740, jellyfin-web #4447
+    //
+    // Every web client: once a signed-in user's access schedule has ended (Dashboard › Users › Parental Control), pages
+    // come up empty ("Nothing here") or keep loading, through reloads, and nothing says why. The server refuses every
+    // request of theirs with a bare 403. jellyfin-web signs the user out with "Access is currently restricted" only for a
+    // 403 carrying X-Application-Error-Code: ParentalControl (appRouter.onRequestFail, on its API client's requestfail
+    // event), and only jellyfin-apiclient's own requests (fetch) raise that event, not the SDK's (axios,
+    // XMLHttpRequest), which load most of 12.x's pages. And the message never shows: showForcedLogoutMessage hands its
+    // timer onForcedLogoutMessageTimeout unbound, which then reads forcedLogoutMsg off window and finds nothing.
+    // The fix's part on the server (Web/ParentalRefusal.cs) puts that header on such refusals. Here, a refusal carrying
+    // it that jellyfin-web wasn't told of (an SDK request's) is passed to the API client's requestfail through
+    // jellyfin-web's own Events, as jellyfin-apiclient passes its own, so the first refused request signs the user out:
+    // once for a burst of refused requests (2 s), not on the sign-in pages (jellyfin-web ignores it there), and not for a
+    // refusal the API client told of itself (its own requests: a listener of ours on that event hears them, and fetch's
+    // answer reaches us before the API client's handler, so the listener is in place by then). And once the router's
+    // message timer has had its turn, a message it left set aside is shown with the router's own function, called on the
+    // router.
+    // Checking: on the server, a schedule refusal without the code is the bug and one Jellyfin marked itself a clean
+    // pass. Here, jellyfin-web leaving an SDK refusal unanswered for a second, or its message unshown, is the bug too,
+    // so a Jellyfin that fixed only the server keeps the fix; nothing here is a clean pass. Watching (off): the same is
+    // reported, and repaired from then on. Devices report while refused: the plugin's report endpoints ignore schedules.
+    var PARENTAL_CONTROL = 'ParentalControl';
+    // appRouter's PUBLIC_PATHS: where jellyfin-web ignores the refusal (signing in, the start wizard)
+    var PUBLIC_ROUTES = ['/addserver', '/selectserver', '/login', '/forgotpassword', '/forgotpasswordpin', '/wizardremoteaccess', '/wizardfinish', '/wizardlibrary', '/wizardsettings', '/wizardstart', '/wizarduser'];
+    var REFUSAL_EVERY = 2000; // one sign-out for the refused requests of a page
+    var REFUSAL_ANSWERED = 1000; // checking or watching: jellyfin-web's own time to answer an SDK refusal
+    var MESSAGE_LOOK = 250; // after a refusal is told: past the router's 100 ms message timer
+    var refusalEvents = null; // window.Events, once jellyfin-web has set it
+    var refusalClients = []; // the API clients our listener is on
+    var refusalToldAt = 0; // when jellyfin-web was last told of a ParentalControl refusal (by the API client or us)
+    var messageLook = null;
+
+    // Whether a request went to the server the API client talks to (not to another one).
+    function serverRequest(client, url) {
+        try {
+            var base = new URL(client.serverAddress(), location.href).href.replace(/\/*$/, '/');
+            return new URL(url, location.href).href.indexOf(base) === 0;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function requestPath(url) {
+        try {
+            return new URL(url, location.href).pathname;
+        } catch (e) {
+            return 'a request';
+        }
+    }
+
+    // On the API client's requestfail, from jellyfin-apiclient's own requests, jellyfin-web, or this fix.
+    function refusalHeard(e, data) {
+        if (data && data.status === 403 && data.errorCode === PARENTAL_CONTROL) {
+            refusalToldAt = Date.now();
+            lookAtMessage();
+        }
+    }
+
+    function lookAtMessage() {
+        if (messageLook) {
+            clearTimeout(messageLook);
+        }
+        messageLook = setTimeout(function () {
+            messageLook = null;
+            var router = window.Emby && window.Emby.Page, msg = router && router.forcedLogoutMsg;
+            if (!msg || typeof msg !== 'string' || typeof router.onForcedLogoutMessageTimeout !== 'function') {
+                return; // shown, or none set aside (on the sign-in pages)
+            }
+            evidence('parental-refusal', 'bug', 'jellyfin-web set its "access restricted" message aside and never showed it');
+            if (!repairing('parental-refusal')) {
+                return;
+            }
+            try {
+                router.onForcedLogoutMessageTimeout.call(router);
+            } catch (e) {
+                return;
+            }
+            applied('parental-refusal', 'showed jellyfin-web\'s "access restricted" message, which it never showed');
+        }, MESSAGE_LOOK);
+    }
+
+    // A 403 from the server; ours to look at when it carries ParentalControl.
+    function requestRefused(method, url, header) {
+        var client = window.ApiClient, ev = refusalEvents;
+        if (header('X-Application-Error-Code') !== PARENTAL_CONTROL || !client || !ev || typeof ev.on !== 'function' ||
+            typeof ev.trigger !== 'function' || typeof client.serverAddress !== 'function' || !serverRequest(client, url)) {
+            return;
+        }
+        if (refusalClients.indexOf(client) < 0) {
+            refusalClients.push(client);
+            ev.on(client, 'requestfail', refusalHeard);
+        }
+        var what = method + ' ' + requestPath(url);
+        setTimeout(function () {
+            judgeRefusal(client, url, what);
+        }, fixing('parental-refusal') ? 0 : REFUSAL_ANSWERED);
+    }
+
+    function judgeRefusal(client, url, what) {
+        // Told since (the API client's own request: judged at most a second after it) or for another refused request of
+        // the page, or on the sign-in pages (where a sign-out lands, should a timer of ours run late).
+        if (Date.now() - refusalToldAt < REFUSAL_EVERY || PUBLIC_ROUTES.indexOf(routeOf(location.hash)) >= 0) {
+            return;
+        }
+        evidence('parental-refusal', 'bug', 'jellyfin-web didn\'t answer ' + what + ', refused by the access schedule');
+        if (!repairing('parental-refusal')) {
+            return;
+        }
+        try {
+            refusalEvents.trigger(client, 'requestfail', [{ url: url, status: 403, errorCode: PARENTAL_CONTROL }]);
+        } catch (e) {
+            return; // a listener failed: jellyfin-web's to show
+        } finally {
+            refusalToldAt = Date.now();
+        }
+        applied('parental-refusal', 'signed out: the access schedule refused ' + what);
+    }
+
+    FIXES['parental-refusal'] = function () {
+        whenSet('Events', function (ev) { refusalEvents = ev; });
+        onRequestRefused(requestRefused); // before jellyfin-web's first request
     };
 
     // ================================================================== start

@@ -371,6 +371,16 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/35" target="_blank" rel="noopener">jellyfin-web #35</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixParentalRefusal"><span>Empty pages instead of signing out when an access schedule ends (Parental Control)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">When a signed-in user's access schedule ends, Jellyfin shows them empty pages or keeps loading, even after a refresh, instead of signing them out with "Access is currently restricted. Please try again later."</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The server refuses the user's requests without saying it is the schedule, and Jellyfin signs out only a refusal that says so, and only for some of its requests; the message it means to show then never appears. The fix has the server say so (other apps can read it too), and the web client sign out at the first refused request, with Jellyfin's message. Administrators aren't affected. Every browser and the Android app. Jellyfin issues:
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17740" target="_blank" rel="noopener">jellyfin #17740</a>,
+                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/4447" target="_blank" rel="noopener">jellyfin-web #4447</a>.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection wcfGroup">
