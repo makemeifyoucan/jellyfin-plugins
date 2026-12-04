@@ -24,16 +24,17 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// copy, which leaves the session's as it was: always for songs and audiobooks, which LibraryManager doesn't keep, and for
 /// a video whose kept copy was replaced since.
 /// Here every save is heard (IUserDataManager.UserDataSaved, raised on the saving thread once the save is committed). A
-/// choice (UpdateUserRating: the favourite button or a like; UpdateUserData; Import) for an item that a session of the
-/// user plays is remembered; a playback save of that item that writes another favourite is followed at once by a save of
-/// the choice, through the same copy of the item (UpdateUserRating, as the favourite button saves). That refreshes the
-/// session's copy, so the later reports keep the choice, and Jellyfin tells every app of it. The fix's own save isn't
-/// looked at. Remembered per user and item until the item's stop is saved, or a day; a restart forgets it, and then
-/// nothing is put back: a guess could undo a newer choice.
+/// choice (UpdateUserRating: the favourite button or a like; UpdateUserData; Import) for an item that sessions of the
+/// user play is remembered, with each of those sessions' copies of the item and its device; a playback save of that item
+/// that writes another favourite is followed at once by a save of the choice, through the same copy of the item
+/// (UpdateUserRating, as the favourite button saves). That refreshes the session's copy, so the later reports keep the
+/// choice, and Jellyfin tells every app of it. The fix's own save isn't looked at. Remembered per user and item until the
+/// stop of every copy that played it as the choice was made is saved, or a day; a restart forgets it, and then nothing is
+/// put back: a guess could undo a newer choice.
 /// Checking: the situation is a choice that a playing session's copy of the item didn't have; the next progress or stop
-/// save keeping it is a clean pass, undoing it the bug (put back, as always). Watching (off): the bug brings the fix back
-/// on, and that undoing is put back. Both recorded for the device playing the item, as a device's report would be.
-/// Stepped in counts each choice put back.
+/// save through that copy keeping it is a clean pass, undoing it the bug (put back, as always). Watching (off): the bug
+/// brings the fix back on, and that undoing is put back. Both recorded for the device whose copy it is, as a device's
+/// report would be. Stepped in counts each choice put back, for that device too.
 /// </summary>
 public sealed class PlayingFavoriteService : IHostedService
 {
@@ -42,9 +43,10 @@ public sealed class PlayingFavoriteService : IHostedService
     /// <summary>A choice is forgotten this long after it was made or its item last saved (a stop that never came).</summary>
     public static readonly TimeSpan ForgetAfter = TimeSpan.FromDays(1);
 
-    // The fix's own save, heard on the same thread: left alone.
+    // The fix's own save (the user and item it puts back), heard on the same thread: left alone. Another save made from
+    // inside it (another plugin's, for another item) is looked at as any.
     [ThreadStatic]
-    private static bool _putting;
+    private static (Guid User, Guid Item)? _putting;
 
     private readonly IUserDataManager _userData;
     private readonly IUserManager _users;
@@ -91,7 +93,7 @@ public sealed class PlayingFavoriteService : IHostedService
 
     private void OnUserDataSaved(object? sender, UserDataSaveEventArgs e)
     {
-        if (_putting)
+        if (_putting is { } own && own.User.Equals(e.UserId) && e.Item is { } saved && own.Item.Equals(saved.Id))
         {
             return;
         }
@@ -137,7 +139,7 @@ public sealed class PlayingFavoriteService : IHostedService
         }
     }
 
-    // A save that may set the favourite: the user's choice, remembered while a session of theirs plays the item.
+    // A save that may set the favourite: the user's choice, remembered while sessions of theirs play the item.
     private void Chosen(Guid userId, BaseItem item, bool favorite)
     {
         if (FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current) is null)
@@ -146,10 +148,9 @@ public sealed class PlayingFavoriteService : IHostedService
             return;
         }
 
-        // The sessions of the user playing the item, and whether one's copy of it has another favourite: the next report
-        // would write that back. A copy that is the one just saved was refreshed by the save.
-        SessionInfo? playing = null;
-        var unheard = false;
+        // The sessions of the user playing the item, each with its copy of it and whether that copy has another favourite:
+        // its next report would write that back. The copy just saved through was refreshed by the save.
+        var copies = new List<Copy>();
         User? user = null;
         foreach (var session in _sessions.Sessions)
         {
@@ -159,46 +160,31 @@ public sealed class PlayingFavoriteService : IHostedService
                 continue;
             }
 
-            playing ??= session;
-            if (ReferenceEquals(copy, item))
+            var unheard = false;
+            if (!ReferenceEquals(copy, item))
             {
-                continue;
+                user ??= _users.GetUserById(userId);
+                unheard = user is not null && _userData.GetUserData(user, copy) is { } had && had.IsFavorite != favorite;
             }
 
-            user ??= _users.GetUserById(userId);
-            if (user is not null && _userData.GetUserData(user, copy) is { } had && had.IsFavorite != favorite)
-            {
-                playing = session;
-                unheard = true;
-                break;
-            }
+            copies.Add(new Copy(copy, session.DeviceId, session.DeviceName, session.Client) { Unheard = unheard });
         }
 
         var key = (userId, item.Id);
         var now = Now();
         lock (_lock)
         {
-            if (!TryGetLocked(key, now, out var c))
+            if (!TryGetLocked(key, now, out _))
             {
-                if (playing is null)
+                if (copies.Count == 0)
                 {
                     return; // not playing: nothing will write over it
                 }
 
                 Prune(now);
-                c = new Choice();
-                _choices[key] = c;
             }
 
-            c.Favorite = favorite;
-            c.Unheard = unheard;
-            c.Seen = now;
-            if (playing is not null)
-            {
-                c.DeviceId = playing.DeviceId;
-                c.Device = playing.DeviceName;
-                c.Client = playing.Client;
-            }
+            _choices[key] = new Choice(favorite, copies, now);
         }
     }
 
@@ -208,7 +194,7 @@ public sealed class PlayingFavoriteService : IHostedService
         var key = (userId, item.Id);
         var now = Now();
         bool favorite, unheard;
-        string? deviceId, device, client;
+        Copy? heard;
         lock (_lock)
         {
             if (!TryGetLocked(key, now, out var c))
@@ -216,16 +202,29 @@ public sealed class PlayingFavoriteService : IHostedService
                 return; // nothing chosen while it plays
             }
 
+            // The copy saved through tells whose report this is. None: a playback started since the choice, loaded with it.
+            var copy = c.Copies.Find(x => ReferenceEquals(x.Item, item));
             favorite = c.Favorite;
-            unheard = c.Unheard && reason != UserDataSaveReason.PlaybackStart; // a playback starting again tells nothing
-            deviceId = c.DeviceId;
-            device = c.Device;
-            client = c.Client;
-            c.Unheard = false;
+            unheard = copy is { Unheard: true } && reason != UserDataSaveReason.PlaybackStart; // a playback starting again tells nothing
+            heard = copy ?? c.Copies.FirstOrDefault();
+            if (copy is not null)
+            {
+                copy.Unheard = false;
+            }
+
             c.Seen = now;
             if (reason == UserDataSaveReason.PlaybackFinished)
             {
-                _choices.Remove(key); // nothing writes over it after the stop
+                // That playback is over. Once every copy playing as the choice was made has stopped, nothing writes over it.
+                if (copy is not null)
+                {
+                    c.Copies.Remove(copy);
+                }
+
+                if (c.Copies.Count == 0)
+                {
+                    _choices.Remove(key);
+                }
             }
         }
 
@@ -265,27 +264,28 @@ public sealed class PlayingFavoriteService : IHostedService
         if (mode != FixMode.Active)
         {
             // Watching, this brings the fix back on, and this one is put back.
-            FixRetirement.Current?.Record(FixId, CheckResult.Bug, deviceId, device, $"the server's {report} report undid {what} while the item played");
+            FixRetirement.Current?.Record(FixId, CheckResult.Bug, heard?.DeviceId, heard?.Device, $"the server's {report} report undid {what} while the item played");
         }
 
         data.IsFavorite = favorite;
-        _putting = true;
+        var outer = _putting;
+        _putting = key;
         try
         {
             _userData.SaveUserData(user, item, data, UserDataSaveReason.UpdateUserRating, CancellationToken.None);
         }
         finally
         {
-            _putting = false;
+            _putting = outer;
         }
 
-        _log.Record(FixId, device, client, $"{what} while the item played, undone by the server's {report} report", now);
+        _log.Record(FixId, heard?.Device, heard?.Client, $"{what} while the item played, undone by the server's {report} report", now);
 
         void Kept()
         {
             if (unheard && mode == FixMode.Checking)
             {
-                FixRetirement.Current?.Record(FixId, CheckResult.Clean, deviceId, device, $"the server kept {what} while the item played");
+                FixRetirement.Current?.Record(FixId, CheckResult.Clean, heard?.DeviceId, heard?.Device, $"the server kept {what} while the item played");
             }
         }
     }
@@ -327,19 +327,43 @@ public sealed class PlayingFavoriteService : IHostedService
 
     private DateTime Now() => _time.GetUtcNow().UtcDateTime;
 
+    // A choice, and the copies of the item that sessions of the user played as it was made. Changed under _lock only.
     private sealed class Choice
     {
-        public bool Favorite { get; set; }
+        public Choice(bool favorite, List<Copy> copies, DateTime seen)
+        {
+            Favorite = favorite;
+            Copies = copies;
+            Seen = seen;
+        }
 
-        /// <summary>Gets or sets a value indicating whether a playing session's copy had another favourite (the check's situation), with no progress or stop saved since.</summary>
-        public bool Unheard { get; set; }
+        public bool Favorite { get; }
 
-        public string? DeviceId { get; set; }
-
-        public string? Device { get; set; }
-
-        public string? Client { get; set; }
+        public List<Copy> Copies { get; }
 
         public DateTime Seen { get; set; }
+    }
+
+    // A session's copy of the item (its reports save through it) and the device playing it.
+    private sealed class Copy
+    {
+        public Copy(BaseItem item, string? deviceId, string? device, string? client)
+        {
+            Item = item;
+            DeviceId = deviceId;
+            Device = device;
+            Client = client;
+        }
+
+        public BaseItem Item { get; }
+
+        public string? DeviceId { get; }
+
+        public string? Device { get; }
+
+        public string? Client { get; }
+
+        /// <summary>Gets or sets a value indicating whether the copy had another favourite than the choice (the check's situation), with no playback saved through it since. Under _lock.</summary>
+        public bool Unheard { get; set; }
     }
 }

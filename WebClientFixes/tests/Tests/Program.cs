@@ -1087,6 +1087,51 @@ Check("0.18 favorite: ...the other choice, made since, still remembered: put bac
 play8.Stop();
 favSessions.Remove(laptop);
 
+// The same song on two devices of the user, both loaded before the choice: the first one stopping leaves the choice for
+// the other, whose report's undoing is put back, for that device.
+var song14 = Guid.NewGuid();
+var favSpeaker = FavSession(listener, "Kitchen speaker");
+var onPhone14 = new Playback(fav, listener, phone, song14);
+var onSpeaker14 = new Playback(fav, listener, favSpeaker, song14);
+fav.MarkFavorite(listener, song14, true);
+Saves();
+onPhone14.Stop();
+var leftForSpeaker = fav.IsFavorite(listener, song14) && Saves() == "PlaybackFinished,UpdateUserRating" && favService.Remembered == 1;
+onSpeaker14.Progress(10);
+Check("0.18 favorite: the same song on two devices: the first stop leaves the choice for the other, whose report's undoing is put back, logged for that device",
+    leftForSpeaker && fav.IsFavorite(listener, song14) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 6 && favLogger.Lines[^1].Contains("on Kitchen speaker", StringComparison.Ordinal),
+    $"{leftForSpeaker} {string.Join(" | ", favLogger.Lines)}");
+onSpeaker14.Stop();
+Check("0.18 favorite: ...forgotten once it has stopped on both", favService.Remembered == 0 && fav.IsFavorite(listener, song14) && Saves() == "PlaybackFinished");
+favSessions.Remove(favSpeaker);
+
+// Another plugin marking a second song from inside the fix's own save (on the same thread): that save is looked at too.
+var song15 = Guid.NewGuid();
+var song16 = Guid.NewGuid();
+var favRadio = FavSession(listener, "Radio");
+var play15 = new Playback(fav, listener, phone, song15);
+var play16 = new Playback(fav, listener, favRadio, song16);
+fav.MarkFavorite(listener, song15, true);
+void AlsoMark(object? sender, UserDataSaveEventArgs e)
+{
+    if (e.Item?.Id == song15 && e.SaveReason == SaveReason.UpdateUserRating && !fav.IsFavorite(listener, song16))
+    {
+        fav.MarkFavorite(listener, song16, true);
+    }
+}
+
+fav.UserDataSaved += AlsoMark;
+Saves();
+play15.Progress(10); // undone, and put back: AlsoMark marks song16 from inside that save
+fav.UserDataSaved -= AlsoMark;
+play16.Progress(10);
+Check("0.18 favorite: a save made from inside the fix's own (another plugin's, for another song playing) is looked at: its undoing is put back too",
+    fav.IsFavorite(listener, song15) && fav.IsFavorite(listener, song16) && Saves() == "PlaybackProgress,UpdateUserRating,UpdateUserRating,PlaybackProgress,UpdateUserRating" && FavStepped() == 8,
+    $"{fav.IsFavorite(listener, song16)} {FavStepped()}");
+play15.Stop();
+play16.Stop();
+favSessions.Remove(favRadio);
+
 // A failure is logged, and the save stands as Jellyfin made it.
 var brokenWorld = new FavoriteWorld();
 var brokenService = new PlayingFavoriteService(brokenWorld, Fake<IUserManager>.Of((m, a) => throw new InvalidOperationException("no users")), favSessionManager, favLog, favLogger, favClock);
@@ -1125,8 +1170,29 @@ Saves();
 play10.Progress(10);
 var favBug = S(favRetire, "playing-favorite");
 Check("0.18 favorite check: undone by the progress report: the bug, for the device playing it (on until the next upgrade), and put back",
-    favBug.Mode == FixMode.Active && favBug.Reason!.Contains("on Pixel 8: the server's progress report undid a favourite set while the item played", StringComparison.Ordinal) && fav.IsFavorite(listener, song10) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 5, favBug.Reason);
+    favBug.Mode == FixMode.Active && favBug.Reason!.Contains("on Pixel 8: the server's progress report undid a favourite set while the item played", StringComparison.Ordinal) && fav.IsFavorite(listener, song10) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 9, favBug.Reason);
 play10.Stop();
+
+// Checking again after the next upgrade: a video on two devices of the user, the favourite set through the TV's copy (the
+// one LibraryManager keeps), the phone's loaded before Jellyfin replaced it. The TV's report keeping it is no clean pass
+// (the save refreshed its copy: not the situation); the phone's undoing it is the bug, for the phone, and put back.
+favRetire.OnStartup(new Version(12, 5, 1), cfg);
+var video2 = Guid.NewGuid();
+var favTv = FavSession(listener, "Living Room TV");
+var onPhoneVideo = new Playback(fav, listener, phone, video2);
+var onTvVideo = new Playback(fav, listener, favTv, video2);
+fav.MarkFavorite(listener, video2, true, onTvVideo.Copy);
+Saves();
+onTvVideo.Progress(10);
+var tvTellsNothing = S(favRetire, "playing-favorite") is { Mode: FixMode.Checking, Clean: 0 };
+onPhoneVideo.Progress(10);
+var phoneBug = S(favRetire, "playing-favorite");
+Check("0.18 favorite check: a video on two devices, set through the TV's own copy: the TV's report is no clean pass; the phone's undoing it is the bug, for the phone, and put back",
+    tvTellsNothing && phoneBug.Mode == FixMode.Active && phoneBug.Reason!.Contains("on Pixel 8: the server's progress report undid a favourite set", StringComparison.Ordinal) && fav.IsFavorite(listener, video2) && Saves() == "PlaybackProgress,PlaybackProgress,UpdateUserRating" && FavStepped() == 10,
+    $"{tvTellsNothing} {phoneBug.Mode} {phoneBug.Reason}");
+onPhoneVideo.Stop();
+onTvVideo.Stop();
+favSessions.Remove(favTv);
 
 // A Jellyfin that reads the user data afresh for each report's save: a clean pass, once a choice, nothing done.
 favRetire.OnStartup(new Version(12, 6, 0), cfg);
@@ -1137,7 +1203,7 @@ Saves();
 play11.Progress(10);
 play11.Stop();
 var favCleanState = S(favRetire, "playing-favorite");
-Check("0.18 favorite check: a Jellyfin that keeps it: a clean pass from the device playing it, once for the choice, nothing saved", favCleanState.Mode == FixMode.Checking && favCleanState.Clean == 1 && fav.IsFavorite(listener, song11) && Saves() == "PlaybackProgress,PlaybackFinished" && FavStepped() == 5, $"{favCleanState.Mode} {favCleanState.Clean}");
+Check("0.18 favorite check: a Jellyfin that keeps it: a clean pass from the device playing it, once for the choice, nothing saved", favCleanState.Mode == FixMode.Checking && favCleanState.Clean == 1 && fav.IsFavorite(listener, song11) && Saves() == "PlaybackProgress,PlaybackFinished" && FavStepped() == 10, $"{favCleanState.Mode} {favCleanState.Clean}");
 
 // Watching, after clean passes from several devices on two days; then the bug: back on, and put back.
 void CleanPass(string device)
@@ -1165,7 +1231,7 @@ fav.MarkFavorite(listener, song12, true);
 Saves();
 play12.Progress(10);
 var backOn = S(favRetire, "playing-favorite");
-Check("0.18 favorite watch: watched after clean passes; then undone by a report: back on, and put back", favWatched && backOn.Mode == FixMode.Active && backOn.Reason!.Contains("came back", StringComparison.Ordinal) && fav.IsFavorite(listener, song12) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 6, $"{favWatched} {backOn.Mode} {backOn.Reason}");
+Check("0.18 favorite watch: watched after clean passes; then undone by a report: back on, and put back", favWatched && backOn.Mode == FixMode.Active && backOn.Reason!.Contains("came back", StringComparison.Ordinal) && fav.IsFavorite(listener, song12) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 11, $"{favWatched} {backOn.Mode} {backOn.Reason}");
 play12.Stop();
 
 // Retired (a Jellyfin listed as having fixed it): left alone.
@@ -1177,7 +1243,7 @@ var play13 = new Playback(fav, listener, phone, song13);
 fav.MarkFavorite(listener, song13, true);
 Saves();
 play13.Progress(10);
-Check("0.18 favorite: retired: left alone", S(favRetired, "playing-favorite").Mode == FixMode.Retired && !fav.IsFavorite(listener, song13) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 6);
+Check("0.18 favorite: retired: left alone", S(favRetired, "playing-favorite").Mode == FixMode.Retired && !fav.IsFavorite(listener, song13) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 11);
 play13.Stop();
 await favService.StopAsync(CancellationToken.None);
 

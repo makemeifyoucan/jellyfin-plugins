@@ -21,7 +21,8 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
-/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js and a checkbox in configPage.html.
+/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, a class in
+/// Web/, as playing-favorite's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
 {
