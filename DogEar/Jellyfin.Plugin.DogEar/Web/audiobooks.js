@@ -1040,6 +1040,12 @@
             if (token !== playToken) {
                 return; // stopped, or something else was started since
             }
+            if (!playingHere()) {
+                // Jellyfin sent the book to the device this page controls (Cast to device): it never reaches this
+                // page's element, so sending it again would only restart it there.
+                diag('playing on another device; not watched');
+                return;
+            }
             var a = audioEl(), loaded = playingOneOf(plan.ItemIds), waited = Date.now() - startedAt;
             if (loaded && !seen) {
                 seen = true;

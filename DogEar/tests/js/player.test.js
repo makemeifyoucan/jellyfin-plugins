@@ -1170,6 +1170,23 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- casting: a book Jellyfin sent to the device this page controls is neither re-sent nor reported
+    {
+        const { w, calls, doc } = await setup('#/home');
+        const pm = fakePm(w, false); // the book plays on the other device, never in this page
+        pm.getCurrentPlayer = () => ({ isLocalPlayer: false, name: 'Chrome' });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(400);
+        check('casting: sent once through Jellyfin', pm.plays.length === 1 && pm.plays[0].ids.length === 3);
+        await wait(16500);
+        check('casting: not sent again', pm.plays.length === 1);
+        check('casting: nothing reported', !calls.some(c => c.path === 'Audiobooks/Diagnostics') && !/didn't start/.test(doc.body.textContent));
+        w.close();
+    }
+
     // ---------------- browser: a closed connection is reopened before the server sends Play
     {
         const order = [];
