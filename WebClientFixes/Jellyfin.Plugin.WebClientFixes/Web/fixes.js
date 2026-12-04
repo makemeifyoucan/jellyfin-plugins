@@ -421,18 +421,18 @@
     }
 
     // Requests answered by the server, from jellyfin-web's API client (fetch: 12.4's pages) and from its SDK
-    // (XMLHttpRequest: master's, and the newer pages'): each match(method, url, body) of onResponse's runs as a request is
-    // sent (body: fetch's, when it is a string) and returns what to note, or nothing; done(noted, status, header, method,
-    // url) runs on its answer, header(name) reading the answer's headers, ahead of Jellyfin's own handlers (fetch's are
-    // added after the wrapper returns; XMLHttpRequest's load comes before the SDK, axios, settles on loadend). One fetch
-    // wrapper (wrapFetch) and one open() listener for every fix that watches requests.
+    // (XMLHttpRequest: master's, and the newer pages'): each match(method, url) of onResponse's runs as a request is sent
+    // and returns what to note, or nothing; done(noted, status, header, method, url) runs on its answer, header(name)
+    // reading the answer's headers, ahead of Jellyfin's own handlers (fetch's are added after the wrapper returns;
+    // XMLHttpRequest's load comes before the SDK, axios, settles on loadend). One fetch wrapper (wrapFetch) and one open()
+    // listener for every fix that watches requests.
     var responseFns = null; // [{ match, done }]
 
-    function notedBy(method, url, body) {
+    function notedBy(method, url) {
         var noted = null;
         for (var i = 0; i < responseFns.length; i++) {
             try {
-                var value = responseFns[i].match(method, url, body);
+                var value = responseFns[i].match(method, url);
                 if (value) {
                     (noted = noted || []).push({ done: responseFns[i].done, value: value });
                 }
@@ -502,7 +502,7 @@
     function noteFetch(result, input, init) {
         var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
         var url = typeof input === 'string' ? input : String((input && input.url) || input);
-        var noted = notedBy(method, url, init && typeof init.body === 'string' ? init.body : null);
+        var noted = notedBy(method, url);
         if (noted) {
             result.then(function (response) {
                 if (response) {
@@ -534,7 +534,7 @@
             responseFns = [];
             wrapFetch();
             onXhrOpen(function (xhr, method, url) {
-                xhr.__wcfNoted = fetching ? null : notedBy(method, url, null);
+                xhr.__wcfNoted = fetching ? null : notedBy(method, url);
                 xhr.__wcfMethod = method;
                 xhr.__wcfUrl = url;
                 if (xhr.__wcfNoted && !xhr.__wcfHeard) {
@@ -546,10 +546,10 @@
         responseFns.push({ match: match, done: done });
     }
 
-    // done(noted) on a 2xx answer to a request other than a GET that match(method, url, body) noted.
+    // done(noted) on a 2xx answer to a request other than a GET that match(method, url) noted.
     function onRequestDone(match, done) {
-        onResponse(function (method, url, body) {
-            return method !== 'GET' && match(method, url, body);
+        onResponse(function (method, url) {
+            return method !== 'GET' && match(method, url);
         }, function (noted, status) {
             if (status >= 200 && status < 300) {
                 done(noted);

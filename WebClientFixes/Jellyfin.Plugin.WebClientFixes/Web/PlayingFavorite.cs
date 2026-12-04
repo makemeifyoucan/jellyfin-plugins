@@ -107,8 +107,15 @@ public sealed class PlayingFavoriteService : IHostedService
         }
     }
 
+    // Every save on the server comes here (a series marked played is hundreds), so the others go at once, untouched.
     private void Saved(UserDataSaveEventArgs e)
     {
+        var playback = e.SaveReason is UserDataSaveReason.PlaybackStart or UserDataSaveReason.PlaybackProgress or UserDataSaveReason.PlaybackFinished;
+        if (!playback && e.SaveReason is not (UserDataSaveReason.UpdateUserRating or UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import))
+        {
+            return;
+        }
+
         if (!Plugin.Config.FixPlayingFavorite)
         {
             Forget(); // what was remembered may be out of date once it is back on
@@ -120,18 +127,13 @@ public sealed class PlayingFavoriteService : IHostedService
             return;
         }
 
-        switch (e.SaveReason)
+        if (playback)
         {
-            case UserDataSaveReason.PlaybackStart:
-            case UserDataSaveReason.PlaybackProgress:
-            case UserDataSaveReason.PlaybackFinished:
-                Played(e.UserId, item, data.IsFavorite, e.SaveReason);
-                break;
-            case UserDataSaveReason.UpdateUserRating:
-            case UserDataSaveReason.UpdateUserData:
-            case UserDataSaveReason.Import:
-                Chosen(e.UserId, item, data.IsFavorite);
-                break;
+            Played(e.UserId, item, data.IsFavorite, e.SaveReason);
+        }
+        else
+        {
+            Chosen(e.UserId, item, data.IsFavorite);
         }
     }
 
@@ -152,7 +154,7 @@ public sealed class PlayingFavoriteService : IHostedService
         foreach (var session in _sessions.Sessions)
         {
             var copy = session.FullNowPlayingItem;
-            if (copy is null || !copy.Id.Equals(item.Id) || !Plays(session, userId))
+            if (copy is null || !copy.Id.Equals(item.Id) || !session.ContainsUser(userId))
             {
                 continue;
             }
@@ -288,11 +290,6 @@ public sealed class PlayingFavoriteService : IHostedService
         }
     }
 
-    private static bool Plays(SessionInfo session, Guid userId)
-    {
-        return session.UserId.Equals(userId) || (session.AdditionalUsers?.Any(u => u.UserId.Equals(userId)) ?? false);
-    }
-
     private void Forget()
     {
         lock (_lock)
@@ -301,10 +298,16 @@ public sealed class PlayingFavoriteService : IHostedService
         }
     }
 
-    // Under _lock: the choice for a user and item, unless it is older than ForgetAfter (then forgotten).
+    // Under _lock: the choice for a user and item, unless it is older than ForgetAfter (then forgotten). Every playback
+    // save looks: one lookup when there is none.
     private bool TryGetLocked((Guid User, Guid Item) key, DateTime now, out Choice c)
     {
-        if (_choices.TryGetValue(key, out c!) && now - c.Seen < ForgetAfter)
+        if (!_choices.TryGetValue(key, out c!))
+        {
+            return false;
+        }
+
+        if (now - c.Seen < ForgetAfter)
         {
             return true;
         }

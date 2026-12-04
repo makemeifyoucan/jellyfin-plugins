@@ -4780,7 +4780,7 @@ function fakePm(extra = {}) {
     // browser: initSocket opens ws(s)://<server>/socket?ApiKey=<token>, and updateUrl (what Api.update runs when
     // jellyfin-web's LANGUAGE_CHANGE updates the SDK) closes it and opens it again. The API client's requests go through
     // fetch with its own headers (Authorization: MediaBrowser ...). opts.server: the API client's serverAddress();
-    // opts.api: more of the API client.
+    // opts.status(url): the status the server answers a request with (200; a 403 says ParentalControl).
     const MB_AUTH = 'MediaBrowser Client="Jellyfin Web", Device="Firefox", DeviceId="d1", Version="12.4.0", Token="token"';
     async function uiPage(fixes, opts = {}) {
         const sockets = [], requests = [];
@@ -4801,7 +4801,6 @@ function fakePm(extra = {}) {
                     return Promise.resolve({ ok: status < 300, status, headers: { get: n => (status === 403 && /^x-application-error-code$/i.test(n) ? 'ParentalControl' : null) } });
                 };
                 if (opts.server) { win.ApiClient.serverAddress = () => opts.server; }
-                Object.assign(win.ApiClient, opts.api || {});
                 if (opts.lang !== null) { win.document.documentElement.setAttribute('lang', opts.lang || 'fr'); }
             }
         });
