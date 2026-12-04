@@ -12,7 +12,8 @@
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects); then one
  * section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each ending with
  * FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that are on,
- * each on its own so one failing can't stop the others.
+ * each on its own so one failing can't stop the others. playing-favorite has no section: it works on the server alone
+ * (Web/PlayingFavorite.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, wakeAudio(reason), contextStates() } for
@@ -3645,118 +3646,6 @@
 
     FIXES['stream-position'] = function () {
         withPlaybackManager(hookStreamChanges);
-    };
-
-    // ================================================================== fix: playing-favorite: jellyfin #14981, jellyfin-web #8595
-    //
-    // Every web player: marking the song or video that is playing as a favourite (or taking it off the favourites) is
-    // undone within seconds. The server's handling of the player's progress reports, and of its stop report, writes
-    // back the favourite flag the item had when it started playing (a server bug, jellyfin #14981). What the server
-    // holds once the item has stopped is what stays. Here the last choice made for the item playing is noted (a POST or
-    // DELETE to .../FavoriteItems/<id>, from jellyfin-web's API client or its newer SDK), and once the server has
-    // handled that item's stop report, the item's favourite flag is read back and, if the stop undid the choice, sent
-    // again: nothing writes over it after that. Not after progress reports: those come every 10 s while it plays, each
-    // send is a change the server tells every open client about, and the page keeps showing the choice meanwhile; only
-    // the stop's undoing lasts. Nothing else about the item (played, position) is touched. In the Android app's own
-    // video player the app reports to the server itself, so nothing is noted there.
-    // Checking: a favourite changed while its item plays is the situation; after the stop, the server holding the
-    // choice is a clean pass, holding the flag from before is the bug (and the choice is sent again, as the fix always
-    // does). Watching (off): the undoing is reported, and the choice is sent again from then on.
-    var FAVORITE_URL = /\/(?:Users\/([^/?#]+)\/FavoriteItems|UserFavoriteItems)\/([^/?#]+)(?:[?#]|$)/i;
-    var PLAYING_URL = /\/Sessions\/Playing(\/Progress|\/Stopped)?(?:[?#]|$)/i;
-    // The report's item, read without parsing the body (a start's or stop's carries the whole queue, as Id, not ItemId).
-    var REPORTED_ITEM = /"ItemId"\s*:\s*"([^"]+)"/;
-    var favoritePlaying = null; // the item the server was last told plays
-    var favoriteChoice = null; // { item, user, fav, before }: a favourite changed while its item played
-
-    // A favourite set (POST) or taken off (DELETE), and the server said yes.
-    function favoriteChanged(method, url) {
-        var m = FAVORITE_URL.exec(url), item = m && idOf(decodeURIComponent(m[2]));
-        if (!item || item !== favoritePlaying) {
-            return; // not the item playing: nothing will write over it
-        }
-        var fav = method === 'POST', c = favoriteChoice;
-        if (c && c.item === item) {
-            c.fav = fav;
-            return;
-        }
-        var user = m[1] || (/[?&]userId=([^&#]+)/i.exec(url) || [])[1] || (window.ApiClient && window.ApiClient.getCurrentUserId && window.ApiClient.getCurrentUserId());
-        favoriteChoice = { item: item, user: user ? decodeURIComponent(user) : null, fav: fav, before: !fav };
-    }
-
-    // A playback report the server took: a start or progress report, or (stopped) the stop report.
-    function playingReported(stopped, body) {
-        var m = REPORTED_ITEM.exec(body), item = m && idOf(m[1]);
-        if (!item) {
-            return;
-        }
-        if (!stopped) {
-            favoritePlaying = item;
-            return;
-        }
-        if (favoritePlaying === item) {
-            favoritePlaying = null;
-        }
-        var c = favoriteChoice;
-        if (c && c.item === item) {
-            favoriteChoice = null;
-            if (c.fav !== c.before && c.user) {
-                favoriteAfterStop(c); // changed back meanwhile: nothing for the stop to undo
-            }
-        }
-    }
-
-    function favoriteAfterStop(c) {
-        var api = window.ApiClient;
-        if (!api || typeof api.getJSON !== 'function' || typeof api.getUrl !== 'function') {
-            return;
-        }
-        var what = c.fav ? 'a favourite set' : 'a favourite taken off';
-        api.getJSON(api.getUrl('UserItems/' + c.item + '/UserData', { userId: c.user })).then(function (data) {
-            if (!data || typeof data.IsFavorite !== 'boolean') {
-                return;
-            }
-            if (data.IsFavorite === c.fav) {
-                evidence('playing-favorite', 'clean', 'the server kept ' + what + ' while the item played');
-                return;
-            }
-            if (!bug('playing-favorite', 'the server\'s stop report undid ' + what + ' while the item played') || typeof api.updateFavoriteStatus !== 'function') {
-                return;
-            }
-            // the server saying no leaves it as it is
-            var p = api.updateFavoriteStatus(c.user, c.item, c.fav);
-            if (p && typeof p.then === 'function') {
-                p.then(function () {
-                    applied('playing-favorite', 'sent ' + what + ' again after the server\'s stop report undid it');
-                }, noop);
-            }
-        // couldn't read it back: as it is
-        }, noop);
-    }
-
-    // Requests from jellyfin-web's API client (fetch: favourites, and playback reports, whose body it reads) and from its
-    // SDK (XMLHttpRequest: the newer pages' favourite buttons).
-    function favoriteRequest(method, url, body) {
-        if (method !== 'POST' && method !== 'DELETE') {
-            return null;
-        }
-        var report = method === 'POST' && PLAYING_URL.exec(url);
-        if (report && body) {
-            return { stopped: /stopped/i.test(report[1] || ''), body: body };
-        }
-        return FAVORITE_URL.test(url) ? { method: method, url: url } : null;
-    }
-
-    function favoriteRequestDone(r) {
-        if (r.body) {
-            playingReported(r.stopped, r.body);
-        } else {
-            favoriteChanged(r.method, r.url);
-        }
-    }
-
-    FIXES['playing-favorite'] = function () {
-        onRequestDone(favoriteRequest, favoriteRequestDone); // before jellyfin-web's first request
     };
 
     // ================================================================== fix: server-name: jellyfin-web #8753

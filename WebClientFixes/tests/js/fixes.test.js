@@ -3925,16 +3925,15 @@ function fakePm(extra = {}) {
         p.w.close();
     });
     test('user-policy', async check => {
-        // playing-favorite watches requests through the same hook, and registers first (user-policy waits for the
+        // parental-refusal hears every answer through the same hook, and registers first (user-policy waits for the
         // query client): each save still reaches user-policy, through fetch and through XMLHttpRequest.
-        const [viaFetch, viaXhr] = await Promise.all([userPage(['playing-favorite', 'user-policy']), userPage(['playing-favorite', 'user-policy'])]);
-        await viaFetch.w.fetch('http://srv/Users/u1/FavoriteItems/item1', { method: 'POST' });
+        const [viaFetch, viaXhr] = await Promise.all([userPage(['user-policy', 'parental-refusal']), userPage(['user-policy', 'parental-refusal'])]);
         await viaFetch.accessSave();
         await viaXhr.parentalSave();
         await wait(POLICY_JUDGED);
         await viaFetch.profileSave();
         await viaXhr.profileSave();
-        check('user-policy: with playing-favorite on too: the Access save (fetch) is kept', viaFetch.server.policy.EnableAllDevices === false && viaFetch.marked() === 1 && viaFetch.count() === 1, JSON.stringify(viaFetch.server.policy));
+        check('user-policy: with parental-refusal on too: the Access save (fetch) is kept', viaFetch.server.policy.EnableAllDevices === false && viaFetch.marked() === 1 && viaFetch.count() === 1, JSON.stringify(viaFetch.server.policy));
         check('user-policy: ...and the Parental Control save (XMLHttpRequest)', viaXhr.server.policy.MaxParentalRating === 7 && viaXhr.marked() === 1 && viaXhr.count() === 1, JSON.stringify(viaXhr.server.policy));
         viaFetch.w.close();
         viaXhr.w.close();
@@ -3992,6 +3991,16 @@ function fakePm(extra = {}) {
         await wait(POLICY_JUDGED);
         check('user-policy check: through a fetch polyfill set after the script, each save heard once (the bug; a clean pass)', checks(buggy.posts).join() === 'user-policy:bug' && checks(fixed.posts).join() === 'user-policy:clean', `${checks(buggy.posts)} | ${checks(fixed.posts)}`);
         runs.forEach(p => p.w.close());
+    });
+    test('user-policy', async check => {
+        // No fetch when the script starts (old TVs' Chrome), ui-language on too: jellyfin-web's polyfill, set later, is
+        // wrapped once for both, and its own XMLHttpRequest isn't heard a second time.
+        const p = await userPage(['user-policy', 'ui-language'], { polyfill: true });
+        await p.accessSave();
+        await wait(POLICY_JUDGED);
+        await p.profileSave();
+        check('user-policy: a fetch polyfill set after the script, ui-language on too: wrapped, the save heard once (marked stale once)', p.server.policy.EnableAllDevices === false && p.marked() === 1 && p.count() === 1, `${JSON.stringify(p.server.policy)} ${p.marked()} ${p.count()}`);
+        p.w.close();
     });
     test('user-policy', async check => {
         // Profile's own save isn't the situation; nor is a policy save from anywhere else, but leaving the user cached
@@ -4530,163 +4539,12 @@ function fakePm(extra = {}) {
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)
-    // A server with the bug: each progress report and the stop report write back the favourite flag the item had when
-    // it started (opts.fixed: one without). jellyfin-web's API client sends favourites and playback reports through
-    // fetch, its SDK sends favourites through XMLHttpRequest.
-    const ITEM = 'f00d0000000000000000000000000001', ITEM_DASHED = 'f00d0000-0000-0000-0000-000000000001', OTHER = 'beef0000000000000000000000000002';
-    const favorites = async (fixes, opts = {}) => {
-        const server = { fav: {}, atStart: {}, reads: 0, updates: 0, sent: [] };
-        const key = id => id.replace(/-/g, '').toLowerCase();
-        const answer = (url, init = {}) => {
-            const method = (init.method || 'GET').toUpperCase();
-            server.sent.push(method + ' ' + url);
-            let m;
-            if ((m = /FavoriteItems\/([^/?#]+)/.exec(url))) {
-                if (opts.refuse) { return { ok: false, status: 500 }; }
-                server.fav[key(m[1])] = method === 'POST';
-            } else if ((m = /\/Sessions\/Playing(\/Progress|\/Stopped)?$/.exec(url))) {
-                const id = key(JSON.parse(init.body).ItemId);
-                if (!m[1]) { server.atStart[id] = !!server.fav[id]; } else if (!opts.fixed) { server.fav[id] = server.atStart[id]; }
-            }
-            return { ok: true, status: 204 };
-        };
-        let fetchStub = null, openStub = null;
-        const s = await setup(fixes, {
-            before: win => {
-                ({ fetchStub, openStub } = fakeRequests(win, (method, url, body) => answer(url, { method, body })));
-                if (opts.polyfill) { delete win.fetch; }
-                Object.assign(win.ApiClient, {
-                    getCurrentUserId: () => 'u1',
-                    getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(q) : ''),
-                    getJSON(url) {
-                        server.reads++;
-                        const m = /UserItems\/([^/]+)\/UserData\?userId=u1$/.exec(url);
-                        return m ? Promise.resolve({ IsFavorite: !!server.fav[key(m[1])] }) : Promise.reject(new Error('bad url ' + url));
-                    },
-                    updateFavoriteStatus(user, id, fav) { // apiclient: ajax, through fetch
-                        server.updates++;
-                        return win.fetch('http://srv/Users/' + user + '/FavoriteItems/' + id, { method: fav ? 'POST' : 'DELETE' });
-                    }
-                });
-            }
-        });
-        if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
-        const report = async (kind, id = ITEM_DASHED) => { await s.w.fetch('http://srv/Sessions/Playing' + kind, { method: 'POST', body: JSON.stringify({ ItemId: id, PositionTicks: 0 }), headers: {} }); await wait(5); };
-        const favourite = async (id, on) => { await s.w.fetch('http://srv/Users/u1/FavoriteItems/' + id, { method: on ? 'POST' : 'DELETE' }); await wait(5); };
-        const sdkFavourite = async (id, on) => {
-            const x = new s.w.XMLHttpRequest();
-            x.open(on ? 'POST' : 'DELETE', 'http://srv/UserFavoriteItems/' + id + '?userId=u1');
-            x.send();
-            await wait(10);
-        };
-        const count = () => appliedCount(s.w, 'playing-favorite');
-        return Object.assign(s, { server, fetchStub, openStub, report, favourite, sdkFavourite, count });
-    };
+    // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.
     test('playing-favorite', async check => {
-        const f = await favorites(['playing-favorite']);
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Progress');
-        check('0.15 playing-favorite: the server with the bug: a progress report undoes the favourite', f.server.fav[ITEM] === false);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite: after the stop, read back and sent again', f.server.fav[ITEM] === true && f.server.reads === 1 && f.server.updates === 1, JSON.stringify(f.server));
-        check('0.15 playing-favorite: counted', f.count() === 1 && f.w.__webClientFixes.log[0].detail === 'sent a favourite set again after the server\'s stop report undid it', JSON.stringify(f.w.__webClientFixes.log));
-        await f.report('', OTHER);
-        await f.report('/Stopped', OTHER);
-        await wait(20);
-        check('0.15 playing-favorite: once: its own re-send, and the next item, start nothing', f.server.reads === 1 && f.server.updates === 1 && f.server.fav[ITEM] === true);
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        // No fetch when the script starts (old TVs' Chrome): jellyfin-web's polyfill, set later, is wrapped; its own
-        // XMLHttpRequest isn't heard a second time.
-        const f = await favorites(['playing-favorite', 'ui-language'], { polyfill: true });
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.17 playing-favorite: a fetch polyfill set after the script: wrapped, each request heard once (sent again once)', f.w.fetch !== f.fetchStub && f.server.fav[ITEM] === true && f.server.updates === 1 && f.count() === 1, `${JSON.stringify(f.server)} ${f.count()}`);
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites(['playing-favorite']);
-        f.server.fav[ITEM] = true;
-        await f.report('');
-        await f.favourite(ITEM, false);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite: a favourite taken off is taken off again', f.server.fav[ITEM] === false && f.server.updates === 1 && /favourite taken off/.test(f.w.__webClientFixes.log[0].detail));
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites(['playing-favorite']);
-        await f.report('');
-        await f.sdkFavourite(ITEM, true);
-        await f.report('/Progress');
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite: a favourite from the SDK (XMLHttpRequest, /UserFavoriteItems) too', f.server.fav[ITEM] === true && f.server.updates === 1, JSON.stringify(f.server));
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites(['playing-favorite']);
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.favourite(ITEM, false); // changed back: nothing for the stop to undo
-        await f.favourite(OTHER, true); // not the item playing: nothing writes over it
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite: changed back while playing, or another item: nothing read or sent', f.server.reads === 0 && f.server.updates === 0, JSON.stringify(f.server));
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const refused = await favorites(['playing-favorite'], { refuse: true });
-        await refused.report('');
-        await refused.favourite(ITEM, true);
-        await refused.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite: a favourite the server refused: nothing', refused.server.reads === 0 && refused.server.updates === 0);
-        refused.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites([]);
-        check('0.15 playing-favorite: off: fetch and XMLHttpRequest left alone', f.w.fetch === f.fetchStub && f.w.XMLHttpRequest.prototype.open === f.openStub);
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite: off: the favourite stays undone (the bug)', f.server.fav[ITEM] === false && f.server.reads === 0);
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites('f=&c=playing-favorite');
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite check: undone by the stop is the bug (and repaired)', checks(f.posts).join() === 'playing-favorite:bug' && f.server.fav[ITEM] === true, checks(f.posts).join());
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites('f=&c=playing-favorite', { fixed: true });
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Progress');
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite check: the server keeping it is a clean pass, nothing sent', checks(f.posts).join() === 'playing-favorite:clean' && f.server.updates === 0 && f.server.fav[ITEM] === true, checks(f.posts).join());
-        f.w.close();
-    });
-    test('playing-favorite', async check => {
-        const f = await favorites('f=&w=playing-favorite');
-        check('0.15 playing-favorite watch: requests looked at', f.w.fetch !== f.fetchStub);
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.15 playing-favorite watch: the bug reported, the fix back on, the favourite sent again', checks(f.posts).join() === 'playing-favorite:bug' && f.w.__webClientFixes.modes['playing-favorite'] === 'fix' && f.server.fav[ITEM] === true && f.count() === 1, checks(f.posts).join());
-        f.w.close();
+        let stubs = null;
+        const s = await setup('f=playing-favorite&c=&w=', { before: win => { stubs = fakeRequests(win, () => ({ ok: true, status: 204 })); } });
+        check('0.18 playing-favorite: on the server alone: on, the script leaves fetch and XMLHttpRequest alone', s.w.__webClientFixes.fixes['playing-favorite'] === true && s.w.fetch === stubs.fetchStub && s.w.XMLHttpRequest.prototype.open === stubs.openStub);
+        s.w.close();
     });
 
     // ================================================================ 0.16: server-name (jellyfin-web #8753)
@@ -4937,7 +4795,11 @@ function fakePm(extra = {}) {
                 };
                 Object.assign(SocketStub, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
                 win.WebSocket = SocketStub;
-                fetchStub = win.fetch = (input, init) => { requests.push({ input, init }); return Promise.resolve({ ok: true, status: 200 }); };
+                fetchStub = win.fetch = (input, init) => {
+                    requests.push({ input, init });
+                    const status = opts.status ? opts.status(String(input)) : 200; // 403: refused by the access schedule
+                    return Promise.resolve({ ok: status < 300, status, headers: { get: n => (status === 403 && /^x-application-error-code$/i.test(n) ? 'ParentalControl' : null) } });
+                };
                 if (opts.server) { win.ApiClient.serverAddress = () => opts.server; }
                 Object.assign(win.ApiClient, opts.api || {});
                 if (opts.lang !== null) { win.document.documentElement.setAttribute('lang', opts.lang || 'fr'); }
@@ -5158,27 +5020,13 @@ function fakePm(extra = {}) {
         p.w.close();
     });
     test('ui-language', async check => {
-        // One fetch wrapper for every fix: with playing-favorite on too, its requests get the language and it still hears
-        // them (a favourite the stop report undid is sent again).
-        const server = { fav: false };
-        const p = await uiPage(['playing-favorite', 'ui-language'], {
-            api: {
-                getCurrentUserId: () => 'u1',
-                getJSON: () => Promise.resolve({ IsFavorite: server.fav }),
-                updateFavoriteStatus(user, id, fav) { return this.fetchFavourite(fav); }
-            }
-        });
-        p.w.ApiClient.fetchFavourite = fav => p.w.fetch('http://srv/Users/u1/FavoriteItems/i1', { method: fav ? 'POST' : 'DELETE', headers: { Authorization: MB_AUTH } });
-        const report = kind => p.w.fetch('http://srv/Sessions/Playing' + kind, { method: 'POST', body: JSON.stringify({ ItemId: 'i1' }), headers: { Authorization: MB_AUTH, 'Content-Type': 'application/json' } });
-        await report('');
-        await wait(5);
-        await p.w.ApiClient.fetchFavourite(true);
-        await wait(5);
-        await report('/Stopped'); // the server's stop report undid it (server.fav stays false)
+        // One fetch wrapper for every fix: with parental-refusal on too (it hears the answers), a refused request goes in
+        // the display language and parental-refusal still hears the refusal (and signs out).
+        const p = await uiPage(['ui-language', 'parental-refusal'], { server: 'http://srv', status: url => (/\/Users\/Me$/.test(url) ? 403 : 200) });
+        p.w.Events = jellyfinEvents(); // set by jellyfin-web's init, after this script
+        await p.apiFetch('/Users/Me');
         await wait(20);
-        const favs = p.requests.filter(r => /FavoriteItems/.test(r.input));
-        check('0.17 ui-language: one fetch wrapper: playing-favorite still hears the requests and sends the favourite again', favs.length === 2 && appliedCount(p.w, 'playing-favorite') === 1, p.requests.map(r => r.input).join(' | '));
-        check('0.17 ui-language: ...and every request, the stop report\'s body intact, in the display language', p.requests.length === 4 && p.requests.every(r => p.sentLanguage(r) === 'fr') && p.requests[2].init.body === '{"ItemId":"i1"}');
+        check('0.17 ui-language: one fetch wrapper: parental-refusal still hears the refusal, sent in the display language', appliedCount(p.w, 'parental-refusal') === 1 && p.requests.length === 1 && p.sentLanguage(p.requests[0]) === 'fr', `${appliedCount(p.w, 'parental-refusal')} ${p.requests.map(r => r.input).join(' | ')}`);
         p.w.close();
     });
 
@@ -5520,17 +5368,6 @@ function fakePm(extra = {}) {
         check('0.17 parental-refusal watch: 12.4: the bug reported, the fix back on, signed out with the message', checks(buggy.posts).join() === 'parental-refusal:bug' && buggy.w.__webClientFixes.modes['parental-refusal'] === 'fix' && buggy.told === 1 && buggy.route() === '/login' && buggy.alerts.length === 1, checks(buggy.posts).join());
         runs.forEach(k => k.w.close());
     });
-    test('parental-refusal', async check => {
-        // The shared request hook: playing-favorite's requests still reach it with parental-refusal on.
-        const f = await favorites(['playing-favorite', 'parental-refusal']);
-        await f.report('');
-        await f.favourite(ITEM, true);
-        await f.report('/Stopped');
-        await wait(20);
-        check('0.17 parental-refusal: with playing-favorite on too, its requests are still heard (the favourite sent again)', f.server.fav[ITEM] === true && f.server.updates === 1 && f.count() === 1, JSON.stringify(f.server));
-        f.w.close();
-    });
-
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {
         fail++;
         console.log('FAIL [' + t.name + '] threw: ' + ((e && e.stack) || e));

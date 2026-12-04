@@ -12,7 +12,10 @@ using Jellyfin.Plugin.WebClientFixes.Configuration;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -25,7 +28,11 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using AccessSchedule = Jellyfin.Database.Implementations.Entities.AccessSchedule;
+using BaseItemDto = MediaBrowser.Model.Dto.BaseItemDto;
 using JfUser = Jellyfin.Database.Implementations.Entities.User;
+using SaveReason = MediaBrowser.Model.Entities.UserDataSaveReason;
+using UpdateUserItemDataDto = MediaBrowser.Model.Dto.UpdateUserItemDataDto;
+using UserItemDataDto = MediaBrowser.Model.Dto.UserItemDataDto;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -516,9 +523,10 @@ using (var reader = new StreamReader(res))
 }
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
-// these the other two, in the same order.
+// these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
+var serverOnly = new[] { "playing-favorite" };
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
-Check("catalogue: fixes.js has every fix once, in catalogue order", scriptFixes == AllIds, scriptFixes);
+Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 var pageSwitches = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "type=\"checkbox\" id=\"(\\w+)\"").Select(m => m.Groups[1].Value));
 Check("catalogue: the settings page has every fix's switch once, in catalogue order, then AutoRetire", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Append("AutoRetire")), pageSwitches);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
@@ -936,6 +944,243 @@ using (var parentalHttp = new HttpClient())
 
 await parentalApp.StopAsync();
 
+// ---------------- 0.18: playing-favorite on the server: a favourite set while the item plays survives its reports
+// Jellyfin 12.4's user data (FavoriteWorld): each copy of an item holds the user data it was loaded with, refreshed only
+// by a save through that copy, and every save writes every field and is announced on the saving thread. A Playback is
+// SessionManager's: its session's own copy, loaded as playback starts, read for each report's save. The favourite
+// button loads a copy of its own (as for a song). After the parental test: this sets FixRetirement.Current too.
+var fav = new FavoriteWorld();
+var favUsers = new Dictionary<Guid, JfUser>();
+var favSessions = new List<SessionInfo>();
+var favSessionManager = Fake<ISessionManager>.Of((m, a) => m.Name == "get_Sessions" ? favSessions : null);
+var favUserManager = Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? favUsers.GetValueOrDefault((Guid)a![0]!) : null);
+JfUser FavUser(string name)
+{
+    var u = new JfUser(name, "test-auth", "test-reset");
+    favUsers[u.Id] = u;
+    return u;
+}
+
+SessionInfo FavSession(JfUser u, string device)
+{
+    var session = new SessionInfo(favSessionManager, NullLogger.Instance) { Id = device, UserId = u.Id, DeviceId = device + "-id", DeviceName = device, Client = "Jellyfin Android" };
+    favSessions.Add(session);
+    return session;
+}
+
+var listener = FavUser("listener");
+var otherListener = FavUser("other-listener");
+var phone = FavSession(listener, "Pixel 8");
+var favLogger = new ListLogger();
+var favLog = new FixLog(favLogger);
+var favClock = new ManualClock();
+var favRetire = new FixRetirement(Path.Combine(dir, "favorite", "retirement.json"), rlog, () => favClock.Now.UtcDateTime);
+favRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixPlayingFavorite = true;
+var favService = new PlayingFavoriteService(fav, favUserManager, favSessionManager, favLog, favLogger, favClock);
+await favService.StartAsync(CancellationToken.None);
+int FavStepped() => favLog.Status().Single(x => x.Id == "playing-favorite").Count;
+string Saves()
+{
+    var saves = string.Join(",", fav.Saves);
+    fav.Saves.Clear();
+    return saves;
+}
+
+var song = Guid.NewGuid();
+var play = new Playback(fav, listener, phone, song);
+fav.MarkFavorite(listener, song, true);
+var rememberedWhilePlaying = favService.Remembered == 1;
+Saves();
+play.Progress(10);
+Check("0.18 favorite: set while a song plays, undone by the progress report's save: put back at once (once, the save not heard again), counted, logged with the device and the issue",
+    fav.IsFavorite(listener, song) && rememberedWhilePlaying && Saves() == "PlaybackProgress,UpdateUserRating" && fav.MaxDepth == 2 && FavStepped() == 1 &&
+    favLogger.Lines.Count == 1 && favLogger.Lines[0].Contains("#14981", StringComparison.Ordinal) && favLogger.Lines[0].Contains("Pixel 8", StringComparison.Ordinal) && favLogger.Lines[0].Contains("progress report", StringComparison.Ordinal),
+    $"{fav.IsFavorite(listener, song)} {string.Join(" | ", favLogger.Lines)}");
+play.Progress(20);
+var keptByProgress = fav.IsFavorite(listener, song) && Saves() == "PlaybackProgress";
+play.Stop();
+Check("0.18 favorite: the session's copy refreshed by that save: the next report and the stop keep it, nothing more done, forgotten at the stop",
+    keptByProgress && fav.IsFavorite(listener, song) && Saves() == "PlaybackFinished" && FavStepped() == 1 && favService.Remembered == 0);
+
+// Taken off, undone by the stop report itself.
+var song2 = Guid.NewGuid();
+fav.MarkFavorite(listener, song2, true); // nothing playing: not remembered
+var notRemembered = favService.Remembered == 0;
+var play2 = new Playback(fav, listener, phone, song2);
+fav.MarkFavorite(listener, song2, false);
+Saves();
+play2.Stop();
+Check("0.18 favorite: taken off while playing, undone by the stop report's save: taken off again, forgotten; a favourite set while nothing plays isn't remembered",
+    notRemembered && !fav.IsFavorite(listener, song2) && Saves() == "PlaybackFinished,UpdateUserRating" && FavStepped() == 2 && favService.Remembered == 0, $"{fav.IsFavorite(listener, song2)}");
+
+// No favourite changed: a playback, and a like while it plays (a rating save carrying the favourite as it is).
+var song3 = Guid.NewGuid();
+var play3 = new Playback(fav, listener, phone, song3);
+fav.Like(listener, song3);
+play3.Progress(10);
+play3.Stop();
+Check("0.18 favorite: no favourite changed (a like while it plays): nothing done", !fav.IsFavorite(listener, song3) && Saves() == "PlaybackStart,UpdateUserRating,PlaybackProgress,PlaybackFinished" && FavStepped() == 2 && favService.Remembered == 0);
+
+// Changed and changed back before the next report: the report writes what the user chose last.
+var song4 = Guid.NewGuid();
+var play4 = new Playback(fav, listener, phone, song4);
+fav.MarkFavorite(listener, song4, true);
+fav.MarkFavorite(listener, song4, false);
+Saves();
+play4.Progress(10);
+play4.Stop();
+Check("0.18 favorite: set and taken off again before the next report: nothing done", !fav.IsFavorite(listener, song4) && Saves() == "PlaybackProgress,PlaybackFinished" && FavStepped() == 2);
+
+// Another user's playback of the song: not this user's choice to keep.
+var song5 = Guid.NewGuid();
+var tablet = FavSession(otherListener, "Galaxy Tab");
+var play5 = new Playback(fav, otherListener, tablet, song5);
+fav.MarkFavorite(listener, song5, true);
+var notTheirs = favService.Remembered == 0;
+play5.Stop();
+favSessions.Remove(tablet);
+Check("0.18 favorite: a favourite set for a song another user plays: not remembered, nothing done", notTheirs && fav.IsFavorite(listener, song5) && FavStepped() == 2);
+
+// Switched off: the bug (the world reproduces it); back on, no restart: put back.
+cfg.FixPlayingFavorite = false;
+var song6 = Guid.NewGuid();
+var play6 = new Playback(fav, listener, phone, song6);
+fav.MarkFavorite(listener, song6, true);
+Saves();
+play6.Progress(10);
+var undoneWhenOff = !fav.IsFavorite(listener, song6) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 2;
+cfg.FixPlayingFavorite = true;
+fav.MarkFavorite(listener, song6, true);
+Saves();
+play6.Progress(20);
+Check("0.18 favorite: switched off: the progress report's save undoes it, nothing remembered or done; back on, no restart: put back", undoneWhenOff && fav.IsFavorite(listener, song6) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 3, $"{undoneWhenOff}");
+play6.Stop();
+
+// A restart: nothing remembered, so nothing is put back (a guess could undo a newer choice).
+var song7 = Guid.NewGuid();
+var play7 = new Playback(fav, listener, phone, song7);
+fav.MarkFavorite(listener, song7, true);
+await favService.StopAsync(CancellationToken.None);
+favService = new PlayingFavoriteService(fav, favUserManager, favSessionManager, favLog, favLogger, favClock);
+await favService.StartAsync(CancellationToken.None);
+Saves();
+play7.Progress(10);
+Check("0.18 favorite: after a restart (the choice made before it): nothing remembered, nothing done", !fav.IsFavorite(listener, song7) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 3);
+play7.Stop();
+
+// A day without a report: forgotten (and pruned as another choice is remembered).
+var song8 = Guid.NewGuid();
+var play8 = new Playback(fav, listener, phone, song8);
+fav.MarkFavorite(listener, song8, true);
+favClock.Now += PlayingFavoriteService.ForgetAfter;
+var laptop = FavSession(listener, "Laptop");
+var song9 = Guid.NewGuid();
+var play9 = new Playback(fav, listener, laptop, song9);
+fav.MarkFavorite(listener, song9, true);
+var pruned = favService.Remembered == 1;
+Saves();
+play8.Progress(10);
+Check("0.18 favorite: remembered a day at most: a stop that never came is forgotten (and dropped as another is remembered), nothing done", pruned && !fav.IsFavorite(listener, song8) && Saves() == "PlaybackProgress" && FavStepped() == 3);
+play9.Stop();
+Check("0.18 favorite: ...the other choice, made since, still remembered: put back at its stop", fav.IsFavorite(listener, song9) && Saves() == "PlaybackFinished,UpdateUserRating" && FavStepped() == 4 && favService.Remembered == 0);
+play8.Stop();
+favSessions.Remove(laptop);
+
+// A failure is logged, and the save stands as Jellyfin made it.
+var brokenWorld = new FavoriteWorld();
+var brokenService = new PlayingFavoriteService(brokenWorld, Fake<IUserManager>.Of((m, a) => throw new InvalidOperationException("no users")), favSessionManager, favLog, favLogger, favClock);
+await brokenService.StartAsync(CancellationToken.None);
+var brokenSong = Guid.NewGuid();
+var brokenPlay = new Playback(brokenWorld, listener, phone, brokenSong);
+var threw = false;
+try
+{
+    brokenWorld.MarkFavorite(listener, brokenSong, true);
+    brokenPlay.Stop();
+}
+catch (Exception)
+{
+    threw = true;
+}
+
+await brokenService.StopAsync(CancellationToken.None);
+Check("0.18 favorite: a lookup that fails: logged, the save goes on as Jellyfin made it", !threw && !brokenWorld.IsFavorite(listener, brokenSong) && brokenWorld.Saves.Last() == SaveReason.PlaybackFinished && favLogger.Lines.Any(l => l.Contains("could not look at a user data save", StringComparison.Ordinal)), string.Join(" | ", favLogger.Lines));
+
+// Checking, after a Jellyfin upgrade.
+favRetire.OnStartup(new Version(12, 5, 0), cfg);
+var favChecking = S(favRetire, "playing-favorite").Mode == FixMode.Checking;
+// A video whose copy is the session's own (LibraryManager keeps videos): Jellyfin 12.4 keeps it, which tells nothing.
+var video = Guid.NewGuid();
+var playVideo = new Playback(fav, listener, phone, video);
+fav.MarkFavorite(listener, video, true, playVideo.Copy);
+Saves();
+playVideo.Progress(10);
+playVideo.Stop();
+Check("0.18 favorite check: set through the session's own copy (a kept video): kept, and no clean pass (not the situation)", favChecking && fav.IsFavorite(listener, video) && Saves() == "PlaybackProgress,PlaybackFinished" && S(favRetire, "playing-favorite").Clean == 0 && S(favRetire, "playing-favorite").Mode == FixMode.Checking);
+var song10 = Guid.NewGuid();
+var play10 = new Playback(fav, listener, phone, song10);
+fav.MarkFavorite(listener, song10, true);
+Saves();
+play10.Progress(10);
+var favBug = S(favRetire, "playing-favorite");
+Check("0.18 favorite check: undone by the progress report: the bug, for the device playing it (on until the next upgrade), and put back",
+    favBug.Mode == FixMode.Active && favBug.Reason!.Contains("on Pixel 8: the server's progress report undid a favourite set while the item played", StringComparison.Ordinal) && fav.IsFavorite(listener, song10) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 5, favBug.Reason);
+play10.Stop();
+
+// A Jellyfin that reads the user data afresh for each report's save: a clean pass, once a choice, nothing done.
+favRetire.OnStartup(new Version(12, 6, 0), cfg);
+var song11 = Guid.NewGuid();
+var play11 = new Playback(fav, listener, phone, song11) { Fresh = true };
+fav.MarkFavorite(listener, song11, true);
+Saves();
+play11.Progress(10);
+play11.Stop();
+var favCleanState = S(favRetire, "playing-favorite");
+Check("0.18 favorite check: a Jellyfin that keeps it: a clean pass from the device playing it, once for the choice, nothing saved", favCleanState.Mode == FixMode.Checking && favCleanState.Clean == 1 && fav.IsFavorite(listener, song11) && Saves() == "PlaybackProgress,PlaybackFinished" && FavStepped() == 5, $"{favCleanState.Mode} {favCleanState.Clean}");
+
+// Watching, after clean passes from several devices on two days; then the bug: back on, and put back.
+void CleanPass(string device)
+{
+    var session = FavSession(listener, device);
+    var item = Guid.NewGuid();
+    var p = new Playback(fav, listener, session, item) { Fresh = true };
+    fav.MarkFavorite(listener, item, true);
+    p.Progress(10);
+    p.Stop();
+    favSessions.Remove(session);
+}
+
+foreach (var device in new[] { "d1", "d2", "d3" })
+{
+    CleanPass(device);
+}
+
+favClock.Now += TimeSpan.FromDays(1);
+CleanPass("d1");
+var favWatched = S(favRetire, "playing-favorite").Mode == FixMode.Watching && FixRetirement.ModeOf("playing-favorite", cfg, favRetire) == FixMode.Watching;
+var song12 = Guid.NewGuid();
+var play12 = new Playback(fav, listener, phone, song12);
+fav.MarkFavorite(listener, song12, true);
+Saves();
+play12.Progress(10);
+var backOn = S(favRetire, "playing-favorite");
+Check("0.18 favorite watch: watched after clean passes; then undone by a report: back on, and put back", favWatched && backOn.Mode == FixMode.Active && backOn.Reason!.Contains("came back", StringComparison.Ordinal) && fav.IsFavorite(listener, song12) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 6, $"{favWatched} {backOn.Mode} {backOn.Reason}");
+play12.Stop();
+
+// Retired (a Jellyfin listed as having fixed it): left alone.
+var favFixedCatalog = FixCatalog.All.Select(f => f.Id == "playing-favorite" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
+var favRetired = new FixRetirement(Path.Combine(dir, "favorite-retired", "retirement.json"), rlog, () => favClock.Now.UtcDateTime, favFixedCatalog);
+favRetired.OnStartup(new Version(12, 12, 0), cfg);
+var song13 = Guid.NewGuid();
+var play13 = new Playback(fav, listener, phone, song13);
+fav.MarkFavorite(listener, song13, true);
+Saves();
+play13.Progress(10);
+Check("0.18 favorite: retired: left alone", S(favRetired, "playing-favorite").Mode == FixMode.Retired && !fav.IsFavorite(listener, song13) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 6);
+play13.Stop();
+await favService.StopAsync(CancellationToken.None);
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
@@ -952,7 +1197,7 @@ sealed class CountingLogger : ILogger
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Interlocked.Increment(ref _count);
 }
 
-sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>
+sealed class ListLogger : ILogger<FixLog>, ILogger<FixRetirement>, ILogger<PlayingFavoriteService>
 {
     public List<string> Lines { get; } = new();
 
@@ -1090,5 +1335,132 @@ sealed class ScheduleAuthorization : AuthorizationHandler<ScheduleRequirement>
         }
 
         return Task.CompletedTask;
+    }
+}
+
+// 0.18: playing-favorite's Jellyfin: user data as UserDataManager 12.4 keeps it. The database holds each user's data per
+// item; each copy of an item (BaseItem) holds the user data it was loaded with (Jellyfin: BaseItem.UserData), refreshed
+// only by a save through that copy; GetUserData reads the copy; SaveUserData writes every field, refreshes the copy and
+// raises UserDataSaved on the saving thread. MaxDepth: how deep saves nested (a save from inside a save's event is 2).
+sealed class FavoriteWorld : IUserDataManager
+{
+    private readonly Dictionary<(Guid User, Guid Item), UserItemData> _db = new();
+    private readonly Dictionary<BaseItem, Dictionary<Guid, UserItemData>> _copies = new(ReferenceEqualityComparer.Instance);
+    private int _depth;
+
+    public event EventHandler<UserDataSaveEventArgs>? UserDataSaved;
+
+    public List<SaveReason> Saves { get; } = new();
+
+    public int MaxDepth { get; private set; }
+
+    public bool IsFavorite(JfUser user, Guid item) => _db.TryGetValue((user.Id, item), out var d) && d.IsFavorite;
+
+    // A copy of the item as LibraryManager loads a song: with the user data the database has now.
+    public BaseItem Load(Guid id)
+    {
+        var copy = new MediaBrowser.Controller.Entities.Audio.Audio { Id = id };
+        Refresh(copy);
+        return copy;
+    }
+
+    // The favourite button (MarkFavorite), through a copy of its own unless given the one to use.
+    public void MarkFavorite(JfUser user, Guid item, bool favorite, BaseItem? through = null)
+    {
+        var copy = through ?? Load(item);
+        var data = GetUserData(user, copy)!;
+        data.IsFavorite = favorite;
+        SaveUserData(user, copy, data, SaveReason.UpdateUserRating, CancellationToken.None);
+    }
+
+    // A like (UpdateUserItemRating): the same reason, the favourite as the copy has it.
+    public void Like(JfUser user, Guid item)
+    {
+        var copy = Load(item);
+        var data = GetUserData(user, copy)!;
+        data.Likes = true;
+        SaveUserData(user, copy, data, SaveReason.UpdateUserRating, CancellationToken.None);
+    }
+
+    public UserItemData? GetUserData(JfUser user, BaseItem item) =>
+        _copies.TryGetValue(item, out var rows) && rows.TryGetValue(user.Id, out var d) ? Copy(d) : new UserItemData { Key = item.Id.ToString("N") };
+
+    public void SaveUserData(JfUser user, BaseItem item, UserItemData userData, SaveReason reason, CancellationToken cancellationToken)
+    {
+        Saves.Add(reason);
+        MaxDepth = Math.Max(MaxDepth, ++_depth);
+        try
+        {
+            _db[(user.Id, item.Id)] = Copy(userData);
+            Refresh(item);
+            UserDataSaved?.Invoke(this, new UserDataSaveEventArgs { UserId = user.Id, Item = item, UserData = userData, SaveReason = reason, Keys = new List<string> { userData.Key } });
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    public void SaveUserData(JfUser user, BaseItem item, UpdateUserItemDataDto userDataDto, SaveReason reason) => throw new NotSupportedException();
+
+    public UserItemDataDto? GetUserDataDto(BaseItem item, JfUser user) => throw new NotSupportedException();
+
+    public Dictionary<Guid, UserItemData> GetUserDataBatch(IReadOnlyList<BaseItem> items, JfUser user) => throw new NotSupportedException();
+
+    public VersionResumeData? GetResumeUserData(JfUser user, BaseItem item) => null;
+
+    public IReadOnlyDictionary<Guid, VersionResumeData> GetResumeUserDataBatch(IReadOnlyList<BaseItem> items, JfUser user) => new Dictionary<Guid, VersionResumeData>();
+
+    public UserItemDataDto? GetUserDataDto(BaseItem item, BaseItemDto? itemDto, JfUser user, DtoOptions options) => throw new NotSupportedException();
+
+    public bool UpdatePlayState(BaseItem item, UserItemData data, long? reportedPositionTicks) => throw new NotSupportedException();
+
+    public void ResetPlaybackStreamSelections(JfUser user, BaseItem item) => throw new NotSupportedException();
+
+    private void Refresh(BaseItem item) => _copies[item] = _db.Where(p => p.Key.Item == item.Id).ToDictionary(p => p.Key.User, p => Copy(p.Value));
+
+    private static UserItemData Copy(UserItemData d) => new()
+    {
+        Key = d.Key, IsFavorite = d.IsFavorite, Likes = d.Likes, PlaybackPositionTicks = d.PlaybackPositionTicks, PlayCount = d.PlayCount,
+        Played = d.Played, LastPlayedDate = d.LastPlayedDate, AudioStreamIndex = d.AudioStreamIndex, SubtitleStreamIndex = d.SubtitleStreamIndex
+    };
+}
+
+// 0.18: a playback as SessionManager 12.4 runs it: the session's own copy of the item (FullNowPlayingItem), loaded as it
+// starts, read for each report's save and saved through. Fresh: a Jellyfin that reads the user data afresh instead.
+sealed class Playback
+{
+    private readonly FavoriteWorld _world;
+    private readonly JfUser _user;
+    private readonly SessionInfo _session;
+
+    public Playback(FavoriteWorld world, JfUser user, SessionInfo session, Guid item)
+    {
+        _world = world;
+        _user = user;
+        _session = session;
+        Copy = world.Load(item);
+        session.FullNowPlayingItem = Copy;
+        Save(SaveReason.PlaybackStart, d => d.PlayCount++);
+    }
+
+    public BaseItem Copy { get; }
+
+    public bool Fresh { get; init; }
+
+    public void Progress(long ticks) => Save(SaveReason.PlaybackProgress, d => d.PlaybackPositionTicks = ticks);
+
+    // RemoveNowPlayingItem comes before the stop's save.
+    public void Stop()
+    {
+        _session.FullNowPlayingItem = null;
+        Save(SaveReason.PlaybackFinished, d => d.PlaybackPositionTicks = 0);
+    }
+
+    private void Save(SaveReason reason, Action<UserItemData> change)
+    {
+        var data = _world.GetUserData(_user, Fresh ? _world.Load(Copy.Id) : Copy)!;
+        change(data);
+        _world.SaveUserData(_user, Copy, data, reason, CancellationToken.None);
     }
 }

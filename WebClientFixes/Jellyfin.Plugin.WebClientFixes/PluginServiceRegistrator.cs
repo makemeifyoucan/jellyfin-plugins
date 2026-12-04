@@ -19,5 +19,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService<RetirementService>();
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
+        serviceCollection.AddHostedService<PlayingFavoriteService>();
     }
 }
