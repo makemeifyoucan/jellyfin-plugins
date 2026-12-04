@@ -1441,23 +1441,22 @@
     }
 
     function videoPageLeft() {
-        if (appFullscreen && appFullscreen.video) {
-            stillFullscreen('the video page was left');
-        }
+        stillFullscreen('the video page was left');
     }
 
     function hookPlayerChanges(pm) {
         onPlaybackEvent(pm, 'playerchange', function (e, player) {
-            if (appFullscreen && appFullscreen.video && player && !player.isLocalPlayer) {
+            if (player && !player.isLocalPlayer) {
                 stillFullscreen('playback moved to ' + String(player.name || 'another device').slice(0, 40));
             }
         });
     }
 
+    // A sign (why) that the app may be left fullscreen: looked at a second later, if the video page asked for it.
     function stillFullscreen(why) {
         var asked = appFullscreen;
-        if (asked.checking) {
-            return; // a check is already on its way (two signs within a second): one is enough
+        if (!asked || !asked.video || asked.checking) {
+            return; // not the video page's, or a check is already on its way (two signs within a second): one is enough
         }
         asked.checking = true;
         setTimeout(function () {
