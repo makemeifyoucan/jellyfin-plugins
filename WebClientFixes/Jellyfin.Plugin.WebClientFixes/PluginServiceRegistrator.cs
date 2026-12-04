@@ -18,5 +18,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton(sp => new FixRetirement(sp.GetRequiredService<IApplicationPaths>(), sp.GetRequiredService<ILogger<FixRetirement>>()));
         serviceCollection.AddHostedService<RetirementService>();
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
+        serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
     }
 }

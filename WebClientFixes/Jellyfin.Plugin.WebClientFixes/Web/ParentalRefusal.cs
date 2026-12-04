@@ -1,0 +1,182 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.WebClientFixes.Api;
+using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Common.Extensions;
+using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.WebClientFixes.Web;
+
+/// <summary>
+/// parental-refusal, its part on the server (jellyfin #17740). Once a signed-in user's access schedule has ended
+/// (Dashboard › Users › Parental Control), Jellyfin refuses their requests with a bare 403
+/// (DefaultAuthorizationHandler: context.Fail()), though jellyfin-web signs the user out with "Access restricted, try
+/// again later" only for a 403 carrying X-Application-Error-Code: ParentalControl (appRouter.onRequestFail); so its
+/// pages come up empty. Here such a refusal gets that header as it goes out; the device script does the rest.
+/// A refusal is the schedule's when Jellyfin's authorization refused it (the endpoint asks for it: sign-in, which
+/// answers outside the schedule with a 403 of its own, is left alone) and Jellyfin would have: a user who isn't an
+/// administrator, whose schedule rules now out, and who isn't refused for being remote without remote access, which
+/// Jellyfin checks first. The switch is read on every request, as the page injection reads it; while it is on, each
+/// response costs a look at its status as it starts, and only a 403 is looked at further (the user is looked up last).
+/// Checking: a schedule refusal without the code is the bug (and it is added, as always); one Jellyfin marked itself
+/// is a clean pass. Watching (off): the bug brings the fix back for every device, and this refusal gets the code.
+/// Both recorded here, with the device from the session's sign-in, as a device's report would be.
+/// </summary>
+public sealed class ParentalRefusalStartupFilter : IStartupFilter
+{
+    public const string FixId = "parental-refusal";
+    public const string ErrorCodeHeader = "X-Application-Error-Code";
+    public const string ParentalControl = "ParentalControl";
+
+    // Jellyfin.Api's UserRoles.Administrator, the role its authentication gives administrators and API keys.
+    private const string Administrator = "Administrator";
+
+    private readonly ILogger<ParentalRefusalStartupFilter> _logger;
+    private readonly Func<object, Task> _onStarting;
+
+    public ParentalRefusalStartupFilter(ILogger<ParentalRefusalStartupFilter> logger)
+    {
+        _logger = logger;
+        _onStarting = OnStarting;
+    }
+
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+    {
+        return app =>
+        {
+            app.Use(Watch);
+            next(app);
+        };
+    }
+
+    private Task Watch(HttpContext context, Func<Task> next)
+    {
+        if (Plugin.Config.FixParentalRefusal)
+        {
+            // Outermost, so this runs after every other response-starting callback (CORS's, Jellyfin's own).
+            context.Response.OnStarting(_onStarting, context);
+        }
+
+        return next();
+    }
+
+    private Task OnStarting(object state)
+    {
+        var context = (HttpContext)state;
+        if (context.Response.StatusCode == StatusCodes.Status403Forbidden)
+        {
+            try
+            {
+                Answer(context);
+            }
+            catch (Exception ex)
+            {
+                // The refusal goes out as Jellyfin made it.
+                _logger.LogError(ex, "Web Client Fixes: could not look at a refusal of {Path}", context.Request.Path);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static void Answer(HttpContext context)
+    {
+        var headers = context.Response.Headers;
+        var code = headers[ErrorCodeHeader].ToString();
+        if ((code.Length > 0 && code != ParentalControl) || !RefusedByAuthorization(context))
+        {
+            return; // another code, someone else's to give; or not a refusal of Jellyfin's authorization
+        }
+
+        var mode = ModeOf(FixId);
+        if (mode is null)
+        {
+            return; // retired
+        }
+
+        var user = context.User;
+        var deviceId = user.FindFirst(Claims.DeviceId)?.Value;
+        var device = user.FindFirst(Claims.Device)?.Value;
+        var what = context.Request.Method + " " + context.Request.Path;
+        if (code.Length > 0)
+        {
+            if (mode == Mode.Check)
+            {
+                FixRetirement.Current?.Record(FixId, CheckResult.Clean, deviceId, device, $"Jellyfin marked a refusal of {what} {ParentalControl} itself");
+            }
+
+            return;
+        }
+
+        if (!RefusedBySchedule(context))
+        {
+            return;
+        }
+
+        if (mode != Mode.Fix)
+        {
+            // Watching, this brings the fix back on, for every device and for this refusal.
+            FixRetirement.Current?.Record(FixId, CheckResult.Bug, deviceId, device, $"the access schedule refused {what} without {ErrorCodeHeader}");
+        }
+
+        headers[ErrorCodeHeader] = ParentalControl;
+        context.RequestServices.GetService<FixLog>()?.Record(FixId, device, user.FindFirst(Claims.Client)?.Value, what + ": the access schedule's refusal marked " + ParentalControl);
+    }
+
+    // Jellyfin's authorization refused it: the endpoint asks for authorization. Sign-in asks for none (it refuses a
+    // user outside the schedule itself, and the sign-in page already says why), nor does anything anonymous.
+    private static bool RefusedByAuthorization(HttpContext context)
+    {
+        var metadata = context.GetEndpoint()?.Metadata;
+        return metadata?.GetMetadata<IAuthorizeData>() is not null && metadata.GetMetadata<IAllowAnonymous>() is null;
+    }
+
+    // As DefaultAuthorizationHandler decides it: a signed-in user who isn't an administrator (API keys count as
+    // administrators), refused for being remote without remote access before their schedule is looked at.
+    private static bool RefusedBySchedule(HttpContext context)
+    {
+        var principal = context.User;
+        if (!Guid.TryParse(principal.FindFirst(Claims.UserId)?.Value, out var id) || id == Guid.Empty || principal.IsInRole(Administrator))
+        {
+            return false;
+        }
+
+        var user = context.RequestServices.GetService<IUserManager>()?.GetUserById(id);
+        if (user is null || user.IsParentalScheduleAllowed())
+        {
+            return false;
+        }
+
+        if (user.HasPermission(PermissionKind.EnableRemoteAccess))
+        {
+            return true;
+        }
+
+        var network = context.RequestServices.GetService<INetworkManager>();
+        return network is not null && network.IsInLocalNetwork(context.GetNormalizedRemoteIP());
+    }
+
+    private enum Mode
+    {
+        Fix,
+        Check,
+        Watch
+    }
+
+    // What the fix runs now, as the page's script gets it; null when it doesn't run (retired, or switched off).
+    private static Mode? ModeOf(string id)
+    {
+        var modes = FixesInjectionStartupFilter.CurrentModes();
+        return modes.Fix.Contains(id) ? Mode.Fix : modes.Check.Contains(id) ? Mode.Check : modes.Watch.Contains(id) ? Mode.Watch : null;
+    }
+}

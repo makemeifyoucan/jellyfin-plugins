@@ -46,6 +46,7 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 | `stream-position` | Every web player: changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00 | `playbackManager` reloads at `getCurrentTicks(player)`: `player.currentTime()` plus the stream's transcoding offset. Until the new stream starts it still holds the old stream's offset while the video element is already at 0, so a second change reads the old offset (often 0). Reported as [jellyfin-web #8725](https://github.com/jellyfin/jellyfin-web/issues/8725) | The position before the first change is kept; while the reloads run (from the video element's `loadstart` until the last change's reload is `playing`; each change expects a reload of its own), a further change finds the player's time answered from it, so the reload starts there |
 | `playing-favorite` | Every device: marking the song or video that's playing as a favourite, or taking it off the favourites, is undone within seconds, or when it stops | The server, not jellyfin-web: each progress report and the stop report (`POST /Sessions/Playing/Progress` and `/Stopped`) save the item's user data back as it was when playback started, favourite mark included, so a change made in between is written over. Reported as [jellyfin #14981](https://github.com/jellyfin/jellyfin/issues/14981) and [jellyfin-web #8595](https://github.com/jellyfin/jellyfin-web/issues/8595) | The script notes a favourite change the web client sends for the item playing (`POST` or `DELETE` to `FavoriteItems`); after that item's stop report it reads the item's user data, and if the change was undone sends it again, which then sticks. Between the change and the stop, other screens may still show the old mark |
 | `server-name` | Every web client on 12.x: after signing out and back in (as the same user or another), the top bar and the menu show "Jellyfin" instead of the server's name, and the dashboard's server name and version are blank, for a minute or longer, even after a reload | Signing out (`Dashboard.logout`) revokes the token, then clears the query cache; a component rendering meanwhile fetches `['SystemInfo']` again with the revoked token, and the server answers 401. The query cache's `onError` (`queryClient.ts`) answers a 401 with `setQueryData(key, null)`, which turns the refused query (stale, as any failed one) into an answer of `null` counted fresh for a minute and saved to IndexedDB (`jellyfin-query-cache`), so the next sign-in and a reload fetch nothing, and `ServerButton.tsx` and `DrawerHeaderLink.tsx` show `systemInfo?.ServerName \|\| 'Jellyfin'`. Other queries refused while signing out (`/UserViews`, `/SyncPlay/List`, before the cache was cleared) get the same fresh `null`. Reported as [jellyfin-web #8753](https://github.com/jellyfin/jellyfin-web/issues/8753) | Once jellyfin-web's handler has run, a query refused with 401 that it left as a fresh answer, whatever its key, is marked stale (`Query.invalidate`: marked only, nothing is fetched then): the `null` stays, as Jellyfin means, but the next sign-in, page or reload fetches it again. Heard on the query cache's own events; nothing of jellyfin-web's is wrapped |
+| `parental-refusal` | Every web client: once a signed-in user's access schedule has ended (Dashboard › Users › Parental Control), pages come up empty ("Nothing here") or keep loading, even after a reload, instead of signing them out with "Access is currently restricted. Please try again later." | The server, then jellyfin-web. Outside the schedule every request of the user's is refused with a bare 403 (`DefaultAuthorizationHandler`: `context.Fail()`). jellyfin-web signs out only a 403 with `X-Application-Error-Code: ParentalControl` (`appRouter.onRequestFail`, on the API client's `requestfail`), which only jellyfin-apiclient's own requests raise (fetch), not the SDK's (axios), which load most of 12.x's pages. And its message never shows: `showForcedLogoutMessage` hands its timer `onForcedLogoutMessageTimeout` unbound, which reads `forcedLogoutMsg` off `window`. Reported as [jellyfin #17740](https://github.com/jellyfin/jellyfin/issues/17740) and [jellyfin-web #4447](https://github.com/jellyfin/jellyfin-web/issues/4447) | On the server, such a refusal gets `X-Application-Error-Code: ParentalControl` (an administrator, a sign-in refused, or a user refused for being remote without remote access, is left alone). In the web client, a refusal carrying it that jellyfin-web wasn't told of (the SDK's) goes to the API client's `requestfail` through jellyfin-web's own `Events`, as jellyfin-apiclient's own do, so the first one signs out: once for the refused requests of a page, not on the sign-in pages, and not again for the API client's own. And the message the router set aside is shown, with its own function, once its timer has left it |
 
 Other plugins can use `window.__webClientFixes`: `wakeAudio(reason)` and `contextStates()`. DogEar calls
 `wakeAudio` before it starts a book. The object also holds `modes` (each fix's mode on this page), `applied` (counts),
@@ -173,6 +174,14 @@ What counts, for each fix:
   intends. Signing out's `clear()` can't be mistaken for that: it cancels queries silently, so no refusal is heard, and a
   query not in the cache when refused tells nothing. Such refusals come mostly while signing out, and when a sign-in is
   ended from another device.
+- `parental-refusal`: checked by the server itself, on each refusal by Jellyfin's authorization (any app's). One the
+  access schedule caused (as the fix tells them apart) without `X-Application-Error-Code` is the bug (and the code is
+  added, as the fix always does); one Jellyfin marked `ParentalControl` itself is a clean pass, counted for the device
+  of the session refused. The web client's part reports the bug too, never a clean pass: a refusal carrying the code
+  that jellyfin-web leaves unanswered for a second (an SDK request's: no `requestfail`, still off the sign-in pages),
+  or its "access restricted" message still set aside after its timer, so a Jellyfin that fixed only the server keeps
+  the fix. Watching, the server's bug brings the fix back for that very refusal, and the web client's at once on that
+  device.
 
 Each plugin release also carries the Jellyfin version that fixed each bug, once known (`FixedIn` in `Fixes.cs`): on that
 Jellyfin or later the fix is retired at start-up without checks, once: an admin who turns it back on keeps it on through
@@ -238,7 +247,16 @@ bridge is, which the app puts in place before the page loads; so do the other fi
 `playbackstop`, `tv-header` for `modechange`) share one wrapper of `Events.trigger` (`onTrigger`), whichever is on;
 every other event goes to Jellyfin's own trigger unchanged. The fixes that watch requests the server accepted
 (`user-policy`, `playing-favorite`) share one wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open`
-(`onRequestDone`); a GET isn't looked at.
+(`onRequestDone`); a GET isn't looked at. `parental-refusal` hears the requests the server refused with 403, of any
+method, through the same two (`onRequestRefused`); with it off, they hear only what the other two need.
+
+One fix also has a part on the server: `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
+each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:
+a refusal by Jellyfin's authorization of a user who isn't an administrator, whose access schedule rules now out and
+who isn't refused for being remote, gets `X-Application-Error-Code: ParentalControl`. The user is looked up only for
+such a 403. It counts in *Stepped in* and records its checks itself, with the device from the session's sign-in. The
+report endpoints (`Applied`, `Checked`) take reports from users outside their access schedule, so a refused device can
+still report.
 
 ## Adding a fix for a new Jellyfin bug
 
