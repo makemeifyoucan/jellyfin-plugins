@@ -1455,6 +1455,323 @@ function fakePm(extra = {}) {
         b.w.close();
     });
 
+    // ================================================================ 0.17: cast-rejoin (jellyfin-android #459)
+    // jellyfin-web 12.z's Chromecast player (plugins/chromecastPlayer/plugin.js), cut down to what the two cast fixes
+    // touch: CastPlayer holds the session (initializeCastPlayer, sessionListener, onSessionConnected,
+    // sessionUpdateListener, launchApp, sendMessage), ChromecastPlayer is the player playbackManager knows (tryPair, seek,
+    // currentTime, getPlayerStateInternal), and initializeChromecast announces it with 'chromecastloaded' before adding
+    // its own handlers. chrome.cast is the Android app's bridge (assets/native/chrome.cast.js and ChromecastConnection;
+    // the default), whose initialize hands the session it is connected to to the session listener again, as a new
+    // Session object, and whose messages reach only the newest one; or, with opts.app false, Chrome's cast library, which
+    // hands nothing back. The receiver (jellyfin-chromecast) reports playbackstart as it starts playing (after a pause
+    // too) and answers Identify with playbackstop while it has something (IdentifyHandler). playbackManager
+    // (playbackmanager.js) as far as players go: trySetActivePlayer pairs, Disconnect is setDefaultPlayerActive (the
+    // Chromecast doesn't list EndSession). The playing bar (nowPlayingBar.js) shows what the active player plays from its
+    // statechange and playbackstart, and goes on its playbackstop, as Remote Control closes. opts.jellyfin: a Jellyfin
+    // without the bug (rejoin: a reconnect taken as the same connection; noReinit: no setting up again on playbackstart;
+    // pair 'rejoins' or 'asks': tryPair taking the session back, or asking for a Chromecast, while one is connected).
+    // world.noChoice: the device list (requestSession) closes without a Chromecast picked.
+    const CAST_NS = 'urn:x-cast:com.connectsdk';
+    const EPISODE = { Id: 'ep1', Name: 'Episode 1', Type: 'Episode', MediaType: 'Video' };
+    const castWorld = async (fixes, opts = {}) => {
+        const app = opts.app !== false, jf = opts.jellyfin || {};
+        const events = jellyfinEvents();
+        let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
+        const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
+        const receiver = {
+            item: null, position: 0,
+            // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
+            send(type, data) { const s = c.newest; setTimeout(() => s.listeners.forEach(fn => fn(CAST_NS, JSON.stringify({ type, data }))), 0); },
+            state() { return { ItemId: this.item.Id, NowPlayingItem: this.item, PlayState: { PositionTicks: this.position * 1e7, VolumeLevel: 50 } }; },
+            hear(m) {
+                if (m.command === 'Identify' && this.item) { this.send('playbackstop', this.state()); }
+                if (m.command === 'Seek') { this.position = m.options.position || 0; } // an unknown position arrives as null: 0:00
+            },
+            play(item) { this.item = item; this.send('playbackstart', this.state()); },
+            progress(seconds) { this.position = seconds; this.send('playbackprogress', this.state()); }
+        };
+        class Session {
+            constructor(id) {
+                Object.assign(this, { sessionId: id, status: 'connected', media: [], receiver: { friendlyName: 'Living Room TV' }, listeners: [], updates: [] });
+                c.sessions.push(this);
+                c.newest = this;
+            }
+            addMessageListener(ns, fn) { if (ns === CAST_NS) { this.listeners.push(fn); } }
+            addMediaListener() {}
+            addUpdateListener(fn) { this.updates.push(fn); }
+            sendMessage(ns, message, ok) { const m = JSON.parse(message); c.sent.push(m); receiver.hear(m); if (ok) { ok(); } }
+        }
+        const chromeCast = {
+            isAvailable: true,
+            SessionRequest: function (appId) { this.appId = appId; },
+            ApiConfig: function (sessionRequest, sessionListener, receiverListener) { Object.assign(this, { sessionRequest, sessionListener, receiverListener }); },
+            initialize(config, ok) {
+                c.initializes++;
+                setTimeout(() => {
+                    ok();
+                    config.receiverListener('available');
+                    // the app's SESSION_LISTENER, sent again while connected
+                    if (app && c.newest && c.newest.status === 'connected') { config.sessionListener(new Session(c.newest.sessionId)); }
+                }, 0);
+            },
+            requestSession(ok, err) {
+                c.requests++;
+                setTimeout(() => (c.noChoice ? err({ code: 'cancel' }) : ok(new Session('s' + (++sessionCount)))), 0);
+            }
+        };
+        const sendConnectionResult = isOk => {
+            const resolve = currentResolve, reject = currentReject;
+            currentResolve = currentReject = null;
+            if (isOk) {
+                if (resolve) { resolve(); }
+            } else if (reject) {
+                reject();
+            } else {
+                pm.removeActivePlayer('Google Cast');
+            }
+        };
+        class CastPlayer {
+            constructor() { Object.assign(this, { deviceState: 0, session: null, hasReceivers: false }); this.initializeCastPlayer(); }
+            initializeCastPlayer() {
+                const chrome = win.chrome;
+                if (!chrome || !chrome.cast || !chrome.cast.isAvailable) { return; }
+                Promise.resolve({ Configuration: { CastReceiverId: 'F007D354' } }).then(user => { // apiClient.getUser(userId)
+                    const config = new chrome.cast.ApiConfig(new chrome.cast.SessionRequest(user.Configuration.CastReceiverId), this.sessionListener.bind(this), this.receiverListener.bind(this));
+                    chrome.cast.initialize(config, () => { this.isInitialized = true; }, () => {});
+                });
+            }
+            sessionListener(e) { this.session = e; if (this.session) { this.onSessionConnected(e); } }
+            receiverListener(e) { this.hasReceivers = e === 'available'; }
+            messageListener(ns, message) { message = JSON.parse(message); if (message.type) { events.trigger(this, message.type, [message.data]); } }
+            sessionUpdateListener(isAlive) { if (!isAlive) { this.session = null; this.deviceState = 0; sendConnectionResult(false); } }
+            launchApp() { win.chrome.cast.requestSession(this.onRequestSessionSuccess.bind(this), this.onLaunchError.bind(this)); }
+            onRequestSessionSuccess(e) { this.onSessionConnected(e); }
+            onSessionConnected(session) {
+                const again = jf.rejoin && this.deviceState === 1 && this.connectedId === session.sessionId;
+                this.session = session;
+                this.deviceState = 1;
+                this.connectedId = session.sessionId;
+                session.addMessageListener(CAST_NS, this.messageListener.bind(this));
+                session.addMediaListener(() => {});
+                session.addUpdateListener(this.sessionUpdateListener.bind(this));
+                if (again) { return; }
+                events.trigger(this, 'connect');
+                this.sendMessage({ options: {}, command: 'Identify' });
+            }
+            onLaunchError() { this.deviceState = 3; sendConnectionResult(false); }
+            sendMessage(message) { return this.sendMessageInternal(Object.assign(message, { userId: 'u1', accessToken: 'token', serverAddress: 'http://srv' })); }
+            sendMessageInternal(message) { this.session.sendMessage(CAST_NS, JSON.stringify(message), () => {}, () => {}); return Promise.resolve(); }
+        }
+        class ChromecastPlayer {
+            constructor() { Object.assign(this, { name: 'Google Cast', id: 'chromecast', isLocalPlayer: false, lastPlayerData: {} }); }
+            tryPair() {
+                const castPlayer = this._castPlayer;
+                if (jf.pair === 'rejoins' && castPlayer.deviceState === 1) { return Promise.resolve(); }
+                if ((castPlayer.deviceState !== 1 || jf.pair === 'asks') && castPlayer.isInitialized) {
+                    return new Promise((resolve, reject) => { currentResolve = resolve; currentReject = reject; castPlayer.launchApp(); });
+                }
+                currentResolve = currentReject = null;
+                return Promise.reject(new Error('tryPair failed'));
+            }
+            getCurrentTargetInfo() {
+                const s = this._castPlayer.session;
+                return { name: 'Google Cast', id: 'Google Cast', playerName: 'Google Cast', isLocalPlayer: false, deviceName: s && s.receiver ? s.receiver.friendlyName : null, deviceType: 'cast',
+                    supportedCommands: ['VolumeUp', 'VolumeDown', 'Mute', 'Unmute', 'ToggleMute', 'SetVolume', 'SetAudioStreamIndex', 'SetSubtitleStreamIndex', 'DisplayContent', 'SetRepeatMode'] };
+            }
+            getPlayerStateInternal(data) {
+                const triggerStateChange = !!data && !this.lastPlayerData;
+                data = data || this.lastPlayerData;
+                this.lastPlayerData = data;
+                if (triggerStateChange) { events.trigger(this, 'statechange', [data]); }
+                return data;
+            }
+            seek(position) { this._castPlayer.sendMessage({ options: { position: parseInt(position, 10) / 10000000 }, command: 'Seek' }); }
+            currentTime() { return ((this.lastPlayerData || {}).PlayState || {}).PositionTicks / 10000; }
+        }
+        const player = new ChromecastPlayer();
+        const pm = fakePm({
+            _currentPlayer: null,
+            getCurrentPlayer() { return this._currentPlayer; },
+            setCurrent(p) { pairingId = null; this._currentPlayer = p; events.trigger(this, 'playerchange', [p]); },
+            setActivePlayer(p) {
+                if (p === 'localplayer') {
+                    if (!(this._currentPlayer && this._currentPlayer.isLocalPlayer)) { this.setCurrent(null); }
+                    return;
+                }
+                c.activations++;
+                this.setCurrent(p === 'Google Cast' ? player : p);
+            },
+            setDefaultPlayerActive() { this.setActivePlayer('localplayer'); },
+            removeActivePlayer(name) { if (this._currentPlayer && this._currentPlayer.name === name) { this.setDefaultPlayerActive(); } },
+            trySetActivePlayer(p, target) {
+                if (pairingId === target.id) { return; }
+                pairingId = target.id;
+                const promise = p.tryPair ? p.tryPair(target) : Promise.resolve();
+                events.trigger(this, 'pairing');
+                promise.then(() => { events.trigger(this, 'paired'); this.setCurrent(p); },
+                    () => { c.pairErrors++; events.trigger(this, 'pairerror'); if (pairingId === target.id) { pairingId = null; } });
+            }
+        });
+        const s = await setup(fixes, {
+            before: w => {
+                win = w;
+                Object.defineProperty(w.navigator, 'userAgent', { get: () => (app ? UA.webview : UA.chrome), configurable: true });
+                if (app) { w.NativeInterface = {}; }
+                w.Events = events;
+                w.chrome = { cast: chromeCast };
+                // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
+                if (opts.holdLooks) {
+                    const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
+                    w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
+                    w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
+                }
+            }
+        });
+        if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
+        events.on(pm, 'playerchange', (e, p) => { if (!p) { c.bar = null; } });
+        ['statechange', 'playbackstart'].forEach(type => events.on(player, type, (e, state) => {
+            if (pm.getCurrentPlayer() === player && state && state.NowPlayingItem) { c.bar = state.NowPlayingItem.Name; }
+        }));
+        events.on(player, 'playbackstop', () => { if (pm.getCurrentPlayer() === player) { c.bar = null; c.closed++; } });
+        events.on(player, 'timeupdate', () => { c.timeupdates++; });
+        // initializeChromecast, once the cast library has loaded and a user is signed in
+        player._castPlayer = new CastPlayer();
+        s.doc.dispatchEvent(new s.w.CustomEvent('chromecastloaded', { detail: { player } }));
+        events.on(player._castPlayer, 'connect', () => {
+            if (currentResolve) { sendConnectionResult(true); } else { pm.setActivePlayer('Google Cast', player.getCurrentTargetInfo()); }
+            player.lastPlayerData = null; // so that statechange fires
+        });
+        events.on(player._castPlayer, 'playbackstart', (e, data) => {
+            if (!jf.noReinit) { player._castPlayer.initializeCastPlayer(); }
+            events.trigger(player, 'playbackstart', [player.getPlayerStateInternal(data)]);
+        });
+        events.on(player._castPlayer, 'playbackstop', (e, data) => {
+            events.trigger(player, 'playbackstop', [player.getPlayerStateInternal(data)]);
+            const state = player.lastPlayerData.PlayState || {};
+            player.lastPlayerData = { PlayState: { VolumeLevel: state.VolumeLevel || 0.5, IsMuted: state.IsMuted || false } };
+        });
+        events.on(player._castPlayer, 'playbackprogress', (e, data) => { events.trigger(player, 'timeupdate', [player.getPlayerStateInternal(data)]); });
+        await wait(5);
+        return Object.assign(s, {
+            world: c, receiver, player, pm, events, cast: player._castPlayer,
+            pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
+            disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
+            // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
+            endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
+            identifies: () => c.sent.filter(m => m.command === 'Identify').length,
+            seeks: () => c.sent.filter(m => m.command === 'Seek').map(m => m.options.position),
+            count: fix => appliedCount(s.w, fix),
+            details: fix => s.w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail)
+        });
+    };
+    test('cast-rejoin', async check => {
+        const c = await castWorld(['cast-rejoin']);
+        await c.pick();
+        check('0.17 cast-rejoin: picked: the Chromecast is the player, Jellyfin identified itself once', c.pm.getCurrentPlayer() === c.player && c.identifies() === 1 && c.world.requests === 1);
+        c.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast-rejoin: playing: Jellyfin set up again, and the app\'s bridge handed it the same session as a new Session', c.world.initializes === 2 && c.world.sessions.length === 2 && c.world.sessions[1].sessionId === 's1' && c.cast.session === c.world.sessions[1]);
+        check('0.17 cast-rejoin: ...the playing bar stays and Remote Control stays open', c.world.bar === 'Episode 1' && c.world.closed === 0, c.world.bar + ' ' + c.world.closed);
+        check('0.17 cast-rejoin: ...no second Identify (which the receiver answers with playbackstop), the Chromecast not made the player again', c.identifies() === 1 && c.world.activations === 0);
+        check('0.17 cast-rejoin: ...counted once, naming what was held back', c.count('cast-rejoin') === 1 && c.details('cast-rejoin')[0] === 'kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin\'s connect and Identify)', JSON.stringify(c.details('cast-rejoin')));
+        check('0.17 cast-rejoin: ...Jellyfin\'s sendMessage is its own again', !Object.prototype.hasOwnProperty.call(c.cast, 'sendMessage'));
+        c.receiver.progress(42);
+        await wait(10);
+        check('0.17 cast-rejoin: Jellyfin\'s listeners are on the new Session: progress still heard', c.world.timeupdates === 1 && c.player.currentTime() === 42000, c.world.timeupdates + ' ' + c.player.currentTime());
+        c.receiver.play(EPISODE); // playing again, after a pause or buffering
+        await wait(10);
+        check('0.17 cast-rejoin: each reconnect (after a pause, after buffering) is held back the same way', c.world.sessions.length === 3 && c.count('cast-rejoin') === 2 && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.identifies() === 1);
+        c.player.seek(c.player.currentTime() * 10000 + 300000000);
+        await wait(5);
+        check('0.17 cast-rejoin: ...the position kept through it: 30 s forward right after goes to 1:12', c.seeks().join() === '72' && c.receiver.position === 72, c.seeks().join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld([]);
+        await c.pick();
+        c.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast-rejoin: off: the reconnect is a new connection to Jellyfin: the Chromecast made the player again, a second Identify', c.world.activations === 1 && c.identifies() === 2);
+        check('0.17 cast-rejoin: off: ...answered with playbackstop: the playing bar gone, Remote Control closed (the bug)', c.world.bar === null && c.world.closed === 1, c.world.bar + ' ' + c.world.closed);
+        check('0.17 cast-rejoin: off: ...the position forgotten until the next progress', isNaN(c.player.currentTime()));
+        c.player.seek(c.player.currentTime() * 10000 + 300000000);
+        await wait(5);
+        check('0.17 cast-rejoin: off: ...so 30 s forward meanwhile starts it over', c.seeks().length === 1 && c.seeks()[0] === null && c.receiver.position === 0, JSON.stringify(c.seeks()));
+        check('0.17 cast-rejoin: off: nothing hooked', !Object.prototype.hasOwnProperty.call(c.cast, 'onSessionConnected') && !Object.prototype.hasOwnProperty.call(c.player, 'seek'));
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld(['cast-rejoin']);
+        await c.pick();
+        c.player.seek(NaN);
+        c.player.seek('');
+        await wait(5);
+        check('0.17 cast-rejoin: a seek to an unknown position is dropped, counted', c.seeks().length === 0 && c.count('cast-rejoin') === 2 && c.details('cast-rejoin')[0] === 'dropped a seek to an unknown position, which the Chromecast would take as 0:00');
+        c.player.seek(600000000);
+        c.player.seek(0);
+        await wait(5);
+        check('0.17 cast-rejoin: ...one to a known position (0:00 too) goes out as Jellyfin sends it', c.seeks().join() === '60,0' && c.count('cast-rejoin') === 2, c.seeks().join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld(['cast-rejoin']);
+        await c.pick();
+        c.receiver.play(EPISODE);
+        await wait(10);
+        c.endOnTv();
+        await wait(5);
+        check('0.17 cast-rejoin: the cast stopped on the Chromecast: Jellyfin lets it go as before', c.cast.deviceState === 0 && c.pm.getCurrentPlayer() === null);
+        await c.pick();
+        check('0.17 cast-rejoin: a new connection after it is Jellyfin\'s own: paired, the player, identified', c.pm.getCurrentPlayer() === c.player && c.world.requests === 2 && c.cast.session.sessionId === 's2' && c.identifies() === 2 && c.count('cast-rejoin') === 1);
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld('f=&c=cast-rejoin', { holdLooks: true });
+        await c.pick();
+        c.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast-rejoin check: 12.4 taking the reconnect for a new connection is the bug (and held back)', checks(c.posts).join() === 'cast-rejoin:bug' && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.identifies() === 1, checks(c.posts).join());
+        check('0.17 cast-rejoin check: ...naming the first step seen', /\(connect\)$/.test(c.w.__webClientFixes.checks[0].detail), c.w.__webClientFixes.checks[0].detail);
+        check('0.17 cast-rejoin check: ...the look for a reconnect after playbackstart ended by it', c.world.looks.length === 1 && c.world.looks[0].cleared);
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { rejoin: true } });
+        await c.pick();
+        c.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast-rejoin check: a Jellyfin taking the reconnect as the same connection is a clean pass, left alone', checks(c.posts).join() === 'cast-rejoin:clean' && c.count('cast-rejoin') === 0 && c.world.bar === 'Episode 1' && c.identifies() === 1, checks(c.posts).join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        await c.pick();
+        c.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said yet', c.world.sessions.length === 1 && checks(c.posts).join() === '' && c.world.looks.length === 1 && !c.world.looks[0].cleared);
+        c.world.looks[0].fn();
+        await wait(5);
+        check('0.17 cast-rejoin check: ...none 10 s later is a clean pass', checks(c.posts).join() === 'cast-rejoin:clean' && c.count('cast-rejoin') === 0, checks(c.posts).join());
+        c.w.close();
+    });
+    test('cast-rejoin', async check => {
+        const runs = await Promise.all([castWorld('f=&w=cast-rejoin'), castWorld('f=&w=cast-rejoin', { jellyfin: { rejoin: true } })]);
+        for (const c of runs) {
+            await c.pick();
+            c.receiver.play(EPISODE);
+        }
+        await wait(10);
+        const [buggy, fixed] = runs;
+        check('0.17 cast-rejoin watch: the bug reported, the fix back on, and that reconnect held back already', checks(buggy.posts).join() === 'cast-rejoin:bug' && buggy.w.__webClientFixes.modes['cast-rejoin'] === 'fix' && buggy.world.bar === 'Episode 1' && buggy.identifies() === 1, checks(buggy.posts).join());
+        check('0.17 cast-rejoin watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['cast-rejoin'] === 'watch' && fixed.count('cast-rejoin') === 0 && fixed.world.bar === 'Episode 1');
+        runs.forEach(c => c.w.close());
+    });
+    test('cast-rejoin', async check => {
+        const c = await castWorld(['cast-rejoin'], { app: false });
+        check('0.17 cast-rejoin: not the Android app (Chrome\'s cast library): nothing hooked', !Object.prototype.hasOwnProperty.call(c.cast, 'onSessionConnected') && !Object.prototype.hasOwnProperty.call(c.player, 'seek') && !c.w.__webClientFixes.found.castPlayer);
+        c.w.close();
+    });
+
     // ================================================================ nowplaying-stop
     const stopSetup = async (hash, opts = {}) => {
         const events = jellyfinEvents();
@@ -3862,6 +4179,137 @@ function fakePm(extra = {}) {
         check('0.16 server-name watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['server-name'] === 'watch' && appliedCount(fixed.s.w, 'server-name') === 0 && fixed.name === 'Living Room');
         check('0.16 server-name watch: the bug reported, the fix back on, and the null marked stale', checks(buggy.s.posts).join() === 'server-name:bug' && buggy.s.w.__webClientFixes.modes['server-name'] === 'fix' && appliedCount(buggy.s.w, 'server-name') === 1 && buggy.name === 'Living Room', checks(buggy.s.posts).join());
         runs.forEach(n => n.s.w.close());
+    });
+
+    // ================================================================ 0.17: cast-repair (jellyfin-android #1842, jellyfin-web #35)
+    // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app. playing(): picked, then something plays on
+    // it; then Disconnect, and the Chromecast plays on (its progress still reaches Jellyfin's cast player).
+    const castDisconnected = async (fixes, opts = {}) => {
+        const c = await castWorld(fixes, Object.assign({ app: false }, opts));
+        await c.pick();
+        c.receiver.play(EPISODE);
+        await wait(10);
+        c.disconnect();
+        c.receiver.progress(80);
+        await wait(10);
+        return c;
+    };
+    test('cast-repair', async check => {
+        const c = await castDisconnected(['cast-repair']);
+        check('0.17 cast-repair: Disconnect: this device\'s player again, the Chromecast still connected and playing on', c.pm.getCurrentPlayer() === null && c.world.bar === null && c.cast.deviceState === 1 && c.cast.session.status === 'connected' && c.player.currentTime() === 80000);
+        check('0.17 cast-repair: ...nothing done yet: the first pick, with no session from before, was Jellyfin\'s own', c.count('cast-repair') === 0 && c.world.requests === 1);
+        await c.pick();
+        check('0.17 cast-repair: picking the Chromecast again takes it back: the player again, no refusal', c.pm.getCurrentPlayer() === c.player && c.world.pairErrors === 0);
+        check('0.17 cast-repair: ...the same session, no device list (requestSession) shown', c.world.requests === 1 && c.cast.session === c.world.sessions[0]);
+        check('0.17 cast-repair: ...the playing bar shows what plays, where it is', c.world.bar === 'Episode 1' && c.player.currentTime() === 80000, String(c.world.bar));
+        check('0.17 cast-repair: ...counted', c.count('cast-repair') === 1 && c.details('cast-repair')[0] === 'took the Chromecast back as the player: its session from before was still connected', JSON.stringify(c.details('cast-repair')));
+        c.receiver.progress(90);
+        await wait(10);
+        check('0.17 cast-repair: ...and it is followed as before', c.player.currentTime() === 90000 && c.world.bar === 'Episode 1');
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        const c = await castDisconnected([]);
+        await c.pick();
+        check('0.17 cast-repair: off: picking the Chromecast again is refused, nothing happens (the bug)', c.pm.getCurrentPlayer() === null && c.world.pairErrors === 1 && c.world.requests === 1 && c.world.bar === null);
+        check('0.17 cast-repair: off: nothing hooked', !Object.prototype.hasOwnProperty.call(c.player, 'tryPair'));
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        const c = await castDisconnected(['cast-repair']);
+        c.world.sessions[0].status = 'stopped'; // ended without the cast player hearing of it
+        await c.pick();
+        check('0.17 cast-repair: a session that ended meanwhile is cleared and a Chromecast asked for again', c.world.requests === 2 && c.cast.session === c.world.sessions[1] && c.cast.deviceState === 1);
+        check('0.17 cast-repair: ...paired as a new connection: the player, identified', c.pm.getCurrentPlayer() === c.player && c.world.pairErrors === 0 && c.identifies() === 2 && c.world.activations === 0);
+        check('0.17 cast-repair: ...counted', c.count('cast-repair') === 1 && c.details('cast-repair')[0] === 'cleared a Chromecast session that had ended, and asked for a Chromecast again', JSON.stringify(c.details('cast-repair')));
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        const c = await castDisconnected(['cast-repair']);
+        c.world.sessions[0].status = 'stopped';
+        c.world.noChoice = true; // the device list closed without a Chromecast picked
+        await c.pick();
+        check('0.17 cast-repair: ...and no Chromecast chosen then: Jellyfin\'s refusal as before', c.pm.getCurrentPlayer() === null && c.world.pairErrors === 1 && c.cast.deviceState === 3);
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        const c = await castWorld('f=&c=cast-repair', { app: false });
+        await c.pick();
+        check('0.17 cast-repair check: a pick with no session from before tells nothing', checks(c.posts).join() === '' && c.pm.getCurrentPlayer() === c.player);
+        await c.pick(); // as auto-cast does at start-up, with the Chromecast the player already
+        check('0.17 cast-repair check: ...nor one with the Chromecast the player already: Jellyfin\'s refusal left alone', checks(c.posts).join() === '' && c.world.pairErrors === 1 && c.count('cast-repair') === 0 && c.pm.getCurrentPlayer() === c.player);
+        c.receiver.play(EPISODE);
+        await wait(10);
+        c.disconnect();
+        await c.pick();
+        check('0.17 cast-repair check: 12.4 refusing the pick after Disconnect is the bug (and answered)', checks(c.posts).join() === 'cast-repair:bug' && c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1', checks(c.posts).join());
+        check('0.17 cast-repair check: ...saying the session was still connected', /still connected$/.test(c.w.__webClientFixes.checks[0].detail), c.w.__webClientFixes.checks[0].detail);
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        const runs = await Promise.all([castDisconnected('f=&c=cast-repair', { jellyfin: { pair: 'rejoins' } }), castDisconnected('f=&c=cast-repair', { jellyfin: { pair: 'asks' } })]);
+        for (const c of runs) {
+            await c.pick();
+        }
+        const [rejoins, asks] = runs;
+        check('0.17 cast-repair check: a Jellyfin taking the session back by itself is a clean pass, left alone', checks(rejoins.posts).join() === 'cast-repair:clean' && rejoins.count('cast-repair') === 0 && rejoins.pm.getCurrentPlayer() === rejoins.player, checks(rejoins.posts).join());
+        check('0.17 cast-repair check: so is one asking for a Chromecast (the device list)', checks(asks.posts).join() === 'cast-repair:clean' && asks.count('cast-repair') === 0 && asks.world.requests === 2 && asks.pm.getCurrentPlayer() === asks.player, checks(asks.posts).join());
+        check('0.17 cast-repair check: ...Jellyfin\'s launchApp its own again', runs.every(c => !Object.prototype.hasOwnProperty.call(c.cast, 'launchApp')));
+        runs.forEach(c => c.w.close());
+    });
+    test('cast-repair', async check => {
+        const runs = await Promise.all([castDisconnected('f=&w=cast-repair'), castDisconnected('f=&w=cast-repair', { jellyfin: { pair: 'rejoins' } })]);
+        for (const c of runs) {
+            await c.pick();
+        }
+        const [buggy, fixed] = runs;
+        check('0.17 cast-repair watch: the refusal reported, the fix back on, and that pick answered', checks(buggy.posts).join() === 'cast-repair:bug' && buggy.w.__webClientFixes.modes['cast-repair'] === 'fix' && buggy.pm.getCurrentPlayer() === buggy.player && buggy.count('cast-repair') === 1, checks(buggy.posts).join());
+        check('0.17 cast-repair watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['cast-repair'] === 'watch' && fixed.count('cast-repair') === 0 && fixed.pm.getCurrentPlayer() === fixed.player);
+        runs.forEach(c => c.w.close());
+    });
+    test('cast-repair', async check => {
+        const c = await castDisconnected(['cast-repair'], { app: true });
+        check('0.17 cast-repair: in the Android app (its bridge, playbackManager from the app too): Disconnect leaves the session connected', c.w.__webClientFixes.found.playbackManager && c.pm.getCurrentPlayer() === null && c.cast.deviceState === 1);
+        await c.pick();
+        check('0.17 cast-repair: ...and picking the Chromecast again takes it back', c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1' && c.world.pairErrors === 0 && c.count('cast-repair') === 1);
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        // 12.4 in the app without the fixes: after Disconnect, the next playbackstart's reconnect makes the Chromecast the
+        // player again, and its Identify then hides the bar
+        const off = await castDisconnected([], { app: true });
+        const closed = off.world.closed;
+        off.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast fixes: off, in the app: a reconnect after Disconnect takes the Chromecast back as the player, with no playing bar', off.pm.getCurrentPlayer() === off.player && off.world.bar === null && off.world.closed === closed + 1, closed + ' ' + off.world.closed);
+        off.w.close();
+        const c = await castDisconnected(['cast-rejoin', 'cast-repair'], { app: true });
+        c.receiver.play(EPISODE); // a pause and resume on the TV, after Disconnect
+        await wait(10);
+        check('0.17 cast fixes: both, in the app: a reconnect after Disconnect leaves Disconnect be', c.pm.getCurrentPlayer() === null && c.count('cast-rejoin') === 2 && c.world.closed === 0);
+        await c.pick();
+        check('0.17 cast fixes: ...picking the Chromecast takes it back, with the playing bar', c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1' && c.count('cast-repair') === 1);
+        c.receiver.play(EPISODE);
+        await wait(10);
+        check('0.17 cast fixes: ...and the next reconnect keeps it', c.pm.getCurrentPlayer() === c.player && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.count('cast-rejoin') === 3 && c.identifies() === 1);
+        c.w.close();
+    });
+    test('cast-repair', async check => {
+        const c = await castWorld(['cast-repair'], { app: false });
+        let threw = null;
+        try {
+            c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded'));
+            c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: { tryPair() {} } } }));
+        } catch (e) {
+            threw = e;
+        }
+        check('0.17 cast-repair: a chromecastloaded without a cast player: nothing thrown, nothing hooked', !threw && Object.prototype.hasOwnProperty.call(c.player, 'tryPair') && c.w.__webClientFixes.found.castPlayer === true, String(threw));
+        const second = { _castPlayer: { deviceState: 0 }, tryPair: () => Promise.resolve() };
+        c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: second } }));
+        c.doc.dispatchEvent(new c.w.CustomEvent('chromecastloaded', { detail: { player: c.player } }));
+        const wrapped = c.player.tryPair;
+        check('0.17 cast-repair: each cast player (one a sign-in) hooked once', Object.prototype.hasOwnProperty.call(second, '__wcfRepair') && c.player.tryPair === wrapped && c.player.__wcfRepair === true);
+        c.w.close();
     });
 
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {

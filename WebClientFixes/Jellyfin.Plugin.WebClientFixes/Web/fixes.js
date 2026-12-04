@@ -567,6 +567,35 @@
         observer.observe(document.getElementById('reactRoot') || document.documentElement, { childList: true, subtree: true });
     }
 
+    // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
+    // the Android app). Not a global: it announces each CastPlayer it makes (one for each sign-in) with a
+    // 'chromecastloaded' event on document, whose detail.player is the ChromecastPlayer that playbackManager knows and
+    // its _castPlayer the CastPlayer holding the session; Jellyfin's own handlers are added just after. fn(player,
+    // castPlayer) runs for each, so a fix marks what it has hooked.
+    var castFns = null;
+    var CAST_ACTIVE = 1; // a CastPlayer's deviceState while its session is connected (DEVICE_STATE.ACTIVE)
+
+    function withCastPlayer(fn) {
+        if (!castFns) {
+            castFns = [];
+            document.addEventListener('chromecastloaded', function (e) {
+                var player = e && e.detail && e.detail.player, cast = player && player._castPlayer;
+                if (!cast || typeof cast !== 'object') {
+                    return;
+                }
+                W.found.castPlayer = true;
+                castFns.forEach(function (f) {
+                    try {
+                        f(player, cast);
+                    } catch (err) {
+                        say('could not hook the Chromecast player: ' + message(err));
+                    }
+                });
+            });
+        }
+        castFns.push(fn);
+    }
+
     // ################################################################## fixes for Android
 
     // ================================================================== fix: stale-player: jellyfin-web #8900
@@ -1516,6 +1545,137 @@
     FIXES['app-bitrate'] = function () {
         if (androidApp()) {
             whenSet('ExoPlayer', hookAppBitrate); // the app's ExoPlayerPlugin sets window.ExoPlayer as it is made
+        }
+    };
+
+    // ================================================================== fix: cast-rejoin: jellyfin-android #459
+    //
+    // Android app with a Chromecast: soon after something starts playing on it, the playing bar goes away and Remote
+    // Control closes, so it can't be controlled from the app any more, and a skip right then can start it over. Each
+    // time the receiver starts playing (its PLAYING event: also after a pause, or buffering) it reports
+    // 'playbackstart', and jellyfin-web's handler for it runs initializeCastPlayer() again (plugin.js
+    // initializeChromecast). In the app, chrome.cast is the app's own bridge (assets/native/chrome.cast.js;
+    // ChromecastConnection.initialize), which answers initialize() by handing the session it is casting to to the
+    // session listener once more, as a new Session object. jellyfin-web takes that for a new connection
+    // (sessionListener, onSessionConnected): its 'connect' handler clears lastPlayerData (the position reads NaN until
+    // the next progress report, and a seek meanwhile goes out as 0:00) and makes the Chromecast the active player
+    // again, and it sends Identify, which the receiver, while playing, answers with 'playbackstop'
+    // (CommandHandler.IdentifyHandler: how it hands a new sender the volume). jellyfin-web then hides the playing bar,
+    // closes Remote Control, resets the media session and forgets the position. Here, a reconnect to the session
+    // already connected (its sessionId, while the cast player is still connected) still runs onSessionConnected, which
+    // puts Jellyfin's listeners on the new Session object (the bridge hands everything to the newest one), but its
+    // 'connect' event and its Identify are held back: nothing has changed. A seek to an unknown position (NaN) is
+    // dropped instead of sent as 0:00. Only in the Android app, where the reconnects are reported.
+    // Checking: a reconnect to the session already connected is the situation; Jellyfin announcing it as a connection
+    // ('connect') or sending Identify is the bug (held back, as the fix always does), doing neither a clean pass. The
+    // receiver starting to play with no reconnect within 10 s is a clean pass too (Jellyfin no longer sets up again).
+    // Watching (off): a reconnect runs as Jellyfin's until it is announced as a connection, which is reported, and
+    // held back from then on.
+    var REJOIN_WAIT = 10000;
+    var rejoining = null; // while onSessionConnected runs for a reconnect: { cast, seen, held }
+    var rejoinLook = null, rejoinTrigger = false;
+
+    // A step Jellyfin takes for a reconnect ('connect' or Identify), reported once: whether it is held back.
+    function rejoinStep(what) {
+        var r = rejoining;
+        if (!r.seen) {
+            r.seen = true;
+            evidence('cast-rejoin', 'bug', 'Jellyfin took the app\'s reconnect to the Chromecast it was casting to for a new connection (' + what + ')');
+        }
+        if (!repairing('cast-rejoin')) {
+            return false;
+        }
+        r.held.push(what);
+        return true;
+    }
+
+    // The 'connect' handler on the shared Events.trigger wrapper (onTrigger): a reconnect's is held back.
+    function onCastConnect(obj, args, dispatch) {
+        if (rejoining && obj === rejoining.cast && rejoinStep('connect')) {
+            return undefined;
+        }
+        return dispatch();
+    }
+
+    // Jellyfin's onSessionConnected for a reconnect, with its Identify (and, through onCastConnect, its 'connect') held
+    // back once seen.
+    function rejoinSession(cast, connect, args) {
+        clearTimeout(rejoinLook);
+        rejoinLook = null;
+        var r = rejoining = { cast: cast, seen: false, held: [] };
+        var hadOwn = Object.prototype.hasOwnProperty.call(cast, 'sendMessage'), send = cast.sendMessage;
+        cast.sendMessage = function (msg) {
+            if (msg && msg.command === 'Identify' && rejoinStep('Identify')) {
+                return Promise.resolve();
+            }
+            return send.apply(this, arguments);
+        };
+        try {
+            return connect.apply(cast, args);
+        } finally {
+            rejoining = null;
+            if (hadOwn) {
+                cast.sendMessage = send;
+            } else {
+                delete cast.sendMessage;
+            }
+            if (r.held.length) {
+                applied('cast-rejoin', 'kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin\'s ' + r.held.join(' and ') + ')');
+            } else if (!r.seen) {
+                evidence('cast-rejoin', 'clean', 'Jellyfin took the app\'s reconnect to the Chromecast it was casting to as the same connection');
+            }
+        }
+    }
+
+    // The receiver started playing, while checking: no reconnect 10 s later is a clean pass (one clears this look).
+    function lookForRejoin(cast) {
+        if (!checking('cast-rejoin') || rejoinLook || cast.deviceState !== CAST_ACTIVE) {
+            return;
+        }
+        rejoinLook = setTimeout(function () {
+            rejoinLook = null;
+            if (cast.deviceState === CAST_ACTIVE) {
+                evidence('cast-rejoin', 'clean', 'the app didn\'t reconnect to the Chromecast when it started playing');
+            }
+        }, REJOIN_WAIT);
+    }
+
+    function hookCastRejoin(player, cast) {
+        if (!rejoinTrigger) {
+            rejoinTrigger = true;
+            whenSet('Events', function (ev) {
+                onTrigger(ev, 'connect', onCastConnect);
+            });
+        }
+        if (!cast.__wcfRejoin && typeof cast.onSessionConnected === 'function') {
+            cast.__wcfRejoin = true;
+            var connect = cast.onSessionConnected, lastId = null;
+            cast.onSessionConnected = function (session) {
+                var id = (session && session.sessionId) || null, again = !!id && id === lastId && this.deviceState === CAST_ACTIVE;
+                lastId = id;
+                return again ? rejoinSession(this, connect, arguments) : connect.apply(this, arguments);
+            };
+            onPlaybackEvent(cast, 'playbackstart', function () {
+                lookForRejoin(cast);
+            });
+        }
+        if (!player.__wcfSeek && typeof player.seek === 'function') {
+            player.__wcfSeek = true;
+            var seek = player.seek;
+            // An unknown position goes out as JSON's null, which the receiver seeks to: 0:00.
+            player.seek = function (position) {
+                if (repairing('cast-rejoin') && isNaN(parseInt(position, 10))) {
+                    applied('cast-rejoin', 'dropped a seek to an unknown position, which the Chromecast would take as 0:00');
+                    return undefined;
+                }
+                return seek.apply(this, arguments);
+            };
+        }
+    }
+
+    FIXES['cast-rejoin'] = function () {
+        if (androidApp()) {
+            withCastPlayer(hookCastRejoin);
         }
     };
 
@@ -3279,6 +3439,112 @@
 
     FIXES['server-name'] = function () {
         withQueryClient(hookRefusedQueries);
+    };
+
+    // ================================================================== fix: cast-repair: jellyfin-android #1842, jellyfin-web #35
+    //
+    // Chromecast, from Chrome, Edge and the other Chromium browsers and from the Android app: after Disconnect in the
+    // cast menu, picking the Chromecast again does nothing, until a reload (or restarting the app) takes it back by
+    // itself. Disconnect ends a remote player's session only when the player lists 'EndSession' among its commands
+    // (playerSelectionMenu.js disconnectFromPlayer, and the toolbar's RemotePlayActiveMenu.tsx the same), which the
+    // Chromecast (getCurrentTargetInfo) doesn't: Disconnect only makes this device's player the active one again, and the
+    // cast session stays connected, whatever plays on it playing on. Picking the Chromecast asks it to pair
+    // (playbackManager.trySetActivePlayer, ChromecastPlayer.tryPair), which refuses whenever its session is connected
+    // (deviceState ACTIVE): 'tryPair failed', and nothing happens. A session that ended without the cast player hearing
+    // of it is refused the same way. Here, that refusal, while the Chromecast isn't the active player, is answered
+    // instead: a session still connected is taken back (the pairing succeeds at once, as the reload's auto-join would,
+    // and the playing bar gets the state the cast player kept up to date meanwhile); one no longer connected is cleared
+    // as Jellyfin clears an ended one (sessionUpdateListener(false)), and a Chromecast is asked for again. Where Jellyfin
+    // loads its Chromecast player (withCastPlayer).
+    // Checking: picking the Chromecast while another player is active and its session from before is still set is the
+    // situation; Jellyfin refusing without asking for a Chromecast (launchApp) is the bug (and answered, as the fix
+    // always does); pairing it, or asking for one, is a clean pass. Watching (off): the refusal is reported, and that
+    // pick answered.
+    var castPm = null; // playbackManager, once found: whether the Chromecast is the active player
+
+    // Chrome's chrome.cast.Session and the app's bridge both say 'connected' while it is.
+    function castSessionAlive(cast) {
+        var session = cast.session;
+        return !!session && (session.status === undefined || session.status === 'connected');
+    }
+
+    // Once playbackManager has made the Chromecast the active player again (as the pairing succeeds), its last state goes
+    // out as Jellyfin's cast player announces a connection's first one (getPlayerStateInternal with lastPlayerData
+    // cleared sends 'statechange'), so the playing bar and Remote Control show what plays.
+    function castTakenBack(player) {
+        setTimeout(function () {
+            var last = player.lastPlayerData;
+            if (castPm.getCurrentPlayer() === player && last && last.NowPlayingItem && typeof player.getPlayerStateInternal === 'function') {
+                player.lastPlayerData = null;
+                player.getPlayerStateInternal(last);
+            }
+        }, 0);
+    }
+
+    // Jellyfin refused: the pairing as it should have gone.
+    function repairPair(player, cast, pair, args, refusal) {
+        if (castSessionAlive(cast)) {
+            castTakenBack(player);
+            applied('cast-repair', 'took the Chromecast back as the player: its session from before was still connected');
+            return Promise.resolve();
+        }
+        if (typeof cast.sessionUpdateListener !== 'function') {
+            return Promise.reject(refusal);
+        }
+        cast.sessionUpdateListener(false);
+        applied('cast-repair', 'cleared a Chromecast session that had ended, and asked for a Chromecast again');
+        return pair.apply(player, args);
+    }
+
+    function hookCastRepair(player) {
+        if (player.__wcfRepair || typeof player.tryPair !== 'function') {
+            return;
+        }
+        player.__wcfRepair = true;
+        var pair = player.tryPair;
+        player.tryPair = function () {
+            var self = this, args = arguments, cast = this._castPlayer;
+            if (!cast || cast.deviceState !== CAST_ACTIVE || !castPm || castPm.getCurrentPlayer() === this) {
+                // no session from before, or the Chromecast is the player already: not this bug's
+                return pair.apply(this, args);
+            }
+            var asked = false, hadOwn = Object.prototype.hasOwnProperty.call(cast, 'launchApp'), launch = cast.launchApp;
+            cast.launchApp = function () {
+                asked = true;
+                return launch.apply(this, arguments);
+            };
+            var result;
+            try {
+                result = pair.apply(this, args);
+            } finally {
+                if (hadOwn) {
+                    cast.launchApp = launch;
+                } else {
+                    delete cast.launchApp;
+                }
+            }
+            if (asked || !result || typeof result.then !== 'function') {
+                evidence('cast-repair', 'clean', 'Jellyfin asked for a Chromecast with its session from before still set');
+                return result;
+            }
+            return result.then(function (value) {
+                evidence('cast-repair', 'clean', 'Jellyfin paired the Chromecast with its session from before still set');
+                return value;
+            }, function (e) {
+                evidence('cast-repair', 'bug', 'Jellyfin refused to pair the Chromecast while its session from before was ' + (castSessionAlive(cast) ? 'still connected' : 'no longer connected'));
+                if (!repairing('cast-repair')) {
+                    throw e;
+                }
+                return repairPair(self, cast, pair, args, e);
+            });
+        };
+    }
+
+    FIXES['cast-repair'] = function () {
+        withPlaybackManager(function (pm) {
+            castPm = pm;
+        });
+        withCastPlayer(hookCastRepair);
     };
 
     // ================================================================== start

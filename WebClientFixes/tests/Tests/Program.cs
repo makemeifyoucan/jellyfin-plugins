@@ -26,7 +26,7 @@ void Check(string name, bool ok, string? detail = null)
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name";
+const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,cast-repair";
 string AllBut(params string[] off) => string.Join(",", AllIds.Split(',').Where(id => !off.Contains(id)));
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
@@ -67,6 +67,13 @@ foreach (var (id, set) in new (string, Action<bool>)[] { ("tv-header", v => cfg.
 }
 // user-policy wasn't reported to Jellyfin: no issue to name.
 Check("0.16: the four new fixes are evidence-checked, named and logged with their issues", new[] { ("tv-header", "#8868"), ("kde-media-keys", "#5208"), ("user-policy", ""), ("server-name", "#8753") }.All(t => FixCatalog.Find(t.Item1) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Length > 0 && f.Logged.Contains(t.Item2, StringComparison.Ordinal)));
+foreach (var (id, set) in new (string, Action<bool>)[] { ("cast-rejoin", v => cfg.FixCastRejoin = v), ("cast-repair", v => cfg.FixCastRepair = v) })
+{
+    set(false);
+    Check($"0.17: {id} has its own switch", Enabled() == AllBut(id), Enabled());
+    set(true);
+}
+Check("0.17: cast-rejoin and cast-repair are evidence-checked, named and logged with their issues", new[] { ("cast-rejoin", "#459"), ("cast-repair", "#1842") }.All(t => FixCatalog.Find(t.Item1) is { Checks: FixCatalog.Evidence } f && f.Name.Length > 0 && f.Logged.Contains(t.Item2, StringComparison.Ordinal)));
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
 var injected = FixesInjectionStartupFilter.Inject(Page, "1.0.0.0", new[] { "stale-player", "wake-audio" });
@@ -90,7 +97,7 @@ Check("log: one server log line per device and fix per 10 minutes", logger.Lines
 log.Record("stale-player", "tablet", "Jellyfin Android", null, t0.AddMinutes(3));
 log.Record("stale-player", "phone", "Jellyfin Android", null, t0.AddMinutes(11));
 Check("log: another device, or 10 minutes later, logs again", logger.Lines.Count == 3);
-Check("log: every fix listed, untouched ones with no time", log.Status().Count == 24 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
+Check("log: every fix listed, untouched ones with no time", log.Status().Count == 26 && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
 var subsLogger = new ListLogger();
 Check("0.10: native-subtitles reports are kept and logged with its issue", new FixLog(subsLogger).Record("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", t0) && subsLogger.Lines.Count == 1 && subsLogger.Lines[0].Contains("#6728", StringComparison.Ordinal), string.Join(" | ", subsLogger.Lines));
 var countLog = new FixLog(NullLogger<FixLog>.Instance);
@@ -150,6 +157,8 @@ var pauseLogger = new ListLogger();
 Check("0.11: pause-key reports are kept and logged with its issue", new FixLog(pauseLogger).Record("pause-key", "Living Room TV", "Jellyfin for webOS", "the remote's Pause key (keyCode 19, no code) passed on as Pause", t0) && pauseLogger.Lines.Count == 1 && pauseLogger.Lines[0].Contains("#8484", StringComparison.Ordinal), string.Join(" | ", pauseLogger.Lines));
 var tvHeaderLogger = new ListLogger();
 Check("0.16: tv-header reports are kept and logged with its issue", new FixLog(tvHeaderLogger).Record("tv-header", "Living Room TV", "Jellyfin for webOS", "kept the TV layout's header after Settings › Display was saved on Auto", t0) && tvHeaderLogger.Lines.Count == 1 && tvHeaderLogger.Lines[0].Contains("#8868", StringComparison.Ordinal), string.Join(" | ", tvHeaderLogger.Lines));
+var castLogger = new ListLogger();
+Check("0.17: cast-rejoin and cast-repair reports are kept and logged with their issues", new FixLog(castLogger).Record("cast-rejoin", "Pixel 8", "Jellyfin Android", "kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin's Identify)", t0) && new FixLog(castLogger).Record("cast-repair", "Desk", "Jellyfin Web", "took the Chromecast back as the player: its session from before was still connected", t0) && castLogger.Lines.Count == 2 && castLogger.Lines[0].Contains("#459", StringComparison.Ordinal) && castLogger.Lines[1].Contains("#1842", StringComparison.Ordinal), string.Join(" | ", castLogger.Lines));
 log.Record("wake-audio", "phone", null, new string('x', 500), t0);
 Check("log: long details trimmed", log.Status().Single(s => s.Id == "wake-audio").LastDetail!.Length == 200);
 log.Record("wake-audio", "phone\nINFO forged", "app", "line one\r\nline two", t0.AddHours(1));
@@ -376,6 +385,7 @@ Check("0.14 retire: an upgrade checks home-refresh and app-fullscreen", S(pr, "h
 Check("0.15 retire: an upgrade checks home-rows, shuffle-order and stream-position", new[] { "home-rows", "shuffle-order", "stream-position" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.15 retire: an upgrade checks the six newer fixes too", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.16 retire: an upgrade checks the four new fixes too", new[] { "tv-header", "kde-media-keys", "user-policy", "server-name" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
+Check("0.17 retire: an upgrade checks cast-rejoin and cast-repair too", new[] { "cast-rejoin", "cast-repair" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.15 retire: ...but not app-links (checking would mean trapping the app): it simply stays on", S(pr, "app-links").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("app-links") && !pr.Modes(pconf).Check.Contains("app-links"));
 Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
 var knownPages = FixCatalog.All.Select(f => f.Id == "dashboard-pages" ? f with { FixedIn = new Version(12, 9) } : f).ToList();
@@ -462,7 +472,7 @@ Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s
 Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing", Count = 3 });
 Check("0.11 api: a report's count is added", log2.Status().Single(s => s.Id == "nowplaying-stop").Count == 4);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
-Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 24);
+Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == 26);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
@@ -624,13 +634,13 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
-    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name\"></script>", StringComparison.Ordinal), on.Body);
+    Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,native-subtitles,letter-bar,card-overlay,kde-media-keys,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,cast-repair\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
     Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "jellyfin-own", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
-    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,nowplaying-stop,mouse-cursor,pause-key,tv-header,letter-bar,card-overlay,kde-media-keys,subtitle-offset,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name\"></script>", StringComparison.Ordinal), checking.Body);
+    Check("0.10 live: after an upgrade the fixes are checked (c=), a retired one left out", checking.Body.Contains(" data-f=\"app-links,dashboard-pages\" data-c=\"stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,letter-bar,card-overlay,kde-media-keys,subtitle-offset,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,cast-repair\"></script>", StringComparison.Ordinal), checking.Body);
     Switches(cfg, false, nameof(cfg.FixNativeSubtitles));
     var allRetired = await Get("/jf/web/");
     Check("0.10 live: every fix off or retired -> script not added", !allRetired.Body.Contains("WebClientFixes", StringComparison.Ordinal));
