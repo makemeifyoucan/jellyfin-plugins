@@ -2177,9 +2177,9 @@
             document.documentElement.getAttribute('dir') === 'rtl') {
             return null;
         }
-        var pos = s.getPos(item), style = getComputedStyle(el);
-        // jellyfin-web's frame size before 10.9: the frame's height without its vertical padding
-        var frame = el.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+        // jellyfin-web's frame size before 10.9: the frame's offsetHeight, its padding included (the guide's 15em at
+        // the bottom, livetv.scss, is room to scroll the last channels up to the middle, inside the frame)
+        var pos = s.getPos(item), frame = el.offsetHeight;
         if (!pos || !(frame > 0) || ![pos.start, pos.center, pos.end, pos.size].every(isFinite)) {
             return null;
         }

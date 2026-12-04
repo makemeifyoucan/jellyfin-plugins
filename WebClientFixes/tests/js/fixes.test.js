@@ -2420,7 +2420,7 @@ function fakePm(extra = {}) {
 
     // ================================================================ tv-guide-scroll (#5705)
     // lib/scroller (index.js) as the guide's vertical scroller uses it, written as there: ensureSizeInfo measures the
-    // frame as the slider's clientHeight (opts.fixed: the frame's own, as before 10.9), getPos, slideTo with the TV
+    // frame as the slider's clientHeight (opts.fixed: the frame's offsetHeight, as before 10.9), getPos, slideTo with the TV
     // layout's one limit (never above the top), and toCenter; scrolling by transform (Chromium, Tizen) or, with
     // opts.native, natively (webOS), where the frame's scrollTop stops at both ends as a browser's does.
     const guideScroller = (frame, slider, opts) => {
@@ -2430,7 +2430,7 @@ function fakePm(extra = {}) {
         const ensureSizeInfo = () => {
             if (requiresReflow) {
                 requiresReflow = false;
-                frameSize = opts.fixed ? frame.clientHeight : slider.clientHeight;
+                frameSize = opts.fixed ? frame.offsetHeight : slider.clientHeight;
                 pos.end = Math.max(Math.max(slider.offsetHeight, slider.scrollHeight) - frameSize, 0);
             }
         };
@@ -2464,15 +2464,17 @@ function fakePm(extra = {}) {
     };
     // The TV layout's Live TV guide as jellyfin-web 12.4 builds it (tvguide.template.html): an emby-scroller frame
     // (.guideVerticalScroller) around a slider as tall as all its rows (.programContainer is align-items: flex-start),
-    // each row a channel button and a programme cell. Sizes as a 1280x720 page measured them live: a 448 px frame, 59 px
-    // rows, 24 channels (a 1421 px slider). emby-scroller's prototype is shared by every emby-scroller on the page; its
+    // each row a channel button and a programme cell. Sizes as a 1280x720 page measured them live: a 448 px frame whose
+    // last 300 px are its padding (livetv.scss's 15em, room to scroll the last rows up), 59 px rows, 24 channels (a
+    // 1421 px slider). emby-scroller's prototype is shared by every emby-scroller on the page; its
     // toCenter hands over to the element's scroller. guide.js's onScrollerFocus is the scroller's captured focus
     // listener: after an Up or Down it calls toCenter(the programme cell or button, true). opts: rows, frame (height),
-    // layout ('tv'), rtl, native, fixed.
+    // pad (the frame's bottom padding), layout ('tv'), rtl, native, fixed.
     const ROW = 59, FRAME_TOP = 160;
     const guideSetup = async (query, opts = {}) => {
         const s = await setup(query);
         const doc = s.doc, rows = opts.rows || 24, content = rows * ROW + 5; // + the program grid's padding and a border
+        const PAD = opts.pad === undefined ? 300 : opts.pad;
         let frameH = opts.frame || 448, scrollTop = 0, lastFocusDirection = null;
         doc.documentElement.classList.add('layout-' + (opts.layout || 'tv'));
         if (opts.rtl) { doc.documentElement.setAttribute('dir', 'rtl'); }
@@ -2487,12 +2489,14 @@ function fakePm(extra = {}) {
             el.querySelector('.channelList').insertAdjacentHTML('beforeend', `<button type="button" class="guide-channelHeaderCell" data-row="${i}">${i + 1}</button>`);
             el.querySelector('.programGrid').insertAdjacentHTML('beforeend', `<div class="channelPrograms channelPrograms-tv"><button type="button" class="programCell" data-row="${i}">News</button></div>`);
         }
+        el.style.paddingBottom = PAD + 'px';
         doc.body.appendChild(el);
         const slider = el.querySelector('.scrollSlider');
         Object.defineProperties(el, {
             clientHeight: { get: () => frameH, configurable: true },
-            scrollHeight: { get: () => Math.max(content, frameH), configurable: true },
-            scrollTop: { get: () => scrollTop, set: v => { scrollTop = Math.min(Math.max(Math.round(v), 0), Math.max(content - frameH, 0)); }, configurable: true }
+            offsetHeight: { get: () => frameH, configurable: true },
+            scrollHeight: { get: () => Math.max(content + PAD, frameH), configurable: true },
+            scrollTop: { get: () => scrollTop, set: v => { scrollTop = Math.min(Math.max(Math.round(v), 0), Math.max(content + PAD - frameH, 0)); }, configurable: true }
         });
         ['clientHeight', 'offsetHeight', 'scrollHeight'].forEach(p => Object.defineProperty(slider, p, { get: () => content, configurable: true }));
         el.scroller = guideScroller(el, slider, opts);
@@ -2578,7 +2582,7 @@ function fakePm(extra = {}) {
         const [on, off] = runs;
         runs.forEach(t => t.focus(0));
         const fixed = await on.press('down', 23), buggy = await off.press('down', 23);
-        check('tv-guide-scroll native: every row in view, centred until the guide\'s end', fixed.every(v => v.inView) && fixed.slice(3, 16).every(v => v.centred) && on.at() === 24 * ROW + 5 - 448, on.list(fixed));
+        check('tv-guide-scroll native: every row in view and centred, the last one too (the frame\'s padding is room to scroll)', fixed.every(v => v.inView) && fixed.slice(3).every(v => v.centred) && on.at() === Math.round(23 * ROW + ROW / 2 - 224), on.list(fixed) + ' at ' + on.at());
         check('tv-guide-scroll native, off: the focused row leaves the guide from the 7th row', buggy.slice(6, 20).every(v => !v.inView), off.list(buggy));
         runs.forEach(t => t.w.close());
     });
@@ -2627,7 +2631,7 @@ function fakePm(extra = {}) {
     });
     test('tv-guide-scroll', async check => {
         const runs = await Promise.all([guideSetup('f=&c=tv-guide-scroll'), guideSetup('f=&c=tv-guide-scroll', { fixed: true }), guideSetup('f=&c=tv-guide-scroll', { rows: 12 }),
-            guideSetup('f=&c=tv-guide-scroll', { rows: 12, native: true })]);
+            guideSetup('f=&c=tv-guide-scroll', { rows: 12, native: true, pad: 0 })]);
         const [bug, fixed, short, shortNative] = runs;
         runs.forEach(t => t.focus(0));
         const first = await bug.press('down', 6);
@@ -2639,7 +2643,7 @@ function fakePm(extra = {}) {
         const shorter = await short.press('down', 11);
         check('tv-guide-scroll check: 12 channels, which Jellyfin keeps on screen off centre: nothing told, centred', checks(short.posts).length === 0 && shorter.every(v => v.inView) && shorter.slice(3).every(v => v.centred) && short.count() > 0, checks(short.posts).join() + ' ' + short.list(shorter));
         const toEnd = await shortNative.press('down', 11);
-        check('tv-guide-scroll check: ...scrolled natively, the last rows, where both stop at the guide\'s end: no clean pass', checks(shortNative.posts).length === 0 && toEnd.every(v => v.inView) && shortNative.at() === 12 * ROW + 5 - 448, checks(shortNative.posts).join() + ' ' + shortNative.list(toEnd));
+        check('tv-guide-scroll check: ...scrolled natively without the bottom padding, the last rows, where both stop at the guide\'s end: no clean pass', checks(shortNative.posts).length === 0 && toEnd.every(v => v.inView) && shortNative.at() === 12 * ROW + 5 - 448, checks(shortNative.posts).join() + ' ' + shortNative.list(toEnd));
         runs.forEach(t => t.w.close());
     });
     test('tv-guide-scroll', async check => {
