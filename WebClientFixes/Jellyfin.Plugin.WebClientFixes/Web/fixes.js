@@ -2288,6 +2288,104 @@
         });
     };
 
+    // ================================================================== fix: home-empty: not reported
+    //
+    // Phones (the Android app, a phone's browser in fullscreen), and any window that crosses 900 px wide just then: back
+    // from a video watched in landscape, the home screen stays empty, without an error, when its library list is over a
+    // minute old. jellyfin-web 12.x's side menu (ResponsiveDrawer) is a fixed one at 900 px wide and over and a swiped
+    // one under, and the menu's library list watches ['User', id, 'Views'] (useUserViews). Back on the home screen
+    // with that list stale, the menu fetches it again, and the home screen waits on the same query (homesections.js
+    // loadSections: queryClient.fetchQuery; query, on master), which joins that fetch. The phone turns upright as the
+    // video page closes, the fixed menu goes, and with it the fetch's last watcher: TanStack Query 5 cancels the fetch
+    // (Query.removeObserver: cancel({ revert: true }), the request aborted), and a call that joined it rejects with the
+    // CancelledError (one that started the fetch gets the list it had), which loadSections only logs. Here a fetchQuery
+    // or query call waiting on a fetch that lost its last watcher meanwhile, and rejected with that CancelledError, is
+    // made again (three times at most), which fetches the list anew or joins the new menu's fetch. Any other failure,
+    // and a cancellation with the watchers still there (a sign-out removing the query), is left as Jellyfin's.
+    // Checking: a call that joined a fetch that was cancelled as its last watcher went is the situation; the call
+    // answering is a clean pass, the CancelledError the bug. Watching (off): the CancelledError is reported, and from
+    // then on the call is made again.
+    var HOME_EMPTY_TRIES = 3;
+
+    // TanStack Query's CancelledError (retryer.ts), as a minified bundle has it: its message, and revert and silent.
+    function cancelledFetch(e) {
+        return !!e && typeof e === 'object' && e.message === 'CancelledError' && 'revert' in e && !e.silent;
+    }
+
+    // What a query is, for the log: the last name in its key (['User', id, 'Views', {...}]: Views).
+    function queryName(key) {
+        var names = (Array.isArray(key) ? key : [key]).filter(function (k) { return typeof k === 'string'; });
+        return names.length ? names[names.length - 1] : 'a query';
+    }
+
+    function hookHomeEmpty(client) {
+        var cache = client.getQueryCache(), waits = [];
+        // A fetch losing its last watcher: the calls waiting on it are told, and whether it was cancelled then and there
+        // (TanStack puts the query back as it was, fetchStatus idle, before telling the cache).
+        cache.subscribe(function (event) {
+            var q = event && event.type === 'observerRemoved' && event.query;
+            if (!q || typeof q.getObserversCount !== 'function' || q.getObserversCount() !== 0) {
+                return;
+            }
+            waits.forEach(function (w) {
+                if (w.query === q) {
+                    w.cut = true;
+                    w.cancelled = !!q.state && q.state.fetchStatus === 'idle';
+                }
+            });
+        });
+        ['fetchQuery', 'query'].forEach(function (name) {
+            var original = client[name];
+            if (typeof original !== 'function') {
+                return;
+            }
+            client[name] = function (options) {
+                var self = this, args = arguments, tries = 0;
+                var find = function () {
+                    try {
+                        return cache.find({ queryKey: options.queryKey, exact: true }) || null;
+                    } catch (e) {
+                        return null;
+                    }
+                };
+                var attempt = function () {
+                    var before = find(), joined = !!before && !!before.state && before.state.fetchStatus !== 'idle';
+                    var p = original.apply(self, args), q = find();
+                    // Answered from the cache (or not a promise): nothing to wait on.
+                    if (!q || !q.state || q.state.fetchStatus === 'idle' || !p || typeof p.then !== 'function') {
+                        return p;
+                    }
+                    var w = { query: q, cut: false, cancelled: false };
+                    waits.push(w);
+                    var done = function () {
+                        waits.splice(waits.indexOf(w), 1);
+                    };
+                    return p.then(function (data) {
+                        done();
+                        if (joined && w.cancelled) {
+                            evidence('home-empty', 'clean', 'Jellyfin answered a page waiting on ' + queryName(q.queryKey) + ' after its fetch was cancelled as the side menu changed');
+                        }
+                        return data;
+                    }, function (e) {
+                        done();
+                        if (!w.cut || !cancelledFetch(e) || tries >= HOME_EMPTY_TRIES ||
+                            !bug('home-empty', queryName(q.queryKey) + ' cancelled under a page waiting on it, as the side menu changed')) {
+                            throw e;
+                        }
+                        tries++;
+                        applied('home-empty', 'fetched ' + queryName(q.queryKey) + ' again, which the side menu changing had cancelled while the page waited on it');
+                        return attempt();
+                    });
+                };
+                return attempt();
+            };
+        });
+    }
+
+    FIXES['home-empty'] = function () {
+        withQueryClient(hookHomeEmpty);
+    };
+
     // ################################################################## fixes for TVs
 
     // ================================================================== fix: pause-key: jellyfin-web #8484

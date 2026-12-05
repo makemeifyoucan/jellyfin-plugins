@@ -75,6 +75,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, in the phone layout, moving the mouse shows the pointer the video player hid (jellyfin-web #8716, jellyfin-android #2231).</summary>
     public bool FixMouseCursor { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a home screen request that jellyfin-web's query cache cancelled because the side menu changed under it (a phone turning, the window crossing 900 px) is made again, instead of leaving the home screen empty.</summary>
+    public bool FixHomeEmpty { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the library's letter bar keeps its letters inside the window, scrolling when they don't fit (jellyfin-web #8562).</summary>
     public bool FixLetterBar { get; set; } = true;
 

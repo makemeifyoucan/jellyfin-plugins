@@ -201,6 +201,14 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2231" target="_blank" rel="noopener">jellyfin-android #2231</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeEmpty"><span>Home screen empty after a landscape video (phones)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Back from a video watched in landscape, the home screen shows only its header, with no rows and no libraries, until you leave it and come back.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin's side menu is built differently on wide and narrow screens, and a phone in landscape counts as wide. When the phone turns upright as the video closes, the menu is rebuilt, and Jellyfin cancels the library list the home screen was still waiting for, so the home screen gives up. The fix asks for the list again. This affects the Android app, and any browser whose window crosses 900 pixels wide just as the home screen loads. Not reported to Jellyfin.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
