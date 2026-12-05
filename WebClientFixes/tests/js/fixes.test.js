@@ -286,6 +286,13 @@ function fakePm(extra = {}) {
         check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__abpGuarded === true);
         w.close();
     });
+    test('set-up', async check => {
+        // Every section shares the script's one scope, where a second function of the same name silently replaces the
+        // first, the earlier fix then calling the later one's (audio-route's first draft did that to stale-player's).
+        const names = [...SCRIPT.matchAll(/^ {4}(?:function (\w+)|var (\w+)\b)/gm)].map(m => m[1] || m[2]);
+        const twice = names.filter((n, i) => names.indexOf(n) !== i);
+        check('scope: no function or variable declared twice in the script\'s scope', names.length > 100 && !twice.length, twice.join());
+    });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
     test('reports', async check => {
@@ -744,6 +751,244 @@ function fakePm(extra = {}) {
         check('0.15 wake check: ...nor while checking', !checks(checked.posts).length && checked.ctx.resumes === 0, checks(checked.posts).join());
         check('0.15 wake: a context asleep while only a video plays (nothing it routes plays) is left asleep', onSleep.ctx.state === 'suspended' && onSleep.ctx.resumes === 0 && !appliedCount(onSleep.w, 'wake-audio'));
         check('0.15 wake check: ...and nothing told', !checks(checkSleep.posts).length, checks(checkSleep.posts).join());
+        runs.forEach(r => r.w.close());
+    });
+
+    // ================================================================ audio-route
+    // The Android app, jellyfin-web's audio player (htmlAudioPlayer: its element, and its gainNode once it routed it) and
+    // Web Audio as Chromium has it: an element is routed once, for good (a second createMediaElementSource throws); a
+    // context made where the browser wants a tap first starts suspended, and its resume() settles only once one allowed
+    // it; nodes note what they connect to. Normalization as userSettings keeps it ('<user id>-selectAudioNormalization').
+    const node = (ctx, kind) => ({ kind, context: ctx, gain: { value: 1 }, outputs: [], connect(n) { this.outputs.push(n); return n; } });
+    const routeSetup = async (query, opts = {}) => {
+        const made = [];
+        let allowed = !opts.suspended;
+        let audio = null, player = null;
+        const env0 = {}; // what before() made for the test
+        const env = await setup(query, {
+            before: win => {
+                class ChromiumCtx extends win.AudioContext {
+                    constructor() { super(); made.push(this); this.destination = { kind: 'destination' }; this.parked = []; this.closed = false; if (!allowed) { this.state = 'suspended'; } }
+                    createMediaElementSource(el) {
+                        if (el.__source) { throw new Error('HTMLMediaElement already connected previously to a different MediaElementSourceNode'); }
+                        el.__source = Object.assign(node(this, 'source'), { el });
+                        return el.__source;
+                    }
+                    createGain() { return node(this, 'gain'); }
+                    resume() {
+                        this.resumes++;
+                        if (!allowed) { return new Promise(r => this.parked.push(r)); }
+                        this.state = 'running';
+                        this.parked.splice(0).forEach(r => r());
+                        return Promise.resolve();
+                    }
+                    close() { this.state = 'closed'; this.closed = true; return Promise.resolve(); }
+                }
+                win.AudioContext = ChromiumCtx;
+                if (!opts.browser) { win.NativeInterface = {}; }
+                audio = addMedia(win, 'audio');
+                audio.classList.add('mediaPlayerAudio');
+                if (opts.src) { audio.setAttribute('src', opts.src); }
+                player = { name: 'Html Audio Player', id: 'htmlaudioplayer', _mediaElement: audio };
+                win.NavigationHelper = { playbackManager: fakePm({ getPlayers: () => [player] }) };
+                win.ApiClient.getCurrentUserId = () => 'u1';
+                if (opts.normalization) { win.localStorage.setItem('u1-selectAudioNormalization', opts.normalization); }
+                if (opts.dogEar) { env0.dogEar = dogEar(win); }
+                if (opts.before) { opts.before(win); }
+            }
+        });
+        await wait(20); // playbackManager, a moment after the app's NavigationHelper
+        return Object.assign(env, env0, { audio, player, made, jellyfinErrors: [], activate: () => { allowed = true; } });
+    };
+    // DogEar's voice boost (audiobooks.js hookWebAudio, setBoost): its own wrapper of createMediaElementSource notes the
+    // element's graph and slips its nodes in (here: marks what connects through them); from a tap with no graph yet, it
+    // routes the element itself.
+    const dogEar = win => {
+        const graphs = new Map(), orig = win.AudioContext.prototype.createMediaElementSource;
+        win.AudioContext.prototype.createMediaElementSource = function (el) {
+            const src = orig.call(this, el);
+            graphs.set(el, { ctx: this });
+            const connect = src.connect;
+            src.connect = function (n) { src.boosted = true; return connect.call(src, n); };
+            return src;
+        };
+        return {
+            graphs,
+            setBoost(el) {
+                if (!graphs.has(el)) { const ctx = new win.AudioContext(); ctx.createMediaElementSource(el).connect(ctx.destination); }
+                return graphs.get(el);
+            }
+        };
+    };
+    // htmlAudioPlayer setCurrentSrc's graph (12.4): with TrackGain or AlbumGain (TrackGain when unset; always: a
+    // jellyfin-web that routes it whatever the setting), addGainElement routes the element once through a new context and
+    // a gain node (a failure caught and logged, no gainNode), then the gain is set; with normalization off, nothing.
+    const jellyfinTrack = (env, gain = 1, always = false) => {
+        const { w, player, audio } = env, n = w.localStorage.getItem('u1-selectAudioNormalization') || 'TrackGain';
+        if (!always && n !== 'TrackGain' && n !== 'AlbumGain') { return; }
+        if (!player.gainNode) {
+            try {
+                const ctx = new w.AudioContext(), src = ctx.createMediaElementSource(audio), g = ctx.createGain();
+                src.connect(g);
+                g.connect(ctx.destination);
+                player.gainNode = g;
+            } catch (e) { env.jellyfinErrors.push(e.message); }
+            if (!player.gainNode) { return; }
+        }
+        player.gainNode.gain.value = gain;
+        player.normalizationGain = gain;
+    };
+    const playing = env => env.audio.dispatchEvent(new env.w.Event('playing')); // as the element starts, or plays on after a pause
+    // The element's path to the speaker: the nodes from its source on, by kind.
+    const pathOf = el => { const p = []; let n = el.__source; while (n) { p.push(n.kind); n = n.outputs && n.outputs[0]; } return p.join('>'); };
+
+    test('audio-route', async check => {
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
+        const { w, audio, player, made } = env;
+        jellyfinTrack(env); // normalization off: plays the element as it is
+        playing(env);
+        await wait(20);
+        check('route: normalization off, nothing routing the element: routed through a context and a gain node to the speaker', made.length === 1 && pathOf(audio) === 'source>gain>destination' && audio.__source.context === made[0], pathOf(audio));
+        check('route: the gain node handed to jellyfin-web\'s player as its own, at 1', player.gainNode === audio.__source.outputs[0] && player.gainNode.gain.value === 1 && player.normalizationGain === 1);
+        check('route: counted once, and its context is one wake-audio wakes', appliedCount(w, 'audio-route') === 1 && /normalization off/.test(appliedDetails(w, 'audio-route')[0]) && w.__webClientFixes.contextStates() === 'running');
+        playing(env); // played on after a pause
+        jellyfinTrack(env); // the next track, still off
+        playing(env);
+        await wait(20);
+        check('route: a pause, or the next track on the same element: not routed again', made.length === 1 && appliedCount(w, 'audio-route') === 1 && !env.jellyfinErrors.length);
+        w.localStorage.setItem('u1-selectAudioNormalization', 'TrackGain');
+        jellyfinTrack(env, 0.5); // normalization turned on: jellyfin-web sets the gain node it has
+        playing(env);
+        await wait(20);
+        check('route: normalization turned on later: jellyfin-web sets that gain node, no second routing, no new context, no error', made.length === 1 && player.gainNode.gain.value === 0.5 && !env.jellyfinErrors.length && pathOf(audio) === 'source>gain>destination', env.jellyfinErrors.join());
+        made[0].sleep(); // Android takes the audio (a call)
+        await wait(20);
+        check('route: Android suspending its context while the element plays: woken by wake-audio', made[0].state === 'running' && made[0].resumes === 1 && appliedCount(w, 'wake-audio') === 1);
+        w.close();
+    });
+    test('audio-route', async check => {
+        const runs = await Promise.all([
+            routeSetup(['wake-audio', 'audio-route']), // normalization unset: TrackGain
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'AlbumGain' }),
+            routeSetup(['audio-route'], { normalization: 'Off', browser: true }),
+            routeSetup(['wake-audio'], { normalization: 'Off' }),
+            routeSetup(['audio-route'], { normalization: 'Off' }),
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: 'http://radio.example/stream.mp3' })
+        ]);
+        const [trackGain, albumGain, browser, switchedOff, noWake, remote] = runs;
+        runs.forEach(r => { jellyfinTrack(r); playing(r); });
+        await wait(20);
+        check('route: normalization on (unset or a gain chosen): jellyfin-web\'s own graph, left alone', [trackGain, albumGain].every(r => r.made.length === 1 && r.player.gainNode && r.player.gainNode.context === r.made[0] && !appliedCount(r.w, 'audio-route') && !r.jellyfinErrors.length));
+        check('route: not in the Android app (a browser): nothing routed, Web Audio not hooked', browser.made.length === 0 && !browser.player.gainNode && !browser.w.AudioContext.prototype.__wcfHooked);
+        check('route: switched off: nothing routed', switchedOff.made.length === 0 && !switchedOff.player.gainNode);
+        check('route: wake-audio off, so nothing would wake the context once Android suspends it: nothing routed', noWake.made.length === 0 && !noWake.player.gainNode);
+        check('route: another site\'s media without CORS (it would play silence through Web Audio): left as it is', remote.made.length === 0 && !remote.player.gainNode);
+        runs.forEach(r => r.w.close());
+    });
+    test('audio-route', async check => {
+        // From the page's own address, or asked for with CORS (jellyfin-web sets crossOrigin for all but remote sources).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: 'http://radio.example/stream.mp3' });
+        env.audio.crossOrigin = 'anonymous';
+        playing(env);
+        await wait(20);
+        check('route: another site\'s media fetched with CORS: routed', env.made.length === 1 && pathOf(env.audio) === 'source>gain>destination');
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // DogEar's voice boost wrapping createMediaElementSource, after this script and before it.
+        const later = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
+        later.dogEar = dogEar(later.w);
+        const earlier = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
+        [later, earlier].forEach(r => playing(r));
+        await wait(20);
+        const routedThroughBoost = r => r.made.length === 1 && r.dogEar.graphs.get(r.audio).ctx === r.made[0] && r.audio.__source.boosted === true && pathOf(r.audio) === 'source>gain>destination';
+        check('route: DogEar\'s wrapper sees the element routed and slips its nodes in, whichever wraps first', routedThroughBoost(later) && routedThroughBoost(earlier));
+        let threw = null;
+        try { later.dogEar.setBoost(later.audio); } catch (e) { threw = e.message; }
+        check('route: DogEar\'s voice boost turned on afterwards uses that graph: not routed a second time', !threw && later.made.length === 1, threw);
+        [later, earlier].forEach(r => r.w.close());
+    });
+    test('audio-route', async check => {
+        // DogEar routed the element first (voice boost turned on from a tap, normalization off).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
+        env.dogEar.setBoost(env.audio);
+        playing(env);
+        await wait(20);
+        check('route: the element routed by another plugin already: left alone, no second context, nothing counted', env.made.length === 1 && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // A context the browser won't start without a tap (Chrome before any tap on the page; the app's web view lets
+        // Web Audio start without one).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', suspended: true });
+        playing(env);
+        await wait(20);
+        check('route: its context suspended: the element isn\'t routed into it (it would play silence)', env.made.length === 1 && !env.audio.__source && !env.player.gainNode);
+        playing(env);
+        await wait(20);
+        check('route: ...nor a second context made as it plays on', env.made.length === 1);
+        env.activate();
+        env.w.document.body.dispatchEvent(new env.w.MouseEvent('click', { bubbles: true }));
+        await wait(20);
+        check('route: ...the next tap starts it, and then the element is routed', env.made[0].state === 'running' && pathOf(env.audio) === 'source>gain>destination' && env.player.gainNode === env.audio.__source.outputs[0] && appliedCount(env.w, 'audio-route') === 1);
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // ...and jellyfin-web routing the element itself meanwhile (normalization turned on, the next track).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', suspended: true });
+        playing(env);
+        await wait(20);
+        env.w.localStorage.setItem('u1-selectAudioNormalization', 'TrackGain');
+        env.activate();
+        jellyfinTrack(env, 0.8);
+        env.w.document.body.dispatchEvent(new env.w.MouseEvent('click', { bubbles: true }));
+        await wait(20);
+        check('route: jellyfin-web routed it while its context waited: that context closed, jellyfin-web\'s graph kept, no error', env.made.length === 2 && env.made[0].closed && env.audio.__source.context === env.made[1] && env.player.gainNode.context === env.made[1] && !env.jellyfinErrors.length && !appliedCount(env.w, 'audio-route'));
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // The element routed by something that didn't go through the hooked method: createMediaElementSource throws.
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
+        env.audio.__source = node(null, 'source');
+        let threw = false;
+        try { playing(env); } catch (e) { threw = true; }
+        await wait(20);
+        playing(env);
+        await wait(20);
+        check('route: routing failing: nothing thrown, its context closed, and not tried again with a new context', !threw && env.made.length === 1 && env.made[0].closed && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // Checking and watching: normalization off is the situation behind the bug.
+        const runs = await Promise.all([
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off' }),
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off' }),
+            routeSetup('f=wake-audio&c=audio-route'),
+            routeSetup('f=wake-audio&c=audio-route'),
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off', dogEar: true }),
+            routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' }),
+            routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' })
+        ]);
+        const [plain, routesAnyway, normalized, turnedOff, boosted, watchPlain, watchRoutes] = runs;
+        jellyfinTrack(plain);
+        jellyfinTrack(routesAnyway, 1, true); // a jellyfin-web that routes it with normalization off too
+        jellyfinTrack(normalized);
+        jellyfinTrack(turnedOff); // routed with normalization on...
+        turnedOff.w.localStorage.setItem('u1-selectAudioNormalization', 'Off'); // ...which is then turned off
+        boosted.dogEar.setBoost(boosted.audio);
+        jellyfinTrack(watchRoutes, 1, true);
+        runs.forEach(r => playing(r));
+        await wait(20);
+        check('route check: normalization off and no graph: the bug, and routed', checks(plain.posts).join() === 'audio-route:bug' && plain.made.length === 1 && plain.player.gainNode, checks(plain.posts).join());
+        check('route check: jellyfin-web routing it itself with normalization off: clean, left alone', checks(routesAnyway.posts).join() === 'audio-route:clean' && routesAnyway.made.length === 1 && !appliedCount(routesAnyway.w, 'audio-route'), checks(routesAnyway.posts).join());
+        check('route check: normalization on: nothing told', !checks(normalized.posts).length);
+        check('route check: a graph from while normalization was on, turned off since: nothing told', !checks(turnedOff.posts).length, checks(turnedOff.posts).join());
+        check('route check: DogEar\'s graph with normalization off: nothing told', !checks(boosted.posts).length, checks(boosted.posts).join());
+        playing(plain);
+        await wait(20);
+        check('route check: the element routed here tells nothing more (no clean pass from its own graph)', checks(plain.posts).join() === 'audio-route:bug');
+        check('route watch: no graph: told, routed, and the fix is on again here', checks(watchPlain.posts).join() === 'audio-route:bug' && watchPlain.made.length === 1 && watchPlain.player.gainNode && watchPlain.w.__webClientFixes.modes['audio-route'] === 'fix', checks(watchPlain.posts).join());
+        check('route watch: jellyfin-web routing it itself: nothing told, left alone, still watching', !watchRoutes.posts.length && watchRoutes.made.length === 1 && watchRoutes.w.__webClientFixes.modes['audio-route'] === 'watch');
         runs.forEach(r => r.w.close());
     });
 

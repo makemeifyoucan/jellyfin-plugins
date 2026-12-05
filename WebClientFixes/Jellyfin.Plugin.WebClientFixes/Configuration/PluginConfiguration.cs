@@ -15,6 +15,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether to wake Web Audio contexts that Android suspended while media plays.</summary>
     public bool WakeAudio { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the Android app with audio normalization off, Jellyfin's audio player plays through Web Audio as it does with normalization on, so it answers pause, seek and stop at once instead of about half a second late.</summary>
+    public bool FixAudioRoute { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether subtitle styling "Auto" uses Jellyfin's subtitle element in desktop Chromium browsers, whose own subtitles vanish in fullscreen (jellyfin-web #6728, #8621).</summary>
     public bool FixNativeSubtitles { get; set; } = true;
 
