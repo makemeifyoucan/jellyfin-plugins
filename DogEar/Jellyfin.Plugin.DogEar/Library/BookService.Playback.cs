@@ -165,8 +165,9 @@ public sealed partial class BookService
     public bool ConsumeIntent(Guid userId, Guid itemId) => _intents.TryTake((userId, itemId));
 
     // "Play from beginning" clears the listener's place once the book really starts on their device, not when they ask:
-    // a device that can't be reached, or a start that fails, leaves their place as it was.
-    private readonly Storage.ExpiringCache<(Guid User, Guid Book), bool> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
+    // a device that can't be reached, or a start that fails, leaves their place as it was. The value is the device asked
+    // to play ("" when unknown: any device's start).
+    private readonly Storage.ExpiringCache<(Guid User, Guid Book), string> _startOvers = new(TimeSpan.FromMinutes(2), 1000);
 
     /// <summary>Gets or sets how long a "Play from beginning" waits for the book to start before it lapses.</summary>
     public TimeSpan StartOverLifetime
@@ -176,25 +177,21 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Notes a play request for the book: a "Play from beginning" waits for playback to start (see
-    /// <see cref="StartedPlaying"/>); any other play of the book (Resume, a chapter) drops one still waiting.
+    /// A "Play from beginning" was sent to this device: it waits for the book to start there (see
+    /// <see cref="StartedPlaying"/>).
     /// </summary>
-    public void NoteStartOver(Book book, User user, bool startOver)
-    {
-        if (startOver)
-        {
-            _startOvers.Set((user.Id, book.Id), true);
-        }
-        else
-        {
-            _startOvers.TryTake((user.Id, book.Id));
-        }
-    }
+    public void AwaitStartOver(Book book, User user, string? deviceId) => _startOvers.Set((user.Id, book.Id), deviceId ?? string.Empty);
 
-    /// <summary>A file of the book started playing for the user: carries out their "Play from beginning", if one waits.</summary>
-    public bool StartedPlaying(Book book, User user)
+    /// <summary>Drops a "Play from beginning" still waiting: another play of the book (Resume, a chapter), or one not delivered.</summary>
+    public void CancelStartOver(Book book, User user) => _startOvers.TryTake((user.Id, book.Id));
+
+    /// <summary>
+    /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
+    /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
+    /// </summary>
+    public bool StartedPlaying(Book book, User user, string? deviceId)
     {
-        if (!_startOvers.TryTake((user.Id, book.Id)))
+        if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
         {
             return false;
         }

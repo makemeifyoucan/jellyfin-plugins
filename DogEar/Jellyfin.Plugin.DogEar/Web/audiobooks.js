@@ -4123,6 +4123,11 @@
                     return null;
                 });
             } else if (id === 'move') {
+                var near = chapterTooClose(d, c.FileIndex, here, c.Index);
+                if (near) {
+                    toast(tooCloseText(near));
+                    return null;
+                }
                 list[c.Index].StartTicks = here;
                 return saveChapters(d, list, 'Chapter moved');
             } else if (id === 'delete') {
@@ -4162,12 +4167,34 @@
         return d.Book.FileCount <= 1 || !!d.HasEmbeddedChapters;
     }
 
+    // The shortest chapter an edit can make (the server's BookService.MinChapterTicks).
+    var MIN_CHAPTER_TICKS = 2 * TICKS;
+
+    // What a chapter starting at `at` in this file would be less than MIN_CHAPTER_TICKS from: a chapter's title (not
+    // `skip`, the chapter being moved), 'the end of its file', or null when it is far enough from both.
+    function chapterTooClose(d, fileIndex, at, skip) {
+        var near = d.Chapters.filter(function (x) {
+            return x.FileIndex === fileIndex && x.Index !== skip && Math.abs(x.StartTicks - at) < MIN_CHAPTER_TICKS;
+        })[0];
+        var file = d.Files[fileIndex];
+        return near ? '"' + near.Title + '"' : file && file.RuntimeTicks > 0 && file.RuntimeTicks - at < MIN_CHAPTER_TICKS ? 'the end of its file' : null;
+    }
+
+    function tooCloseText(near) {
+        return 'Too close to ' + near + ': a chapter is at least 2 seconds long';
+    }
+
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
         syncNow();
         var d = state.detail, fileIndex = state.fileIndex, at = state.pos, c = currentChapter();
         if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
             toast('A chapter already starts here');
+            return Promise.resolve();
+        }
+        var near = chapterTooClose(d, fileIndex, at, -1);
+        if (near) {
+            toast(tooCloseText(near));
             return Promise.resolve();
         }
         return promptDialog({

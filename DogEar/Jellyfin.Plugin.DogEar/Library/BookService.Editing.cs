@@ -83,6 +83,9 @@ public sealed partial class BookService
     /// <summary>The most chapters a book's edit may have.</summary>
     public const int MaxChapters = 2000;
 
+    /// <summary>The shortest chapter an edit can make: a chapter it adds or moves is at least this far from its neighbours.</summary>
+    public static readonly long MinChapterTicks = TimeSpan.FromSeconds(2).Ticks;
+
     /// <summary>
     /// Saves an admin's chapters for the book: the whole list, as the book page shows it. Each changed file's markers go
     /// into Jellyfin (as side-car chapters do, so every client sees them) and into the book's override, which wins over
@@ -156,7 +159,12 @@ public sealed partial class BookService
                 var marks = g.OrderBy(c => c.StartTicks)
                     .Select((c, i) => new ChapterMark { Start = i == 0 ? 0 : c.StartTicks, Title = Title(c, ++number) })
                     .ToList();
-                var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title));
+                var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title)).ToList();
+                if (TooShort(marks, had.Select(c => c.StartTicks).ToHashSet(), runtime) is { } why)
+                {
+                    return why;
+                }
+
                 if (!had.SequenceEqual(marks.Select(m => (m.Start, m.Title))))
                 {
                     (edit.Marks ??= new())[g.Key] = marks;
@@ -185,6 +193,30 @@ public sealed partial class BookService
         }
 
         ChaptersChanged();
+        return null;
+    }
+
+    // A chapter the edit adds or moves (a start the file didn't have) must leave itself and the chapter before it at least
+    // MinChapterTicks long. A file's own short chapters (embedded or side-car) don't stop other edits.
+    private static string? TooShort(List<ChapterMark> marks, HashSet<long> hadStarts, long runtime)
+    {
+        for (var i = 1; i < marks.Count; i++)
+        {
+            if (hadStarts.Contains(marks[i].Start))
+            {
+                continue;
+            }
+
+            var end = i + 1 < marks.Count ? marks[i + 1].Start : runtime;
+            var near = marks[i].Start - marks[i - 1].Start < MinChapterTicks ? "\"" + marks[i - 1].Title + "\""
+                : end > 0 && end - marks[i].Start < MinChapterTicks ? (i + 1 < marks.Count ? "\"" + marks[i + 1].Title + "\"" : "the end of its file")
+                : null;
+            if (near is not null)
+            {
+                return "\"" + marks[i].Title + "\" would start less than 2 seconds from " + near + ".";
+            }
+        }
+
         return null;
     }
 

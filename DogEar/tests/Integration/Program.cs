@@ -891,15 +891,15 @@ Check("first listen: going back leaves later parts finished", store.Get(user.Id,
 
 // ---------- Play from beginning: the place is cleared once the book really starts, not when asked
 var placeBefore = svc.GetResume(relisten, user).BookPositionTicks;
-void Started(BaseItem file)
+void Started(BaseItem file, SessionInfo? on = null)
 {
     svc.RecordIntent(user.Id, svc.BuildPlan(relisten, user, null, null, true)); // the plugin's own play: no auto-resume
-    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = file, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = file, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = on ?? session });
 }
 
-svc.NoteStartOver(relisten, user, true); // asked, but the device can't be reached
+svc.AwaitStartOver(relisten, user, "dev1"); // asked, but the device can't be reached
 Check("start over: nothing cleared until the book plays", placeBefore > 0 && svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
-svc.NoteStartOver(relisten, user, false); // Resume instead
+svc.CancelStartOver(relisten, user); // Resume instead
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
@@ -908,18 +908,45 @@ var undelivered = ((await playback.Play(relisten.Id, null, null, fromStart: true
 Started(againFiles[0]); // the book started some other way (Jellyfin's own Resume, another device)
 await Task.Delay(100);
 Check("start over: lapses when the play couldn't be delivered", undelivered is { Sent: false, Error: not null } && svc.GetResume(relisten, user).BookPositionTicks == placeBefore, undelivered?.Error);
-svc.NoteStartOver(relisten, user, true);
+svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 svc.StartOverLifetime = TimeSpan.FromMilliseconds(50);
-svc.NoteStartOver(relisten, user, true);
+svc.AwaitStartOver(relisten, user, "dev1");
 await Task.Delay(100);
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: lapses when the book doesn't start in time", svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
 svc.StartOverLifetime = TimeSpan.FromMinutes(2);
+var phone = new SessionInfo(sessions, NullLogger.Instance) { Id = "s2", UserId = user.Id, DeviceId = "dev2", DeviceName = "Phone" };
+var fromPhone = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance)
+{
+    ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+    {
+        HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+        {
+            User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
+            {
+                new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", "dev2")
+            }, "test"))
+        }
+    }
+};
+var phonePlan = ((await fromPhone.Play(relisten.Id, null, null, fromStart: true, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+Started(againFiles[0]); // the phone never started it; the book started on another device (Jellyfin's own Resume there)
+await Task.Delay(100);
+Check("start over: a start on another device than the one asked leaves the place", phonePlan is not null && svc.GetResume(relisten, user).PositionTicks == TimeSpan.FromMinutes(7).Ticks);
+Started(againFiles[0], phone);
+await Task.Delay(100);
+Check("start over: ...and the asked device's start still clears it", !svc.GetResume(relisten, user).IsStarted);
+Raise("PlaybackStopped", Stop(againFiles[0], 7));
+svc.AwaitStartOver(relisten, user, null); // the device asked wasn't known
+Started(againFiles[0], phone);
+await Task.Delay(100);
+Check("start over: asked of a device not known: any device's start clears it", !svc.GetResume(relisten, user).IsStarted);
+Raise("PlaybackStopped", Stop(againFiles[0], 7));
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
@@ -1634,6 +1661,27 @@ edBook = index.FindByAnyId(edFile.Id)!;
 chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Opening" }, new ChapterInfo { StartPositionTicks = Min(100), Name = "Closing" } }; // Jellyfin reads the new file
 Check("chapter editor: a file replaced since: the edit no longer fits it, the new file's chapters show",
     Chs(edBook) == "0:0:Opening|0:100:Closing" && overrides.Get(edBook.Key)!.ChaptersFor(edBook) is null, Chs(edBook));
+const double OneSec = 1 / 60.0;
+var tooNearAfter = svc.EditChapters(edBook, new[] { Ce(0, 0, "Opening"), Ce(0, 100, "Closing"), Ce(0, 100 + OneSec, "Blink") });
+var tooNearBefore = svc.EditChapters(edBook, new[] { Ce(0, 0, "Opening"), Ce(0, 100 - OneSec, "Blink"), Ce(0, 100, "Closing") });
+var tooNearEnd = svc.EditChapters(edBook, new[] { Ce(0, 0, "Opening"), Ce(0, 100, "Closing"), Ce(0, 200 - OneSec, "Blink") });
+var tooNearMoved = svc.EditChapters(edBook, new[] { Ce(0, 0, "Opening"), Ce(0, OneSec, "Closing") });
+Check("chapter editor: refused: a chapter added or moved under 2 seconds from another or the file's end, naming it",
+    tooNearAfter == "\"Blink\" would start less than 2 seconds from \"Closing\"." && tooNearBefore == "\"Blink\" would start less than 2 seconds from \"Closing\"."
+    && tooNearEnd == "\"Blink\" would start less than 2 seconds from the end of its file." && tooNearMoved == "\"Closing\" would start less than 2 seconds from \"Opening\".",
+    string.Join(" / ", tooNearAfter, tooNearBefore, tooNearEnd, tooNearMoved));
+Check("chapter editor: ...and saves nothing", Chs(edBook) == "0:0:Opening|0:100:Closing" && overrides.Get(edBook.Key)!.ChaptersFor(edBook) is null, Chs(edBook));
+Check("chapter editor: 2 seconds is long enough", svc.EditChapters(edBook, new[] { Ce(0, 0, "Opening"), Ce(0, 100, "Closing"), new ChapterEditDto { FileIndex = 0, StartTicks = Min(100) + TimeSpan.FromSeconds(2).Ticks, Title = "Two seconds" } }) is null
+    && svc.GetChapters(edBook, out _).Count == 3);
+chapters[edFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Opening" }, new ChapterInfo { StartPositionTicks = TimeSpan.FromSeconds(0.5).Ticks, Name = "Blip" },
+    new ChapterInfo { StartPositionTicks = Min(100), Name = "Closing" } };
+var edNoChapters = overrides.Get(edBook.Key)!;
+edNoChapters.Chapters = null;
+overrides.Set(edBook.Key, edNoChapters); // back to the file's own chapters, one of them half a second long
+BookService.ChaptersChanged();
+var shortOwn = svc.GetChapters(edBook, out _).Select(c => new ChapterEditDto { FileIndex = c.FileIndex, StartTicks = c.StartTicks, Title = c.Title == "Closing" ? "The End" : c.Title }).ToList();
+var shortOwnError = svc.EditChapters(edBook, shortOwn);
+Check("chapter editor: a file's own short chapter doesn't stop other edits", shortOwnError is null && Chs(edBook).EndsWith(":The End", StringComparison.Ordinal), shortOwnError + " " + Chs(edBook));
 
 var mbFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Arkady Martine/A Memory Called Empire", Name = "A Memory Called Empire" };
 var mbFiles = new[] { Ab($"{mbFolder.Path}/Part 1.mp3", 60), Ab($"{mbFolder.Path}/Part 2.mp3", 60) };
