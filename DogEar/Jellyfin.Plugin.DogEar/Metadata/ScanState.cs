@@ -89,7 +89,7 @@ public sealed class ScanState : IDisposable
         lock (_lock)
         {
             var removed = 0;
-            foreach (var key in _data.Tried.Keys.Where(k => !bookKeys.Contains(k[..Math.Max(0, k.IndexOf('|', StringComparison.Ordinal))])).ToList())
+            foreach (var key in _data.Tried.Keys.Where(k => !OfBook(k, bookKeys)).ToList())
             {
                 removed += _data.Tried.Remove(key) ? 1 : 0;
             }
@@ -106,6 +106,21 @@ public sealed class ScanState : IDisposable
 
             return removed;
         }
+    }
+
+    // An attempt is "<book key>|<title>|<author>" (BookProcessor), and a folder name can hold '|' itself: any '|' may end
+    // the book key.
+    private static bool OfBook(string attempt, ICollection<string> bookKeys)
+    {
+        for (var i = attempt.IndexOf('|', StringComparison.Ordinal); i >= 0; i = attempt.IndexOf('|', i + 1))
+        {
+            if (bookKeys.Contains(attempt[..i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public void Flush() => _save.Flush();

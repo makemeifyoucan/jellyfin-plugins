@@ -24,6 +24,7 @@ public sealed class BookOverride
 
     public decimal? SeriesIndex { get; set; }
 
+    /// <summary>Gets or sets the year from an edit: 0 when the edit emptied it, over the year Jellyfin has.</summary>
     public int? Year { get; set; }
 
     // The rest of the edit, kept so it can be re-applied when a rename re-creates the Jellyfin item.
@@ -162,17 +163,19 @@ public sealed class BookOverrides
         }
     }
 
-    /// <summary>Moves an override to a new book path (after the folder was renamed or moved).</summary>
+    /// <summary>
+    /// Moves an override to a new book path (after the folder was renamed or moved). A path that has its own edits keeps
+    /// them, and the moved ones stay where they were.
+    /// </summary>
     public void Rekey(string from, string to)
     {
         lock (_lock)
         {
-            if (_items.Remove(from, out var o) && !_items.ContainsKey(to))
+            if (!_items.ContainsKey(to) && _items.Remove(from, out var o))
             {
                 _items[to] = o;
+                Save();
             }
-
-            Save();
         }
     }
 

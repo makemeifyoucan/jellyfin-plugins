@@ -101,12 +101,16 @@ async function open(opts = {}) {
         s.q('ShowListenAgainShelf').checked = true;
         s.q('ShowNewInSeriesShelf').checked = false;
         s.q('SkipBackSeconds').value = '20';
+        s.q('ResumeRewindSeconds').value = ''; // emptied while editing
+        s.q('PreviousChapterThresholdSeconds').value = '0';
         s.q('MetadataSources').value = ' OpenLibrary , Audible ,';
         libs.querySelector('[data-id="bbbb2222"]').checked = true;
         await s.save();
         const c = s.saved[0];
         check('save: writes the page over the stored settings', s.saved.length === 1 && c.SkipCredits === true && c.ShowListenAgainShelf === true && c.ShowNewInSeriesShelf === false && c.SkipBackSeconds === 20 &&
             c.MetadataSources.join() === 'OpenLibrary,Audible' && c.LibraryIds.join() === 'aaaa1111,bbbb2222' && c.Other === 'kept' && c.AudibleRegion === 'uk');
+        check('save: an emptied number keeps its stored value; 0 is saved as 0', c.ResumeRewindSeconds === CONFIG.ResumeRewindSeconds && c.PreviousChapterThresholdSeconds === 0,
+            c.ResumeRewindSeconds + ' ' + c.PreviousChapterThresholdSeconds);
         check('save: spinner gone', s.loading === 0, s.loading);
         s.w.close();
     }

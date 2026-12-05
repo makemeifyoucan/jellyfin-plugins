@@ -271,8 +271,15 @@ Check("edit info", info.Title == edited.Title && info.HasOverrides && info.Asin 
 await svc.EditAsync(edited, new EditRequest { Title = "The Final Empire", Series = "" }, default);
 edited = index.GetBook(mist.Id)!;
 Check("remove series + revert title", edited.Series is null && edited.Title == "The Final Empire", $"{edited.Series}|{edited.Title}");
+Check("an emptied year stays empty", edited.Year is null && mistFolder.ProductionYear is null && svc.GetEditInfo(edited).Year is null, $"{edited.Year} {mistFolder.ProductionYear}");
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
+overrides.Set("/x/rekey-from", new BookOverride { Title = "Moved" });
+overrides.Set("/x/rekey-to", new BookOverride { Title = "Own" });
+overrides.Rekey("/x/rekey-from", "/x/rekey-to");
+Check("overrides: moved onto a path with its own edits, both are kept", overrides.Get("/x/rekey-to")?.Title == "Own" && overrides.Get("/x/rekey-from")?.Title == "Moved");
+overrides.Rekey("/x/rekey-from", "/x/rekey-free");
+Check("overrides: moved onto a free path", overrides.Get("/x/rekey-free")?.Title == "Moved" && overrides.Get("/x/rekey-from") is null);
 await svc.SaveCoverFromUrlAsync(edited, "https://example.org/c.jpg", default);
 Check("cover saved", savedImages.Contains("https://example.org/c.jpg"));
 
@@ -646,6 +653,17 @@ var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Creat
 var entries = await seriesSrc.GetSeriesAsync("B002V0QCYU", "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
+Check("series: one number is a place, a range isn't", AudibleSource.Number("Book 2") == 2 && AudibleSource.Number("3.5") == 3.5m && AudibleSource.Number(".5") == 0.5m && AudibleSource.Number("1-3") is null && AudibleSource.Number("") is null);
+var boxHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/1.0/catalog/products/B0BOXBOOK1"] = """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}""",
+    ["/1.0/catalog/products/B0BOXSERIE"] = """{"product":{"relationships":[{"asin":"B0BOXSET13","relationship_to_product":"child","relationship_type":"series","sequence":"1-3","sku":"BK_A","sort":"1"},{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}""",
+    ["/1.0/catalog/products"] = """{"products":[{"asin":"B0BOXSET13","title":"Boxed: Books 1-3","release_date":"2020-01-01"},{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}"""
+});
+ResponseCache.Clear();
+var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
+    string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
 var missingLookup = new SeriesLookup(seriesSrc, svc, NullLogger<SeriesLookup>.Instance);
 var seriesBook = index.GetBooks().FirstOrDefault(b => b.Representative.GetProviderId("Audible") == "B002V0QCYU");
@@ -688,11 +706,13 @@ var keepFile = Guid.NewGuid();
 var goneFile = Guid.NewGuid();
 pruneState.MarkTried("/books/keep|T|A", false);
 pruneState.MarkTried("/books/gone|T|A", false);
+pruneState.MarkTried("/books/Title | Part One|Title | Part One|A", false); // '|' in the folder name too
 pruneState.MarkChaptersChecked(keepFile, "s");
 pruneState.MarkChaptersChecked(goneFile, "s");
-var pruned = pruneState.Prune(new HashSet<string> { "/books/keep" }, new HashSet<Guid> { keepFile });
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile });
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
     && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s"), pruned.ToString());
+Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
 pruneState.Dispose();
 
 // ---------- combining files into one m4b, with real ffmpeg
@@ -883,6 +903,11 @@ svc.NoteStartOver(relisten, user, false); // Resume instead
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: a Resume after it cancels it", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
+var playback = new PlaybackController(svc, users, NullLogger<PlaybackController>.Instance) { ControllerContext = controller.ControllerContext };
+var undelivered = ((await playback.Play(relisten.Id, null, null, fromStart: true, sessionId: "gone")).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+Started(againFiles[0]); // the book started some other way (Jellyfin's own Resume, another device)
+await Task.Delay(100);
+Check("start over: lapses when the play couldn't be delivered", undelivered is { Sent: false, Error: not null } && svc.GetResume(relisten, user).BookPositionTicks == placeBefore, undelivered?.Error);
 svc.NoteStartOver(relisten, user, true);
 Started(againFiles[0]);
 await Task.Delay(100);
@@ -1022,6 +1047,13 @@ await idMeta.ApplyAsync(idItem, new BookCandidate { Source = "Audible", Id = "B0
 Check("automatic refresh: an edited ASIN (title locked) stays", idItem.GetProviderId("Audible") == "B0EDITED00");
 await idMeta.ApplyAsync(idItem, new BookCandidate { Source = "Audible", Id = "B0RIGHT000", Asin = "B0RIGHT000", Title = "The Right Book" }, ApplyMode.Replace, default);
 Check("identify: the picked ASIN wins over an edited one", idItem.GetProviderId("Audible") == "B0RIGHT000");
+var asinItem = new Folder { Id = Guid.NewGuid(), Path = "/x/asin-edit", Name = "Folder Title" }; // edited with the title left blank: Name not locked
+asinItem.SetProviderId("Audible", "B0EDITED01");
+await idMeta.ApplyAsync(asinItem, new BookCandidate { Source = "Audible", Id = "B0OTHER001", Asin = "B0OTHER001", Title = "Folder Title" }, ApplyMode.Overwrite, default, keepAsin: true);
+var clearedItem = new Folder { Id = Guid.NewGuid(), Path = "/x/asin-cleared", Name = "Folder Title" }; // the edit emptied the ASIN
+await idMeta.ApplyAsync(clearedItem, new BookCandidate { Source = "Audible", Id = "B0OTHER002", Asin = "B0OTHER002", Title = "Folder Title" }, ApplyMode.Fill, default, keepAsin: true);
+Check("automatic refresh: an edited or emptied ASIN stays, title locked or not", asinItem.GetProviderId("Audible") == "B0EDITED01" && clearedItem.GetProviderId("Audible") is null,
+    asinItem.GetProviderId("Audible") + " " + clearedItem.GetProviderId("Audible"));
 
 // "overwrite" on: an automatic run takes the match's text but leaves a cover an admin set
 var coverHttp = new RouteHandler(new Dictionary<string, string>
@@ -1168,6 +1200,14 @@ Check("settings: per user", store.GetSettings(other.Id, setBook.Id) is ({ Speed:
 store.Flush();
 var storeAgain = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("settings: saved with progress", storeAgain.GetSettings(user.Id, setBook.Id) is ({ Speed: 1.25, Boost: true }, 1.25));
+var renamedAway = Guid.NewGuid();
+store.SaveSettings(user.Id, renamedAway, 2.0, null, null, null);
+store.Flush();
+var movedOnto = store.MoveSettings(user.Id, renamedAway, setBook.Id, null); // onto a book with its own: it keeps them
+store.Flush();
+var storeMoved = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
+Check("settings: moved onto a book with its own, the old ones are gone from the file too", movedOnto == 0 && storeMoved.GetSettings(user.Id, renamedAway).Book.Speed is null
+    && storeMoved.GetSettings(user.Id, setBook.Id).Book.Speed == 1.25, storeMoved.GetSettings(user.Id, renamedAway).Book.Speed?.ToString());
 store.SaveSleep(user.Id, "30", 22);
 store.SaveSleep(user.Id, "chapter", null);
 Check("sleep timer: the last choice and the bedtime hour, the user's for every book", svc.ToDetail(index.FindByAnyId(hp[1].Id)!, user).Settings is { SleepTimer: "chapter", BedtimeHour: 22 }
@@ -1510,6 +1550,16 @@ Check("new in series: in the library, it isn't new any more", news.For(user, 10)
 await news.CheckAsync(default);
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
+// A box set ("1-3") listed before box sets had their own key was recorded under its first number: not news after the update.
+var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
+File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
+Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN002", "2", "BK_A", "Children of Ruin", "2019-05-14"),
+    ("B0CMEM0003", "3", "BK_A", "Children of Memory", "2023-01-19"), ("B0CREAL004", "4", "BK_A", "Children of Strife", "2025-03-01"),
+    ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", "2024-01-01"));
+var newsUpdated = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
+Check("new in series: a box set recorded before the update isn't news", await newsUpdated.CheckAsync(default) == 0 && newsUpdated.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
+Check("new in series: a box set new since the last look is new, beside book 1", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "1-3", "4" }),
+    string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = false;
 Check("new in series: off: no row, no check, nothing marked New on a series page", news.For(user, 10).Count == 0 && await news.CheckAsync(default) == 0
     && news.NewAsins("Children of Time", ctBook.Author).Count == 0);

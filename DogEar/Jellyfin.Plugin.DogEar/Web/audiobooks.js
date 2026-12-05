@@ -1353,8 +1353,9 @@
             return;
         }
         var into = bookPos() - c.BookStartTicks;
-        var threshold = ((cfg && cfg.PreviousChapterThresholdSeconds) || 5) * TICKS;
-        goChapter(into > threshold ? c.Index : c.Index - 1);
+        // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
+        var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
+        goChapter(threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1));
     }
 
     function nextChapter() {

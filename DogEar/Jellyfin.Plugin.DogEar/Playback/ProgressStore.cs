@@ -266,6 +266,7 @@ public sealed class ProgressStore : IDisposable
         lock (_lock)
         {
             var moved = 0;
+            var removed = false;
             foreach (var (id, u) in _users)
             {
                 if ((userId is not null && id != userId) || !u.Settings.Remove(fromBook, out var s))
@@ -273,6 +274,7 @@ public sealed class ProgressStore : IDisposable
                     continue;
                 }
 
+                removed = true; // saved even when the new id keeps its own, so the file matches
                 s.Follow(firstFile);
                 if (u.Settings.TryAdd(toBook, s))
                 {
@@ -280,7 +282,7 @@ public sealed class ProgressStore : IDisposable
                 }
             }
 
-            if (moved > 0)
+            if (removed)
             {
                 MarkDirty();
             }

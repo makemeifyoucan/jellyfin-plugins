@@ -464,6 +464,22 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- Previous chapter with the threshold at 0: always the chapter before, never a restart
+    {
+        const { w, doc } = await setup('#/home', { __cfg: { PreviousChapterThresholdSeconds: 0 } });
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const prev = () => doc.querySelector('.abp-player [data-act="prev"]').click();
+        a.currentTime = 20 * 60 + 8; // 8 s into chapter 3
+        prev();
+        check('threshold 0: Previous goes to the chapter before, even 8 s in', a.currentTime === 10 * 60, a.currentTime);
+        a.currentTime = 3; // 3 s into chapter 1
+        prev();
+        check('threshold 0: Previous in the first chapter restarts it', a.currentTime === 0, a.currentTime);
+        w.close();
+    }
+
     // ---------------- single m4b with embedded chapters
     {
         const { w, calls, doc, handlers } = await setup('#/home');

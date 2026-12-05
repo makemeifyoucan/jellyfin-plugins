@@ -65,7 +65,8 @@ public sealed partial class BookService
         o.Author = string.IsNullOrWhiteSpace(req.Author) ? null : req.Author.Trim();
         o.Series = req.Series is null ? null : req.Series.Trim();
         o.SeriesIndex = req.SeriesIndex;
-        o.Year = req.Year;
+        // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
+        o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
         o.Overview = string.IsNullOrWhiteSpace(req.Overview) ? null : req.Overview.Trim();
         o.Genres = (req.Genres ?? Array.Empty<string>()).Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -231,7 +232,7 @@ public sealed partial class BookService
         locked.Add(MetadataField.Genres);
         item.Studios = o.Publisher is null ? Array.Empty<string>() : new[] { o.Publisher };
         locked.Add(MetadataField.Studios);
-        item.ProductionYear = o.Year ?? item.ProductionYear;
+        item.ProductionYear = o.Year == 0 ? null : o.Year ?? item.ProductionYear;
         if (item is AudioBook ab)
         {
             ab.SeriesName = string.IsNullOrWhiteSpace(o.Series) ? null : o.Series;

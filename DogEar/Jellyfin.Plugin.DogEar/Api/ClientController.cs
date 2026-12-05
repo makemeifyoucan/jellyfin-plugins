@@ -55,8 +55,8 @@ public sealed class ClientController : AudiobooksControllerBase
         {
             SkipBackSeconds = Math.Clamp(c.SkipBackSeconds, 5, 300),
             SkipForwardSeconds = Math.Clamp(c.SkipForwardSeconds, 5, 300),
-            ResumeRewindSeconds = c.ResumeRewindSeconds,
-            PreviousChapterThresholdSeconds = c.PreviousChapterThresholdSeconds,
+            ResumeRewindSeconds = Math.Clamp(c.ResumeRewindSeconds, 0, 120),
+            PreviousChapterThresholdSeconds = Math.Clamp(c.PreviousChapterThresholdSeconds, 0, 60),
             ShowHomeShelf = c.ShowHomeShelf,
             ShowDetailButtons = c.ShowDetailButtons,
             AlwaysShowNativeStopButton = c.AlwaysShowNativeStopButton,
