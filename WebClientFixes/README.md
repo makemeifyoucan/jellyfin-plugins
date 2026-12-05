@@ -135,12 +135,14 @@ What counts, for each fix:
   `?<build hash>?deferred=true`. With `&ts=<time>` after it is the bug (and it is redirected, as the fix always does);
   without, a clean pass: an app that no longer adds the time. The fix's own redirect target has that shape too, but it
   always follows a request with the time from the same start, whose bug has ended the check by then (on until the next
-  upgrade). A script request carries no sign-in, so it tells something only from an address the Android app was signed
-  in from in the last 7 days, and for that sign-in's device (of several behind one address, the one its user agent's
-  model names, else the latest): from anywhere else it is no clean pass and no bug (still redirected while the fix is
-  on; watching, left as it came), so an invented user agent can't retire the fix or keep it on. So the check follows the apps in use, not
-  Jellyfin: it retires the fix only once every app that starts has stopped adding the time, and watching, the first
-  start of an older app brings it back, and is redirected.
+  upgrade). A script request carries no sign-in, so a clean pass counts only from an address the Android app was
+  signed in from in the last 7 days, and for that sign-in's device (of several behind one address, the one its user
+  agent's model names, else the address itself, as one device): an invented user agent from anywhere else can't retire
+  the fix. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
+  phone on mobile data starts from a new address each time. Behind a reverse proxy, clean passes count only once it is
+  a known proxy in Jellyfin's networking settings (until then every request seems to come from the proxy). So the check
+  follows the apps in use, not Jellyfin: it retires the fix only once every app that starts has stopped adding the
+  time, and watching, the first start of an older app brings it back, and is redirected.
 - `app-notification`: not checked. jellyfin-web sending the notification a speed (`playbackRate`) wouldn't show that
   the app uses it: the app copies a fixed list of keys (`NativeInterface.kt` `updateMediaSession`) and sets 1x itself
   (`MediaExtensions.kt`). So the fix sends listening time without the speed, whatever jellyfin-web sends (an app that
@@ -386,12 +388,15 @@ it. The target goes through Jellyfin untouched, so the script is served to the a
 header is added to it: it carries the build hash, but a plugin that rewrites jellyfin-web's files as they are served
 can change it under the same hash, and the web view keeps it anyway on Jellyfin's ETag and Last-Modified (fresh by
 their age, then a 304). Each redirect counts in *Stepped in* once an hour per device (every start of the app steps
-in), and it records its checks itself, but only from an address the Android app was signed in from lately, and for
-that sign-in's device and app (`Web/AndroidSignIns.cs`: Jellyfin's session events, a session starting and its activity,
-with the address Jellyfin gave it; kept in memory, 7 days, 500 devices at most). The request's own address is worked
-out as Jellyfin's forwarded headers will give it further on (its options, on a copy of the request), so behind a
-reverse proxy Jellyfin knows it is the client's. After a server restart, an app's start counts from its next start
-(the app signs in just after the script request).
+in), and it records its checks itself. *Stepped in* and clean passes count only from an address the Android app was
+signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`: Jellyfin's session events, a
+session starting and its activity, with the address Jellyfin gave it; kept in memory, 7 days, 500 address and device
+pairs at most); of several devices signed in there, the one the user agent's model names, else the address as one
+"Android device" (an app signs in with the phone's name, often not its model). A bug counts from anywhere, for no
+device. The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options,
+on a copy of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For`
+left over (a proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a
+server restart, an app's start counts from its next start (the app signs in just after the script request).
 
 ## Adding a fix for a new Jellyfin bug
 

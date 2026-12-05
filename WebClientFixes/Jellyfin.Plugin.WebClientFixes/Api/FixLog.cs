@@ -78,8 +78,8 @@ public sealed class FixLog : IDisposable
 
         var at = now ?? DateTime.UtcNow;
         count = Math.Clamp(count, 1, MaxCount); // scripts from before 0.11 send none: once
-        // All three come from the device (its sign-in names the device and app; app-script-cache's are the app's latest
-        // sign-in from its script request's address): one log line each, nothing forged.
+        // All three come from the device (its sign-in names the device and app; app-script-cache's are the app's sign-in
+        // from its script request's address): one log line each, nothing forged.
         detail = Clean(detail, 200);
         device = Clean(device, 100);
         client = Clean(client, 100);

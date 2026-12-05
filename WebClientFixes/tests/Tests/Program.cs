@@ -409,6 +409,17 @@ var pagesOff = new FixRetirement(Path.Combine(dir, "pagesoff", "retirement.json"
 pagesOff.OnStartup(new Version(12, 9, 0), new PluginConfiguration { AutoRetire = false });
 Check("0.15 retire: with AutoRetire off a FixedIn retires nothing", S(pagesOff, "dashboard-pages").Mode == FixMode.Active);
 
+// 0.18.1 (review): a fix checked before a plugin update and not after (app-notification) isn't left in its check
+var checkedNotification = FixCatalog.All.Select(f => f.Id == "app-notification" ? f with { Checks = FixCatalog.Evidence } : f).ToList();
+var noneFile = Path.Combine(dir, "nolongerchecked", "retirement.json");
+var noneBefore = new FixRetirement(noneFile, rlog, () => now, checkedNotification);
+noneBefore.OnStartup(new Version(12, 4, 0), pconf);
+noneBefore.OnStartup(new Version(12, 5, 0), pconf);
+var noneWasChecking = S(noneBefore, "app-notification").Mode == FixMode.Checking;
+var noneAfter = new FixRetirement(noneFile, rlog, () => now);
+noneAfter.OnStartup(new Version(12, 5, 0), pconf);
+Check("0.18.1 retire: a fix being checked when a plugin update stops checking it: back on at the next start, saying why", noneWasChecking && S(noneAfter, "app-notification").Mode == FixMode.Active && S(noneAfter, "app-notification").Reason!.Contains("isn't checked", StringComparison.Ordinal) && noneAfter.Modes(pconf).Fix.Contains("app-notification") && !noneAfter.Modes(pconf).Check.Contains("app-notification"), S(noneAfter, "app-notification").Reason);
+
 // 0.15 (review): device ids come from the device, so a check keeps track of a bounded number of them
 var cap = new FixRetirement(Path.Combine(dir, "cap", "retirement.json"), rlog, () => now);
 cap.OnStartup(new Version(12, 5, 0), pconf);
@@ -1048,7 +1059,7 @@ signIns.Note(AppSession("Pixel 8", "10.1.0.2"));
 siClock.Now += TimeSpan.FromMinutes(1);
 signIns.Note(AppSession("SM-X200", "10.1.0.2"));
 var tabletSignIn = signIns.Find("10.1.0.2", null);
-Check("0.18.1 app-script-cache sign-ins: behind one address, the device the user agent names, else the latest; another address has none", signIns.Find("10.1.0.2", "Pixel 8")?.Device == "Pixel 8" && tabletSignIn is { Device: "SM-X200", DeviceId: "SM-X200-id", Client: "Jellyfin for Android" } && signIns.Find("10.1.0.2", "Pixel 6")?.Device == "SM-X200" && signIns.Find("10.1.0.3", "Pixel 8") is null, tabletSignIn?.ToString());
+Check("0.18.1 app-script-cache sign-ins: behind one address, the device the user agent names; none named, the address itself (one device, whichever it is); another address has none", signIns.Find("10.1.0.2", "Pixel 8") is { Device: "Pixel 8", DeviceId: "Pixel 8-id" } && tabletSignIn is { Device: "an Android device", DeviceId: "android@10.1.0.2", Client: "Jellyfin for Android" } && signIns.Find("10.1.0.2", "Pixel 6")?.DeviceId == "android@10.1.0.2" && signIns.Find("10.1.0.3", "Pixel 8") is null, tabletSignIn?.ToString());
 siClock.Now += AndroidSignIns.Recent - TimeSpan.FromSeconds(30);
 var olderGone = signIns.Find("10.1.0.2", "Pixel 8")?.Device;
 siClock.Now += TimeSpan.FromMinutes(1);
@@ -1063,6 +1074,46 @@ for (var i = 0; i <= AndroidSignIns.MaxKept; i++)
 }
 
 Check("0.18.1 app-script-cache sign-ins: at most MaxKept devices' addresses; past it, the one seen longest ago goes", manySignIns.Find("10.2.0.0", null) is null && manySignIns.Find("10.2.0.1", null)?.Device == "Phone 1" && manySignIns.Find($"10.2.{AndroidSignIns.MaxKept / 256}.{AndroidSignIns.MaxKept % 256}", null)?.Device == "Phone " + AndroidSignIns.MaxKept);
+
+// The script request's client address, as Jellyfin gives a session's: through a proxy Jellyfin knows (the loopback, as
+// its ConfigureForwardHeaders sets one up), the forwarded one; with an X-Forwarded-For left over, none. The request
+// itself is left as it came (Jellyfin's UseForwardedHeaders reads it later).
+string? AddressOf(string peer, string? forwardedFor, bool knownProxy)
+{
+    var services = new ServiceCollection().AddOptions();
+    if (knownProxy)
+    {
+        services.Configure<ForwardedHeadersOptions>(o =>
+        {
+            o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+            o.ForwardLimit = null;
+        });
+    }
+
+    var context = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+    context.Connection.RemoteIpAddress = IPAddress.Parse(peer);
+    if (forwardedFor is not null)
+    {
+        context.Request.Headers["X-Forwarded-For"] = forwardedFor;
+    }
+
+    var address = AppScriptCacheStartupFilter.ClientAddress(context);
+    return context.Request.Headers["X-Forwarded-For"].ToString() == (forwardedFor ?? string.Empty) && context.Connection.RemoteIpAddress.Equals(IPAddress.Parse(peer)) ? address : "request changed";
+}
+
+var bareContext = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+bareContext.Connection.RemoteIpAddress = IPAddress.Parse("10.1.0.6");
+var addresses = new[]
+{
+    AddressOf("::ffff:10.1.0.5", null, knownProxy: false),
+    AddressOf("10.1.0.5", "203.0.113.7", knownProxy: false),
+    AddressOf("127.0.0.1", null, knownProxy: true),
+    AddressOf("127.0.0.1", "203.0.113.7", knownProxy: true),
+    AddressOf("192.0.2.10", "203.0.113.7", knownProxy: true),
+    AddressOf("127.0.0.1", "198.51.100.1, 203.0.113.7", knownProxy: true),
+    AppScriptCacheStartupFilter.ClientAddress(bareContext),
+};
+Check("0.18.1 app-script-cache address: the peer's (IPv4 unmapped) without a proxy; a forwarded one only through a known proxy; none through a proxy Jellyfin doesn't know (no forwarding, an unknown peer, or one more hop left over); the request untouched", string.Join(",", addresses.Select(a => a ?? "none")) == "10.1.0.5,none,127.0.0.1,203.0.113.7,none,none,10.1.0.6", string.Join(",", addresses.Select(a => a ?? "none")));
 
 var scLogger = new ListLogger();
 var scLog = new FixLog(scLogger);
@@ -1156,7 +1207,7 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     var otherDevice = await Start(agent: TabletAgent, soon: true);
     var steppedSoon = ScStepped();
     var nextHour = await Start();
-    Check("0.17.1 app-script-cache: every start redirected; a device counted once an hour (one without a user agent: the latest sign-in), another device signed in from there apart", sameHour == redirected && otherDevice == redirected && nextHour == redirected && steppedSoon == 2 && ScStepped() == 3 && scLogger.Lines.Count(l => l.Contains("SM-X200 (Jellyfin for Android)", StringComparison.Ordinal)) == 1, $"stepped {steppedSoon} then {ScStepped()} {string.Join(" | ", scLogger.Lines)}");
+    Check("0.17.1 app-script-cache: every start redirected; a device counted once an hour, another device signed in from there apart (each the one its user agent names)", sameHour == redirected && otherDevice == redirected && nextHour == redirected && steppedSoon == 2 && ScStepped() == 3 && scLogger.Lines.Count(l => l.Contains("SM-X200 (Jellyfin for Android)", StringComparison.Ordinal)) == 1, $"stepped {steppedSoon} then {ScStepped()} {string.Join(" | ", scLogger.Lines)}");
 
     // Through a reverse proxy Jellyfin knows: the client's address, as Jellyfin's own forwarded headers give it.
     var viaProxy = await Start(forwardedFor: "203.0.113.7");
@@ -1184,8 +1235,8 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     var switchedOn = await Start();
     Check("0.17.1 app-script-cache: switched off: passed on as it came, not counted; back on, no restart: redirected", Passed(switchedOff) && scServed.Count == 1 && switchedOn == redirected && ScStepped() == 5, $"{switchedOff} {switchedOn}");
 
-    // Checking, after a Jellyfin upgrade: an app without ts a clean pass; one with ts the bug, redirected all the same.
-    // Each only from an address an app signed in from: from elsewhere, a request tells nothing.
+    // Checking, after a Jellyfin upgrade: an app without ts a clean pass, only from an address an app signed in from;
+    // one with ts the bug from anywhere (it can only keep the fix on), redirected all the same.
     scRetire.OnStartup(new Version(12, 5, 0), cfg);
     var scChecking = scRetire.Modes(cfg).Check.Contains("app-script-cache");
     var cleanStart = await Start("?" + ScHash + "?deferred=true");
@@ -1194,14 +1245,17 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     var browserChecked = await Start("?" + ScHash, agent: TabletAgent);
     Check("0.17.1 app-script-cache: checking, a browser's request tells nothing", Passed(browserChecked) && S(scRetire, "app-script-cache").Clean == 1 && S(scRetire, "app-script-cache").Mode == FixMode.Checking);
     var strangerClean = await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
-    var strangerBug = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
-    var strangerState = S(scRetire, "app-script-cache");
-    Check("0.18.1 app-script-cache: checking, from an address no app signed in from: without ts no clean pass, with ts no bug (redirected, the fix being on), not counted", Passed(strangerClean) && strangerBug == redirected && strangerState.Mode == FixMode.Checking && strangerState.Clean == 1 && ScStepped() == 5, $"{strangerState.Mode} {strangerState.Clean} {strangerState.Reason}");
+    var strangerCleanState = S(scRetire, "app-script-cache");
+    Check("0.18.1 app-script-cache: checking, without ts from an address no app signed in from: no clean pass, not counted", Passed(strangerClean) && strangerCleanState.Mode == FixMode.Checking && strangerCleanState.Clean == 1 && ScStepped() == 5, $"{strangerCleanState.Mode} {strangerCleanState.Clean}");
     var checkedBug = await Start(agent: TabletAgent);
     var bugState = S(scRetire, "app-script-cache");
     var afterBug = await Start("?" + ScHash + "?deferred=true", agent: TabletAgent, soon: true);
     var afterBugState = S(scRetire, "app-script-cache");
     Check("0.17.1 app-script-cache: checking, a request with ts: the bug (on until the next upgrade), redirected all the same; the redirect's target counts for nothing", checkedBug == redirected && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on SM-X200: the Android app asked for jellyfin-web's main script with a new URL", StringComparison.Ordinal) && ScStepped() == 6 && Passed(afterBug) && afterBugState.Mode == FixMode.Active && afterBugState.Clean == bugState.Clean, bugState.Reason);
+    scRetire.OnStartup(new Version(12, 5, 1), cfg);
+    var strangerBug = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
+    var strangerBugState = S(scRetire, "app-script-cache");
+    Check("0.18.1 app-script-cache: checking, a request with ts from an address no app signed in from: the bug all the same, for no device (its user agent names none), redirected, not counted", strangerBug == redirected && strangerBugState.Mode == FixMode.Active && strangerBugState.Reason!.Contains("still needs it (the Android app asked", StringComparison.Ordinal) && !strangerBugState.Reason.Contains("Pixel 5", StringComparison.Ordinal) && ScStepped() == 6, strangerBugState.Reason);
 
     // Watching (off, after clean passes from apps without ts): a request with ts brings it back, and is redirected.
     scRetire.OnStartup(new Version(12, 6, 0), cfg);
@@ -1215,12 +1269,12 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 6", StringComparison.Ordinal));
     var scWatched = S(scRetire, "app-script-cache").Mode == FixMode.Watching && scRetire.Modes(cfg).Watch.Contains("app-script-cache");
     var watchedClean = await Start("?" + ScHash + "?deferred=true");
-    var strangerWatched = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
-    var strangerWatchedState = S(scRetire, "app-script-cache").Mode;
-    var cameBack = await Start();
+    var cameBack = await Start(agent: PixelAgent.Replace("Pixel 8", "Pixel 5", StringComparison.Ordinal), forwardedFor: "198.51.100.9");
     var backState = S(scRetire, "app-script-cache");
-    Check("0.17.1 app-script-cache: watched after clean passes (an app without ts passed on); then a request with ts: back on, and redirected", scWatched && Passed(watchedClean) && cameBack == redirected && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && ScStepped() == 7, $"{scWatched} {cameBack} {backState.Mode} {backState.Reason}");
-    Check("0.18.1 app-script-cache: watching, a request with ts from an address no app signed in from: left as it came, still watching", Passed(strangerWatched) && strangerWatchedState == FixMode.Watching, $"{strangerWatched} {strangerWatchedState}");
+    Check("0.17.1 app-script-cache: watched after clean passes (an app without ts passed on); then a request with ts, from anywhere (a phone on mobile data): back on, for no device, and redirected", scWatched && Passed(watchedClean) && cameBack == redirected && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && !backState.Reason.Contains("Pixel 5", StringComparison.Ordinal) && ScStepped() == 6, $"{scWatched} {cameBack} {backState.Mode} {backState.Reason}");
+    // Chrome's reduced user agent ("K") names no model: of the six devices signed in from there, the address counts as one.
+    var reducedAgent = await Start(agent: "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36");
+    Check("0.18.1 app-script-cache: a user agent naming no model, from an address several devices signed in from: counted once, as the address's Android device", reducedAgent == redirected && ScStepped() == 7 && scLogger.Lines[^1].Contains("an Android device (Jellyfin for Android)", StringComparison.Ordinal), $"{ScStepped()} {scLogger.Lines[^1]}");
 
     // Retired (a Jellyfin listed as having fixed it): left alone.
     var scFixedCatalog = FixCatalog.All.Select(f => f.Id == "app-script-cache" ? f with { FixedIn = new Version(12, 12) } : f).ToList();

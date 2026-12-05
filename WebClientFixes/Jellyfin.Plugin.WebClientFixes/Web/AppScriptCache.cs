@@ -35,11 +35,12 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Checking: a request with ts is the bug (redirected all the same); a deferred=true request with the build hash and no
 /// ts is a clean pass: an app that no longer adds ts. The fix's own redirect target has that shape too, but it always
 /// follows a request with ts from the same start, whose bug ended the check (on until the next upgrade). Watching (off):
-/// a request with ts brings the fix back for every device, and is redirected. A script request carries no sign-in, so
-/// each of these counts (Stepped in, a clean pass, a bug) only from an address the Android app was signed in from lately,
-/// and for that sign-in's device (<see cref="AndroidSignIns"/>): an invented user agent, from anywhere else, counts for
-/// nothing. A request from elsewhere is redirected all the same while the fix is on; watching, it's left as it came.
-/// Stepped in counts a device once an hour: every start of the app steps in.
+/// a request with ts brings the fix back for every device, and is redirected. A script request carries no sign-in, so a
+/// clean pass and Stepped in count only from an address the Android app was signed in from lately, for that sign-in's
+/// device (<see cref="AndroidSignIns"/>): an invented user agent from anywhere else can't retire the fix or name a
+/// device. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
+/// phone on mobile data starts from a new address each time. Stepped in counts a device once an hour: every start of
+/// the app steps in.
 /// </summary>
 public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
 {
@@ -130,19 +131,14 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         }
 
         var signIn = SignedIn(context);
-        if (signIn is null && mode == FixMode.Watching)
+        if (mode != FixMode.Active)
         {
-            return next(); // off, and nothing vouches for this request to bring it back
+            // Checking, the bug; watching, it brings the fix back on, for every device and for this request.
+            FixRetirement.Current?.Record(FixId, CheckResult.Bug, signIn?.DeviceId, signIn?.Device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
         }
 
         if (signIn is not null)
         {
-            if (mode != FixMode.Active)
-            {
-                // Checking, the bug; watching, it brings the fix back on, for every device and for this request.
-                FixRetirement.Current?.Record(FixId, CheckResult.Bug, signIn.DeviceId, signIn.Device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
-            }
-
             var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
             context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, signIn.DeviceId, signIn.Device, signIn.Client, "sent jellyfin-web's main script to its cached URL", CountEvery, now);
         }
@@ -156,31 +152,36 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         return Task.CompletedTask;
     }
 
-    // The Android app's recent sign-in from this request's address, the one its user agent names first; null if none.
-    private static AndroidSignIns.SignIn? SignedIn(HttpContext context) => context.RequestServices.GetService<AndroidSignIns>()
-        ?.Find(ClientAddress(context), DeviceName(context.Request.Headers[HeaderNames.UserAgent].ToString()));
+    // The Android app's recent sign-in from this request's address (see AndroidSignIns.Find); null if none.
+    private static AndroidSignIns.SignIn? SignedIn(HttpContext context) => ClientAddress(context) is { } address
+        ? context.RequestServices.GetService<AndroidSignIns>()?.Find(address, DeviceName(context.Request.Headers[HeaderNames.UserAgent].ToString()))
+        : null;
 
-    // The address Jellyfin gives this request's client, as it gives a session's (GetNormalizedRemoteIP): through a reverse
-    // proxy Jellyfin knows, its forwarded headers as Jellyfin's own UseForwardedHeaders reads them later on, with its
-    // options. Worked out on a copy (every header: the proto and host ones can stop forwarding), so the request goes on
-    // as it came.
-    private static string ClientAddress(HttpContext context)
+    /// <summary>
+    /// The address Jellyfin gives this request's client, as it gives a session's (GetNormalizedRemoteIP): through a reverse
+    /// proxy Jellyfin knows, its forwarded headers as Jellyfin's own UseForwardedHeaders reads them later on, with its
+    /// options, on a copy (every header: the proto and host ones can stop forwarding), so the request goes on as it came.
+    /// Null when an X-Forwarded-For is left over: a proxy Jellyfin doesn't know stands in between, and every request
+    /// through it, from anywhere, would have its address. For tests too.
+    /// </summary>
+    public static string? ClientAddress(HttpContext context)
     {
         var options = context.RequestServices.GetService<IOptions<ForwardedHeadersOptions>>();
-        if (options is null || options.Value.ForwardedHeaders == ForwardedHeaders.None)
+        var at = context;
+        if (options is not null && options.Value.ForwardedHeaders != ForwardedHeaders.None)
         {
-            return context.GetNormalizedRemoteIP().ToString();
+            at = new DefaultHttpContext();
+            at.Connection.RemoteIpAddress = context.Connection.RemoteIpAddress;
+            foreach (var header in context.Request.Headers)
+            {
+                at.Request.Headers[header.Key] = header.Value;
+            }
+
+            var loggers = context.RequestServices.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
+            new ForwardedHeadersMiddleware(_ => Task.CompletedTask, loggers, options).ApplyForwarders(at);
         }
 
-        var copy = new DefaultHttpContext();
-        copy.Connection.RemoteIpAddress = context.Connection.RemoteIpAddress;
-        foreach (var header in context.Request.Headers)
-        {
-            copy.Request.Headers[header.Key] = header.Value;
-        }
-
-        var loggers = context.RequestServices.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
-        new ForwardedHeadersMiddleware(_ => Task.CompletedTask, loggers, options).ApplyForwarders(copy);
-        return copy.GetNormalizedRemoteIP().ToString();
+        var forwardedFor = options?.Value.ForwardedForHeaderName ?? ForwardedHeadersDefaults.XForwardedForHeaderName;
+        return at.Request.Headers.ContainsKey(forwardedFor) ? null : at.GetNormalizedRemoteIP().ToString();
     }
 }
