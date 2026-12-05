@@ -62,7 +62,6 @@ public sealed class ClientController : AudiobooksControllerBase
             AlwaysShowNativeStopButton = c.AlwaysShowNativeStopButton,
             HomeShelfLimit = Math.Clamp(c.HomeShelfLimit, 1, 50),
             ShowRecentlyAddedShelf = c.ShowRecentlyAddedShelf,
-            ShowNextInSeries = c.ShowNextInSeries,
             ShowListenAgainShelf = c.ShowListenAgainShelf,
             ShowNewInSeriesShelf = c.ShowNewInSeriesShelf,
             SmartRewind = c.SmartRewind,

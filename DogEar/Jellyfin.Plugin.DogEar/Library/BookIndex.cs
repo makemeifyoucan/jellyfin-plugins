@@ -164,12 +164,23 @@ public sealed class BookIndex : IDisposable
     /// </summary>
     public static IEnumerable<IGrouping<string, (T Item, BookLocation Loc)>> GroupFiles<T>(IEnumerable<T> items, Func<T, string> pathOf, IReadOnlyList<string> roots)
     {
+        var trimmed = roots.Select(r => r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).ToList();
+
+        // A book's files share a folder, and the folder alone decides where they belong, so it's parsed once. A loose
+        // file is its own book (its key and title come from its name): parsed each time.
+        var byFolder = new Dictionary<string, BookLocation>(StringComparer.Ordinal);
         return items
             .Select(i =>
             {
                 var path = pathOf(i);
-                var root = FindRoot(roots, path);
-                return (Item: i, Loc: BookPathParser.Parse(root ?? string.Empty, path));
+                var folder = Path.GetDirectoryName(path) ?? string.Empty;
+                if (!byFolder.TryGetValue(folder, out var loc) || loc.BookFolderPath is null)
+                {
+                    loc = BookPathParser.Parse(FindRoot(trimmed, path) ?? string.Empty, path);
+                    byFolder[folder] = loc;
+                }
+
+                return (Item: i, Loc: loc);
             })
             .GroupBy(x => x.Loc.Key, StringComparer.Ordinal);
     }
@@ -192,12 +203,12 @@ public sealed class BookIndex : IDisposable
         return list.OrderBy(pathOf, NaturalStringComparer.Instance).ToList();
     }
 
+    // The deepest root the path is under; roots come without a trailing separator.
     private static string? FindRoot(IReadOnlyList<string> roots, string path)
     {
         string? best = null;
-        foreach (var r in roots)
+        foreach (var root in roots)
         {
-            var root = r.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)
                 && (best is null || root.Length > best.Length))
             {

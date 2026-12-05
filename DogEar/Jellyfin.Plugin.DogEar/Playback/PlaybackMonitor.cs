@@ -92,11 +92,6 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             var finished = runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks;
-            if (!finished && existing is not { F: false })
-            {
-                _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
-            }
-
             SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
     }
@@ -136,11 +131,6 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 // Stopped almost immediately after a resume: keep the earlier position.
                 continue;
-            }
-
-            if (!finished && prior is not { F: false })
-            {
-                _books.ListeningAgain(book ??= _books.Index.FindByAnyId(e.Item.Id), user, e.Item.Id);
             }
 
             SetProgress(user, e.Item.Id, ref book, finished ? runtime : pos, finished);
@@ -268,7 +258,7 @@ public sealed class PlaybackMonitor : IHostedService
             book ??= _books.Index.FindByAnyId(itemId);
         }
 
-        _books.SetFileProgress(finished ? book : null, user, itemId, ticks, finished, _books.Index.KeyOf(itemId));
+        _books.SetFileProgress(book, user, itemId, ticks, finished, _books.Index.KeyOf(itemId));
     }
 
     private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)

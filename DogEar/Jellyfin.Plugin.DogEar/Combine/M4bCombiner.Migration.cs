@@ -103,15 +103,11 @@ public sealed partial class M4bCombiner
 
         foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))
         {
-            _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(b => new Bookmark
+            _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(b =>
             {
-                Id = b.Id,
-                FileIndex = 0,
-                PositionTicks = b.BookPositionTicks,
-                Note = b.Note,
-                CreatedUtc = b.CreatedUtc,
-                S = key?.Size,
-                N = key?.Name
+                var moved = new Bookmark { Id = b.Id, FileIndex = 0, PositionTicks = b.BookPositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc };
+                moved.Follow(key);
+                return moved;
             }));
         }
 

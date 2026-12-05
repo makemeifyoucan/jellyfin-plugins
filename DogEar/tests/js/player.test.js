@@ -82,7 +82,7 @@ async function setup(hash, overrides) {
     const calls = [];
     const routes = {
         'Audiobooks/Client/Config': { SkipBackSeconds: 30, SkipForwardSeconds: 30, ResumeRewindSeconds: 5, PreviousChapterThresholdSeconds: 5, ShowHomeShelf: true, ShowDetailButtons: true, AlwaysShowNativeStopButton: true, HomeShelfLimit: 12, IsAdmin: true,
-            ShowRecentlyAddedShelf: true, ShowNextInSeries: true, HideNativeContinueListening: true, OpenLibrariesInBrowser: true, LibraryIds: ['abc00000000000000000000000000001'], CardScale: 1.25, TextScale: 1.1 },
+            ShowRecentlyAddedShelf: true, HideNativeContinueListening: true, OpenLibrariesInBrowser: true, LibraryIds: ['abc00000000000000000000000000001'], CardScale: 1.25, TextScale: 1.1 },
         'Audiobooks/Home': { ContinueListening: [single.Book, Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension', NextInSeries: true, Progress: { IsStarted: false, IsFinished: false, Percent: 0 } })], RecentlyAdded: [multi.Book], Sections: DEFAULT_SECTIONS },
         'Audiobooks/Locate/fedc0000000000000000000000000001': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book1', Author: 'Andy Weir' },
         'Audiobooks/Locate/fedc0000000000000000000000000002': { LibraryId: 'abc00000000000000000000000000001', Author: 'Brandon Sanderson', Series: 'Mistborn' },
@@ -113,6 +113,8 @@ async function setup(hash, overrides) {
     delete extra.__storage;
     const apiExtra = extra.__api; // more of Jellyfin's ApiClient: (calls) => methods
     delete extra.__api;
+    const beforeScript = extra.__before; // (document) => changes to the page before the plugin's script runs
+    delete extra.__before;
     Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
     Object.assign(routes, extra);
     const parse = url => {
@@ -157,7 +159,14 @@ async function setup(hash, overrides) {
     if (withAudio) {
         installFakeAudio(w);
     }
+    if (beforeScript) {
+        beforeScript(w.document);
+    }
     w.eval(script);
+    // A test's last action can leave the page watcher's turn (a microtask) still to come: close after it, while the
+    // window still has its globals, as a browser would have run it.
+    const close = w.close.bind(w);
+    w.close = () => { Promise.resolve().then(close); };
     await wait(300);
     return { w, calls, handlers, doc: w.document, routes };
 }
@@ -893,13 +902,13 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const a = addAudio(w, CRED, 28 * 60 - 6); // 6 s before the end credits
         await wait(1300);
         const banner = doc.querySelector('.abp-upnext');
-        check('up next shown in the last seconds', banner && banner.classList.contains('abp-open') && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
+        check('up next shown in the last seconds', banner && !banner.classList.contains('upNextDialog-hidden') && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
         a.currentTime = 28 * 60 + 1; // the story is over
         await wait(1300);
         check('book marked finished', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1);
         check('next book started', posted(calls, 'Audiobooks/Books/book6/Play').length === 1);
         check('end credits not played to the end (no stop needed)', !calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop'));
-        check('banner closed', !doc.querySelector('.abp-upnext.abp-open'));
+        check('banner closed', !doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)'));
         w.close();
     }
 
@@ -909,7 +918,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const a = addAudio(w, CRED, 28 * 60 - 6);
         await wait(1300);
         doc.querySelector('.abp-upnext [data-act="cancel"]').click();
-        check('cancel hides up next', !doc.querySelector('.abp-upnext.abp-open'));
+        check('cancel hides up next', !doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)'));
         check('hidden up next is out of reach of focus (not only faded out)', doc.querySelector('.abp-upnext').classList.contains('hide'));
         a.currentTime = 28 * 60 + 2;
         await wait(1300);
@@ -1045,7 +1054,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('boost button offered', !!btn);
         btn.click();
         const input = src.out[0];
-        check('boost on: compressor in the chain', input.out[0].kind === 'compressor' && input.out[0].out[0].kind === 'gain' && btn.classList.contains('abp-active'));
+        check('boost on: compressor in the chain', input.out[0].kind === 'compressor' && input.out[0].out[0].kind === 'gain' && btn.classList.contains('buttonActive'));
         const boostSaves = () => calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Settings').map(c => c.body.Boost);
         check('boost remembered per book, on the server', boostSaves().join() === 'true' && w.localStorage.getItem('abp.boost.book1') === null, boostSaves().join());
         btn.click();
@@ -1060,7 +1069,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('no context until the listener asks', !w.__contexts);
         await openQueue(w);
         doc.querySelector('.abp-player [data-act="boost"]').click();
-        check('boost makes its own graph on a tap', w.__contexts === 1 && doc.querySelector('.abp-player [data-act="boost"]').classList.contains('abp-active'));
+        check('boost makes its own graph on a tap', w.__contexts === 1 && doc.querySelector('.abp-player [data-act="boost"]').classList.contains('buttonActive'));
         w.close();
     }
     {
@@ -1295,7 +1304,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         q('[data-act="boost"]').click();
         await wait(50);
         m = sent().pop();
-        check('cast: voice boost, switched there', m.op === 'boost' && m.on === true && q('[data-act="boost"]').classList.contains('abp-active'), JSON.stringify(m));
+        check('cast: voice boost, switched there', m.op === 'boost' && m.on === true && q('[data-act="boost"]').classList.contains('buttonActive'), JSON.stringify(m));
         // Jellyfin's bar moves only at the device's reports: DogEar writes the chapter's position each second.
         const jf = jellyfinBar(w, pm, away);
         jf.update(25 * 60, 30 * 60);
@@ -1873,6 +1882,70 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('unknown order: continue listening at Jellyfin\'s, recently added under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
         w.close();
     }
+    // ---------------- the rows go up in the same change that brings Jellyfin's sections, not after the page watcher's
+    // 50 ms wait (on a phone that wait, behind Jellyfin drawing its page, put them up to a quarter of a second late)
+    {
+        // Home before Jellyfin has its sections: the container without its name or slots. homesections.js
+        // loadSections fills it with the slots and names it in one step, once the libraries are known.
+        const bare = doc => { const c = doc.querySelector('.homeSectionsContainer'); c.className = 'sections'; c.innerHTML = ''; };
+        const { w, doc, calls } = await setup('#/home', { __before: bare });
+        const elem = doc.querySelector('.sections');
+        check('home sections not built yet: the rows have their books and wait off the page', calls.some(c => c.path === 'Audiobooks/Home') && !doc.querySelector('.abp-shelf'));
+        const build = () => { elem.innerHTML = HOME_SLOTS; elem.classList.add('homeSectionsContainer'); };
+        const inPlace = () => {
+            const cl = elem.querySelector('.abp-shelf-cl'), ra = elem.querySelector('.abp-shelf-ra');
+            return !!cl && cl.nextElementSibling === elem.querySelector('.section2') && !!ra && ra.nextElementSibling === elem.querySelector('.section6') &&
+                doc.querySelectorAll('.abp-shelf-cl, .abp-shelf-ra').length === 2;
+        };
+        // Pages Jellyfin keeps hidden, and a tab that isn't showing, with sections of their own: not where the rows go.
+        const hidden = doc.createElement('div');
+        hidden.className = 'page hide';
+        hidden.innerHTML = '<div class="homeSectionsContainer">' + HOME_SLOTS + '</div>';
+        const otherTab = doc.createElement('div');
+        otherTab.className = 'page';
+        otherTab.innerHTML = '<div class="tabContent pageTabContent"><div class="homeSectionsContainer">' + HOME_SLOTS + '</div></div>';
+        doc.body.insertBefore(otherTab, doc.body.firstChild);
+        doc.body.insertBefore(hidden, doc.body.firstChild);
+        build();
+        await Promise.resolve(); // the page watcher's turn comes in the same change (a microtask), before any timer
+        check('sections built: the rows go up in the same change, above their slots', inPlace(),
+            [...elem.children].map(c => c.className.split(' ').pop()).join(','));
+        check('sections built: not into a hidden page or a tab that isn\'t showing', !hidden.querySelector('.abp-shelf') && !otherTab.querySelector('.abp-shelf'));
+        hidden.remove();
+        otherTab.remove();
+        await wait(120);
+        elem.innerHTML = HOME_SLOTS; // Jellyfin rebuilds its sections (Settings › Home changed)
+        await Promise.resolve();
+        check('sections rebuilt: the rows are back in the same change', inPlace());
+        await wait(300);
+        check('and stay put', inPlace());
+        // Something that takes the rows off whenever they go up: they go back at most about every 50 ms, without a loop.
+        let removed = 0;
+        new w.MutationObserver(() => {
+            const rows = elem.querySelectorAll('.abp-shelf');
+            if (rows.length) {
+                removed++;
+                rows.forEach(r => r.remove());
+            }
+        }).observe(elem, { childList: true });
+        elem.appendChild(doc.createElement('div'));
+        await wait(500);
+        check('rows taken off again and again: put back at most about every 50 ms, no loop', removed > 0 && removed < 40, removed);
+        w.close();
+    }
+    {
+        // The rows have their books while another page shows: Jellyfin building home sections there doesn't bring them.
+        const bare = doc => { const c = doc.querySelector('.homeSectionsContainer'); c.className = 'sections'; c.innerHTML = ''; };
+        const { w, doc } = await setup('#/home', { __before: bare });
+        w.location.hash = '#/queue';
+        await wait(150);
+        const elem = doc.querySelector('.sections');
+        elem.innerHTML = HOME_SLOTS;
+        elem.classList.add('homeSectionsContainer');
+        await wait(150);
+        check('not on home: the rows stay off the page', !elem.querySelector('.abp-shelf'));
+        w.close();
+    }
 
     // ---------------- sleep timer: a fade cut short gives the volume back (Jellyfin saves the element's volume as the
     // listener's own); the timer waits while the book is paused, and is over after a long pause
@@ -2036,6 +2109,27 @@ function addAudio(w, itemId, seconds, opts = {}) {
         a.setAttribute('src', 'http://srv/Audio/aaaa1111aaaa1111aaaa1111aaaa1111/stream.m4b?Static=true');
         await wait(1500);
         check('the book later: not paused by the timer set before the music', a.__pauses === pauses && !a.paused);
+        w.close();
+    }
+
+    // ---------------- a change to the playing book (a favourite) reloads the player's copy, keeping this device's speed
+    {
+        const { w, doc, calls } = await setup('#/home', Object.assign(withSettings({ Speed: 2 }), { __audio: true, __cfg: CFG16 }));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60, { rateEvents: true });
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="speed"]').click();
+        await wait(20);
+        [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '1.5×').click();
+        await wait(200);
+        const gets = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length;
+        const before = gets();
+        doc.querySelector('.abp-player [data-act="favorite"]').click();
+        await wait(300);
+        check('favourite while playing: the player\'s copy of the book reloaded', calls.some(c => c.type === 'FAVORITE' && c.path === 'book1') && gets() > before);
+        a.dispatchEvent(new w.Event('loadedmetadata')); // the next file: its speed is the book's
+        await wait(50);
+        check('...with the speed set here, not the older one the server answered with', a.playbackRate === 1.5, String(a.playbackRate));
         w.close();
     }
 

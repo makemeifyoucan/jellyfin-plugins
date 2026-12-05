@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.7.1.0",
+        "changelog": "the home rows show with Jellyfin's own. DogEar's rows usually have their books before Jellyfin draws the home screen, but they waited for a check that came only after Jellyfin had drawn it, so on phones they appeared a moment after Jellyfin's rows. They now go up in the same moment as Jellyfin's sections: measured in Jellyfin 12.4 at a phone's speed, within 40 ms of Jellyfin's first row instead of 140-195 ms after it. Jellyfin's own home screen comes up as fast with DogEar as without it. The plugin's code was also tidied, with less work on the server and in the page and no change in behaviour intended, except that after Identify on the book that is playing, the player shows the new match straight away.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.7.1.0/dogear_0.7.1.0.zip",
+        "checksum": "4b663a508690957a4009674a7b93421f",
+        "timestamp": "2026-12-04T19:26:29Z"
+      },
+      {
         "version": "0.7.0.0",
         "changelog": "control DogEar on another device, and chapters in Jellyfin's now-playing bar. When Jellyfin's cast menu (Cast to device) controls another browser or the Android app running DogEar, DogEar's player and the now-playing bar on this page control the book there: Play starts it from your place at the book's speed, and chapters, skip, pause, speed, voice boost and the sleep timer work as they do for a book playing here, with the device named under the author. The two pages message each other only when something changes, so the playing device's screensaver still starts. Chromecast and TV apps keep Jellyfin's own remote page. While a book with chapters plays, Jellyfin's now-playing bar at the bottom of the page shows the chapter: its slider, time and buffering follow the chapter, and a drag seeks within it. A new admin switch, Chapter progress in the now-playing bar (on by default), turns this off. The bar's Previous restarts the chapter, or goes to the one before near its start. The player shows the whole book's progress under the chapter slider, for books with more than one chapter. Fixes: chapter ticks follow your listening while the book plays (they stayed where the book was when its page opened), and the chapter just begun is no longer ticked when a book moves on to its next file at a saved speed. Play on a book while Jellyfin controls another device no longer sends the book a second time 8 s later, restarting it there, or says playback didn't start on this device. On Jellyfin 12, the home rows refresh again when another device changes what you've listened to or the library changes.",
         "targetAbi": "12.0.0.0",

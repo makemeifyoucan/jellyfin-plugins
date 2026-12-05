@@ -14,9 +14,11 @@ public static class Credits
     /// <summary>Matches "Credits", "Opening Credits", "End Credits", "Closing credits", "01 - Opening Credits" and similar.</summary>
     public const string DefaultPattern = @"^\W*(?:\d+\W*)?(?:(?:opening|closing|end|ending|beginning|start)\s+)?credits?\W*$";
 
-    private static (string Source, Regex? Regex) _cache = (string.Empty, null);
+    private static readonly Regex Default = new(DefaultPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public static Regex? Pattern
+    private static (string Source, Regex Regex) _cache = (DefaultPattern, Default);
+
+    public static Regex Pattern
     {
         get
         {
@@ -32,14 +34,14 @@ public static class Credits
                 return cached.Regex;
             }
 
-            Regex? regex;
+            Regex regex;
             try
             {
                 regex = new Regex(source, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
             }
             catch (ArgumentException)
             {
-                regex = new Regex(DefaultPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                regex = Default;
             }
 
             _cache = (source, regex);
@@ -49,14 +51,14 @@ public static class Credits
 
     public static bool IsCreditsName(string? name)
     {
-        if (string.IsNullOrWhiteSpace(name) || Pattern is not { } p)
+        if (string.IsNullOrWhiteSpace(name))
         {
             return false;
         }
 
         try
         {
-            return p.IsMatch(name);
+            return Pattern.IsMatch(name);
         }
         catch (RegexMatchTimeoutException)
         {

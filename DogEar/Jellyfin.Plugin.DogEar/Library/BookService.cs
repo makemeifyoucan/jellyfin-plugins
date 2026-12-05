@@ -29,8 +29,6 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed partial class BookService
 {
-    private static readonly TimeSpan IntentLifetime = TimeSpan.FromSeconds(30);
-
     private readonly BookIndex _index;
     private readonly ProgressStore _store;
     private readonly IUserDataManager _userData;
@@ -43,7 +41,9 @@ public sealed partial class BookService
     private readonly WatchState _watch;
     private readonly ListeningLog _listening;
     private readonly ILogger<BookService> _logger;
-    private readonly ConcurrentDictionary<(Guid User, Guid Item), DateTime> _intents = new();
+    // No cap: a plan names every file of its book, however many, and the oldest would be dropped first, the file it
+    // starts with among them. The sweep drops them 30 s on.
+    private readonly Storage.ExpiringCache<(Guid User, Guid Item), bool> _intents = new(TimeSpan.FromSeconds(30), int.MaxValue);
 
     public BookService(
         BookIndex index,
@@ -83,18 +83,11 @@ public sealed partial class BookService
     /// <summary>
     /// Whether the user may see this book (library access and parental controls).
     /// </summary>
-    public bool CanAccess(Book book, User user)
-    {
-        try
-        {
-            return GetUserLibraryIds(user).Contains(book.LibraryId) && book.Representative.IsVisible(user);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Visibility check failed for {Id}", book.Id);
-            return false;
-        }
-    }
+    /// <param name="book">The book.</param>
+    /// <param name="user">The user.</param>
+    /// <param name="libraries">The user's library ids (<see cref="GetUserLibraryIds"/>), when the caller checks many books.</param>
+    public bool CanAccess(Book book, User user, HashSet<Guid>? libraries = null) =>
+        (libraries ?? GetUserLibraryIds(user)).Contains(book.LibraryId) && SafeIsVisible(book.Representative, user);
 
     /// <summary>
     /// Ids of the libraries the user can open (same source as the user's home screen views).
@@ -160,10 +153,12 @@ public sealed partial class BookService
     public ResumePoint GetResume(Book book, User user)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
-        foreach (var f in book.Files)
+        var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
+        for (var i = 0; i < book.Files.Count; i++)
         {
+            var f = book.Files[i];
             var jf = _watch.Get(user, f);
-            var tracked = _store.Get(user.Id, f.Id);
+            var tracked = positions[i];
             inputs.Add(new FileProgressInput
             {
                 RuntimeTicks = f.RunTimeTicks ?? 0,
@@ -231,36 +226,30 @@ public sealed partial class BookService
     /// <summary>Whether the user marked the book a favourite (Jellyfin's flag on the book's item).</summary>
     public bool IsFavorite(User user, Book book) => _watch.IsFavorite(user, book.Id);
 
-    // Narrators are people rows in Jellyfin's database, one query per book, so they're kept until the item changes.
-    private readonly ConcurrentDictionary<Guid, (DateTime Saved, string[] Names)> _narrators = new();
+    // A book's people are rows in Jellyfin's database, one query per book, so they're kept until the item changes. A
+    // lookup that failed (the database busy during a scan) isn't kept: the next request asks again.
+    private readonly ConcurrentDictionary<Guid, (DateTime Saved, IReadOnlyList<PersonInfo> People)> _people = new();
 
-    public string[] NarratorsOf(Book book)
+    private IReadOnlyList<PersonInfo> PeopleOf(BaseItem rep)
     {
-        var rep = book.Representative;
-        if (_overrides.Get(book.Key) is { Narrators: { Length: > 0 } edited })
+        if (_people.TryGetValue(rep.Id, out var hit) && hit.Saved == rep.DateLastSaved)
         {
-            return edited;
+            return hit.People;
         }
 
-        if (_narrators.TryGetValue(rep.Id, out var hit) && hit.Saved == rep.DateLastSaved)
+        if (TryPeople(rep) is not { } people)
         {
-            return hit.Names;
+            return Array.Empty<PersonInfo>();
         }
 
-        string[] names;
-        try
-        {
-            names = _library.GetPeople(rep).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "No people for {Id}", rep.Id);
-            names = Array.Empty<string>();
-        }
-
-        _narrators[rep.Id] = (rep.DateLastSaved, names);
-        return names;
+        _people[rep.Id] = (rep.DateLastSaved, people);
+        return people;
     }
+
+    public string[] NarratorsOf(Book book) =>
+        _overrides.Get(book.Key) is { Narrators: { Length: > 0 } edited }
+            ? edited
+            : PeopleOf(book.Representative).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     // The person's own item (found by name, as Jellyfin's item pages do) gives the card its photo and a link to
     // Jellyfin's page for them.
@@ -290,23 +279,17 @@ public sealed partial class BookService
 
     public BookDetailDto ToDetail(Book book, User user)
     {
-        var detail = new BookDetailDto { Book = ToSummary(book, user) };
+        var rp = GetResume(book, user);
+        var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
         var rep = book.Representative;
 
         detail.Overview = rep.Overview ?? book.Files.Select(f => f.Overview).FirstOrDefault(o => !string.IsNullOrWhiteSpace(o));
         detail.Genres = GenresOf(book);
         detail.ProviderIds = new Dictionary<string, string>(rep.ProviderIds ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
 
-        try
+        foreach (var p in PeopleOf(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Narrator or PersonKind.Writer).Take(20))
         {
-            foreach (var p in _library.GetPeople(rep).Where(p => p.Type is PersonKind.Author or PersonKind.Narrator or PersonKind.Writer).Take(20))
-            {
-                detail.People.Add(ToPerson(p));
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "No people for {Id}", rep.Id);
+            detail.People.Add(ToPerson(p));
         }
 
         long offset = 0;
@@ -321,7 +304,6 @@ public sealed partial class BookService
         detail.HasEmbeddedChapters = embedded;
         detail.NextBook = FindNextInSeries(book, user);
 
-        var rp = GetResume(book, user);
         detail.Book.Progress = ToProgressDto(rp, FindChapterIndex(detail.Chapters, rp.FileIndex, rp.PositionTicks));
         detail.Bookmarks = _store.GetBookmarks(user.Id, book.Id)
             .Select(b => new BookmarkDto
@@ -530,12 +512,19 @@ public sealed partial class BookService
         Math.Max(_listening.TimesFinished(user.Id, book.Id), resume.IsFinished ? 1 : 0);
 
     /// <summary>
-    /// Records where the user is in one file of a book (playback, a stop, the queue moving on), and the book's finish
-    /// when this file turning finished finishes the book.
+    /// Records where the user is in one file of a book (playback, a stop, the queue moving on): a new listen of a finished
+    /// book when the file wasn't in progress (see <see cref="ListeningAgain"/>), and the book's finish when this file
+    /// turning finished finishes the book.
     /// </summary>
     public void SetFileProgress(Book? book, User user, Guid fileId, long ticks, bool finished, FileKey? key)
     {
-        var turnsFinished = finished && book is not null && _store.Get(user.Id, fileId) is not { F: true };
+        var prior = _store.Get(user.Id, fileId);
+        if (!finished && prior is not { F: false })
+        {
+            ListeningAgain(book ?? _index.FindByAnyId(fileId), user, fileId);
+        }
+
+        var turnsFinished = finished && book is not null && prior is not { F: true };
         var wasFinished = turnsFinished && GetResume(book!, user).IsFinished;
         _store.Set(user.Id, fileId, ticks, finished, key);
         if (turnsFinished)
@@ -660,8 +649,6 @@ public sealed partial class BookService
         live = _library.GetItemById(file.Id) ?? file;
         return _userData.GetUserData(user, live);
     }
-
-    public static FileKey? KeyAt(Book book, BaseItem file) => book.KeyAt(book.IndexOf(file.Id));
 
     private static ProgressDto ToProgressDto(ResumePoint rp, int? chapterIndex) => new()
     {
