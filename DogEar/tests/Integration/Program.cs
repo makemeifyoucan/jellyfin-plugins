@@ -1210,11 +1210,6 @@ Check("their own exclusion: nothing to add, nothing recorded", integConfig.Exclu
 await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
 Check("their own exclusion survives the setting turned off or an uninstall", userConfig.LatestItemsExcludes.Contains(libId));
 
-// settings from before kept one list for everyone: read as the plugin's for whoever has it, then kept per user
-var legacyConfig = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = false, ExcludedFromLatestByPlugin = new[] { libId } };
-await integ.ApplyAsync(legacyConfig, () => configSaves++, removeAll: false);
-Check("old settings: their single list is taken over and removed with the setting off", !userConfig.LatestItemsExcludes.Contains(libId) && legacyConfig.ExcludedFromLatestByPlugin.Length == 0);
-
 // ---------- speed and voice boost: kept per user and book, the default from the last speed picked
 var setBook = index.FindByAnyId(hp[2].Id)!;
 var fresh0 = svc.ToDetail(setBook, user).Settings;
@@ -1258,12 +1253,13 @@ var homeNoOrder = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkO
 Check("1.8.2: preferences unreadable: the rows still come, without an order", homeNoOrder is not null && homeNoOrder.Sections is null && homeNoOrder.ContinueListening.Count + homeNoOrder.RecentlyAdded.Count > 0);
 prefsFail = false;
 
-// ---------- 0.5.0.0: the rename from Audiobooks
-// The settings file is named after the assembly; DogEar copies Audiobooks' once, before reading its settings.
-var renameDir = Directory.CreateTempSubdirectory().FullName;
-var oldSettings = Path.Combine(renameDir, "Jellyfin.Plugin.Audiobooks.xml");
-File.WriteAllText(oldSettings, "<?xml version=\"1.0\"?><PluginConfiguration><SkipBackSeconds>17</SkipBackSeconds><SettingsVersion>2</SettingsVersion></PluginConfiguration>");
-var renamePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? renameDir : Common(m, a));
+// ---------- the plugin itself, with its own settings file (the newcomer check below runs on its settings)
+var settingsDir = Directory.CreateTempSubdirectory().FullName;
+// Saved by an older version: the settings since removed (SettingsVersion until 0.8.0.0, the pre-0.5.4 exclusion list)
+// are ignored.
+File.WriteAllText(Path.Combine(settingsDir, "Jellyfin.Plugin.DogEar.xml"), "<?xml version=\"1.0\"?><PluginConfiguration><SkipBackSeconds>17</SkipBackSeconds>"
+    + "<ExcludedFromLatestByPlugin><guid>" + Guid.NewGuid() + "</guid></ExcludedFromLatestByPlugin><SettingsVersion>2</SettingsVersion><CardSize>large</CardSize></PluginConfiguration>");
+var settingsPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? settingsDir : Common(m, a));
 var xmlFiles = Fake<MediaBrowser.Model.Serialization.IXmlSerializer>.Create((m, a) =>
 {
     switch (m.Name)
@@ -1283,11 +1279,9 @@ var xmlFiles = Fake<MediaBrowser.Model.Serialization.IXmlSerializer>.Create((m, 
             return Common(m, a);
     }
 });
-var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(renamePaths, xmlFiles);
-Check("0.5: Audiobooks' settings carried over, its file kept", dogEarPlugin.Configuration.SkipBackSeconds == 17 && File.Exists(Path.Combine(renameDir, "Jellyfin.Plugin.DogEar.xml")) && File.Exists(oldSettings));
-File.WriteAllText(oldSettings, "<?xml version=\"1.0\"?><PluginConfiguration><SkipBackSeconds>5</SkipBackSeconds></PluginConfiguration>");
-var dogEarAgain = new Jellyfin.Plugin.DogEar.Plugin(renamePaths, xmlFiles);
-Check("0.5: once DogEar has its own settings, Audiobooks' file is left alone", dogEarAgain.Configuration.SkipBackSeconds == 17);
+var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(settingsPaths, xmlFiles);
+Check("plugin: its settings read from its own file, settings since removed ignored", dogEarPlugin.Configuration.SkipBackSeconds == 17 && dogEarPlugin.Configuration.CardSize == "large"
+    && Jellyfin.Plugin.DogEar.Plugin.Instance == dogEarPlugin);
 
 // ---------- a user created after start-up gets the Recently Added exclusion without a restart (with the plugin's own settings)
 var newcomer = new User("newcomer", "Default", "Default");
@@ -1305,21 +1299,6 @@ await welcome.OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(newcom
 Check("new user: nothing changed while Jellyfin is still creating them", newcomerConfig.LatestItemsExcludes.Length == 0);
 await Task.Delay(400);
 Check("new user: then the audiobook library is kept out of their Recently Added", newcomerConfig.LatestItemsExcludes.Contains(libId), string.Join(",", newcomerConfig.LatestItemsExcludes));
-
-// Libraries list fetchers by name: "Audiobooks" becomes "DogEar" in place, the rest untouched.
-LibraryOptions WithFetchers(params string[] names) => new() { TypeOptions = new[] { new TypeOptions { Type = "AudioBook", MetadataFetchers = names, MetadataFetcherOrder = names, ImageFetchers = names, ImageFetcherOrder = names } } };
-var folderA = new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = "Books", ItemId = Guid.NewGuid().ToString("N"), LibraryOptions = WithFetchers("Audiobooks", "Open Library") };
-var folderB = new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = "Movies", ItemId = Guid.NewGuid().ToString("N"), LibraryOptions = WithFetchers("TheMovieDb") };
-var renameLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name == "GetVirtualFolders" ? new List<MediaBrowser.Model.Entities.VirtualFolderInfo> { folderA, folderB } : Common(m, a));
-var savedLibraries = new List<string>();
-var migrated = new NameMigration(renameLibrary, NullLogger<NameMigration>.Instance).Run((id, o) => savedLibraries.Add(id));
-var ta = folderA.LibraryOptions.TypeOptions[0];
-Check("0.5: the old fetcher renamed in place, in every list, and only that library saved",
-    migrated == 1 && savedLibraries.SequenceEqual(new[] { folderA.ItemId })
-    && string.Join(",", ta.MetadataFetchers) == "DogEar,Open Library" && string.Join(",", ta.MetadataFetcherOrder) == "DogEar,Open Library"
-    && string.Join(",", ta.ImageFetchers) == "DogEar,Open Library" && string.Join(",", folderB.LibraryOptions.TypeOptions[0].MetadataFetchers) == "TheMovieDb",
-    string.Join(",", ta.MetadataFetchers));
-Check("0.5: run again, nothing to do", new NameMigration(renameLibrary, NullLogger<NameMigration>.Instance).Run((id, o) => savedLibraries.Add(id)) == 0 && savedLibraries.Count == 1);
 
 // ---------- listening history: time listened, finishes, stats
 var t0 = new DateTime(2026, 3, 15, 12, 0, 0, DateTimeKind.Utc);

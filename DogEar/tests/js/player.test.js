@@ -760,7 +760,9 @@ function addAudio(w, itemId, seconds, opts = {}) {
 
     // ---------------- 1.4: merged Continue Listening, Recently Added above native Latest, arrows, live refresh
     {
-        const { w, calls, doc } = await setup('#/home');
+        const subs = [];
+        const { w, calls, doc } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
+        const userDataChanged = () => subs.filter(x => x.types.includes('UserDataChanged')).forEach(x => x.fn({ MessageType: 'UserDataChanged', Data: {} }));
         const scrolls = [];
         w.HTMLElement.prototype.scrollBy = function (o) { scrolls.push(o.left); };
         await wait(900);
@@ -809,12 +811,12 @@ function addAudio(w, itemId, seconds, opts = {}) {
         check('moves above the re-rendered Recently Added slot', ra.nextElementSibling === late);
 
         const before = calls.filter(c => c.path === 'Audiobooks/Home').length;
-        w.Events.trigger(w.ApiClient, 'message', [{ MessageType: 'UserDataChanged', Data: {} }]);
+        userDataChanged();
         await wait(2800);
         check('live refresh on UserDataChanged', calls.filter(c => c.path === 'Audiobooks/Home').length > before);
         const afterFirst = calls.filter(c => c.path === 'Audiobooks/Home').length;
-        w.Events.trigger(w.ApiClient, 'message', [{ MessageType: 'UserDataChanged', Data: {} }]);
-        w.Events.trigger(w.ApiClient, 'message', [{ MessageType: 'UserDataChanged', Data: {} }]);
+        userDataChanged();
+        userDataChanged();
         await wait(2800);
         check('live refreshes held back while progress streams in (30 s apart)', calls.filter(c => c.path === 'Audiobooks/Home').length === afterFirst);
         w.close();
@@ -2073,20 +2075,11 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
     {
-        // saved on this device before the server kept them: used, and handed to the server once
-        const { w, calls } = await setup('#/home', Object.assign(withSettings({}), { __audio: true, __cfg: CFG16, __storage: { 'abp.speed.book1': '1.25', 'abp.boost.book1': '1' } }));
+        // Only the server's: what a browser kept for itself before 0.5.2.0 is neither used nor sent.
+        const { w, calls } = await setup('#/home', Object.assign(withSettings({}), { __audio: true, __cfg: CFG16, __storage: { 'abp.speed.book1': '1.25', 'abp.speed.default': '1.5', 'abp.boost.book1': '1' } }));
         const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1300);
-        const posts = settingsPosts(calls);
-        check('settings: this device\'s old speed and boost carried to the server', a.playbackRate === 1.25 && posts.includes('{"Speed":1.25}') && posts.includes('{"Boost":true}'), a.playbackRate + ' ' + posts);
-        w.close();
-    }
-    {
-        // the server's own wins over what this device remembered
-        const { w, calls } = await setup('#/home', Object.assign(withSettings({ Speed: 2, Boost: false }), { __storage: { 'abp.speed.book1': '1.25', 'abp.boost.book1': '1' } }));
-        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        check('settings: the server\'s values win over this device\'s old ones', a.playbackRate === 2 && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
+        check('settings: a browser\'s own old speed and boost aren\'t used or sent', a.playbackRate === 1 && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
         w.close();
     }
 
