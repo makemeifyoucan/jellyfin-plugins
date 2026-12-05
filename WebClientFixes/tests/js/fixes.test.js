@@ -2578,9 +2578,8 @@ function fakePm(extra = {}) {
         const sent = [], seeks = [];
         const state = { pos: 1200000000, paused: false, item: BOOK };
         const s = await setup(fixes, { before: win => { if (opts.app !== false) { win.NativeInterface = {}; } } });
-        const audio = s.doc.createElement('audio');
+        const audio = addMedia(s.w, 'audio');
         audio.className = 'mediaPlayerAudio hide';
-        s.doc.body.appendChild(audio);
         audio.playbackRate = opts.rate || 1;
         const player = { isLocalPlayer: true };
         const pm = fakePm({
@@ -2744,7 +2743,7 @@ function fakePm(extra = {}) {
             q.state = Object.assign({}, q.state, { fetchStatus: 'fetching' });
             const retryer = { done: false };
             retryer.promise = new Promise((resolve, reject) => {
-                const req = { key: q.queryKey, aborted: false, answer: resolve, fail: reject };
+                const req = { aborted: false, answer: resolve, fail: reject };
                 requests.push(req);
                 retryer.cancel = o => {
                     if (retryer.done) { return; }
@@ -2758,11 +2757,9 @@ function fakePm(extra = {}) {
             return (async () => {
                 try {
                     const data = await retryer.promise;
-                    retryer.done = true;
                     q.state = { data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle' };
                     return data;
                 } catch (e) {
-                    retryer.done = true;
                     if (cancelled(e) && e.silent) { throw e; }
                     if (cancelled(e) && e.revert) {
                         if (q.state.data === undefined) { throw e; }
@@ -2771,20 +2768,23 @@ function fakePm(extra = {}) {
                     q.state = Object.assign({}, q.state, { status: 'error', fetchStatus: 'idle' });
                     throw e;
                 } finally {
+                    retryer.done = true;
                     if (q.retryer === retryer) { q.retryer = null; }
                 }
             })();
         };
         const stale = (q, staleTime = 60000) => q.state.data === undefined || now() - q.state.dataUpdatedAt >= staleTime;
         const cache = {
-            listeners,
-            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+            listeners, scans: 0,
+            get: hash => queries.get(hash),
+            find(filters) { cache.scans++; return [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)); },
             findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
             subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
         };
         return {
             requests,
             getQueryCache: () => cache,
+            defaultQueryOptions: o => Object.assign({}, o, { queryHash: o.queryHash || hashKey(o.queryKey) }),
             fetchQuery(o) { const q = build(o); return stale(q, o.staleTime) ? fetch(q) : Promise.resolve(q.state.data); },
             async query(o) {
                 const q = build(o);
@@ -2799,8 +2799,8 @@ function fakePm(extra = {}) {
                 if (stale(q, o.staleTime)) { fetch(q).catch(() => {}); }
                 return () => {
                     q.observers.splice(q.observers.indexOf(ob), 1);
-                    if (!q.observers.length && q.retryer) {
-                        if (opts.noSignal) { /* cancelRetry: the fetch goes on */ } else { q.retryer.cancel({ revert: true }); }
+                    if (!q.observers.length && q.retryer && !opts.noSignal) { // noSignal: cancelRetry, the fetch goes on
+                        q.retryer.cancel({ revert: true });
                     }
                     notify({ type: 'observerRemoved', query: q, observer: ob });
                 };
@@ -2814,12 +2814,13 @@ function fakePm(extra = {}) {
             seed(o, data, ago) { const q = build(o); q.state = { data, dataUpdatedAt: now() - ago, status: 'success', fetchStatus: 'idle' }; }
         };
     }
-    // The phone back from a landscape video: the user views (['User', 'u1', 'Views', ...]) answered 70 s ago and watched
+    // The phone back from a landscape video: the user views (['User', <id>, 'Views', ...]) answered 70 s ago and watched
     // by the fixed side menu, which fetches them again as home is rebuilt; home (loadSections) waits on them through
     // opts.via ('fetchQuery', 12.4, or 'query', master); the phone turns upright and the fixed menu goes (opts.swiped:
     // the swiped menu's list mounts at once, fetching too; by default it isn't mounted while closed). The page loads at
     // 1000 s. load(): home's call, its outcome kept; turn(): the menu swapping; answer(i): the server answering request i.
-    const VIEWS = ['User', 'u1', 'Views', { userId: 'u1' }];
+    const USER = 'bbbb2222bbbb2222bbbb2222bbbb2222';
+    const VIEWS = ['User', USER, 'Views', { userId: USER }];
     const views = () => ({ Items: [{ Id: 'movies', Name: 'Movies' }] });
     async function homeEmpty(fixes, opts = {}) {
         const clock = 1000000;
@@ -2841,9 +2842,10 @@ function fakePm(extra = {}) {
             if (menu) { menu(); }
             menu = opts.swiped ? client.observe(viewsOptions()) : null;
         };
-        const answer = (i, data = views()) => { client.requests[i].answer(data); };
+        const answer = i => { client.requests[i].answer(views()); };
         const shown = () => (outcome.data && outcome.data.Items ? outcome.data.Items.map(v => v.Id).join() : outcome.data);
-        return { s, client, original, load, turn, answer, outcome, shown, viewsOptions, mount: () => { menu = client.observe(viewsOptions()); } };
+        const count = () => appliedCount(s.w, 'home-empty');
+        return { s, client, original, load, turn, answer, outcome, shown, count, viewsOptions, mount: () => { menu = client.observe(viewsOptions()); } };
     }
     const cancelledAt = o => !!o.error && o.error.message === 'CancelledError';
     test('home-empty', async check => {
@@ -2858,7 +2860,8 @@ function fakePm(extra = {}) {
         h.answer(1);
         await wait(10);
         check('0.17.2 home-empty: ...whose answer home gets', h.shown() === 'movies' && !h.outcome.error);
-        check('0.17.2 home-empty: counted once, naming the query', appliedCount(h.s.w, 'home-empty') === 1 && /^fetched Views again/.test(appliedDetails(h.s.w, 'home-empty')[0]));
+        check('0.17.2 home-empty: counted once, naming the query', h.count() === 1 && /^fetched User Views again/.test(appliedDetails(h.s.w, 'home-empty')[0]), appliedDetails(h.s.w, 'home-empty')[0]);
+        check('0.17.2 home-empty: the query looked up by its hash, not by a scan of the cache', h.client.getQueryCache().scans === 0);
         check('0.17.2 home-empty: nothing reported as a check while simply on', !checks(h.s.posts).length);
         h.s.w.close();
     });
@@ -2879,7 +2882,7 @@ function fakePm(extra = {}) {
         check('0.17.2 home-empty: the swiped menu mounting fetches at once: home\'s call made again joins its fetch (no third request)', h.client.requests.length === 2 && h.client.requests[0].aborted && !h.client.requests[1].aborted);
         h.answer(1);
         await wait(10);
-        check('0.17.2 home-empty: ...and gets its answer, counted', h.shown() === 'movies' && appliedCount(h.s.w, 'home-empty') === 1);
+        check('0.17.2 home-empty: ...and gets its answer, counted', h.shown() === 'movies' && h.count() === 1);
         h.s.w.close();
     });
     test('home-empty', async check => {
@@ -2889,7 +2892,7 @@ function fakePm(extra = {}) {
         await wait(10);
         h.answer(1);
         await wait(10);
-        check('0.17.2 home-empty: master\'s queryClient.query: made again too, with its select', h.shown() === 'movies,selected' && appliedCount(h.s.w, 'home-empty') === 1);
+        check('0.17.2 home-empty: master\'s queryClient.query: made again too, with its select', h.shown() === 'movies,selected' && h.count() === 1);
         h.s.w.close();
     });
     test('home-empty', async check => {
@@ -2897,7 +2900,7 @@ function fakePm(extra = {}) {
         const h = await homeEmpty(['home-empty'], { swiped: true });
         h.load();
         for (let i = 0; i < 4; i++) { h.turn(); await wait(10); }
-        check('0.17.2 home-empty: made again three times at most, then the CancelledError is Jellyfin\'s', cancelledAt(h.outcome) && appliedCount(h.s.w, 'home-empty') === 3);
+        check('0.17.2 home-empty: made again three times at most, then the CancelledError is Jellyfin\'s', cancelledAt(h.outcome) && h.count() === 3);
         h.s.w.close();
     });
     test('home-empty', async check => {
@@ -2907,7 +2910,7 @@ function fakePm(extra = {}) {
         h.mount();
         h.turn();
         await wait(10);
-        check('0.17.2 home-empty: a call that started the fetch gets the answer the query had: left alone, not counted', h.shown() === 'old' && h.client.requests.length === 1 && appliedCount(h.s.w, 'home-empty') === 0);
+        check('0.17.2 home-empty: a call that started the fetch gets the answer the query had: left alone, not counted', h.shown() === 'old' && h.client.requests.length === 1 && h.count() === 0);
         h.s.w.close();
     });
     test('home-empty', async check => {
@@ -2915,7 +2918,7 @@ function fakePm(extra = {}) {
         h.load();
         h.client.remove(h.viewsOptions());
         await wait(10);
-        check('0.17.2 home-empty: a sign-out removing the query (silent cancel, watchers still there): the rejection is Jellyfin\'s', cancelledAt(h.outcome) && h.outcome.error.silent && h.client.requests.length === 1 && appliedCount(h.s.w, 'home-empty') === 0);
+        check('0.17.2 home-empty: a sign-out removing the query (silent cancel, watchers still there): the rejection is Jellyfin\'s', cancelledAt(h.outcome) && h.outcome.error.silent && h.client.requests.length === 1 && h.count() === 0);
         h.s.w.close();
     });
     test('home-empty', async check => {
@@ -2923,7 +2926,7 @@ function fakePm(extra = {}) {
         h.load();
         h.client.requests[0].fail(new Error('Request failed with status code 500'));
         await wait(10);
-        check('0.17.2 home-empty: any other failure is Jellyfin\'s, not made again', h.outcome.error && h.outcome.error.message.includes('500') && h.client.requests.length === 1 && appliedCount(h.s.w, 'home-empty') === 0);
+        check('0.17.2 home-empty: any other failure is Jellyfin\'s, not made again', h.outcome.error && h.outcome.error.message.includes('500') && h.client.requests.length === 1 && h.count() === 0);
         h.s.w.close();
     });
     test('home-empty', async check => {
@@ -2937,12 +2940,12 @@ function fakePm(extra = {}) {
         const runs = await Promise.all([homeEmpty('f=&c=home-empty'), homeEmpty('f=&c=home-empty', { revertJoined: true }), homeEmpty('f=&w=home-empty'), homeEmpty('f=&c=home-empty', { noSignal: true })]);
         runs.forEach(h => { h.load(); h.turn(); });
         await wait(10);
-        runs.forEach(h => { if (h.client.requests[1]) { h.answer(1); } else { h.answer(0); } });
+        runs.forEach(h => h.answer(h.client.requests.length - 1));
         await wait(10);
         const [bugged, fixed, watched, unsignalled] = runs;
-        check('0.17.2 home-empty: checking: the CancelledError reported as the bug, the call made again', checks(bugged.s.posts).join() === 'home-empty:bug' && bugged.shown() === 'movies' && appliedCount(bugged.s.w, 'home-empty') === 1, checks(bugged.s.posts).join());
-        check('0.17.2 home-empty: checking: a TanStack answering the joined call after the cancel: a clean pass, nothing made again', checks(fixed.s.posts).join() === 'home-empty:clean' && fixed.shown() === 'old' && appliedCount(fixed.s.w, 'home-empty') === 0, checks(fixed.s.posts).join());
-        check('0.17.2 home-empty: watching: the bug reported, and the call made again from then on', checks(watched.s.posts).join() === 'home-empty:bug' && watched.shown() === 'movies' && appliedCount(watched.s.w, 'home-empty') === 1, checks(watched.s.posts).join());
+        check('0.17.2 home-empty: checking: the CancelledError reported as the bug, the call made again', checks(bugged.s.posts).join() === 'home-empty:bug' && bugged.shown() === 'movies' && bugged.count() === 1, checks(bugged.s.posts).join());
+        check('0.17.2 home-empty: checking: a TanStack answering the joined call after the cancel: a clean pass, nothing made again', checks(fixed.s.posts).join() === 'home-empty:clean' && fixed.shown() === 'old' && fixed.count() === 0, checks(fixed.s.posts).join());
+        check('0.17.2 home-empty: watching: the bug reported, and the call made again from then on', checks(watched.s.posts).join() === 'home-empty:bug' && watched.shown() === 'movies' && watched.count() === 1, checks(watched.s.posts).join());
         check('0.17.2 home-empty: checking: a fetch that goes on when its last watcher goes (query function without the signal): not the situation, nothing reported', !checks(unsignalled.s.posts).length && unsignalled.shown() === 'movies' && unsignalled.client.requests.length === 1, checks(unsignalled.s.posts).join());
         runs.forEach(h => h.s.w.close());
     });
@@ -2954,7 +2957,7 @@ function fakePm(extra = {}) {
         await wait(10);
         h.answer(1);
         await wait(10);
-        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again', h.shown() === 'movies' && appliedCount(h.s.w, 'home-empty') === 1 && h.client.getQueryCache().listeners.length === 2);
+        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again', h.shown() === 'movies' && h.count() === 1 && h.client.getQueryCache().listeners.length === 2);
         h.s.w.close();
     });
 

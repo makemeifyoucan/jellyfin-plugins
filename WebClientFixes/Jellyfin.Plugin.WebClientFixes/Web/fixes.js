@@ -2107,9 +2107,7 @@
     // situation; with a speed in it (playbackRate) a clean pass, and passed on as it is; without, the bug. Watching (off):
     // the bug is reported, and from then on fixed.
     var notifyShown = null; // jellyfin-web's last data for the notification, while the notification shows it
-    var notifyRate = 1;     // the speed the notification was last sent at
-    var notifySend = null;  // the app's own updateMediaSession
-    var notifyAgain = false;
+    var notifyRate = 1;     // the speed the notification was last sent at (while it shows jellyfin-web's data)
 
     // The speed jellyfin-web's audio player plays at (htmlAudioPlayer's element).
     function audioRate() {
@@ -2124,87 +2122,73 @@
             if (typeof info.playbackRate === 'number') {
                 evidence('app-notification', 'clean', 'Jellyfin sent the notification the speed (' + info.playbackRate + 'x)');
                 r = 1;
-            } else if (!bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x')) {
-                r = 1;
+            } else {
+                bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x');
             }
-        } else if (!repairing('app-notification')) {
+        }
+        if (!repairing('app-notification')) {
             r = 1;
         }
-        var id = info.itemId + (r === 1 ? '' : '@' + r);
         if (r !== 1 && (r !== notifyRate || !notifyShown || notifyShown.itemId !== info.itemId)) {
             applied('app-notification', 'sent the notification ' + (info.title || 'the item') + ' at ' + r + 'x');
         }
         notifyRate = r;
-        return r === 1 ? info : copyOf(info, { itemId: id, position: Math.round((info.position || 0) / r), duration: Math.round((info.duration || 0) / r) });
+        return r === 1 ? info : copyOf(info, { itemId: info.itemId + '@' + r, position: Math.round((info.position || 0) / r), duration: Math.round((info.duration || 0) / r) });
     }
 
+    // The app's notification (NativeShell), and the position sent to it again after a seek or a speed change in the
+    // page, once for the events of one change, after jellyfin-web's own handlers.
     function hookAppNotification(shell) {
-        var send = shell && shell.updateMediaSession, hide = shell && shell.hideMediaSession;
-        if (typeof send !== 'function' || shell.__wcfNotify) {
+        var send = shell && shell.updateMediaSession, queued = false;
+        if (typeof send !== 'function') {
             return;
         }
-        shell.__wcfNotify = true;
-        notifySend = function (info) {
-            return send.call(shell, info);
-        };
         shell.updateMediaSession = function (info) {
             var ours = !!info && typeof info === 'object' && info.isLocalPlayer && /^[0-9a-f]{32}$/i.test(info.itemId);
             if (!ours) {
                 notifyShown = null; // another plugin's (DogEar's chapters), or a remote player's
-                notifyRate = 1;
                 return send.apply(shell, arguments);
             }
             var sent = atSpeed(info, true);
             notifyShown = info;
             return send.call(shell, sent);
         };
-        if (typeof hide === 'function') {
-            shell.hideMediaSession = function () {
-                notifyShown = null;
-                notifyRate = 1;
-                return hide.apply(shell, arguments);
-            };
-        }
+        afterMethod(shell, 'hideMediaSession', null, function () {
+            notifyShown = null;
+        });
+        var again = function (e) {
+            var a = e.target;
+            if (queued || !notifyShown || !foundPm || !a || !a.classList || !a.classList.contains('mediaPlayerAudio') || !repairing('app-notification')) {
+                return;
+            }
+            queued = true;
+            setTimeout(function () {
+                queued = false;
+                var info = notifyShown, player = foundPm.getCurrentPlayer();
+                var at = info && player && player.isLocalPlayer && readPosition(foundPm, player);
+                if (!at || at.item !== info.itemId) {
+                    return;
+                }
+                notifyShown = copyOf(info, { action: 'timeupdate', position: Math.round(at.ticks / 10000), isPaused: at.paused });
+                send.call(shell, atSpeed(notifyShown, false));
+            }, 0);
+        };
+        document.addEventListener('seeked', again, true);
+        document.addEventListener('ratechange', again, true);
     }
 
+    // The notification's seek bar (seekMs with the time alone): from the listening time it was sent in to the item's.
     function hookNotificationSeeks(pm) {
         var seekMs = pm.seekMs;
-        if (typeof seekMs !== 'function' || pm.__wcfNotifySeek) {
+        if (typeof seekMs !== 'function') {
             return;
         }
-        pm.__wcfNotifySeek = true;
-        // The bar's seek: the time alone, in the listening time it was sent.
         pm.seekMs = function (ms) {
             if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1) {
                 return seekMs.call(pm, Math.round(ms * notifyRate));
             }
             return seekMs.apply(pm, arguments);
         };
-        var again = function (e) {
-            var a = e.target;
-            if (notifyAgain || !notifyShown || !a || !a.classList || !a.classList.contains('mediaPlayerAudio') || !repairing('app-notification')) {
-                return;
-            }
-            notifyAgain = true;
-            setTimeout(function () { // once for the events of one change, after jellyfin-web's own handlers
-                notifyAgain = false;
-                var info = notifyShown, player = pm.getCurrentPlayer && pm.getCurrentPlayer();
-                var ps = info && player && player.isLocalPlayer && pm.getPlayerState(player);
-                var item = ps && ps.NowPlayingItem, play = ps && ps.PlayState;
-                if (!item || item.Id !== info.itemId || !play) {
-                    return;
-                }
-                var fresh = copyOf(info, {
-                    action: 'timeupdate',
-                    position: play.PositionTicks ? Math.round(play.PositionTicks / 10000) : 0,
-                    isPaused: !!play.IsPaused
-                });
-                notifyShown = fresh;
-                notifySend(atSpeed(fresh, false));
-            }, 0);
-        };
-        document.addEventListener('seeked', again, true);
-        document.addEventListener('ratechange', again, true);
     }
 
     FIXES['app-notification'] = function () {
@@ -2442,27 +2426,23 @@
         return !!e && typeof e === 'object' && e.message === 'CancelledError' && 'revert' in e && !e.silent;
     }
 
-    // What a query is, for the log: the last name in its key (['User', id, 'Views', {...}]: Views).
-    function queryName(key) {
-        var names = (Array.isArray(key) ? key : [key]).filter(function (k) { return typeof k === 'string'; });
-        return names.length ? names[names.length - 1] : 'a query';
+    // Whether a query has a fetch under way.
+    function underWay(q) {
+        return !!q && !!q.state && q.state.fetchStatus !== 'idle';
     }
 
     function hookHomeEmpty(client) {
-        var cache = client.getQueryCache(), waits = [];
-        // A fetch losing its last watcher: the calls waiting on it are told, and whether it was cancelled then and there
-        // (TanStack puts the query back as it was, fetchStatus idle, before telling the cache).
+        var cache = client.getQueryCache();
+        if (!cache || typeof cache.subscribe !== 'function') {
+            return;
+        }
+        // A query losing its last watcher is marked (a new mark each time), with whether its fetch was cancelled then and
+        // there (TanStack puts the query back as it was, fetchStatus idle, before telling the cache).
         cache.subscribe(function (event) {
             var q = event && event.type === 'observerRemoved' && event.query;
-            if (!q || typeof q.getObserversCount !== 'function' || q.getObserversCount() !== 0) {
-                return;
+            if (q && typeof q.getObserversCount === 'function' && q.getObserversCount() === 0) {
+                q.__wcfCut = { cancelled: !underWay(q) };
             }
-            waits.forEach(function (w) {
-                if (w.query === q) {
-                    w.cut = true;
-                    w.cancelled = !!q.state && q.state.fetchStatus === 'idle';
-                }
-            });
         });
         ['fetchQuery', 'query'].forEach(function (name) {
             var original = client[name];
@@ -2470,40 +2450,41 @@
                 return;
             }
             client[name] = function (options) {
-                var self = this, args = arguments, tries = 0;
+                var self = this, args = arguments, tries = 0, hash;
+                try { // the hash the call files the query under, for looking it up without a scan of the cache
+                    hash = options.queryHash || client.defaultQueryOptions(options).queryHash;
+                } catch (e) { /* looked up by its key */ }
                 var find = function () {
                     try {
-                        return cache.find({ queryKey: options.queryKey, exact: true }) || null;
+                        return cachedQuery(cache, hash, options.queryKey);
                     } catch (e) {
                         return null;
                     }
                 };
                 var attempt = function () {
-                    var before = find(), joined = !!before && !!before.state && before.state.fetchStatus !== 'idle';
+                    var joined = underWay(find());
                     var p = original.apply(self, args), q = find();
                     // Answered from the cache (or not a promise): nothing to wait on.
-                    if (!q || !q.state || q.state.fetchStatus === 'idle' || !p || typeof p.then !== 'function') {
+                    if (!underWay(q) || !p || typeof p.then !== 'function') {
                         return p;
                     }
-                    var w = { query: q, cut: false, cancelled: false };
-                    waits.push(w);
-                    var done = function () {
-                        waits.splice(waits.indexOf(w), 1);
+                    var seen = q.__wcfCut, what = keyWords(q.queryKey);
+                    var cut = function () { // the query's last watcher went while the call waited
+                        return q.__wcfCut !== seen ? q.__wcfCut : null;
                     };
                     return p.then(function (data) {
-                        done();
-                        if (joined && w.cancelled) {
-                            evidence('home-empty', 'clean', 'Jellyfin answered a page waiting on ' + queryName(q.queryKey) + ' after its fetch was cancelled as the side menu changed');
+                        var c = cut();
+                        if (joined && c && c.cancelled) {
+                            evidence('home-empty', 'clean', 'Jellyfin answered a page waiting on ' + what + ' after its fetch was cancelled as the side menu changed');
                         }
                         return data;
                     }, function (e) {
-                        done();
-                        if (!w.cut || !cancelledFetch(e) || tries >= HOME_EMPTY_TRIES ||
-                            !bug('home-empty', queryName(q.queryKey) + ' cancelled under a page waiting on it, as the side menu changed')) {
+                        if (!cut() || !cancelledFetch(e) || tries >= HOME_EMPTY_TRIES ||
+                            !bug('home-empty', what + ' cancelled under a page waiting on it, as the side menu changed')) {
                             throw e;
                         }
                         tries++;
-                        applied('home-empty', 'fetched ' + queryName(q.queryKey) + ' again, which the side menu changing had cancelled while the page waited on it');
+                        applied('home-empty', 'fetched ' + what + ' again, which the side menu changing had cancelled while the page waited on it');
                         return attempt();
                     });
                 };
@@ -4074,9 +4055,7 @@
                             queue[i] = queue[j];
                             queue[j] = t;
                         }
-                        var shuffled = copyOf(options);
-                        shuffled.items = queue;
-                        shuffled.startIndex = 0;
+                        var shuffled = copyOf(options, { items: queue, startIndex: 0 });
                         applied('shuffle-order', 'shuffled ' + what);
                         var args = Array.prototype.slice.call(arguments);
                         args[0] = shuffled;
@@ -4119,11 +4098,11 @@
         return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
     }
 
-    // Where playbackManager reads the player to be, and in which item.
+    // Where playbackManager reads the player to be, in which item, and whether paused.
     function readPosition(pm, player) {
         try {
             var st = pm.getPlayerState(player);
-            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null };
+            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
         } catch (e) {
             return null;
         }
@@ -4492,8 +4471,7 @@
         if (!repairing('ui-language')) {
             return null;
         }
-        var changed = copyOf(init || {});
-        changed.headers = withHeader(headers, 'Accept-Language', acceptLanguage(culture));
+        var changed = copyOf(init, { headers: withHeader(headers, 'Accept-Language', acceptLanguage(culture)) });
         if (uiLanguageRequests !== culture) {
             uiLanguageRequests = culture;
             applied('ui-language', 'sent jellyfin-web\'s requests in the display language (' + culture + '), not the browser\'s');
