@@ -43,7 +43,7 @@ public sealed record FixStatus(string Id, bool Enabled, int Count, DateTime? Las
 
     public string? Reason { get; init; }
 
-    /// <summary>Gets what the settings page calls the fix.</summary>
+    /// <summary>Gets what the server log calls the fix (the settings page names it by its switch's label).</summary>
     public string? Name { get; init; }
 
     /// <summary>Gets what the check of a fix one look settles waits for (<see cref="FixInfo.Waiting"/>).</summary>

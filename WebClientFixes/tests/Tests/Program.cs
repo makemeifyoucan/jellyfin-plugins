@@ -566,7 +566,10 @@ Check("catalogue: fixes.js has every fix once, in catalogue order, but those on 
 var oneLookInScript = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"\bfixed\('([a-z-]+)'").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal));
 Check("0.17.1 catalogue: the fixes fixes.js settles by one look (fixed) are exactly those with a Waiting", oneLookInScript.Length > 0 && oneLookInScript == string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id).Order(StringComparer.Ordinal)), oneLookInScript);
 var pageSwitches = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "type=\"checkbox\" id=\"(\\w+)\"").Select(m => m.Groups[1].Value));
-Check("catalogue: the settings page has every fix's switch once, in catalogue order, then AutoRetire", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Append("AutoRetire")), pageSwitches);
+Check("catalogue: the settings page has AutoRetire, then every fix's switch once, in catalogue order", pageSwitches == string.Join(",", FixCatalog.All.Select(f => switchOf.GetValueOrDefault(f.Id, "?")).Prepend("AutoRetire")), pageSwitches);
+// 0.18: each fix's row in the page's table carries the fix's id, which its status is found by, beside its own switch.
+var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(configPage, "<tr class=\"wcfFix\" data-fix=\"([a-z-]+)\">(?:(?!</tr>).)*?type=\"checkbox\" id=\"(\\w+)\"", System.Text.RegularExpressions.RegexOptions.Singleline).Select(m => m.Groups[1].Value + "=" + m.Groups[2].Value));
+Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
 var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;

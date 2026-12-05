@@ -14,7 +14,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
-3. Dashboard › Web Client Fixes shows the switches and each fix's *Status*. The server log gets a line such as
+3. Dashboard › Web Client Fixes lists the fixes in one table, each fix's switch beside its *State*, how often it
+   *Stepped in* and when it was *Last* needed. The server log gets a line such as
    `Web Client Fixes cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900) on Pixel 8 (Jellyfin Android)`,
    at most once every 10 minutes per device and fix.
 
@@ -174,8 +175,8 @@ What counts, for each fix:
   "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the
   bug: the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's
   way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired at once. It looks only
-  outside fullscreen, and three times a page at most. Meanwhile *Status* shows what the check waits for (the fix's
-  `Waiting` in `Fixes.cs`) instead of a count.
+  outside fullscreen, and three times a page at most. Meanwhile its *State* on the settings page shows what the check
+  waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
 - `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
   inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
   fix's rule, so the check sees what Jellyfin does by itself.
@@ -304,8 +305,9 @@ times it stepped in since its last report (so *Stepped in* counts every time; th
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
 page reloads); the device and app names come from its sign-in. The settings page reads `GET /WebClientFixes/Status`
-(each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) and
-turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
+(each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
+the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
+only).
 
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
 settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
@@ -401,7 +403,7 @@ in), with the device its user agent names, and it records its checks itself.
      (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
      is true from then on); where one look leaves no doubt (as `native-subtitles`' does), `fixed('<id>', detail)` when
      Jellyfin handled it by itself, which retires the fix at once on one device's word: such a fix has a `Waiting` in
-     `Fixes.cs` (what the look waits for, shown in *Status*), and the server takes `fixed` only from a fix with one,
+     `Fixes.cs` (what the look waits for, shown in its *State*), and the server takes `fixed` only from a fix with one,
      and counts no clean passes for it; a fix that can't be checked without letting the bug happen isn't checked
      (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
@@ -413,8 +415,10 @@ in), with the device its user agent names, and it records its checks itself.
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
      (and `Waiting` for a check one look settles)
-   - `configPage.html`: a checkbox under its device's heading, its id the setting's name (every checkbox on the form is
-     loaded and saved as its setting). The label is the symptom, then the scope in parentheses; below it one or two
+   - `configPage.html`: a row in its device's group of the fixes table, `<tr class="wcfFix" data-fix="<id>">`, with the
+     checkbox in its first cell, its id the setting's name (every checkbox on the form is loaded and saved as its
+     setting), then the empty `wcfState`, `wcfCount` and `wcfLast` cells the status fills (copy a row next to it). The
+     label is the symptom, then the scope in parentheses; below it one or two
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
@@ -422,7 +426,8 @@ in), with the device its user agent names, and it records its checks itself.
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
      and watching (`w=`) leaves Jellyfin's code alone until the bug shows
    - in `tests/Tests/Program.cs`, the new id in `AllIds`, in catalogue order; its tests then check that the switch,
-     `fixes.js` and the settings page each have it, in the same order (a fix that works on the server alone goes in
+     `fixes.js` and the settings page each have it, in the same order, and that its row's `data-fix` sits beside its own
+     switch (a fix that works on the server alone goes in
      `serverOnly` instead of `fixes.js`)
 5. **Bump the version** in the csproj and `build.yaml`, with a changelog line. Then run `./build.sh` at the repository
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`

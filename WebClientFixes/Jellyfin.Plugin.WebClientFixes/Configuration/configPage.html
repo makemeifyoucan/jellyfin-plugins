@@ -8,46 +8,62 @@
 <div id="WebClientFixesPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button,emby-checkbox">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
-        #WebClientFixesPage .wcfIntro { margin: 0 0 2em; }
-        #WebClientFixesPage .wcfGroup > .sectionTitle { margin: 0 0 1em; }
-        #WebClientFixesPage .wcfGroup > .sectionTitle,
-        #WebClientFixesPage .wcfStatusHead > .sectionTitle { font-weight: 700; }
+        #WebClientFixesPage .wcfIntro { margin: 0 0 1.5em; }
+        #WebClientFixesPage .wcfAutoRetire { margin-bottom: 2.5em; }
+        #WebClientFixesPage .wcfUnsaved:empty { display: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
-        #WebClientFixesPage .wcfGroup .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #WebClientFixesPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
         #WebClientFixesPage .wcfMore > summary { display: inline-block; cursor: pointer; }
         #WebClientFixesPage .wcfMore > summary::before { content: '\25B8\00a0'; display: inline-block; width: 1em; }
         #WebClientFixesPage .wcfMore[open] > summary::before { content: '\25BE\00a0'; }
         #WebClientFixesPage .wcfMore > summary::-webkit-details-marker { display: none; }
         #WebClientFixesPage .wcfMore > div { margin-top: .3em; }
-        #WebClientFixesPage .wcfSave { margin-top: 1em; }
-        #WebClientFixesPage .wcfStatus { margin-top: 2em; }
-        #WebClientFixesPage .wcfStatusHead { gap: .5em; margin: 0 0 1em; }
-        #WebClientFixesPage .wcfStatusHead > .sectionTitle { flex-grow: 1; }
-        #WebClientFixesPage .wcfSummary { margin: 0 0 .5em; }
+        /* Fixes: one table, a group of rows per device, each row a fix's switch and what it is doing. */
+        #WebClientFixesPage .wcfFixesHead { gap: .5em; margin: 0 0 .25em; }
+        #WebClientFixesPage .wcfFixesHead > .sectionTitle { flex-grow: 1; font-weight: 700; }
+        #WebClientFixesPage .wcfSummary { margin: 0 0 1em; }
         #WebClientFixesPage .wcfTable { overflow-x: auto; }
-        #WebClientFixesPage .wcfTable .detailTableHeaderCell,
-        #WebClientFixesPage .wcfTable .detailTableBodyCell { padding: .5em .6em; vertical-align: top; }
-        #WebClientFixesPage .wcfTable .detailTableHeaderCell,
-        #WebClientFixesPage .wcfTable .wcfCount { white-space: nowrap; }
-        #WebClientFixesPage .wcfTable th:first-child { width: 24%; }
-        #WebClientFixesPage .wcfTable th:last-child { width: 26%; }
-        #WebClientFixesPage .wcfTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #WebClientFixesPage .wcfColFix { width: 46%; }
+        #WebClientFixesPage .wcfColState { width: 22%; }
+        #WebClientFixesPage .wcfColCount { width: 12%; }
+        #WebClientFixesPage .wcfColLast { width: 20%; }
+        #WebClientFixesPage .wcfFixes .detailTableHeaderCell { padding: .5em .6em; white-space: nowrap; border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #WebClientFixesPage .wcfFixes .detailTableHeaderCell:first-child { padding-left: 0; }
+        #WebClientFixesPage .wcfGroupHead > td { padding: 2.2em 0 .5em; }
+        #WebClientFixesPage .wcfGroup:first-of-type .wcfGroupHead > td { padding-top: 1.2em; }
+        #WebClientFixesPage .wcfGroupTitle { margin: 0; font-size: 1.1em; font-weight: 700; }
+        #WebClientFixesPage .wcfFix { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        /* On the baseline: each result's first line sits on the switch label's, whatever Jellyfin's checkbox spacing. */
+        #WebClientFixesPage .wcfFix > td { padding: .75em .6em 1em; vertical-align: baseline; }
+        #WebClientFixesPage .wcfFix > .wcfSwitch { padding-left: 0; }
+        #WebClientFixesPage .wcfFix .checkboxContainer { margin-bottom: 0; }
+        #WebClientFixesPage .wcfCount { white-space: nowrap; }
         #WebClientFixesPage .wcfLabel { display: none; }
+        #WebClientFixesPage .wcfMuted { opacity: .7; }
         #WebClientFixesPage .wcfDot { display: inline-block; width: .55em; height: .55em; margin-right: .45em; border-radius: 50%; background: var(--jf-palette-warning-main, #f2b01e); }
         #WebClientFixesPage .wcfError { color: var(--jf-palette-error-light, #f44336); }
         #WebClientFixesPage .wcfRestore { margin: .5em 0 0; }
-        #WebClientFixesPage .wcfNote { margin-top: 1em; }
-        /* Phones: each fix's row becomes a block, with the column names beside the values. */
+        #WebClientFixesPage .wcfNote { margin-top: 1.2em; }
+        #WebClientFixesPage .wcfSave { margin-top: 1em; }
+        /* Phones: each fix becomes a block, its state, count and last time under its description, named beside them. */
         @media all and (max-width: 40em) {
-            #WebClientFixesPage .wcfTable thead { display: none; }
-            #WebClientFixesPage .wcfTable table,
-            #WebClientFixesPage .wcfTable tbody,
-            #WebClientFixesPage .wcfTable tr,
-            #WebClientFixesPage .wcfTable td { display: block; }
-            #WebClientFixesPage .wcfTable tbody tr { padding: .6em 0; }
-            #WebClientFixesPage .wcfTable .detailTableBodyCell { position: relative; padding: .15em 0 .15em 6.5em; }
-            #WebClientFixesPage .wcfTable .wcfName { padding-left: 0; font-weight: 600; }
-            #WebClientFixesPage .wcfLabel { display: block; position: absolute; left: 0; top: .15em; }
+            #WebClientFixesPage .wcfFixes thead,
+            #WebClientFixesPage .wcfFixes colgroup { display: none; }
+            #WebClientFixesPage .wcfFixes,
+            #WebClientFixesPage .wcfFixes tbody,
+            #WebClientFixesPage .wcfFixes tr,
+            #WebClientFixesPage .wcfFixes td { display: block; }
+            #WebClientFixesPage .wcfGroupHead > td,
+            #WebClientFixesPage .wcfGroup:first-of-type .wcfGroupHead > td { padding: 1.8em 0 .4em; }
+            #WebClientFixesPage .wcfFix { padding: .7em 0 .9em; }
+            /* The name floats in the cell's left padding, from the label's indent, so a long one wraps there instead of
+               running into the value. */
+            #WebClientFixesPage .wcfFix > td { display: flow-root; padding: .2em 0 .2em 8.9em; }
+            #WebClientFixesPage .wcfFix > .wcfSwitch { padding: 0; }
+            #WebClientFixesPage .wcfCount { white-space: normal; }
+            #WebClientFixesPage .wcfFix > .wcfState { margin-top: .5em; }
+            #WebClientFixesPage .wcfFix > td:empty { display: none; }
+            #WebClientFixesPage .wcfLabel { display: block; float: left; width: 6.1em; margin-left: -6.5em; }
         }
     </style>
     <div data-role="content">
@@ -57,389 +73,645 @@
                     <h2 class="sectionTitle">Web Client Fixes</h2>
                 </div>
                 <p class="wcfIntro">Works around bugs in Jellyfin's web client, which the Android app also runs, until Jellyfin fixes
-                    them. The fixes apply to all media: music, video and audiobooks. After each Jellyfin upgrade the plugin checks
-                    whether Jellyfin still needs each fix, and turns off the ones it no longer needs (see <i>Status</i> below).</p>
+                    them. The fixes apply to all media: music, video and audiobooks. Each fix shows beside its switch what it is doing
+                    now, how often it stepped in, and when it last did.</p>
 
-                <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
-                    <h3 class="sectionTitle">Android</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixStalePlayer"><span>No audio or video after a video interrupted audio (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Starting a video while audio plays leaves Jellyfin's audio player behind
-                            with nothing loaded, and every later play fails silently until the app is restarted.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The fix clears that leftover before each play, and after 3 seconds of idling. Android app only. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8900" target="_blank" rel="noopener">jellyfin-web #8900</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="WakeAudio"><span>Audio silent after a call, a video or another app (Android)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With audio normalization on (Jellyfin's default), audio stays silent
-                            after something else took it, such as a video, a call or another app.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Normalization plays audio through an audio engine that Android can put to sleep, and Jellyfin never wakes
-                                it. The fix wakes it whenever media plays, or on the next tap if Android insists on one.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAudioRoute"><span>Audio answers pause, seek and stop late (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With audio normalization off, music and audiobooks answer the
-                            now-playing bar's pause, seek, stop and play about half a second late.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>With normalization off, Jellyfin plays audio as it is, and the app plays that through Android's power-saving
-                                audio output, which answers late. With normalization on, Jellyfin plays it through an audio engine that answers
-                                at once. The fix uses that engine with normalization off too, at the volume Jellyfin would give it. The engine
-                                keeps the phone's fast audio output open until the app is closed, as normalization does, so it can use a
-                                little more battery. It works only while <i>Audio silent after a call, a video or another app</i> above is on,
-                                which keeps that engine awake. Android app only.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixBitrateCap"><span>Auto quality far too low away from home (Android phones and tablets)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With quality on Auto, a phone on 5G gets about 9 Mbps, and sometimes
-                            under 1 Mbps, so videos look poor or are converted down needlessly.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin limits the bitrate to what the connection can carry, but on Android it works that limit out 8 times
-                                too low. It shows away from home (on your home network Jellyfin allows plenty anyway), in Chrome and in the
-                                Android app, whose own video player uses the same limit. The fix gives Jellyfin the limit it means. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8554" target="_blank" rel="noopener">jellyfin-web #8554</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeRefresh"><span>Home screen not updated after watching (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With the app's own video player (the default), Continue Watching
-                            and Next Up still show what they showed before you watched, until you change page and come back.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The app's player never tells the page that the video ended. The fix tells it once you're back, so the home
-                                screen refreshes as it does after Jellyfin's web player. Android app only. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/822" target="_blank" rel="noopener">jellyfin-android #822</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAppFullscreen"><span>Stuck in fullscreen and landscape after a video or casting (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With Jellyfin's web player, the app can stay fullscreen and locked
-                            sideways after a video ends, or after you cast it, sometimes on a black screen with the controls over it.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The video page asks the app for fullscreen but doesn't always give it back. The fix gives it back once that page
-                                is left or the video plays elsewhere (a Chromecast or another device). Pressing Back on that page still stops the
-                                cast, as Jellyfin does. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1133" target="_blank" rel="noopener">jellyfin-android #1133</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1850" target="_blank" rel="noopener">#1850</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAppLinks"><span>Links open inside the app with no way back (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">A link to another site, such as a plugin's changelog, opens inside the app, which has no back button for it: the app has to be closed and opened again.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The app sends links that open a new window to the phone's browser, but not links that open in the same window, as plugin changelogs and other formatted text do. The fix sends those to the phone's browser too. Android app only. This fix isn't checked after upgrades, because checking would mean letting a link trap the app. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8394" target="_blank" rel="noopener">jellyfin-web #8394</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAppAutoplay"><span>Video stays black when started without a tap (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">A video started from another device (SyncPlay, or "Play on" this phone), or one slow to start, stays black at 0:00 with no controls, and tapping it does nothing.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The app lets a video start only right after a tap, and Jellyfin doesn't notice when it refuses. The fix starts the video at your next tap or key press. With Jellyfin's web player in the app; audio held back the same way starts at the next tap too. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2259" target="_blank" rel="noopener">jellyfin-android #2259</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAppBitrate"><span>Auto quality held to 1.5 Mbps in the app's video player (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With quality on Auto, the app's own video player (the default) can get only 1.5 Mbps, so videos are converted down and look poor.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin saves the bitrate Auto measured only for the network it thinks the phone is on (home, say, after you left with the app open), and hands the app's player 1.5 Mbps for the other. For that other network the fix hands it what the app's player used for Auto before it read this setting: up to 120 Mbps, within the server's own limits. A quality you chose in the settings is left alone. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2227" target="_blank" rel="noopener">jellyfin-android #2227</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixCastRejoin"><span>Casting controls disappear soon after casting starts (Android app with a Chromecast)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Soon after something starts playing on a Chromecast, the playing bar goes away and Remote Control closes, so it can't be controlled from the app, and a skip right then can start it over.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Each time the Chromecast starts playing, also after a pause, Jellyfin sets up casting again, and the app hands it the connection it already has. Jellyfin takes that for a new connection and asks the Chromecast to introduce itself, which it answers as if playback had stopped. The fix keeps the connection as it was, and drops a skip from an unknown position instead of starting over. Android app only. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/459" target="_blank" rel="noopener">jellyfin-android #459</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAppScriptCache"><span>Web client downloaded again at every start (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Each time the app starts, it downloads the largest part of Jellyfin's web client again (about 520 KB, or 180 KB compressed) and prepares it from scratch, which slows the start on a phone and uses mobile data.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The app asks for that part with the time of day added to its address, so the address is new at every start and the phone never finds it among what it has kept. The fix, on the server, sends the app to the same address without the time, which the phone keeps, so later starts take it from the phone, already prepared. The address still changes whenever Jellyfin's web client does, so an upgrade is picked up at once. Android app only; browsers never ask this way. Not reported to Jellyfin.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixAppNotification"><span>Notification's progress off at other speeds (Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With music or a book playing faster or slower, the notification's progress bar moves at normal speed and runs past the end. After a seek in the app, it stays where it was.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin tells the app where playback is only when it starts, pauses or goes on, and never at what speed, so the app moves the bar on at normal speed from there. The fix gives the app the position and length as listening time at the speed, so the bar keeps up and ends with the item, turns a seek on the bar back into the item's time, and tells the app the position again after a seek or a change of speed. Chapters that DogEar shows there are left to DogEar. Android app only. Not reported to Jellyfin.</div>
-                        </details>
-                    </div>
+                <div class="checkboxContainer checkboxContainer-withDescription wcfAutoRetire">
+                    <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">Devices check whether Jellyfin now handles each bug by itself. A fix is
+                        turned off only once they've seen it do so, and comes back on at once if the bug shows up again.</div>
+                    <div class="fieldDescription checkboxFieldDescription wcfUnsaved" id="wcfAutoRetireNote"></div>
+                    <details class="fieldDescription checkboxFieldDescription wcfMore">
+                        <summary class="button-link focusable">Details</summary>
+                        <div>After each Jellyfin upgrade, devices report when the situation behind a fix's bug comes up and whether Jellyfin
+                            handled it by itself. The fix stays on meanwhile. Handled 5 times on 2 different days, on at least 2 devices, with
+                            no sign of the bug, and the fix is turned off while devices keep watching for the bug. If it shows up, the fix is
+                            back on at once. After a month without it, the fix is retired. Checks stop after 30 days either way, and start
+                            again only with the next upgrade. The subtitle fix is checked by playing one video with Jellyfin's own Auto
+                            choice, the first with subtitles in a Chromium browser after the upgrade: that video shows subtitles the
+                            browser's way, and from the next subtitle track on the fix is back, unless Jellyfin now picks its own subtitle
+                            element by itself. Plugin updates also retire fixes for bugs a Jellyfin release is known to fix. Switched off
+                            here, every fix simply follows its switch.</div>
+                    </details>
                 </div>
 
-                <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
-                    <h3 class="sectionTitle">Phones</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixNowPlayingStop"><span>Now-playing bar stuck after stopping (phones)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">After you stop playback with Now Playing open, the bar comes back
-                            showing the stopped item, and its play button does nothing.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>In the phone layout, Now Playing fails when playback stops while it is open, and that failure also stops
-                                Jellyfin's own clean-up. The fix lets the clean-up finish, then closes Now Playing as Jellyfin meant to. This
-                                affects phones and the Android app, and any browser set to the mobile layout.</div>
-                        </details>
+                <div class="verticalSection">
+                    <div class="sectionTitleContainer flex align-items-center wcfFixesHead">
+                        <h3 class="sectionTitle">Fixes</h3>
+                        <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
                     </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixMouseCursor"><span>Mouse pointer disappears in the video player (phone layout with a mouse)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With a mouse, as on Samsung DeX or a Chromebook, the pointer disappears over the video once the controls fade out, and doesn't come back when you move it.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin hides the pointer with the controls, but in the phone layout it never listens for the mouse to show it again. The fix shows it when the mouse moves, and hides it with the controls, as Jellyfin does on computers. Touch is left alone. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8716" target="_blank" rel="noopener">jellyfin-web #8716</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2231" target="_blank" rel="noopener">jellyfin-android #2231</a>.</div>
-                        </details>
+                    <p class="wcfSummary" id="wcfSummary"></p>
+                    <div class="wcfTable">
+                        <table class="detailTable wcfFixes" id="wcfFixes">
+                            <colgroup><col class="wcfColFix"><col class="wcfColState"><col class="wcfColCount"><col class="wcfColLast"></colgroup>
+                            <thead>
+                                <tr>
+                                    <th class="detailTableHeaderCell" scope="col">Fix</th>
+                                    <th class="detailTableHeaderCell" scope="col">State</th>
+                                    <th class="detailTableHeaderCell" scope="col">Stepped in</th>
+                                    <th class="detailTableHeaderCell" scope="col">Last</th>
+                                </tr>
+                            </thead>
+                            <tbody class="wcfGroup">
+                                <tr class="wcfGroupHead"><td colspan="4"><h4 class="wcfGroupTitle">Android</h4></td></tr>
+                                <tr class="wcfFix" data-fix="stale-player">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStalePlayer"><span>No audio or video after a video interrupted audio (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Starting a video while audio plays leaves Jellyfin's audio player behind
+                                                with nothing loaded, and every later play fails silently until the app is restarted.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The fix clears that leftover before each play, and after 3 seconds of idling. Android app only. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8900" target="_blank" rel="noopener">jellyfin-web #8900</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="wake-audio">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="WakeAudio"><span>Audio silent after a call, a video or another app (Android)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With audio normalization on (Jellyfin's default), audio stays silent
+                                                after something else took it, such as a video, a call or another app.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Normalization plays audio through an audio engine that Android can put to sleep, and Jellyfin never wakes
+                                                    it. The fix wakes it whenever media plays, or on the next tap if Android insists on one.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="audio-route">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAudioRoute"><span>Audio answers pause, seek and stop late (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With audio normalization off, music and audiobooks answer the
+                                                now-playing bar's pause, seek, stop and play about half a second late.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>With normalization off, Jellyfin plays audio as it is, and the app plays that through Android's power-saving
+                                                    audio output, which answers late. With normalization on, Jellyfin plays it through an audio engine that answers
+                                                    at once. The fix uses that engine with normalization off too, at the volume Jellyfin would give it. The engine
+                                                    keeps the phone's fast audio output open until the app is closed, as normalization does, so it can use a
+                                                    little more battery. It works only while <i>Audio silent after a call, a video or another app</i> above is on,
+                                                    which keeps that engine awake. Android app only.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="bitrate-cap">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixBitrateCap"><span>Auto quality far too low away from home (Android phones and tablets)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With quality on Auto, a phone on 5G gets about 9 Mbps, and sometimes
+                                                under 1 Mbps, so videos look poor or are converted down needlessly.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin limits the bitrate to what the connection can carry, but on Android it works that limit out 8 times
+                                                    too low. It shows away from home (on your home network Jellyfin allows plenty anyway), in Chrome and in the
+                                                    Android app, whose own video player uses the same limit. The fix gives Jellyfin the limit it means. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8554" target="_blank" rel="noopener">jellyfin-web #8554</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="home-refresh">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixHomeRefresh"><span>Home screen not updated after watching (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With the app's own video player (the default), Continue Watching
+                                                and Next Up still show what they showed before you watched, until you change page and come back.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The app's player never tells the page that the video ended. The fix tells it once you're back, so the home
+                                                    screen refreshes as it does after Jellyfin's web player. Android app only. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/822" target="_blank" rel="noopener">jellyfin-android #822</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="app-fullscreen">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAppFullscreen"><span>Stuck in fullscreen and landscape after a video or casting (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With Jellyfin's web player, the app can stay fullscreen and locked
+                                                sideways after a video ends, or after you cast it, sometimes on a black screen with the controls over it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The video page asks the app for fullscreen but doesn't always give it back. The fix gives it back once that page
+                                                    is left or the video plays elsewhere (a Chromecast or another device). Pressing Back on that page still stops the
+                                                    cast, as Jellyfin does. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1133" target="_blank" rel="noopener">jellyfin-android #1133</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1850" target="_blank" rel="noopener">#1850</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="app-links">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAppLinks"><span>Links open inside the app with no way back (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A link to another site, such as a plugin's changelog, opens inside the app, which has no back button for it: the app has to be closed and opened again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The app sends links that open a new window to the phone's browser, but not links that open in the same window, as plugin changelogs and other formatted text do. The fix sends those to the phone's browser too. Android app only. This fix isn't checked after upgrades, because checking would mean letting a link trap the app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8394" target="_blank" rel="noopener">jellyfin-web #8394</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="app-autoplay">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAppAutoplay"><span>Video stays black when started without a tap (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A video started from another device (SyncPlay, or "Play on" this phone), or one slow to start, stays black at 0:00 with no controls, and tapping it does nothing.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The app lets a video start only right after a tap, and Jellyfin doesn't notice when it refuses. The fix starts the video at your next tap or key press. With Jellyfin's web player in the app; audio held back the same way starts at the next tap too. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2259" target="_blank" rel="noopener">jellyfin-android #2259</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="app-bitrate">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAppBitrate"><span>Auto quality held to 1.5 Mbps in the app's video player (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With quality on Auto, the app's own video player (the default) can get only 1.5 Mbps, so videos are converted down and look poor.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin saves the bitrate Auto measured only for the network it thinks the phone is on (home, say, after you left with the app open), and hands the app's player 1.5 Mbps for the other. For that other network the fix hands it what the app's player used for Auto before it read this setting: up to 120 Mbps, within the server's own limits. A quality you chose in the settings is left alone. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2227" target="_blank" rel="noopener">jellyfin-android #2227</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="cast-rejoin">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixCastRejoin"><span>Casting controls disappear soon after casting starts (Android app with a Chromecast)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Soon after something starts playing on a Chromecast, the playing bar goes away and Remote Control closes, so it can't be controlled from the app, and a skip right then can start it over.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Each time the Chromecast starts playing, also after a pause, Jellyfin sets up casting again, and the app hands it the connection it already has. Jellyfin takes that for a new connection and asks the Chromecast to introduce itself, which it answers as if playback had stopped. The fix keeps the connection as it was, and drops a skip from an unknown position instead of starting over. Android app only. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/459" target="_blank" rel="noopener">jellyfin-android #459</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="app-script-cache">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAppScriptCache"><span>Web client downloaded again at every start (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Each time the app starts, it downloads the largest part of Jellyfin's web client again (about 520 KB, or 180 KB compressed) and prepares it from scratch, which slows the start on a phone and uses mobile data.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The app asks for that part with the time of day added to its address, so the address is new at every start and the phone never finds it among what it has kept. The fix, on the server, sends the app to the same address without the time, which the phone keeps, so later starts take it from the phone, already prepared. The address still changes whenever Jellyfin's web client does, so an upgrade is picked up at once. Android app only; browsers never ask this way. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="app-notification">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAppNotification"><span>Notification's progress off at other speeds (Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With music or a book playing faster or slower, the notification's progress bar moves at normal speed and runs past the end. After a seek in the app, it stays where it was.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin tells the app where playback is only when it starts, pauses or goes on, and never at what speed, so the app moves the bar on at normal speed from there. The fix gives the app the position and length as listening time at the speed, so the bar keeps up and ends with the item, turns a seek on the bar back into the item's time, and tells the app the position again after a seek or a change of speed. Chapters that DogEar shows there are left to DogEar. Android app only. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                            </tbody>
+                            <tbody class="wcfGroup">
+                                <tr class="wcfGroupHead"><td colspan="4"><h4 class="wcfGroupTitle">Phones</h4></td></tr>
+                                <tr class="wcfFix" data-fix="nowplaying-stop">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNowPlayingStop"><span>Now-playing bar stuck after stopping (phones)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you stop playback with Now Playing open, the bar comes back
+                                                showing the stopped item, and its play button does nothing.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>In the phone layout, Now Playing fails when playback stops while it is open, and that failure also stops
+                                                    Jellyfin's own clean-up. The fix lets the clean-up finish, then closes Now Playing as Jellyfin meant to. This
+                                                    affects phones and the Android app, and any browser set to the mobile layout.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="mouse-cursor">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixMouseCursor"><span>Mouse pointer disappears in the video player (phone layout with a mouse)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With a mouse, as on Samsung DeX or a Chromebook, the pointer disappears over the video once the controls fade out, and doesn't come back when you move it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin hides the pointer with the controls, but in the phone layout it never listens for the mouse to show it again. The fix shows it when the mouse moves, and hides it with the controls, as Jellyfin does on computers. Touch is left alone. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8716" target="_blank" rel="noopener">jellyfin-web #8716</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2231" target="_blank" rel="noopener">jellyfin-android #2231</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="home-empty">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixHomeEmpty"><span>Home screen empty after a landscape video (phones)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Back from a video watched in landscape, the home screen shows only its header, with no rows and no libraries, until you leave it and come back.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's side menu is built differently on wide and narrow screens, and a phone in landscape counts as wide. When the phone turns upright as the video closes, the menu is rebuilt, and Jellyfin cancels the library list the home screen was still waiting for, so the home screen gives up. The fix asks for the list again. This affects the Android app, and any browser whose window crosses 900 pixels wide just as the home screen loads. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                            </tbody>
+                            <tbody class="wcfGroup">
+                                <tr class="wcfGroupHead"><td colspan="4"><h4 class="wcfGroupTitle">TVs</h4></td></tr>
+                                <tr class="wcfFix" data-fix="pause-key">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixPauseKey"><span>Remote's Pause key does nothing (LG TVs)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, pressing Pause on the remote does nothing on some
+                                                LG TVs (webOS 6 and others), while Play and the on-screen pause button still work.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin no longer recognises the key as these TVs send it. When Jellyfin ignores a press, the fix passes it on
+                                                    as the Pause key Jellyfin knows. LG's Jellyfin app only: Samsung TVs run their own copy of Jellyfin's web client,
+                                                    which a server plugin can't reach. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8484" target="_blank" rel="noopener">jellyfin-web #8484</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="tv-header">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixTvHeader"><span>Header disappears after saving Display settings (TVs)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you press Save in Settings › Display, the header with Home, Favourites, search and your user button disappears from every page until the app is restarted.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>With the display mode on Auto (the default; LG's app doesn't show the setting), Save works out the TV layout again, then marks it as Jellyfin's newer layout, and the TV layout's header is hidden for that one. The fix keeps the TV layout marked as it was. LG's Jellyfin app, Xbox, PlayStation and TV browsers; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8868" target="_blank" rel="noopener">jellyfin-web #8868</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="tv-guide-scroll">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixTvGuideScroll"><span>Live TV guide doesn't follow the focus (TVs)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Moving down through the channels in Live TV › Guide, the highlight goes off the bottom of the screen and the guide doesn't scroll to it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Since Jellyfin 10.9 the guide works out where to scroll as if the screen were as tall as the whole channel list, so with more channels than about twice what fits it scrolls too late and too little. The fix scrolls the guide so the focused channel sits in the middle of the screen. LG's Jellyfin app, Xbox, PlayStation, TV browsers and any browser set to the TV layout; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5705" target="_blank" rel="noopener">jellyfin-web #5705</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                            </tbody>
+                            <tbody class="wcfGroup">
+                                <tr class="wcfGroupHead"><td colspan="4"><h4 class="wcfGroupTitle">Computers</h4></td></tr>
+                                <tr class="wcfFix" data-fix="native-subtitles">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNativeSubtitles"><span>Subtitles disappear in fullscreen (Chrome, Edge and other Chromium browsers)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Subtitles vanish in fullscreen once the controls fade out, mostly on
+                                                1440p and 4K screens, and come back while the mouse moves.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>It happens to subtitles the browser draws itself. With subtitle styling on Auto (Settings › Subtitles), the
+                                                    fix draws them with Jellyfin's own subtitle element instead, as Jellyfin already does for Firefox and Safari. If
+                                                    Native or Custom is chosen there, it is left alone. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/6728" target="_blank" rel="noopener">jellyfin-web #6728</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8621" target="_blank" rel="noopener">#8621</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="letter-bar">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLetterBar"><span>Letter bar cut off beside the library on short screens (laptops and phones)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">On screens about 610 to 775 pixels tall, such as 1366×768 laptops, the letter bar beside a library runs off both ends: # and A sit under the top bar and can't be clicked, and Y and Z are below the window. On phones about 575 to 715 pixels tall, Y and Z are below the screen.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin centres the letters in the space beside the library but doesn't keep them to its height. The fix keeps them inside it, scrolling when they don't fit. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8562" target="_blank" rel="noopener">jellyfin-web #8562</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="card-overlay">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixCardOverlay"><span>Picture stays dark after clicking a button on it (computers)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you click Mark played, Favourite or the ⋮ menu on an item's picture, the picture stays darkened with its buttons showing when the mouse moves away.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin keeps the buttons showing while one of them has the focus, which is meant for the keyboard, but a click gives the button the focus too. The fix lets them fade once the mouse leaves, and keeps them for focus from the keyboard. Current browsers; older ones keep Jellyfin's behaviour. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8542" target="_blank" rel="noopener">jellyfin-web #8542</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="kde-media-keys">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixKdeMediaKeys"><span>Next and Previous greyed out in KDE Plasma's media controls (Plasma Browser Integration)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Once you have moved to another page in Jellyfin, Plasma's media player widget and the keyboard's media keys can't skip to the next or previous track until the page is reloaded. Play and Pause still work.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin announces each page change with an event that reaches the whole browser tab, and the Plasma Browser Integration extension takes it for the tab closing: it forgets the controls Jellyfin set up when it started, and Jellyfin sets them up only once. The fix keeps that event inside the page, where Jellyfin's own pages still get it. Only where the extension is on the page, in Firefox, Chrome and other Chromium browsers on KDE Plasma. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5208" target="_blank" rel="noopener">jellyfin-web #5208</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5087" target="_blank" rel="noopener">#5087</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="episode-end">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixEpisodeEnd"><span>Black screen after an episode ends (Jellyfin Desktop app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With "Play next episode automatically" off, the screen goes black when an episode ends, and going back leaves the player's black screen behind until something else plays.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin keeps the finished episode's player for the next episode, which it starts only with autoplay on, and closes the player as you leave the video page only if it still counts as playing. The desktop app's player doesn't once it has finished, so it is never closed. The fix closes it as you leave the video page, as Jellyfin does in browsers; staying on the video page at the end is left as it is (its Next button plays the next episode). Only in the Jellyfin Desktop app (formerly Jellyfin Media Player). Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-desktop/issues/634" target="_blank" rel="noopener">jellyfin-desktop #634</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                            </tbody>
+                            <tbody class="wcfGroup">
+                                <tr class="wcfGroupHead"><td colspan="4"><h4 class="wcfGroupTitle">Every device</h4></td></tr>
+                                <tr class="wcfFix" data-fix="subtitle-offset">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixSubtitleOffset"><span>Subtitle offset stuck at 30 seconds</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">In the player's subtitle offset, a value beyond 30 seconds either way
+                                                is cut back to 30 when you press Enter, and the G and H keys stop at 30, so subtitles a minute out can't be fixed.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The slider beside the box stops at 30 seconds. The fix keeps the value you typed, or reached with G and H,
+                                                    and stretches the slider to it. All browsers and apps that use Jellyfin's web player. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/3783" target="_blank" rel="noopener">jellyfin-web #3783</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="dashboard-pages">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDashboardPages"><span>Dashboard crashes with "r.map is not a function"</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">The dashboard fails with "Unexpected Application Error! r.map is not
+                                                a function", and stays broken until the browser's stored data is cleared.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>It happens when the list of plugin pages comes back as something other than a list (an empty answer, or a web
+                                                    page from a reverse proxy that serves /web/ itself), and the browser keeps that answer for up to a day. The fix
+                                                    reads such an answer as an empty list and clears a stored one, so the dashboard opens (plugin pages may then be
+                                                    missing from its menu until the proxy answers properly). This fix isn't checked after upgrades, because checking
+                                                    would mean letting the dashboard crash; a plugin update turns it off once Jellyfin has fixed the bug. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="user-policy">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixUserPolicy"><span>Access and parental control changes undone by saving Profile (Dashboard › Users)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you save a user's Access or Parental Control tab, saving their Profile tab in the same visit quietly puts those settings back as they were, parental limits included.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The user page loads the user once, and the Profile tab saves that copy, with the access and parental settings it had then; the other two tabs save to the server without updating it. After either of them saves, the fix has the page load the user again, so Profile saves the settings as they are now. Every browser and app the dashboard is used from.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="home-rows">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixHomeRows"><span>Home rows not updated after watching or marking played</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin 12 keeps these rows' answers for a minute, and saves them across reloads, but doesn't mark them out of date when an item's watch status changes. The fix marks them out of date along with the item, so the home screen fetches them again, and doesn't trust answers saved before a reload. Every browser and the Android app. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8498" target="_blank" rel="noopener">jellyfin-web #8498</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8543" target="_blank" rel="noopener">#8543</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="shuffle-order">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixShuffleOrder"><span>Shuffle plays in order when the view is filtered</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With a filter on, such as only unplayed movies or favourite songs, Shuffle plays the items in the order shown.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The Shuffle button asks for a random order, but for movies, episodes and songs Jellyfin plays the items it is handed as they come. The fix shuffles them before they play. Series and albums are left as Jellyfin plays them. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8617" target="_blank" rel="noopener">jellyfin-web #8617</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="stream-position">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamPosition"><span>Video starts over after a quick quality, audio or subtitle change</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8725" target="_blank" rel="noopener">jellyfin-web #8725</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="playing-favorite">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixPlayingFavorite"><span>Favourite undone when set while playing</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Marking the song or video that's playing as a favourite, or taking it off the favourites, is undone a few seconds later, or when it stops.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Each time a player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix, on the server, puts your choice back as soon as a report undoes it, so it sticks and every app shows it. Every app: the web client, the Android and Android TV apps, Swiftfin, Kodi and the others. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="server-name">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixServerName"><span>Server name shows as "Jellyfin" after signing in again</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you sign out and back in, the top bar and the menu show "Jellyfin" instead of the server's name, and the dashboard's server name and version are blank, for a minute or longer, even after a refresh.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>While you sign out, Jellyfin asks the server for its name once more with the sign-in that is ending. The server refuses, and Jellyfin keeps the refusal as an empty answer for a minute, and across reloads, so signing back in doesn't ask again; anything else asked for at that moment is kept empty the same way. The fix marks such an answer out of date, so the next sign-in, page or reload asks again. Every browser and the Android app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8753" target="_blank" rel="noopener">jellyfin-web #8753</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="ui-language">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixUiLanguage"><span>Scheduled tasks and track names in the browser's language instead of the display language</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With a display language other than the browser's, Dashboard › Scheduled Tasks switches to the browser's language and re-sorts as soon as a task runs, and a video's audio and subtitle names show in the browser's language.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The server writes its text in the language each request asks for. Jellyfin's newer requests ask for your display language, but its live updates (the connection that brings task progress) and its older requests (an item's details) don't, so the browser's language is used. The fix asks for the display language on those too. Only while the display language isn't the browser's; every browser and the Android app. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18516" target="_blank" rel="noopener">jellyfin #18516</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8708" target="_blank" rel="noopener">jellyfin-web #8708</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="cast-repair">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixCastRepair"><span>Chromecast can't be picked again after Disconnect (Chrome, Edge and the Android app)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After you press Disconnect in the cast menu, picking the Chromecast again does nothing until the page is reloaded or the app restarted.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Disconnect makes this device the player again but leaves the Chromecast connected, and whatever plays on it plays on; Jellyfin then won't connect to a Chromecast it is still connected to. The fix takes the Chromecast back when you pick it, as a reload would, with what it plays; if its connection has ended meanwhile, it is cleared and you're asked for a Chromecast again. Chrome, Edge and other Chromium browsers, and the Android app. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1842" target="_blank" rel="noopener">jellyfin-android #1842</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/35" target="_blank" rel="noopener">jellyfin-web #35</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="parental-refusal">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixParentalRefusal"><span>Empty pages instead of signing out when an access schedule ends (Parental Control)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">When a signed-in user's access schedule ends, Jellyfin shows them empty pages or keeps loading, even after a refresh, instead of signing them out with "Access is currently restricted. Please try again later."</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>The server refuses the user's requests without saying it is the schedule, and Jellyfin signs out only a refusal that says so, and only for some of its requests; the message it means to show then never appears. The fix has the server say so (other apps can read it too), and the web client sign out at the first refused request, with Jellyfin's message. Administrators aren't affected. Every browser and the Android app. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17740" target="_blank" rel="noopener">jellyfin #17740</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/4447" target="_blank" rel="noopener">jellyfin-web #4447</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                            </tbody>
+                        </table>
                     </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeEmpty"><span>Home screen empty after a landscape video (phones)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Back from a video watched in landscape, the home screen shows only its header, with no rows and no libraries, until you leave it and come back.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin's side menu is built differently on wide and narrow screens, and a phone in landscape counts as wide. When the phone turns upright as the video closes, the menu is rebuilt, and Jellyfin cancels the library list the home screen was still waiting for, so the home screen gives up. The fix asks for the list again. This affects the Android app, and any browser whose window crosses 900 pixels wide just as the home screen loads. Not reported to Jellyfin.</div>
-                        </details>
-                    </div>
-                </div>
-
-                <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
-                    <h3 class="sectionTitle">TVs</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixPauseKey"><span>Remote's Pause key does nothing (LG TVs)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, pressing Pause on the remote does nothing on some
-                            LG TVs (webOS 6 and others), while Play and the on-screen pause button still work.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin no longer recognises the key as these TVs send it. When Jellyfin ignores a press, the fix passes it on
-                                as the Pause key Jellyfin knows. LG's Jellyfin app only: Samsung TVs run their own copy of Jellyfin's web client,
-                                which a server plugin can't reach. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8484" target="_blank" rel="noopener">jellyfin-web #8484</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixTvHeader"><span>Header disappears after saving Display settings (TVs)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">After you press Save in Settings › Display, the header with Home, Favourites, search and your user button disappears from every page until the app is restarted.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>With the display mode on Auto (the default; LG's app doesn't show the setting), Save works out the TV layout again, then marks it as Jellyfin's newer layout, and the TV layout's header is hidden for that one. The fix keeps the TV layout marked as it was. LG's Jellyfin app, Xbox, PlayStation and TV browsers; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8868" target="_blank" rel="noopener">jellyfin-web #8868</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixTvGuideScroll"><span>Live TV guide doesn't follow the focus (TVs)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Moving down through the channels in Live TV › Guide, the highlight goes off the bottom of the screen and the guide doesn't scroll to it.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Since Jellyfin 10.9 the guide works out where to scroll as if the screen were as tall as the whole channel list, so with more channels than about twice what fits it scrolls too late and too little. The fix scrolls the guide so the focused channel sits in the middle of the screen. LG's Jellyfin app, Xbox, PlayStation, TV browsers and any browser set to the TV layout; Samsung TVs run their own copy of Jellyfin's web client, which a server plugin can't reach. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5705" target="_blank" rel="noopener">jellyfin-web #5705</a>.</div>
-                        </details>
-                    </div>
-                </div>
-
-                <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
-                    <h3 class="sectionTitle">Computers</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixNativeSubtitles"><span>Subtitles disappear in fullscreen (Chrome, Edge and other Chromium browsers)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Subtitles vanish in fullscreen once the controls fade out, mostly on
-                            1440p and 4K screens, and come back while the mouse moves.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>It happens to subtitles the browser draws itself. With subtitle styling on Auto (Settings › Subtitles), the
-                                fix draws them with Jellyfin's own subtitle element instead, as Jellyfin already does for Firefox and Safari. If
-                                Native or Custom is chosen there, it is left alone. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/6728" target="_blank" rel="noopener">jellyfin-web #6728</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8621" target="_blank" rel="noopener">#8621</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixLetterBar"><span>Letter bar cut off beside the library on short screens (laptops and phones)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">On screens about 610 to 775 pixels tall, such as 1366×768 laptops, the letter bar beside a library runs off both ends: # and A sit under the top bar and can't be clicked, and Y and Z are below the window. On phones about 575 to 715 pixels tall, Y and Z are below the screen.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin centres the letters in the space beside the library but doesn't keep them to its height. The fix keeps them inside it, scrolling when they don't fit. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8562" target="_blank" rel="noopener">jellyfin-web #8562</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixCardOverlay"><span>Picture stays dark after clicking a button on it (computers)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">After you click Mark played, Favourite or the ⋮ menu on an item's picture, the picture stays darkened with its buttons showing when the mouse moves away.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin keeps the buttons showing while one of them has the focus, which is meant for the keyboard, but a click gives the button the focus too. The fix lets them fade once the mouse leaves, and keeps them for focus from the keyboard. Current browsers; older ones keep Jellyfin's behaviour. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8542" target="_blank" rel="noopener">jellyfin-web #8542</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixKdeMediaKeys"><span>Next and Previous greyed out in KDE Plasma's media controls (Plasma Browser Integration)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Once you have moved to another page in Jellyfin, Plasma's media player widget and the keyboard's media keys can't skip to the next or previous track until the page is reloaded. Play and Pause still work.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin announces each page change with an event that reaches the whole browser tab, and the Plasma Browser Integration extension takes it for the tab closing: it forgets the controls Jellyfin set up when it started, and Jellyfin sets them up only once. The fix keeps that event inside the page, where Jellyfin's own pages still get it. Only where the extension is on the page, in Firefox, Chrome and other Chromium browsers on KDE Plasma. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5208" target="_blank" rel="noopener">jellyfin-web #5208</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/5087" target="_blank" rel="noopener">#5087</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixEpisodeEnd"><span>Black screen after an episode ends (Jellyfin Desktop app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With "Play next episode automatically" off, the screen goes black when an episode ends, and going back leaves the player's black screen behind until something else plays.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin keeps the finished episode's player for the next episode, which it starts only with autoplay on, and closes the player as you leave the video page only if it still counts as playing. The desktop app's player doesn't once it has finished, so it is never closed. The fix closes it as you leave the video page, as Jellyfin does in browsers; staying on the video page at the end is left as it is (its Next button plays the next episode). Only in the Jellyfin Desktop app (formerly Jellyfin Media Player). Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-desktop/issues/634" target="_blank" rel="noopener">jellyfin-desktop #634</a>.</div>
-                        </details>
-                    </div>
-                </div>
-
-                <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
-                    <h3 class="sectionTitle">Every device</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixSubtitleOffset"><span>Subtitle offset stuck at 30 seconds</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">In the player's subtitle offset, a value beyond 30 seconds either way
-                            is cut back to 30 when you press Enter, and the G and H keys stop at 30, so subtitles a minute out can't be fixed.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The slider beside the box stops at 30 seconds. The fix keeps the value you typed, or reached with G and H,
-                                and stretches the slider to it. All browsers and apps that use Jellyfin's web player. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/3783" target="_blank" rel="noopener">jellyfin-web #3783</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixDashboardPages"><span>Dashboard crashes with "r.map is not a function"</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">The dashboard fails with "Unexpected Application Error! r.map is not
-                            a function", and stays broken until the browser's stored data is cleared.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>It happens when the list of plugin pages comes back as something other than a list (an empty answer, or a web
-                                page from a reverse proxy that serves /web/ itself), and the browser keeps that answer for up to a day. The fix
-                                reads such an answer as an empty list and clears a stored one, so the dashboard opens (plugin pages may then be
-                                missing from its menu until the proxy answers properly). This fix isn't checked after upgrades, because checking
-                                would mean letting the dashboard crash; a plugin update turns it off once Jellyfin has fixed the bug. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8190" target="_blank" rel="noopener">jellyfin-web #8190</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixUserPolicy"><span>Access and parental control changes undone by saving Profile (Dashboard › Users)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">After you save a user's Access or Parental Control tab, saving their Profile tab in the same visit quietly puts those settings back as they were, parental limits included.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The user page loads the user once, and the Profile tab saves that copy, with the access and parental settings it had then; the other two tabs save to the server without updating it. After either of them saves, the fix has the page load the user again, so Profile saves the settings as they are now. Every browser and app the dashboard is used from.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeRows"><span>Home rows not updated after watching or marking played</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Since Jellyfin 12.0, Continue Watching, Next Up and Recently Added keep showing what was there before for up to a minute, even after a refresh.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Jellyfin 12 keeps these rows' answers for a minute, and saves them across reloads, but doesn't mark them out of date when an item's watch status changes. The fix marks them out of date along with the item, so the home screen fetches them again, and doesn't trust answers saved before a reload. Every browser and the Android app. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8498" target="_blank" rel="noopener">jellyfin-web #8498</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8543" target="_blank" rel="noopener">#8543</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixShuffleOrder"><span>Shuffle plays in order when the view is filtered</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With a filter on, such as only unplayed movies or favourite songs, Shuffle plays the items in the order shown.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The Shuffle button asks for a random order, but for movies, episodes and songs Jellyfin plays the items it is handed as they come. The fix shuffles them before they play. Series and albums are left as Jellyfin plays them. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8617" target="_blank" rel="noopener">jellyfin-web #8617</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixStreamPosition"><span>Video starts over after a quick quality, audio or subtitle change</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Changing the quality, the audio track or a burned-in subtitle again while the video is still loading from a change starts it from 0:00.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8725" target="_blank" rel="noopener">jellyfin-web #8725</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixPlayingFavorite"><span>Favourite undone when set while playing</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Marking the song or video that's playing as a favourite, or taking it off the favourites, is undone a few seconds later, or when it stops.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Each time a player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix, on the server, puts your choice back as soon as a report undoes it, so it sticks and every app shows it. Every app: the web client, the Android and Android TV apps, Swiftfin, Kodi and the others. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixServerName"><span>Server name shows as "Jellyfin" after signing in again</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">After you sign out and back in, the top bar and the menu show "Jellyfin" instead of the server's name, and the dashboard's server name and version are blank, for a minute or longer, even after a refresh.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>While you sign out, Jellyfin asks the server for its name once more with the sign-in that is ending. The server refuses, and Jellyfin keeps the refusal as an empty answer for a minute, and across reloads, so signing back in doesn't ask again; anything else asked for at that moment is kept empty the same way. The fix marks such an answer out of date, so the next sign-in, page or reload asks again. Every browser and the Android app. Jellyfin issue:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8753" target="_blank" rel="noopener">jellyfin-web #8753</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixUiLanguage"><span>Scheduled tasks and track names in the browser's language instead of the display language</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">With a display language other than the browser's, Dashboard › Scheduled Tasks switches to the browser's language and re-sorts as soon as a task runs, and a video's audio and subtitle names show in the browser's language.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The server writes its text in the language each request asks for. Jellyfin's newer requests ask for your display language, but its live updates (the connection that brings task progress) and its older requests (an item's details) don't, so the browser's language is used. The fix asks for the display language on those too. Only while the display language isn't the browser's; every browser and the Android app. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/18516" target="_blank" rel="noopener">jellyfin #18516</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8708" target="_blank" rel="noopener">jellyfin-web #8708</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixCastRepair"><span>Chromecast can't be picked again after Disconnect (Chrome, Edge and the Android app)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">After you press Disconnect in the cast menu, picking the Chromecast again does nothing until the page is reloaded or the app restarted.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>Disconnect makes this device the player again but leaves the Chromecast connected, and whatever plays on it plays on; Jellyfin then won't connect to a Chromecast it is still connected to. The fix takes the Chromecast back when you pick it, as a reload would, with what it plays; if its connection has ended meanwhile, it is cleared and you're asked for a Chromecast again. Chrome, Edge and other Chromium browsers, and the Android app. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/1842" target="_blank" rel="noopener">jellyfin-android #1842</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/35" target="_blank" rel="noopener">jellyfin-web #35</a>.</div>
-                        </details>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="FixParentalRefusal"><span>Empty pages instead of signing out when an access schedule ends (Parental Control)</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">When a signed-in user's access schedule ends, Jellyfin shows them empty pages or keeps loading, even after a refresh, instead of signing them out with "Access is currently restricted. Please try again later."</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>The server refuses the user's requests without saying it is the schedule, and Jellyfin signs out only a refusal that says so, and only for some of its requests; the message it means to show then never appears. The fix has the server say so (other apps can read it too), and the web client sign out at the first refused request, with Jellyfin's message. Administrators aren't affected. Every browser and the Android app. Jellyfin issues:
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17740" target="_blank" rel="noopener">jellyfin #17740</a>,
-                                <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/4447" target="_blank" rel="noopener">jellyfin-web #4447</a>.</div>
-                        </details>
-                    </div>
-                </div>
-
-                <div class="verticalSection wcfGroup">
-                    <h3 class="sectionTitle">After a Jellyfin upgrade</h3>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Devices check whether Jellyfin now handles each bug by itself. A fix is
-                            turned off only once they've seen it do so, and comes back on at once if the bug shows up again.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>After each Jellyfin upgrade, devices report when the situation behind a fix's bug comes up and whether Jellyfin
-                                handled it by itself. The fix stays on meanwhile. Handled 5 times on 2 different days, on at least 2 devices, with
-                                no sign of the bug, and the fix is turned off while devices keep watching for the bug. If it shows up, the fix is
-                                back on at once. After a month without it, the fix is retired. Checks stop after 30 days either way, and start
-                                again only with the next upgrade. The subtitle fix is checked by playing one video with Jellyfin's own Auto
-                                choice, the first with subtitles in a Chromium browser after the upgrade: that video shows subtitles the
-                                browser's way, and from the next subtitle track on the fix is back, unless Jellyfin now picks its own subtitle
-                                element by itself. Plugin updates also retire fixes for bugs a Jellyfin release is known to fix. Switched off
-                                here, every fix simply follows its switch.</div>
-                        </details>
-                    </div>
+                    <div class="fieldDescription wcfNote"><i>Stepped in</i> counts the times each fix stepped in on the Jellyfin version running now
+                        (it starts again after an upgrade, so a fix still stepping in then is one Jellyfin still needs), and below it, in all since
+                        counting began. Restarts keep the counts. The server log also gets one line per device and fix, at most every 10 minutes,
+                        and a line each time a fix is checked, turned off or turned back on.</div>
                 </div>
 
                 <div class="fieldDescription">Changes apply to the next page load on each device: reload the browser tab, or close the Android app
@@ -449,17 +721,6 @@
                 </div>
             </form>
 
-            <div class="readOnlyContent wcfStatus">
-                <div class="sectionTitleContainer flex align-items-center wcfStatusHead">
-                    <h3 class="sectionTitle">Status</h3>
-                    <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
-                </div>
-                <div id="wcfStatus"></div>
-                <div class="fieldDescription wcfNote"><i>Stepped in</i> counts the times each fix stepped in on the Jellyfin version running now
-                    (it starts again after an upgrade, so a fix still stepping in then is one Jellyfin still needs), and below it, in all since
-                    counting began. Restarts keep the counts. The server log also gets one line per device and fix, at most every 10 minutes,
-                    and a line each time a fix is checked, turned off or turned back on.</div>
-            </div>
         </div>
     </div>
 
@@ -471,7 +732,10 @@
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
             function day(t) { return t ? new Date(t).toLocaleDateString() : ''; }
-            function small(s) { return '<br><small class="secondaryText">' + s + '</small>'; }
+            function small(s) { return '<small class="secondaryText">' + s + '</small>'; }
+            // Jellyfin's page text is already its secondary colour: a value with nothing to report is faded instead.
+            function muted(s) { return '<span class="wcfMuted">' + s + '</span>'; }
+            function lines(parts) { return parts.filter(Boolean).join('<br>'); }
             var DOT = '<span class="wcfDot" aria-hidden="true"></span>';
 
             function kind(f) {
@@ -481,13 +745,13 @@
             // Words always carry the state; the dot marks a fix being checked or watched.
             function state(f) {
                 switch (kind(f)) {
-                    case 'off': return '<span class="secondaryText">Off</span>';
-                    case 'checking': return DOT + 'On, checking until ' + esc(day(f.Until)) + small(f.Waiting
+                    case 'off': return muted('Off');
+                    case 'checking': return lines([DOT + 'On, checking until ' + esc(day(f.Until)), small(f.Waiting
                         ? 'Waiting for ' + esc(f.Waiting)
                         : 'Jellyfin handled it ' + f.Clean + ' of ' + f.CleanNeeded + ' times, on ' + f.CleanDays + ' of ' + f.DaysNeeded +
-                            ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices');
+                            ' days, on ' + f.CleanDevices + ' of ' + f.DevicesNeeded + ' devices')]);
                     case 'watching': return DOT + 'Off, watching for the bug until ' + esc(day(f.Until));
-                    case 'retired': return '<span class="secondaryText">Retired</span>';
+                    case 'retired': return muted('Retired');
                     default: return 'On';
                 }
             }
@@ -500,87 +764,127 @@
                     return n[k] + ' ' + (k === 'watching' ? 'watching for the bug' : k);
                 });
                 var version = list[0] && list[0].JellyfinVersion;
-                return '<p class="wcfSummary">' + (version ? 'Jellyfin ' + esc(version) + ' · ' : '') + parts.join(', ') + '</p>';
+                return (version ? 'Jellyfin ' + esc(version) + ' · ' : '') + parts.join(', ');
             }
 
-            // On the Jellyfin version running (starts again after an upgrade), then in all since counting began.
+            // On the Jellyfin version running (starts again after an upgrade), then in all since counting began. A fix that
+            // hasn't stepped in is faded, so the ones that have stand out down the column.
             function stepped(f) {
                 var onThis = f.CountVersion ? f.VersionCount + ' on ' + esc(f.CountVersion) : String(f.VersionCount);
-                return f.Count > f.VersionCount && f.CountSince
-                    ? onThis + small(f.Count + ' since ' + esc(day(f.CountSince)))
-                    : onThis;
-            }
-
-            // On phones the column's name shows beside the value.
-            function cell(label, value, cls) {
-                return '<td class="detailTableBodyCell' + (cls ? ' ' + cls : '') + '"><span class="wcfLabel secondaryText">' + label + '</span>' + value + '</td>';
+                return lines([f.VersionCount ? onThis : muted(onThis), f.Count > f.VersionCount && f.CountSince ? small(f.Count + ' since ' + esc(day(f.CountSince))) : '']);
             }
 
             // When it last stepped in, then where (device and app) and what it did.
             function last(f) {
                 if (!f.LastUtc) {
-                    return 'never';
+                    return muted('never');
                 }
                 var where = [f.LastDevice, f.LastClient].filter(Boolean).map(esc).join(' · ');
-                return esc(new Date(f.LastUtc).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })) +
-                    (where ? small(where) : '') + (f.LastDetail ? small(esc(f.LastDetail)) : '');
+                return lines([esc(new Date(f.LastUtc).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })),
+                    where ? small(where) : '', f.LastDetail ? small(esc(f.LastDetail)) : '']);
             }
 
-            function loadStatus() {
-                return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) {
-                    list = list || [];
-                    q('wcfStatus').innerHTML = summary(list) + '<div class="wcfTable"><table class="detailTable"><thead><tr>' +
-                        ['Fix', 'State', 'Stepped in', 'Last'].map(function (h) { return '<th class="detailTableHeaderCell">' + h + '</th>'; }).join('') +
-                        '</tr></thead><tbody>' +
-                        list.map(function (f) {
-                            var back = kind(f) === 'watching' || kind(f) === 'retired'
-                                ? '<br><button is="emby-button" type="button" class="raised wcfRestore" data-fix="' + esc(f.Id) + '"><span>Turn back on</span></button>' : '';
-                            return '<tr class="detailTableBodyRow detailTableBodyRow-shaded"><td class="detailTableBodyCell wcfName">' + esc(f.Name || f.Id) + '</td>' +
-                                cell('State', state(f) + (f.Reason && f.Enabled ? small(esc(f.Reason)) : '') + back) +
-                                cell('Stepped in', stepped(f), 'wcfCount') +
-                                cell('Last', last(f)) + '</tr>';
-                        }).join('') + '</tbody></table></div>';
-                }, function () {
-                    q('wcfStatus').innerHTML = '<p class="wcfSummary wcfError">Couldn\'t load the status. Try Refresh.</p>';
+            // Every setting is on unless the stored settings say false.
+            function on(c, id) { return c[id] !== false; }
+
+            var status = {};    // the fixes' status as the server last gave it, by fix id
+            var stored = null;  // the settings as last loaded or saved
+            var HEADS = Array.prototype.map.call(q('wcfFixes').tHead.rows[0].cells, function (th) { return th.textContent; });
+
+            // A switch changed since the settings were loaded or saved says so.
+            function unsaved(box) {
+                return stored && box.checked !== on(stored, box.id) ? small(DOT + (box.checked ? 'Turns on when you save' : 'Turns off when you save')) : '';
+            }
+
+            // A fix's row: its state, count and last time from the status, and whether its switch is unsaved. Each result
+            // cell starts with its column's name, shown beside the value on phones; nothing to show leaves it empty.
+            function render(row) {
+                var f = status[row.getAttribute('data-fix')];
+                var back = f && (kind(f) === 'watching' || kind(f) === 'retired')
+                    ? '<button is="emby-button" type="button" class="raised wcfRestore"><span>Turn back on</span></button>' : '';
+                [lines([
+                    f ? state(f) : '',
+                    f && f.Reason && f.Enabled ? small(esc(f.Reason)) : '',
+                    unsaved(row.querySelector('input[type="checkbox"]')),
+                    back]),
+                    f ? stepped(f) : '',
+                    f ? last(f) : ''].forEach(function (value, i) {
+                    row.cells[i + 1].innerHTML = value ? '<span class="wcfLabel secondaryText">' + HEADS[i + 1] + '</span>' + value : '';
                 });
             }
 
-            q('wcfStatus').addEventListener('click', function (e) {
+            // Every row, and AutoRetire's note: saving it changes every fix's State.
+            function renderAll() {
+                Array.prototype.forEach.call(page.querySelectorAll('.wcfFix'), render);
+                q('wcfAutoRetireNote').innerHTML = unsaved(q('AutoRetire'));
+            }
+
+            // Refresh, Turn back on, Save and showing the page each ask again: only the latest answer is shown, so an older one
+            // arriving last doesn't put back what a newer one changed.
+            var asked = 0;
+            function loadStatus() {
+                var mine = ++asked;
+                return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) { return list || []; }, function () { return null; }).then(function (list) {
+                    if (mine !== asked) {
+                        return;
+                    }
+                    status = {};
+                    (list || []).forEach(function (f) { status[f.Id] = f; });
+                    q('wcfSummary').classList.toggle('wcfError', !list);
+                    q('wcfSummary').innerHTML = list ? summary(list) : 'Couldn\'t load what the fixes are doing. Try Refresh.';
+                    renderAll();
+                });
+            }
+
+            q('wcfFixes').addEventListener('click', function (e) {
                 var btn = e.target.closest('.wcfRestore');
                 if (!btn) {
                     return;
                 }
                 btn.disabled = true;
-                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.closest('.wcfFix').getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
-            // Each checkbox on the form is a setting, its id the setting's name; every one is on unless the stored settings
-            // say false.
+            q('WebClientFixesForm').addEventListener('change', function (e) {
+                var row = e.target.closest('.wcfFix');
+                if (row) {
+                    render(row);
+                } else if (e.target.id === 'AutoRetire') {
+                    q('wcfAutoRetireNote').innerHTML = unsaved(e.target);
+                }
+            });
+
+            // Each checkbox on the form is a setting, its id the setting's name.
             var SWITCHES = Array.prototype.map.call(q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]'), function (box) { return box.id; });
 
-            // Save writes every switch, so it waits until they show the stored settings: unloaded, they'd all read as off.
-            var loaded = false;
-
             page.addEventListener('pageshow', function () {
+                stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
+                renderAll();
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    SWITCHES.forEach(function (id) { q(id).checked = c[id] !== false; });
-                    loaded = true;
+                    SWITCHES.forEach(function (id) { q(id).checked = on(c, id); });
+                    stored = c;
+                    renderAll();
                     Dashboard.hideLoadingMsg();
                 }, function () { Dashboard.hideLoadingMsg(); });
             });
 
+            // Save writes every switch, so it waits until they show the stored settings: unloaded, they'd all read as off.
             q('WebClientFixesForm').addEventListener('submit', function (e) {
                 e.preventDefault();
-                if (!loaded) {
+                if (!stored) {
                     Dashboard.alert('The settings haven\'t loaded yet, so nothing was saved. Reload the page and try again.');
                     return false;
                 }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     SWITCHES.forEach(function (id) { c[id] = q(id).checked; });
-                    return ApiClient.updatePluginConfiguration(pluginId, c);
+                    return ApiClient.updatePluginConfiguration(pluginId, c).then(function (result) {
+                        stored = c;
+                        renderAll(); // saved: the rows stop saying they change, before the status comes back
+                        return result;
+                    });
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
                     loadStatus();
