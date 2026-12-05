@@ -1538,15 +1538,7 @@
     }
 
     function savedBoost(d) {
-        var s = d.Settings || {};
-        if (s.Boost != null) {
-            return s.Boost;
-        }
-        if (store('boost.' + d.Book.Id) === '1') {
-            saveSettings(d, { Boost: true }); // set on this device before settings were kept on the server
-            return true;
-        }
-        return false;
+        return !!(d.Settings && d.Settings.Boost);
     }
 
     // Voice boost on or off on this device, kept for the book when it took.
@@ -1576,30 +1568,16 @@
     var SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3];
 
     // Speed and voice boost are kept per user on the server (with the book's detail), so a book plays the same on every
-    // device. What this device remembered from before is used where the server has nothing yet, and handed to it.
+    // device.
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
     }
 
+    // The book's own speed, else the last one picked for any book; 0 for none.
     function savedSpeed(d) {
         var s = d.Settings || {};
-        if (s.Speed > 0) {
-            return s.Speed;
-        }
-        var local = parseFloat(store('speed.' + d.Book.Id) || '');
-        if (local > 0) {
-            saveSettings(d, { Speed: local });
-            return local;
-        }
-        if (s.DefaultSpeed > 0) {
-            return s.DefaultSpeed;
-        }
-        var localDefault = parseFloat(store('speed.default') || '');
-        if (localDefault > 0) {
-            saveSettings(d, { DefaultSpeed: localDefault });
-        }
-        return localDefault;
+        return s.Speed > 0 ? s.Speed : s.DefaultSpeed > 0 ? s.DefaultSpeed : 0;
     }
 
     function applySavedRate() {
@@ -5902,21 +5880,12 @@
         refreshShelf();
     }
 
-    // Jellyfin's websocket messages of the given types: jellyfin-web 12 hands them out through the SDK's subscribe (the
-    // ApiClient's own 'message' event no longer fires there), older versions through that event. False when neither is
-    // there yet.
+    // Jellyfin's websocket messages of the given types, through the ApiClient's subscribe (jellyfin-web 12). False when
+    // there is no ApiClient yet.
     function onServerMessage(types, fn) {
         var c = client();
         if (c && typeof c.subscribe === 'function') {
             c.subscribe(types, fn);
-            return true;
-        }
-        if (c && window.Events) {
-            window.Events.on(c, 'message', function (e, msg) {
-                if (msg && types.indexOf(msg.MessageType) >= 0) {
-                    fn(msg);
-                }
-            });
             return true;
         }
         return false;

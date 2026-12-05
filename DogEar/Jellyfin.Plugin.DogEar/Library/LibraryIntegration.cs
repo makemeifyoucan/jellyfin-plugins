@@ -76,8 +76,6 @@ public sealed class LibraryIntegration : IHostedService
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            // Settings from before 0.5.4 kept one list for everyone: each user's share of it is read as the plugin's.
-            var legacy = (config.ExcludedFromLatestByPlugin ?? Array.Empty<Guid>()).ToHashSet();
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
@@ -92,7 +90,7 @@ public sealed class LibraryIntegration : IHostedService
                 {
                     var userConfig = _users.GetUserDto(user).Configuration;
                     var excludes = (userConfig.LatestItemsExcludes ?? Array.Empty<Guid>()).ToHashSet();
-                    var added = record.TryGetValue(user.Id, out var known) ? new HashSet<Guid>(known) : legacy.Where(excludes.Contains).ToHashSet();
+                    var added = record.TryGetValue(user.Id, out var known) ? new HashSet<Guid>(known) : new HashSet<Guid>();
                     var before = excludes.Count;
                     var changed = false;
 
@@ -129,23 +127,20 @@ public sealed class LibraryIntegration : IHostedService
                 {
                     _logger.LogWarning(ex, "DogEar: could not update home settings for {User}", user.Username);
 
-                    // What the plugin added for them stays recorded, the old single list's share too (it is cleared
-                    // below): ids they don't have are dropped from the record on the next run.
-                    var kept = record.TryGetValue(user.Id, out var known) ? known : legacy;
-                    if (kept.Count > 0)
+                    // What the plugin added for them stays recorded: ids they don't have are dropped from the record on the
+                    // next run.
+                    if (record.TryGetValue(user.Id, out var known) && known.Count > 0)
                     {
-                        next[user.Id] = new HashSet<Guid>(kept);
+                        next[user.Id] = new HashSet<Guid>(known);
                     }
                 }
             }
 
-            // Legacy entries are a change too: moved to the per-user record.
-            if (legacy.Count > 0 || !SameRecord(record, next))
+            if (!SameRecord(record, next))
             {
                 config.ExcludedForUsers = next.OrderBy(kv => kv.Key)
                     .Select(kv => new UserExclusions { UserId = kv.Key, LibraryIds = kv.Value.OrderBy(id => id).ToArray() })
                     .ToArray();
-                config.ExcludedFromLatestByPlugin = Array.Empty<Guid>();
                 save();
             }
         }

@@ -53,7 +53,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
         serviceCollection.AddHostedService<PlaybackMonitor>();
         serviceCollection.AddSingleton<LibraryIntegration>();
-        serviceCollection.AddHostedService<NameMigration>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<LibraryIntegration>());
         serviceCollection.AddScoped<IEventConsumer<UserCreatedEventArgs>, NewUserConsumer>();
         serviceCollection.AddSingleton<RenameTracker>();

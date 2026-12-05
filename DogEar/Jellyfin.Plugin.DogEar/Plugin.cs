@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using Jellyfin.Plugin.DogEar.Configuration;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
@@ -11,7 +10,7 @@ namespace Jellyfin.Plugin.DogEar;
 
 /// <summary>
 /// DogEar: audiobooks for Jellyfin. Called Audiobooks until 1.8.2.0; renamed for its public release (0.5.0.0), with
-/// the same id, so Jellyfin sees one plugin and its routes, data and settings carry over.
+/// the same id. Its routes (/Audiobooks) and data folder (plugins/configurations/Audiobooks) keep the old name.
 /// </summary>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
@@ -19,60 +18,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public static readonly Guid PluginGuid = Guid.Parse("ef06ba72-e80c-4f01-b8f2-1394c9d9b014");
 
-    /// <summary>2: card and text size default to Jellyfin's own (1.7, when the screens took on Jellyfin's look).</summary>
-    public const int CurrentSettingsVersion = 2;
-
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer)
     {
         Instance = this;
-        TakeOverOldSettings(applicationPaths);
-        UpgradeSettings();
-    }
-
-    // The settings file is named after the assembly: Jellyfin.Plugin.Audiobooks.xml before the rename. Copied once, before
-    // the settings are first read; the old file stays (Audiobooks 1.8 still reads it if it's put back).
-    private void TakeOverOldSettings(IApplicationPaths paths)
-    {
-        try
-        {
-            var old = Path.Combine(paths.PluginConfigurationsPath, "Jellyfin.Plugin.Audiobooks.xml");
-            if (!File.Exists(ConfigurationFilePath) && File.Exists(old))
-            {
-                File.Copy(old, ConfigurationFilePath);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Start with the defaults; the user can set them again.
-        }
-    }
-
-    // Saved settings from before a version keep the user's own choices; only the old defaults move to the new ones.
-    private void UpgradeSettings()
-    {
-        var c = Configuration;
-        if (c.SettingsVersion >= CurrentSettingsVersion)
-        {
-            return;
-        }
-
-        if (c.SettingsVersion < 2)
-        {
-            // "medium" cards and "large" text were the defaults; the screens now look like Jellyfin's at its sizes.
-            if (string.Equals(c.CardSize, "medium", StringComparison.OrdinalIgnoreCase) || string.Equals(c.CardSize, "small", StringComparison.OrdinalIgnoreCase))
-            {
-                c.CardSize = "jellyfin";
-            }
-
-            if (string.Equals(c.TextSize, "large", StringComparison.OrdinalIgnoreCase) || string.Equals(c.TextSize, "normal", StringComparison.OrdinalIgnoreCase))
-            {
-                c.TextSize = "jellyfin";
-            }
-        }
-
-        c.SettingsVersion = CurrentSettingsVersion;
-        SaveConfiguration();
     }
 
     public static Plugin? Instance { get; private set; }

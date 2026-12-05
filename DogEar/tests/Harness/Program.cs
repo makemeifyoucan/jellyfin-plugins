@@ -253,12 +253,6 @@ Check("if-none-match: lists, tabs, a comma inside a tag, the same tag sent stron
     && !NoneMatch("junk, " + tagA) && !NoneMatch("\"open") && !NoneMatch(tagA[3..^1]) && !NoneMatch(string.Empty));
 
 // ---------------- 1.8.1 review: what devices send to the log
-// 0.5.0.0: a library listing both names (Audiobooks put back beside DogEar) keeps one DogEar, where it was first
-var bothNames = new MediaBrowser.Model.Configuration.LibraryOptions { TypeOptions = new[] { new MediaBrowser.Model.Configuration.TypeOptions { MetadataFetchers = new[] { "Audible", "DogEar", "Audiobooks" }, MetadataFetcherOrder = new[] { "Audiobooks", "Audible", "DogEar" } } } };
-Check("0.5 rename: both names listed -> one DogEar", Jellyfin.Plugin.DogEar.Library.NameMigration.Rename(bothNames, "DogEar")
-    && string.Join(",", bothNames.TypeOptions[0].MetadataFetchers) == "Audible,DogEar" && string.Join(",", bothNames.TypeOptions[0].MetadataFetcherOrder) == "Audible,DogEar",
-    string.Join(",", bothNames.TypeOptions[0].MetadataFetcherOrder));
-Check("0.5 rename: nothing to rename -> unchanged", !Jellyfin.Plugin.DogEar.Library.NameMigration.Rename(new MediaBrowser.Model.Configuration.LibraryOptions { TypeOptions = new[] { new MediaBrowser.Model.Configuration.TypeOptions { MetadataFetchers = new[] { "Audible" } } } }, "DogEar"));
 // 1.8.2: Jellyfin's home section order (jellyfin-web: homesection{i} || default(i))
 Check("1.8.2 home order: nothing stored = Jellyfin's defaults", string.Join(",", Jellyfin.Plugin.DogEar.Library.HomeLayout.Resolve(Array.Empty<(int, string)>())) == "smalllibrarytiles,resume,resumeaudio,resumebook,livetv,nextup,latestmedia,none,none,none");
 Check("1.8.2 home order: stored slots win, lower case; out-of-range slots ignored", string.Join(",", Jellyfin.Plugin.DogEar.Library.HomeLayout.Resolve(new[] { (2, "None"), (5, "ResumeAudio"), (12, "LatestMedia"), (-1, "Resume") })) == "smalllibrarytiles,resume,none,resumebook,livetv,resumeaudio,latestmedia,none,none,none");
