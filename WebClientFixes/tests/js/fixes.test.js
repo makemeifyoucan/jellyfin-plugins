@@ -2566,6 +2566,147 @@ function fakePm(extra = {}) {
         c.w.close();
     });
 
+    // ================================================================ 0.17.2: app-notification (not reported)
+    // The Android app's media notification as jellyfin-web fills it (mediaSessionSubscriber.ts: NativeShell.updateMediaSession,
+    // which nativeshell.js hands to the app), the app's seek bar (WebappFunctionChannel.seekTo: playbackManager.seekMs(ms)
+    // alone), and jellyfin-web's audio player (its .mediaPlayerAudio element, at opts.rate). The app's injected scripts set
+    // NativeShell and NavigationHelper after this script starts. state: what playbackManager says plays (ticks).
+    // opts.dogEar: DogEar's hook in front, as it wraps NativeShell later: jellyfin-web's data passed on, or with
+    // dogEar.chapter set, sent as the chapter in its own words (DogEar's audiobooks.js, 'lock screen and notification').
+    const BOOK = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+    async function appNotify(fixes, opts = {}) {
+        const sent = [], seeks = [];
+        const state = { pos: 1200000000, paused: false, item: BOOK };
+        const s = await setup(fixes, { before: win => { if (opts.app !== false) { win.NativeInterface = {}; } } });
+        const audio = s.doc.createElement('audio');
+        audio.className = 'mediaPlayerAudio hide';
+        s.doc.body.appendChild(audio);
+        audio.playbackRate = opts.rate || 1;
+        const player = { isLocalPlayer: true };
+        const pm = fakePm({
+            getCurrentPlayer: () => player,
+            getPlayerState: () => ({ NowPlayingItem: { Id: state.item }, PlayState: { PositionTicks: state.pos, IsPaused: state.paused } }),
+            seekMs(ms) { seeks.push(ms); }
+        });
+        s.w.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') };
+        s.w.NavigationHelper = { playbackManager: pm };
+        await wait(10);
+        const dogEar = { chapter: false };
+        if (opts.dogEar) {
+            const inner = s.w.NativeShell.updateMediaSession;
+            s.w.NativeShell.updateMediaSession = function (info) {
+                if (dogEar.chapter && info.action !== 'playbackstop') {
+                    return inner.call(this, Object.assign({}, info, { action: 'timeupdate', itemId: info.itemId + '#2@' + audio.playbackRate, title: 'Chapter 3', duration: 400000, position: 1000 }));
+                }
+                return inner.apply(this, arguments);
+            };
+        }
+        const jellyfin = (over = {}) => s.w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: BOOK, title: 'Book',
+            duration: 3600000, position: 60000, canSeek: true, isPaused: false }, over));
+        const media = async type => { audio.dispatchEvent(new s.w.Event(type)); await wait(10); };
+        const last = () => sent[sent.length - 1];
+        const count = () => appliedCount(s.w, 'app-notification');
+        return Object.assign(s, { sent, seeks, state, audio, pm, player, jellyfin, media, last, count, dogEar });
+    }
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5 });
+        n.jellyfin();
+        check('0.17.2 app-notification: at 1.5x the notification gets the item in listening time, under an id with the speed', n.last().itemId === BOOK + '@1.5' &&
+            n.last().duration === 2400000 && n.last().position === 40000 && n.last().title === 'Book' && n.last().canSeek === true, JSON.stringify(n.last()));
+        check('0.17.2 app-notification: counted once for the item at that speed', n.count() === 1 && /Book at 1\.5x/.test(appliedDetails(n.w, 'app-notification')[0]));
+        n.jellyfin({ action: 'pause', position: 90000, isPaused: true });
+        check('0.17.2 app-notification: ...and jellyfin-web\'s later updates of it too, not counted again', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000 && n.last().isPaused === true && n.count() === 1);
+        n.pm.seekMs(20000);
+        check('0.17.2 app-notification: a seek from the bar (the time alone) is multiplied back by the speed', n.seeks.join() === '30000');
+        n.pm.seekMs(20000, n.player);
+        check('0.17.2 app-notification: ...a seek naming its player (jellyfin-web\'s own) left alone', n.seeks.join() === '30000,20000');
+        const before = n.sent.length;
+        n.state.pos = 1800000000;
+        await n.media('seeked');
+        check('0.17.2 app-notification: a seek in the page sends the notification the position again, at the speed', n.sent.length === before + 1 && n.last().action === 'timeupdate' &&
+            n.last().position === 120000 && n.last().itemId === BOOK + '@1.5' && n.last().isPaused === false, JSON.stringify(n.last()));
+        n.audio.playbackRate = 1;
+        await wait(10);
+        check('0.17.2 app-notification: back to 1x: the item\'s own id, length and position again', n.last().itemId === BOOK && n.last().duration === 3600000 && n.last().position === 180000 && n.count() === 1, JSON.stringify(n.last()));
+        n.pm.seekMs(20000);
+        check('0.17.2 app-notification: ...and a seek from the bar left alone', n.seeks.slice(-1)[0] === 20000);
+        n.audio.playbackRate = 2;
+        await wait(10);
+        check('0.17.2 app-notification: a speed change sends it at the new speed, counted', n.last().itemId === BOOK + '@2' && n.last().duration === 1800000 && n.last().position === 90000 && n.count() === 2, JSON.stringify(n.last()));
+        n.w.NativeShell.hideMediaSession();
+        const hidden = n.sent.length;
+        await n.media('seeked');
+        n.pm.seekMs(1000);
+        check('0.17.2 app-notification: once hidden (playback stopped), nothing is sent again, and seeks are left alone', n.sent.length === hidden && n.last() === 'hide' && n.seeks.slice(-1)[0] === 1000);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification']);
+        n.jellyfin();
+        check('0.17.2 app-notification: at 1x jellyfin-web\'s data is passed on as it is, not counted', n.last().itemId === BOOK && n.last().position === 60000 && n.last().duration === 3600000 && n.count() === 0);
+        n.state.pos = 600000000;
+        await n.media('seeked');
+        check('0.17.2 app-notification: a seek in the page at 1x sends the position again too', n.last().action === 'timeupdate' && n.last().position === 60000 && n.sent.length === 2);
+        n.state.item = 'bbbb2222bbbb2222bbbb2222bbbb2222';
+        await n.media('seeked');
+        check('0.17.2 app-notification: ...but not while another item plays than the notification shows', n.sent.length === 2);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5 });
+        n.jellyfin({ isLocalPlayer: false });
+        check('0.17.2 app-notification: another device\'s playback (remote control) passed on as it is', n.last().itemId === BOOK && n.last().position === 60000);
+        await n.media('seeked');
+        n.pm.seekMs(1000);
+        check('0.17.2 app-notification: ...and then nothing sent again, seeks left alone', n.sent.length === 1 && n.seeks.join() === '1000' && n.count() === 0);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify([], { rate: 1.5 });
+        n.jellyfin();
+        n.state.pos = 600000000;
+        await n.media('seeked');
+        n.pm.seekMs(20000);
+        check('0.17.2 app-notification: off: the notification gets 1x figures (the bug), nothing sent again, seeks left alone', n.sent.length === 1 && n.last().itemId === BOOK &&
+            n.last().position === 60000 && n.seeks.join() === '20000');
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5, app: false });
+        n.jellyfin();
+        check('0.17.2 app-notification: not the Android app: NativeShell left alone', n.last().itemId === BOOK && n.last().position === 60000 && n.count() === 0);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5, dogEar: true });
+        n.jellyfin();
+        check('0.17.2 app-notification: with DogEar\'s hook in front, jellyfin-web\'s data it passes on still gets the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 40000);
+        n.dogEar.chapter = true;
+        n.jellyfin({ action: 'unpause' });
+        check('0.17.2 app-notification: DogEar\'s chapter, under its own id, passed on as DogEar sent it', n.last().itemId === BOOK + '#2@1.5' && n.last().position === 1000 && n.last().duration === 400000);
+        const shown = n.sent.length;
+        await n.media('seeked');
+        n.pm.seekMs(500);
+        check('0.17.2 app-notification: while DogEar\'s chapter shows, nothing is sent again and seeks are DogEar\'s', n.sent.length === shown && n.seeks.join() === '500');
+        n.dogEar.chapter = false;
+        n.jellyfin({ action: 'timeupdate', position: 90000 });
+        check('0.17.2 app-notification: jellyfin-web\'s own again (DogEar putting it back): at the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const runs = await Promise.all([appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&w=app-notification', { rate: 1.5 }), appNotify('f=&c=app-notification')]);
+        const [bugged, fixed, watched, normal] = runs;
+        bugged.jellyfin();
+        fixed.jellyfin({ playbackRate: 1.5 });
+        watched.jellyfin();
+        normal.jellyfin();
+        check('0.17.2 app-notification: checking: no speed for audio at 1.5x is the bug, and fixed', checks(bugged.posts).join() === 'app-notification:bug' && bugged.last().itemId === BOOK + '@1.5', checks(bugged.posts).join());
+        check('0.17.2 app-notification: checking: jellyfin-web sending the speed is a clean pass, passed on as it is', checks(fixed.posts).join() === 'app-notification:clean' && fixed.last().itemId === BOOK && fixed.last().position === 60000, checks(fixed.posts).join());
+        check('0.17.2 app-notification: watching: the bug reported, and fixed from then on', checks(watched.posts).join() === 'app-notification:bug' && watched.last().itemId === BOOK + '@1.5', checks(watched.posts).join());
+        check('0.17.2 app-notification: checking: audio at 1x tells nothing', !checks(normal.posts).length && normal.last().itemId === BOOK);
+        runs.forEach(n => n.w.close());
+    });
+
     // ================================================================ 0.17.2: home-empty (not reported)
     // TanStack Query 5's query cache (5.91.2, jellyfin-web 12.4; 5.104.5 on master) as far as a cancelled fetch goes.
     // Query.fetch: a query already fetching hands out the fetch's own promise (joined); otherwise it starts a fetch, whose

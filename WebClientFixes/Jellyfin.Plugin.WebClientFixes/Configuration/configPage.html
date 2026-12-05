@@ -176,6 +176,14 @@
                             <div>The app asks for that part with the time of day added to its address, so the address is new at every start and the phone never finds it among what it has kept. The fix, on the server, sends the app to the same address without the time, which the phone keeps, so later starts take it from the phone, already prepared. The address still changes whenever Jellyfin's web client does, so an upgrade is picked up at once. Android app only; browsers never ask this way. Not reported to Jellyfin.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppNotification"><span>Notification's progress off at other speeds (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With music or a book playing faster or slower, the notification's progress bar moves at normal speed and runs past the end. After a seek in the app, it stays where it was.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin tells the app where playback is only when it starts, pauses or goes on, and never at what speed, so the app moves the bar on at normal speed from there. The fix gives the app the position and length as listening time at the speed, so the bar keeps up and ends with the item, turns a seek on the bar back into the item's time, and tells the app the position again after a seek or a change of speed. Chapters that DogEar shows there are left to DogEar. Android app only. Not reported to Jellyfin.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">

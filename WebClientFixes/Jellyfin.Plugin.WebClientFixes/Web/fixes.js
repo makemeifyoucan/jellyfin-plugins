@@ -84,13 +84,16 @@
     // For a callback that has nothing to do, or a promise whose failure doesn't matter (failed: nothing changed).
     function noop() {}
 
-    function copyOf(o) {
+    // A copy of o, with changes (optional) written over it.
+    function copyOf(o, changes) {
         var c = {};
-        for (var k in o) {
-            if (Object.prototype.hasOwnProperty.call(o, k)) {
-                c[k] = o[k];
+        [o, changes].forEach(function (from) {
+            for (var k in from) {
+                if (Object.prototype.hasOwnProperty.call(from, k)) {
+                    c[k] = from[k];
+                }
             }
-        }
+        });
         return c;
     }
 
@@ -2083,6 +2086,133 @@
             });
             withCastPlayer(hookCastRejoin);
         }
+    };
+
+    // ================================================================== fix: app-notification: not reported
+    //
+    // The Android app: the media notification's progress bar, for audio played in the page, runs at 1x whatever the
+    // playback speed (a book at 1.5x drifts behind, and ends past the end), and stays where it was after a seek made in
+    // the page. jellyfin-web fills it through NativeShell.updateMediaSession (mediaSessionSubscriber.ts) with the
+    // position and length and no speed, and only at its playback events (a start, pause, unpause); the app
+    // (RemotePlayerService) moves the bar on at 1x from the last position it was sent, takes a new length only with a new
+    // itemId, and seeks from the bar with playbackManager.seekMs(<ms>) (WebappFunctionChannel.seekTo). Here, for
+    // jellyfin-web's own local audio: at a speed other than 1x the notification gets the position and length in
+    // listening time (divided by the speed) under the item's id with the speed after it ('<id>@1.5'), so its bar keeps up
+    // and ends with the item, and a seek from it (seekMs with the time alone) is multiplied back; and after a seek or a
+    // speed change in the page (the audio element's seeked and ratechange) the notification gets the position again.
+    // What another plugin sends under an id of its own (DogEar's chapters: '<id>#<chapter>@<speed>') is passed on as it
+    // is, and while that shows nothing is sent again here. Hooked as the app sets NativeShell (nativeshell.js), so this
+    // sits behind any other plugin's hook (DogEar's wraps it).
+    // Checking: jellyfin-web sending the notification its data while its audio plays at a speed other than 1x is the
+    // situation; with a speed in it (playbackRate) a clean pass, and passed on as it is; without, the bug. Watching (off):
+    // the bug is reported, and from then on fixed.
+    var notifyShown = null; // jellyfin-web's last data for the notification, while the notification shows it
+    var notifyRate = 1;     // the speed the notification was last sent at
+    var notifySend = null;  // the app's own updateMediaSession
+    var notifyAgain = false;
+
+    // The speed jellyfin-web's audio player plays at (htmlAudioPlayer's element).
+    function audioRate() {
+        var a = document.querySelector('audio.mediaPlayerAudio'), r = a && a.playbackRate;
+        return typeof r === 'number' && r > 0 && isFinite(r) ? r : 1;
+    }
+
+    // jellyfin-web's data for the notification at the speed its audio plays. judge: jellyfin-web is sending it now.
+    function atSpeed(info, judge) {
+        var r = audioRate();
+        if (r !== 1 && judge) {
+            if (typeof info.playbackRate === 'number') {
+                evidence('app-notification', 'clean', 'Jellyfin sent the notification the speed (' + info.playbackRate + 'x)');
+                r = 1;
+            } else if (!bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x')) {
+                r = 1;
+            }
+        } else if (!repairing('app-notification')) {
+            r = 1;
+        }
+        var id = info.itemId + (r === 1 ? '' : '@' + r);
+        if (r !== 1 && (r !== notifyRate || !notifyShown || notifyShown.itemId !== info.itemId)) {
+            applied('app-notification', 'sent the notification ' + (info.title || 'the item') + ' at ' + r + 'x');
+        }
+        notifyRate = r;
+        return r === 1 ? info : copyOf(info, { itemId: id, position: Math.round((info.position || 0) / r), duration: Math.round((info.duration || 0) / r) });
+    }
+
+    function hookAppNotification(shell) {
+        var send = shell && shell.updateMediaSession, hide = shell && shell.hideMediaSession;
+        if (typeof send !== 'function' || shell.__wcfNotify) {
+            return;
+        }
+        shell.__wcfNotify = true;
+        notifySend = function (info) {
+            return send.call(shell, info);
+        };
+        shell.updateMediaSession = function (info) {
+            var ours = !!info && typeof info === 'object' && info.isLocalPlayer && /^[0-9a-f]{32}$/i.test(info.itemId);
+            if (!ours) {
+                notifyShown = null; // another plugin's (DogEar's chapters), or a remote player's
+                notifyRate = 1;
+                return send.apply(shell, arguments);
+            }
+            var sent = atSpeed(info, true);
+            notifyShown = info;
+            return send.call(shell, sent);
+        };
+        if (typeof hide === 'function') {
+            shell.hideMediaSession = function () {
+                notifyShown = null;
+                notifyRate = 1;
+                return hide.apply(shell, arguments);
+            };
+        }
+    }
+
+    function hookNotificationSeeks(pm) {
+        var seekMs = pm.seekMs;
+        if (typeof seekMs !== 'function' || pm.__wcfNotifySeek) {
+            return;
+        }
+        pm.__wcfNotifySeek = true;
+        // The bar's seek: the time alone, in the listening time it was sent.
+        pm.seekMs = function (ms) {
+            if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1) {
+                return seekMs.call(pm, Math.round(ms * notifyRate));
+            }
+            return seekMs.apply(pm, arguments);
+        };
+        var again = function (e) {
+            var a = e.target;
+            if (notifyAgain || !notifyShown || !a || !a.classList || !a.classList.contains('mediaPlayerAudio') || !repairing('app-notification')) {
+                return;
+            }
+            notifyAgain = true;
+            setTimeout(function () { // once for the events of one change, after jellyfin-web's own handlers
+                notifyAgain = false;
+                var info = notifyShown, player = pm.getCurrentPlayer && pm.getCurrentPlayer();
+                var ps = info && player && player.isLocalPlayer && pm.getPlayerState(player);
+                var item = ps && ps.NowPlayingItem, play = ps && ps.PlayState;
+                if (!item || item.Id !== info.itemId || !play) {
+                    return;
+                }
+                var fresh = copyOf(info, {
+                    action: 'timeupdate',
+                    position: play.PositionTicks ? Math.round(play.PositionTicks / 10000) : 0,
+                    isPaused: !!play.IsPaused
+                });
+                notifyShown = fresh;
+                notifySend(atSpeed(fresh, false));
+            }, 0);
+        };
+        document.addEventListener('seeked', again, true);
+        document.addEventListener('ratechange', again, true);
+    }
+
+    FIXES['app-notification'] = function () {
+        if (!androidApp()) {
+            return;
+        }
+        whenSet('NativeShell', hookAppNotification);
+        withPlaybackManager(hookNotificationSeeks);
     };
 
     // ################################################################## fixes for phones
