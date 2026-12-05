@@ -788,7 +788,8 @@ function fakePm(extra = {}) {
                 if (!opts.browser) { win.NativeInterface = {}; }
                 audio = addMedia(win, 'audio');
                 audio.classList.add('mediaPlayerAudio');
-                if (opts.src) { audio.setAttribute('src', opts.src); }
+                // jellyfin-web asks for CORS for the library's media (a remote source, opts.src, without it)
+                if (opts.src) { audio.setAttribute('src', opts.src); } else { audio.crossOrigin = 'anonymous'; }
                 player = { name: 'Html Audio Player', id: 'htmlaudioplayer', _mediaElement: audio };
                 win.NavigationHelper = { playbackManager: fakePm({ getPlayers: () => [player] }) };
                 win.ApiClient.getCurrentUserId = () => 'u1';
@@ -893,6 +894,19 @@ function fakePm(extra = {}) {
         await wait(20);
         check('route: another site\'s media fetched with CORS: routed', env.made.length === 1 && pathOf(env.audio) === 'source>gain>destination');
         env.w.close();
+    });
+    test('audio-route', async check => {
+        // A remote source Jellyfin serves from the page's own address (transcoded) or through hls.js (blob:), with no
+        // CORS asked for: readable now, but the element, once routed, stays routed, and a remote source played next from
+        // another site without CORS would be silent through Web Audio.
+        const runs = await Promise.all([
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: '/Audio/remote/universal' }),
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: 'blob:http://localhost/0d9c' })
+        ]);
+        runs.forEach(r => playing(r));
+        await wait(20);
+        check('route: media from the page\'s own address or a blob: without CORS asked for: left as it is', runs.every(r => r.made.length === 0 && !r.player.gainNode && !r.audio.__source));
+        runs.forEach(r => r.w.close());
     });
     test('audio-route', async check => {
         // DogEar's voice boost wrapping createMediaElementSource, after this script and before it.
@@ -2701,6 +2715,10 @@ function fakePm(extra = {}) {
         normal.jellyfin();
         check('0.17.2 app-notification: checking: no speed for audio at 1.5x is the bug, and fixed', checks(bugged.posts).join() === 'app-notification:bug' && bugged.last().itemId === BOOK + '@1.5', checks(bugged.posts).join());
         check('0.17.2 app-notification: checking: jellyfin-web sending the speed is a clean pass, passed on as it is', checks(fixed.posts).join() === 'app-notification:clean' && fixed.last().itemId === BOOK && fixed.last().position === 60000, checks(fixed.posts).join());
+        fixed.state.pos = 600000000;
+        await fixed.media('seeked');
+        fixed.pm.seekMs(20000);
+        check('0.17.2 app-notification: checking: ...and after a seek in the page, sent again as it is (the speed not applied twice), seeks from the bar left alone', fixed.last().itemId === BOOK && fixed.last().position === 60000 && fixed.last().playbackRate === 1.5 && fixed.seeks.join() === '20000' && fixed.count() === 0, JSON.stringify(fixed.last()));
         check('0.17.2 app-notification: watching: the bug reported, and fixed from then on', checks(watched.posts).join() === 'app-notification:bug' && watched.last().itemId === BOOK + '@1.5', checks(watched.posts).join());
         check('0.17.2 app-notification: checking: audio at 1x tells nothing', !checks(normal.posts).length && normal.last().itemId === BOOK);
         runs.forEach(n => n.w.close());

@@ -63,7 +63,7 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (four were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (seven were never reported to Jellyfin), and checked for
 // evidence before it retires but for two with nothing to watch (app-links, dashboard-pages); native-subtitles' check is
 // settled by one look, which its Waiting says it waits for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification" };
@@ -1141,6 +1141,24 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
 }
 
 await scApp.StopAsync();
+
+// FixLog's spacing map, shared by the server's fixes (parental-refusal a minute, app-script-cache an hour) and fed by
+// requests without a sign-in (app-script-cache's user agents): one fix's pruning past MaxLogged keeps another's spacing,
+// and neither the spacing nor the log's map grows past MaxLogged (a new device then isn't counted, or isn't logged).
+var spacedLog = new FixLog(NullLogger<FixLog>.Instance);
+spacedLog.RecordSpaced("app-script-cache", "ua-phone", "Pixel 8", "Jellyfin Android", "x", TimeSpan.FromHours(1), now);
+var spacedCounted = Enumerable.Range(0, FixLog.MaxLogged + 10).Count(i => spacedLog.RecordSpaced("parental-refusal", "dev-" + i, "Device " + i, "Jellyfin Web", "x", TimeSpan.FromMinutes(1), now.AddMinutes(2)));
+var phoneSoon = spacedLog.RecordSpaced("app-script-cache", "ua-phone", "Pixel 8", "Jellyfin Android", "x", TimeSpan.FromHours(1), now.AddMinutes(5));
+var laterDevice = spacedLog.RecordSpaced("parental-refusal", "dev-later", "Device later", "Jellyfin Web", "x", TimeSpan.FromMinutes(1), now.AddHours(2));
+Check("0.17.2 FixLog: a minute's spacing pruned past MaxLogged keeps an hour's; new devices past MaxLogged not counted until spacings end", spacedCounted == FixLog.MaxLogged && !phoneSoon && laterDevice, $"{spacedCounted} {phoneSoon} {laterDevice}");
+var floodLogger = new ListLogger();
+var floodLog = new FixLog(floodLogger);
+foreach (var i in Enumerable.Range(0, FixLog.MaxLogged + 100))
+{
+    floodLog.Record("app-script-cache", "Model " + i, "Jellyfin Android", "x", now);
+}
+
+Check("0.17.2 FixLog: past MaxLogged devices logged lately, a new one counts but isn't logged", floodLogger.Lines.Count == FixLog.MaxLogged + 1 && floodLog.Status().Single(x => x.Id == "app-script-cache").Count == FixLog.MaxLogged + 100, $"{floodLogger.Lines.Count}");
 
 // ---------------- 0.17.1: playing-favorite on the server: a favourite set while the item plays survives its reports
 // Jellyfin 12.4's user data (FavoriteWorld): each copy of an item holds the user data it was loaded with, refreshed only

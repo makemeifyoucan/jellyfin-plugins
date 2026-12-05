@@ -13,8 +13,8 @@
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects, Web
  * Audio); then one section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each
  * ending with FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that
- * are on, each on its own so one failing can't stop the others. playing-favorite has no section: it works on the server
- * alone (Web/PlayingFavorite.cs).
+ * are on, each on its own so one failing can't stop the others. playing-favorite and app-script-cache have no section:
+ * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, wakeAudio(reason), contextStates() } for
@@ -730,6 +730,16 @@
         });
     }
 
+    // Where playbackManager reads the player to be, in which item, and whether paused.
+    function readPosition(pm, player) {
+        try {
+            var st = pm.getPlayerState(player);
+            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
+        } catch (e) {
+            return null;
+        }
+    }
+
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
     // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
     // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
@@ -853,6 +863,13 @@
     // Jellyfin is getting the query anew, or has marked it stale for that.
     function refreshing(q) {
         return q.state.isInvalidated || q.state.fetchStatus === 'fetching';
+    }
+
+    // A query's key as the server log names it: its words, without the user and item ids.
+    function keyWords(key) {
+        return (Array.isArray(key) ? key : [key]).filter(function (k) {
+            return typeof k === 'string' && !/^[0-9a-f]{32}$/.test(idOf(k));
+        }).join(' ') || 'a query';
     }
 
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
@@ -1290,8 +1307,9 @@
     // wake-audio is on the page (on, checked or watched): Android suspends such a context whenever something else takes
     // the audio, and Jellyfin never wakes it. The element is routed once its context runs (one made without a tap may
     // start suspended, and the element would play silence into it; the app's web view lets Web Audio start without
-    // one), and only with media the page may read (Web Audio gets silence from another site's media fetched without
-    // CORS). The context keeps the low-latency output open until the app closes, as normalization's does: some battery.
+    // one), and only an element that asks for CORS (Web Audio gets silence from another site's media fetched without
+    // it, and the element stays routed for whatever it plays next). The context keeps the low-latency output open until
+    // the app closes, as normalization's does: some battery.
     // Checking and watching: jellyfin-web's audio player playing with normalization off is the situation behind the bug.
     // A graph jellyfin-web built itself while normalization was off is a clean pass; none at all is the bug. The delay
     // itself can't be seen from the page, only its cause.
@@ -1318,18 +1336,12 @@
         })[0] || null;
     }
 
-    // Media the page may read: jellyfin-web asks for CORS (crossOrigin) for all but remote media sources; MSE (hls.js)
-    // plays from a blob: address of the page's own.
+    // Media the page may read, now and in everything the element plays next (routed once, it stays routed): an element
+    // that asks for CORS (crossOrigin), which jellyfin-web sets for all but remote media sources and never takes off, so
+    // whatever it loads later is fetched with CORS too. One without it (only remote sources so far, perhaps from the
+    // page's own address or through hls.js) could next play another site's media without CORS, silent through Web Audio.
     function readableMedia(el) {
-        var src = el.currentSrc || el.getAttribute('src') || '';
-        if (el.crossOrigin || /^blob:/i.test(src)) {
-            return true;
-        }
-        try {
-            return new URL(src, location.href).origin === location.origin;
-        } catch (e) {
-            return false;
-        }
+        return !!el.crossOrigin;
     }
 
     // An element routed by another while normalization is off (jellyfin-web, if it routes it anyway; DogEar's voice
@@ -2115,16 +2127,17 @@
         return typeof r === 'number' && r > 0 && isFinite(r) ? r : 1;
     }
 
-    // jellyfin-web's data for the notification at the speed its audio plays. judge: jellyfin-web is sending it now.
+    // jellyfin-web's data for the notification at the speed its audio plays. judge: jellyfin-web is sending it now. Data
+    // with the speed in it (playbackRate) is passed on as it is, sent again after a seek too: the app applies that speed.
     function atSpeed(info, judge) {
         var r = audioRate();
-        if (r !== 1 && judge) {
-            if (typeof info.playbackRate === 'number') {
+        if (r !== 1 && typeof info.playbackRate === 'number') {
+            if (judge) {
                 evidence('app-notification', 'clean', 'Jellyfin sent the notification the speed (' + info.playbackRate + 'x)');
-                r = 1;
-            } else {
-                bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x');
             }
+            r = 1;
+        } else if (r !== 1 && judge) {
+            bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x');
         }
         if (!repairing('app-notification')) {
             r = 1;
@@ -4098,16 +4111,6 @@
         return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
     }
 
-    // Where playbackManager reads the player to be, in which item, and whether paused.
-    function readPosition(pm, player) {
-        try {
-            var st = pm.getPlayerState(player);
-            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
-        } catch (e) {
-            return null;
-        }
-    }
-
     function endReload() {
         var p = reloadPending;
         reloadPending = null;
@@ -4255,13 +4258,6 @@
     // the fresh answer is left until that bug is seen.
     function unauthorized(error) {
         return (error && ((error.response && error.response.status) || error.status || error.statusCode)) === 401;
-    }
-
-    // A query's key as the server log names it: its words, without the user and item ids.
-    function keyWords(key) {
-        return (Array.isArray(key) ? key : [key]).filter(function (k) {
-            return typeof k === 'string' && !/^[0-9a-f]{32}$/.test(idOf(k));
-        }).join(' ') || 'a query';
     }
 
     // Whether the refused query was given an answer counted fresh: a success written since the refusal (setQueryData
