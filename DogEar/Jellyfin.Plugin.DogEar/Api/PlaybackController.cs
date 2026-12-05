@@ -53,12 +53,22 @@ public sealed class PlaybackController : AudiobooksControllerBase
             return error;
         }
 
-        // From the beginning: the listener's place is cleared once the book really starts playing, not now.
-        Books.NoteStartOver(book!, user!, fromStart);
+        // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
+        // Any other play of the book drops one still waiting.
+        if (!fromStart)
+        {
+            Books.CancelStartOver(book!, user!);
+        }
+
         var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
         if (!deliver)
         {
             // The client starts playback itself (the Android app can); only the plan is needed.
+            if (fromStart)
+            {
+                Books.AwaitStartOver(book!, user!, User.FindFirst(DeviceIdClaim)?.Value);
+            }
+
             Books.RecordIntent(user!.Id, plan);
             return Ok(plan);
         }
@@ -76,6 +86,11 @@ public sealed class PlaybackController : AudiobooksControllerBase
                 return Ok(plan);
             }
 
+            if (fromStart)
+            {
+                Books.AwaitStartOver(book!, user, session.DeviceId); // before the send: the start can come back first
+            }
+
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -89,7 +104,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
             // own Resume, another device) doesn't clear the listener's place.
             if (!plan.Sent)
             {
-                Books.NoteStartOver(book!, user!, false);
+                Books.CancelStartOver(book!, user!);
             }
         }
 

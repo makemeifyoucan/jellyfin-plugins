@@ -458,6 +458,7 @@
     function tick() {
         lastTickAt = Date.now();
         look();
+        syncMediaControls();
         reportToWatchers();
         scheduleWake();
     }
@@ -465,6 +466,7 @@
     // Reads the live player state; loads the book when a new file shows up.
     function look() {
         hookPlayer();
+        hookMediaControls();
         if (remoteOn() || (remoteDogEar() && !state.itemId)) {
             return; // what plays is on the device controlled from here, which reports it (see "another device")
         }
@@ -2011,6 +2013,21 @@
                 }
                 return seekPercent.apply(pm, arguments);
             };
+        }
+        // Seeking to a time (the lock screen's seekto in a browser, the Android app's notification) seeks in the
+        // chapter while they show the chapter (see "lock screen and notification").
+        var seekMs = pm.seekMs;
+        if (typeof seekMs === 'function') {
+            pm.seekMs = function (ms, player) {
+                var s = controlsShown;
+                if (s && typeof ms === 'number' && controlsChapters() && !(player && player.isLocalPlayer === false)) {
+                    // The app's notification has the chapter in listening time (see "lock screen and notification").
+                    var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
+                    return seekBook(s.c.BookStartTicks + Math.max(0, Math.min(s.c.DurationTicks, t)));
+                }
+                return seekMs.apply(pm, arguments);
+            };
+            pm.seekMs.__abpChapters = true;
         }
         ['nextTrack', 'previousTrack'].forEach(function (name) {
             var orig = pm[name];
@@ -4123,6 +4140,11 @@
                     return null;
                 });
             } else if (id === 'move') {
+                var near = chapterTooClose(d, c.FileIndex, here, c.Index);
+                if (near) {
+                    toast(tooCloseText(near));
+                    return null;
+                }
                 list[c.Index].StartTicks = here;
                 return saveChapters(d, list, 'Chapter moved');
             } else if (id === 'delete') {
@@ -4162,12 +4184,34 @@
         return d.Book.FileCount <= 1 || !!d.HasEmbeddedChapters;
     }
 
+    // The shortest chapter an edit can make (the server's BookService.MinChapterTicks).
+    var MIN_CHAPTER_TICKS = 2 * TICKS;
+
+    // What a chapter starting at `at` in this file would be less than MIN_CHAPTER_TICKS from: a chapter's title (not
+    // `skip`, the chapter being moved), 'the end of its file', or null when it is far enough from both.
+    function chapterTooClose(d, fileIndex, at, skip) {
+        var near = d.Chapters.filter(function (x) {
+            return x.FileIndex === fileIndex && x.Index !== skip && Math.abs(x.StartTicks - at) < MIN_CHAPTER_TICKS;
+        })[0];
+        var file = d.Files[fileIndex];
+        return near ? '"' + near.Title + '"' : file && file.RuntimeTicks > 0 && file.RuntimeTicks - at < MIN_CHAPTER_TICKS ? 'the end of its file' : null;
+    }
+
+    function tooCloseText(near) {
+        return 'Too close to ' + near + ': a chapter is at least 2 seconds long';
+    }
+
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
         syncNow();
         var d = state.detail, fileIndex = state.fileIndex, at = state.pos, c = currentChapter();
         if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
             toast('A chapter already starts here');
+            return Promise.resolve();
+        }
+        var near = chapterTooClose(d, fileIndex, at, -1);
+        if (near) {
+            toast(tooCloseText(near));
             return Promise.resolve();
         }
         return promptDialog({
@@ -5107,6 +5151,11 @@
     // event-driven position away from the player).
     function barChapter() {
         syncNow();
+        return chapterInto();
+    }
+
+    // The chapter playing and how far into it, at the position last read.
+    function chapterInto() {
         var c = currentChapter();
         return c ? { c: c, into: Math.max(0, Math.min(c.DurationTicks, bookPos() - c.BookStartTicks)) } : null;
     }
@@ -5173,6 +5222,169 @@
             setTimeout(function () { prevPress = false; }, 0);
         }
     }, true);
+
+    // ------------------------------------------------------------------ lock screen and notification
+
+    // While the now-playing bar shows the chapter of a book playing here (barChapters), so do the system's media
+    // controls: the browser's lock screen and media hub (navigator.mediaSession), and the Android app's notification,
+    // which jellyfin-web fills through NativeShell.updateMediaSession (mediaSessionSubscriber.ts). Their title is the
+    // chapter's and their album the book's, their position and length are the chapter's, and a seek there seeks within
+    // the chapter: both reach playbackManager.seekMs (the browser's seekto handler, the notification's seek bar), hooked
+    // in hookPlayer. jellyfin-web writes them only at its playback events (start, pause, a new item), so DogEar writes them
+    // again when the chapter changes, the position jumps, the speed changes or playback pauses (syncMediaControls, after
+    // each look).
+    //
+    // A browser takes the chapter's position with the speed (setPositionState) and moves it on itself. Reading the
+    // session's metadata gives jellyfin-web, its only reader, its own back, so it writes again only when its item's text
+    // changes. The Android app moves its notification on at 1x and takes a new title and length only with a new item id
+    // (RemotePlayerService, notify): it gets the chapter in listening time at the book's speed, so its bar keeps up and
+    // ends with the chapter, under an id made of the file's, the chapter's and the speed.
+    var controlsShown = null; // the chapter the media controls show: { c, pos (into it), at, rate, paused }
+    var jellyfinMeta = null;  // jellyfin-web's own metadata for the browser's session, the last it set
+    var nativeInfo = null;    // jellyfin-web's own data for the app's notification, the last it sent (null once hidden)
+    var nativeUpdate = null;  // the app's NativeShell.updateMediaSession, hooked
+    var nativeOurs = false;   // the app's notification shows what DogEar sent, not jellyfin-web's
+
+    // Only while their seeks reach DogEar (jellyfin-web's playbackManager hooked): otherwise a seek there would be taken
+    // as the file's time.
+    function controlsChapters() {
+        var pm = playbackManager();
+        return !!(pm && pm.seekMs && pm.seekMs.__abpChapters) && barChapters() && !remoteOn();
+    }
+
+    function sessionHooked() {
+        return !!(navigator.mediaSession && navigator.mediaSession.__abpChapters);
+    }
+
+    // A browser's metadata accessor is on MediaSession's prototype; a page shim's is the session's own (the Plasma
+    // Browser Integration's, which can't be redefined: that session keeps the file's). Without setPositionState the
+    // browser shows the file's position and seek bar, so it keeps the file's title too.
+    function hookMediaControls() {
+        var ms = navigator.mediaSession;
+        if (ms && !ms.__abpChapters && typeof window.MediaMetadata === 'function' && typeof ms.setPositionState === 'function') {
+            var own = Object.getOwnPropertyDescriptor(ms, 'metadata'), proto = Object.getPrototypeOf(ms);
+            var d = own || (proto && Object.getOwnPropertyDescriptor(proto, 'metadata'));
+            if (d && d.get && d.set && (!own || own.configurable)) {
+                try {
+                    var current = d.get.call(ms);
+                    Object.defineProperty(ms, 'metadata', {
+                        configurable: true,
+                        get: function () { return jellyfinMeta; },
+                        set: function (m) {
+                            jellyfinMeta = m;
+                            d.set.call(ms, (m && controlsShown && controlsChapters() && chapterMeta(m, controlsShown.c)) || m);
+                        }
+                    });
+                    jellyfinMeta = current;
+                    ms.__abpChapters = true;
+                } catch (e) { /* left as it is */ }
+            }
+        }
+        var shell = window.NativeShell;
+        if (shell && typeof shell.updateMediaSession === 'function' && !shell.__abpChapters) {
+            shell.__abpChapters = true;
+            nativeUpdate = shell.updateMediaSession;
+            shell.updateMediaSession = function (info) {
+                nativeInfo = info;
+                if (info && info.action !== 'playbackstop' && controlsChapters() && syncMediaControls(true, !!info.isPaused)) {
+                    return; // sent as the chapter
+                }
+                nativeOurs = false;
+                return nativeUpdate.apply(shell, arguments);
+            };
+            var hide = shell.hideMediaSession;
+            if (typeof hide === 'function') {
+                shell.hideMediaSession = function () {
+                    nativeInfo = null; // nothing to put back once playback stopped
+                    nativeOurs = false;
+                    return hide.apply(shell, arguments);
+                };
+            }
+        }
+    }
+
+    function chapterMeta(m, c) {
+        try {
+            return new window.MediaMetadata({ title: c.Title, artist: m.artist, album: state.detail ? state.detail.Book.Title : m.album, artwork: m.artwork });
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // jellyfin-web's last data for the app's notification, with these changes.
+    function sendNative(changes) {
+        nativeUpdate.call(window.NativeShell, Object.assign({}, nativeInfo, { action: 'timeupdate' }, changes));
+    }
+
+    // Writes the chapter into the media controls when it changed, the position jumped from where they would have moved
+    // it, the speed changed or playback paused or went on; puts jellyfin-web's own back when they no longer show it.
+    // force: jellyfin-web is writing them now (paused: what it says), so the position is read afresh. Returns whether
+    // they show the chapter.
+    function syncMediaControls(force, paused) {
+        if (!sessionHooked() && !nativeUpdate) {
+            return false;
+        }
+        var b = controlsChapters() && (force ? barChapter() : chapterInto());
+        if (!b || !(b.c.DurationTicks > 0)) {
+            if (controlsShown) {
+                controlsShown = null;
+                restoreMediaControls();
+            }
+            return false;
+        }
+        var r = rate(), p = paused == null ? !!state.paused : paused, s = controlsShown;
+        if (!force && s && (state.goneAt || state.switching)) {
+            return true; // between two files: left as they are until the next one plays (look waits for it)
+        }
+        var newChapter = !s || s.c !== b.c; // a book's details loaded again are new chapters too (an edit can rename them)
+        if (!force && !newChapter && s.rate === r && s.paused === p && Math.abs(movedOn(s, s.at) - b.into) < JUMP_TICKS) {
+            return true;
+        }
+        controlsShown = { c: b.c, pos: b.into, at: Date.now(), rate: r, paused: p };
+        if (sessionHooked()) {
+            var ms = navigator.mediaSession;
+            if (newChapter && jellyfinMeta) {
+                ms.metadata = jellyfinMeta; // written as the chapter's (the hooked setter)
+            }
+            try {
+                ms.setPositionState({ duration: b.c.DurationTicks / TICKS, playbackRate: r, position: b.into / TICKS });
+            } catch (e) { /* not supported, or a value the browser refuses */ }
+        }
+        if (nativeInfo) {
+            var perMs = TICKS / 1000 * r; // listening time at the book's speed (see above)
+            sendNative({
+                itemId: nativeInfo.itemId + '#' + b.c.Index + '@' + r,
+                title: b.c.Title,
+                album: state.detail.Book.Title,
+                duration: Math.round(b.c.DurationTicks / perMs),
+                position: Math.round(b.into / perMs),
+                isPaused: p
+            });
+            nativeOurs = true;
+        }
+        return true;
+    }
+
+    // jellyfin-web's own again: the file's position (the browser's from the element, the app's from it too) and title.
+    // When the app plays something else, or nothing, jellyfin-web's own for it is on its way (or it hides the notification).
+    function restoreMediaControls() {
+        if (sessionHooked()) {
+            var ms = navigator.mediaSession;
+            try {
+                ms.setPositionState(); // the element's own again
+            } catch (e) { /* not supported */ }
+            if (jellyfinMeta) {
+                ms.metadata = jellyfinMeta;
+            }
+        }
+        if (nativeInfo && nativeOurs) {
+            var a = audioEl();
+            if (a && playingItemId(a) === normId(nativeInfo.itemId)) {
+                sendNative({ position: Math.round(livePos(a) / (TICKS / 1000)), isPaused: !!a.paused });
+            }
+            nativeOurs = false;
+        }
+    }
 
     // ------------------------------------------------------------------ up next (Jellyfin's "Up next" card)
 

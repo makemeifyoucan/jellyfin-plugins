@@ -54,6 +54,11 @@ public sealed class ExpiringCache<TKey, TValue>
     /// <summary>Removes an entry, and tells whether it was there and still in time.</summary>
     public bool TryTake(TKey key) => _entries.TryRemove(key, out var e) && DateTime.UtcNow - e.At < Lifetime;
 
+    /// <summary>Removes an entry only when it is still in time and its value matches, and tells whether it did.</summary>
+    public bool TryTake(TKey key, Func<TValue, bool> match) =>
+        _entries.TryGetValue(key, out var e) && DateTime.UtcNow - e.At < Lifetime && match(e.Value)
+        && _entries.TryRemove(new KeyValuePair<TKey, (DateTime, TValue)>(key, e)); // not a newer entry set meanwhile
+
     public void Set(TKey key, TValue value)
     {
         if (_entries.Count >= _maxEntries)

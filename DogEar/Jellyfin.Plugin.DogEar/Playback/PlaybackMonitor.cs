@@ -152,10 +152,10 @@ public sealed class PlaybackMonitor : IHostedService
             return;
         }
 
-        // A "Play from beginning" waiting for the book to really start: now its listeners' place is cleared.
+        // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         foreach (var u in e.Users)
         {
-            _books.StartedPlaying(book, u);
+            _books.StartedPlaying(book, u, e.Session.DeviceId);
             FinishPrevious(book, u, item.Id);
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(DateTime.UtcNow, e.PlaybackPositionTicks ?? 0, false));
         }
