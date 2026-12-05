@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.8.1.0",
+        "changelog": "removes the code that carried settings and data over from older versions: from the plugin's earlier name (Audiobooks), the 1.7 card and text size defaults, the Recently Added exclusions kept before 0.5.4, and the speed and voice boost a browser kept before 0.5.2.0. Every install has already been through these, so nothing changes in use; one less job runs at start-up. Settings files from older versions still load.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.8.1.0/dogear_0.8.1.0.zip",
+        "checksum": "0cf97da38252756a1f77f5512d92c9a7",
+        "timestamp": "2026-12-05T09:18:35Z"
+      },
+      {
         "version": "0.8.0.0",
         "changelog": "the lock screen and media notification show the chapter, as the now-playing bar does. In a book with chapters inside its files, a browser's media controls (the lock screen, Chrome's media hub, desktop media widgets) and the Android app's notification show the chapter's title, with the book as album, and its length and position, and a seek there moves within the chapter. In the Android app the length and position are in listening time at the book's speed, so the notification's bar keeps up and ends with the chapter. The now-playing bar's chapter switch (on by default) covers them too and is now called Chapter progress in the now-playing bar and lock screen. Where a seek there couldn't be read as the chapter's (Safari before iOS 15, the Plasma Browser Integration on KDE, a browser that doesn't hand Jellyfin's player to DogEar), they show the file as before.",
         "targetAbi": "12.0.0.0",

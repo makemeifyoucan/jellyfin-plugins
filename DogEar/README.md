@@ -1,6 +1,6 @@
 # DogEar: audiobooks for Jellyfin 12.x
 
-DogEar was called Audiobooks until it was published (see [Upgrading from Audiobooks](#upgrading-from-audiobooks)).
+DogEar was called Audiobooks until it was published.
 
 Turns a Jellyfin **Books** library into a proper audiobook player:
 
@@ -101,18 +101,6 @@ user the new folder (`chown -R`).
 
 **Dashboard › Plugins** then lists **DogEar** as Active.
 
-### Upgrading from Audiobooks
-
-DogEar is the plugin that was called Audiobooks (up to 1.8.2.0), with the same plugin id. It starts again at 0.5, so
-Jellyfin won't offer it as an update:
-
-1. Stop Jellyfin and delete the `Audiobooks_<version>` folder from the `plugins` folder.
-2. Install DogEar as above and start Jellyfin.
-
-Settings, progress, bookmarks and edits carry over (the data stays in `plugins/configurations/Audiobooks`), and
-libraries that used the Audiobooks metadata fetcher use DogEar's in its place, in the same position, about 15 seconds
-after start-up.
-
 ## Set up
 
 1. **Library:** Dashboard › Libraries › (your audiobook library). Its content type must be **Books**. Under the **AudioBook** metadata and image fetchers, tick **DogEar** and move it to the top. Save, then scan.
@@ -152,7 +140,7 @@ Colours, fonts and layout come from Jellyfin itself and your theme: the plugin's
 - **Future updates.** It uses only public plugin interfaces, and resolution of AudioBook items is left to Jellyfin's core. The web script reads jellyfin-web only through stable hooks: the `audio.mediaPlayerAudio` element, `ApiClient`, the plugin hand-over in `config.json`, the hash routes and the classes of the components it builds its screens from. Jellyfin loads some of those components' styles only on demand, so the plugin carries copies (`jellyfin-fallback.css`, generated from the jellyfin-web source with `tools/jellyfin-css.js` and loaded just where Jellyfin's own would be); Jellyfin's own always win once loaded. After a jellyfin-web update, run `node tools/jellyfin-css.js <jellyfin-web>` and rebuild. A new **major** Jellyfin version (13.x) will need a rebuild, like every plugin.
 - **The player follows events,** not a clock: the audio element's (a file loaded or emptied, play, pause, a seek, a speed change, the end) and Jellyfin's own playback start and stop, plus one timer for the next moment that matters (the next chapter, the sleep timer, the up-next countdown, the end of the story). Jellyfin's Stop ends a book at once; between two files Jellyfin names the next one, so a gap between files isn't taken for a stop. A check every 10 seconds stays as a safety net. A book's speed is set on each of its files, so it never carries into what plays next.
 - **Playback** goes through Jellyfin's own player, which the plugin drives directly on the device, so play, stop and seek are as quick as Jellyfin's own buttons. The Android app hands that player to the page. In a browser, the server adds a small entry (`AudiobooksBridge`) to jellyfin-web's `config.json` plugin list as it is served, and jellyfin-web passes its player to it, as it does for its own plugins. Nothing on disk changes. If that entry is missing (for example, a custom `config.json` without a plugin list), the browser falls back to the server's remote-control commands, which are slower. Progress reporting, transcoding, the Android media notification and background playback all behave as normal.
-- **Jellyfin's own playback bugs** are handled by a separate plugin, **Web Client Fixes**, which DogEar recommends. It covers no audio or video on Android after a video interrupted audio, the audio output Android puts to sleep, and the stuck now-playing bar after stopping on a phone. It works for all media, and each fix can be switched off once Jellyfin fixes the bug. Earlier versions had these fixes built in. Its settings page shows a note while Web Client Fixes isn't installed, and when it is, DogEar asks it to wake the audio output before starting a book.
+- **Jellyfin's own playback bugs** are handled by a separate plugin, **Web Client Fixes**, which DogEar recommends. It covers no audio or video on Android after a video interrupted audio, the audio output Android puts to sleep, and the stuck now-playing bar after stopping on a phone. It works for all media, and each fix can be switched off once Jellyfin fixes the bug. Its settings page shows a note while Web Client Fixes isn't installed, and when it is, DogEar asks it to wake the audio output before starting a book.
 - **Cast to device** goes through Jellyfin's own session commands: the controlling page sends each action to DogEar on the other device, which reports back what changes (the book, pause, speed, voice boost, the sleep timer, a seek) and answers each action. Nothing is sent on a timer, because jellyfin-web counts every remote command as someone using the device, which would keep its screensaver from ever starting. Between reports the position moves on at the book's speed, and Jellyfin's own session updates (the device's progress reports, about every 10 seconds) keep it right and follow it from file to file. Both devices must be signed in as the same user. A browser may refuse to start or resume sound until it has been tapped once, as with Jellyfin's own remote control. Voice boost can be switched from elsewhere only where Jellyfin already sends that device's sound through the browser's audio processing, as it normally does (setting that up there would need a tap); otherwise the button is hidden. Home rows refresh when another device changes what you've listened to (Jellyfin 12 sends those updates on its own channel, which earlier versions of DogEar didn't listen to).
 - **Troubleshooting:** if a book doesn't start within a few seconds, the plugin tries once more. If that also fails, or the audio element reports an error, the device's recent playback events go to Jellyfin's log as a warning starting with **DogEar diagnostics** (Dashboard › Logs, at most once every two minutes per device). A play, stop, seek or pause that takes more than 3 seconds to reach the player is reported the same way. Send that entry along with the time it happened.
 
@@ -178,7 +166,7 @@ Installed from the repository, Jellyfin offers new versions in its catalog. Inst
 - `scan-state.json` in the same folder: books no source could match and files already checked for chapters, so scans don't repeat the work. An unmatched book is searched again after 7 days, straight away if you change its title or author, or whenever you run the scheduled task with "overwrite" on. Entries for books and files that are no longer in the library are dropped after each run of the scheduled task. Delete the file to forget all of it.
 - `combine-pending.json` in the same folder: progress and bookmarks waiting to move to a newly combined m4b until Jellyfin adds it (usually a few seconds; entries expire after 30 days)
 - Original files of a combined book: `<book folder>/.audiobooks-originals/` (with an empty `.ignore` file so Jellyfin skips it)
-- Speed and voice boost per book, and each user's default speed, last sleep timer and bedtime hour: `progress.json` too, so every device plays a book the same way (values a browser kept before 0.5.2.0 are carried over the first time it plays that book)
+- Speed and voice boost per book, and each user's default speed, last sleep timer and bedtime hour: `progress.json` too, so every device plays a book the same way
 - Collapsed groups of the library page: the browser's local storage
 - Settings: `<config>/plugins/configurations/Jellyfin.Plugin.DogEar.xml`
 - Uninstall: delete the plugin folder and restart.

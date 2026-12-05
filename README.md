@@ -24,7 +24,7 @@ Then install the plugins you want from the **Catalog** and restart Jellyfin. New
 To install by hand instead, download a plugin's zip from the Releases page (each plugin version is its own release,
 for example *DogEar 0.5.0.0*), unzip it into a new folder in Jellyfin's
 `plugins` folder named after the plugin and its version (for example `DogEar_0.5.0.0`), and restart Jellyfin. Each
-plugin's README has the details, including upgrading from the plugin's earlier name.
+plugin's README has the details.
 
 ## What the plugins send where
 

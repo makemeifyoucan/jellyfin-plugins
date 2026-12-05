@@ -83,9 +83,6 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
 
-    /// <summary>Gets or sets what settings before 0.5.4 kept instead of <see cref="ExcludedForUsers"/>: one list for every user.</summary>
-    public Guid[] ExcludedFromLatestByPlugin { get; set; } = Array.Empty<Guid>();
-
     public bool ShowDetailButtons { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether the native now-playing bar's Stop button stays visible on narrow screens.</summary>
@@ -98,10 +95,6 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets the text size in the plugin's cards and lists: jellyfin (Jellyfin's own), large, xlarge.</summary>
     public string TextSize { get; set; } = "jellyfin";
-
-    /// <summary>Gets or sets the version of these settings, for one-time changes to old saved defaults (0 when saved before
-    /// the setting existed: a missing element keeps this initial value).</summary>
-    public int SettingsVersion { get; set; }
 
     // ---- Metadata ----
     /// <summary>Gets or sets the metadata sources in priority order. Valid: Audible, iTunes, OpenLibrary, GoogleBooks.</summary>
