@@ -41,6 +41,7 @@ public static class FixCatalog
     {
         new FixInfo("stale-player", "No audio after a video (Android)", "cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900)", c => c.FixStalePlayer, Evidence),
         new FixInfo("wake-audio", "Sleeping audio output (Android)", "woke a suspended audio output", c => c.WakeAudio, Evidence),
+        new FixInfo("audio-route", "Audio answering pause and seek late (Android app)", "played the Android app's audio through Web Audio, which answers pause, seek and stop at once", c => c.FixAudioRoute, Evidence),
         new FixInfo("bitrate-cap", "Auto quality capped far too low (Android, away from home)", "raised the Auto quality cap jellyfin-web sets 8 times too low away from home (jellyfin-web #8554)", c => c.FixBitrateCap, Evidence),
         new FixInfo("home-refresh", "Home screen not updated after watching (Android app)", "announced the end of a video in the Android app's player, so the home screen refreshes (jellyfin-android #822)", c => c.FixHomeRefresh, Evidence),
         new FixInfo("app-fullscreen", "Stuck fullscreen and landscape after a video or casting (Android app)", "took the Android app out of fullscreen and landscape after a video ended or moved to another device (jellyfin-android #1133)", c => c.FixAppFullscreen, Evidence),

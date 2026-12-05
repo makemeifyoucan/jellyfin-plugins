@@ -43,7 +43,7 @@ void Check(string name, bool ok, string? detail = null)
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -63,10 +63,10 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (three were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (four were never reported to Jellyfin), and checked for
 // evidence before it retires but for two with nothing to watch (app-links, dashboard-pages); native-subtitles' check is
 // settled by one look, which its Waiting says it waits for.
-var unreported = new[] { "wake-audio", "nowplaying-stop", "user-policy" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
 Check("catalogue: evidence-checked but app-links and dashboard-pages (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)) == "app-links:none,dashboard-pages:none", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)));
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");

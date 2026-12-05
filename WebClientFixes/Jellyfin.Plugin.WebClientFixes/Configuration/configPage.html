@@ -83,6 +83,20 @@
                         </details>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAudioRoute"><span>Audio answers pause, seek and stop late (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With audio normalization off, music and audiobooks answer the
+                            now-playing bar's pause, seek, stop and play about half a second late.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>With normalization off, Jellyfin plays audio as it is, and the app plays that through Android's power-saving
+                                audio output, which answers late. With normalization on, Jellyfin plays it through an audio engine that answers
+                                at once. The fix uses that engine with normalization off too, at the volume Jellyfin would give it. The engine
+                                keeps the phone's fast audio output open until the app is closed, as normalization does, so it can use a
+                                little more battery. It works only while <i>Audio silent after a call, a video or another app</i> above is on,
+                                which keeps that engine awake. Android app only.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="FixBitrateCap"><span>Auto quality far too low away from home (Android phones and tablets)</span></label>
                         <div class="fieldDescription checkboxFieldDescription">With quality on Auto, a phone on 5G gets about 9 Mbps, and sometimes
                             under 1 Mbps, so videos look poor or are converted down needlessly.</div>

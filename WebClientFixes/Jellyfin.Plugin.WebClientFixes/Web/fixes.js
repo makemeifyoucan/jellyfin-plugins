@@ -10,11 +10,11 @@
  *   data-w  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
  *           back on, on this device at once and on the server for every device.
  *
- * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects); then one
- * section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each ending with
- * FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that are on,
- * each on its own so one failing can't stop the others. playing-favorite has no section: it works on the server alone
- * (Web/PlayingFavorite.cs).
+ * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects, Web
+ * Audio); then one section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each
+ * ending with FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that
+ * are on, each on its own so one failing can't stop the others. playing-favorite has no section: it works on the server
+ * alone (Web/PlayingFavorite.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, wakeAudio(reason), contextStates() } for
@@ -875,6 +875,47 @@
         castFns.push(fn);
     }
 
+    // ================================================================== shared: Web Audio
+    // The Web Audio contexts that route a media element (createMediaElementSource's argument): jellyfin-web's audio
+    // player makes one with audio normalization on (htmlAudioPlayer addGainElement), DogEar's voice boost may, and so
+    // does audio-route. Hooked before jellyfin-web starts; each fn(ctx, el, first) given to onAudioRoute hears of every
+    // element routed, first saying it is ctx's first, and one failing can't reach the caller.
+    var contexts = [], routes = [], routeFns = []; // routes[i]: the elements contexts[i] routes
+
+    function onAudioRoute(fn) {
+        routeFns.push(fn);
+    }
+
+    // The contexts that route el, or with no element, those routing one that plays.
+    function contextsFor(el) {
+        return contexts.filter(function (ctx, i) {
+            return el ? routes[i].indexOf(el) >= 0 : routes[i].some(elementPlays);
+        });
+    }
+
+    function hookAudioContext() {
+        [window.AudioContext, window.webkitAudioContext].forEach(function (AC) {
+            if (!AC || !AC.prototype || AC.prototype.__wcfHooked || typeof AC.prototype.createMediaElementSource !== 'function') {
+                return;
+            }
+            var orig = AC.prototype.createMediaElementSource;
+            AC.prototype.__wcfHooked = true;
+            AC.prototype.createMediaElementSource = function (el) {
+                var source = orig.apply(this, arguments);
+                var i = contexts.indexOf(this), first = i < 0;
+                if (first) {
+                    i = contexts.push(this) - 1;
+                    routes[i] = [];
+                }
+                if (el && routes[i].indexOf(el) < 0) {
+                    routes[i].push(el);
+                }
+                callEach(routeFns, [this, el, first]);
+                return source;
+            };
+        });
+    }
+
     // ################################################################## fixes for Android
 
     // ================================================================== fix: stale-player: jellyfin-web #8900
@@ -1098,44 +1139,10 @@
     // browser) to wake it. Awake by then is a clean pass (counted on Android only, where the bug is); still asleep is the
     // bug, and it's woken. Only the element that started counts: a video (jellyfin-web routes only its audio player
     // through Web Audio) says nothing about the audio player's sleeping context.
-    var contexts = [], routes = [], waitingForTap = false, lastWake = 0, wakes = 0, considering = null; // routes[i]: the elements contexts[i] routes
+    var waitingForTap = false, lastWake = 0, wakes = 0, considering = null;
 
     function asleep(ctx) {
         return ctx.state !== 'running' && ctx.state !== 'closed';
-    }
-
-    // The contexts that route el (createMediaElementSource's argument), or with no element, those routing one that plays.
-    function contextsFor(el) {
-        return contexts.filter(function (ctx, i) {
-            return el ? routes[i].indexOf(el) >= 0 : routes[i].some(elementPlays);
-        });
-    }
-
-    function hookAudioContext() {
-        [window.AudioContext, window.webkitAudioContext].forEach(function (AC) {
-            if (!AC || !AC.prototype || AC.prototype.__wcfHooked || typeof AC.prototype.createMediaElementSource !== 'function') {
-                return;
-            }
-            var orig = AC.prototype.createMediaElementSource;
-            AC.prototype.__wcfHooked = true;
-            AC.prototype.createMediaElementSource = function (el) {
-                var source = orig.apply(this, arguments);
-                var i = contexts.indexOf(this);
-                if (i < 0) {
-                    i = contexts.push(this) - 1;
-                    routes[i] = [];
-                    var ctx = this;
-                    if (typeof ctx.addEventListener === 'function') {
-                        // Android suspending it says so: no need to look every second.
-                        ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
-                    }
-                }
-                if (el && routes[i].indexOf(el) < 0) {
-                    routes[i].push(el);
-                }
-                return source;
-            };
-        });
     }
 
     function wake(reason) {
@@ -1248,6 +1255,12 @@
     };
 
     FIXES['wake-audio'] = function () {
+        onAudioRoute(function (ctx, el, first) {
+            if (first && typeof ctx.addEventListener === 'function') {
+                // Android suspending it says so: no need to look every second.
+                ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
+            }
+        });
         hookAudioContext(); // before jellyfin-web creates its context
         // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
         document.addEventListener('play', function (e) { mediaWakes('play', e.target); }, true);
@@ -1255,6 +1268,184 @@
             if (anyMedia(elementPlays)) {
                 mediaWakes('back in front');
             }
+        });
+    };
+
+    // ================================================================== fix: audio-route
+    //
+    // Android app: music and audiobooks answer Jellyfin's own controls (the now-playing bar's pause, seek, stop and play)
+    // about half a second late, on the speaker and on Bluetooth; videos, which play in the app's own player, and audio
+    // in browsers on a computer answer at once. jellyfin-web's audio player (htmlAudioPlayer setCurrentSrc) routes its
+    // <audio> element through a Web Audio context and a gain node (addGainElement) only with audio normalization on
+    // (TrackGain or AlbumGain, the default; never on iOS), and then it answers at once; with normalization off the
+    // element plays as it is. Chromium on Android seems to play a plain media element through a power-saving output
+    // with deep buffers, and Web Audio through its low-latency one. Not reported to Jellyfin.
+    // Here, once jellyfin-web's audio player plays with normalization off and nothing routes its element, the element is
+    // routed as addGainElement routes it, with a gain of 1, and that gain node handed to the player as its own
+    // (gainNode, normalizationGain 1): normalization turned on later then sets the node, where routing the element again
+    // would fail (an element is routed once, for good) and leave a new context behind on every track. Only while
+    // wake-audio is on the page (on, checked or watched): Android suspends such a context whenever something else takes
+    // the audio, and Jellyfin never wakes it. The element is routed once its context runs (one made without a tap may
+    // start suspended, and the element would play silence into it; the app's web view lets Web Audio start without
+    // one), and only with media the page may read (Web Audio gets silence from another site's media fetched without
+    // CORS). The context keeps the low-latency output open until the app closes, as normalization's does: some battery.
+    // Checking and watching: jellyfin-web's audio player playing with normalization off is the situation behind the bug.
+    // A graph jellyfin-web built itself while normalization was off is a clean pass; none at all is the bug. The delay
+    // itself can't be seen from the page, only its cause.
+    var NORMALIZATION_KEY = '-selectAudioNormalization'; // the end of userSettings' '<user id>-selectAudioNormalization'
+    var audioRoute = null; // { el, ctx }: the element routed here, or waiting for its context to run (once a page)
+
+    // Audio normalization off, as jellyfin-web reads it (userSettings.selectAudioNormalization, TrackGain when unset);
+    // false where it can't be read.
+    function normalizationOff() {
+        try {
+            var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+            var value = user && (window.localStorage.getItem(user + NORMALIZATION_KEY) || 'TrackGain');
+            return !!value && value !== 'TrackGain' && value !== 'AlbumGain';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // jellyfin-web's audio player (htmlAudioPlayer), if el is its element.
+    function audioPlayerOf(pm, el) {
+        var players = (typeof pm.getPlayers === 'function' && pm.getPlayers()) || [];
+        return players.filter(function (p) {
+            return p && p.id === 'htmlaudioplayer' && p._mediaElement === el;
+        })[0] || null;
+    }
+
+    // Media the page may read: jellyfin-web asks for CORS (crossOrigin) for all but remote media sources; MSE (hls.js)
+    // plays from a blob: address of the page's own.
+    function readableMedia(el) {
+        var src = el.currentSrc || el.getAttribute('src') || '';
+        if (el.crossOrigin || /^blob:/i.test(src)) {
+            return true;
+        }
+        try {
+            return new URL(src, location.href).origin === location.origin;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // An element routed by another while normalization is off (jellyfin-web, if it routes it anyway; DogEar's voice
+    // boost) is marked, for the clean pass: a graph jellyfin-web built while normalization was on stays once it is
+    // turned off, and tells nothing.
+    function noteRoute(ctx, el) {
+        if (el && !(audioRoute && audioRoute.ctx === ctx) && normalizationOff()) {
+            el.__wcfRoutedOff = true;
+        }
+    }
+
+    function closeContext(ctx) {
+        if (typeof ctx.close === 'function') {
+            ignoreFailure(ctx.close());
+        }
+    }
+
+    // fn() once ctx runs: at once if it does; else once resume() settles, which it does when the context may start (at
+    // the next tap or key press, where the browser wants one: Chrome before any tap on the page). Not if it is closed.
+    function whenRunning(ctx, fn) {
+        var done = false;
+        var stop = function () {
+            done = true;
+            document.removeEventListener('click', resume, true);
+            document.removeEventListener('keydown', resume, true);
+        };
+        var settle = function () {
+            if (!done && ctx.state === 'running') {
+                stop();
+                fn();
+            }
+        };
+        var resume = function () {
+            if (ctx.state === 'closed') {
+                stop();
+                return;
+            }
+            try {
+                ignoreFailure(Promise.resolve(ctx.resume()).then(settle));
+            } catch (e) { /* the next tap tries again */ }
+        };
+        if (ctx.state === 'running') {
+            settle();
+            return;
+        }
+        document.addEventListener('click', resume, true);
+        document.addEventListener('keydown', resume, true);
+        resume();
+    }
+
+    function routeAudio(player, el) {
+        var AC = window.AudioContext || window.webkitAudioContext, ctx;
+        try {
+            ctx = new AC();
+        } catch (e) {
+            say('audio-route: no Web Audio context: ' + message(e));
+            return;
+        }
+        var route = audioRoute = { el: el, ctx: ctx };
+        whenRunning(ctx, function () {
+            if (player.gainNode || contextsFor(el).length) {
+                // jellyfin-web (normalization turned on) or another plugin routed it meanwhile
+                closeContext(ctx);
+                if (audioRoute === route) {
+                    audioRoute = null;
+                }
+                return;
+            }
+            var source;
+            try {
+                source = ctx.createMediaElementSource(el); // hooked: wake-audio wakes ctx from now on, DogEar adds its voice boost
+            } catch (e) {
+                say('audio-route: could not route the audio player: ' + message(e));
+                closeContext(ctx); // and not tried again on this page
+                return;
+            }
+            var gain = ctx.createGain();
+            source.connect(gain);
+            gain.connect(ctx.destination);
+            player.gainNode = gain;
+            player.normalizationGain = 1;
+            applied('audio-route', 'routed the audio player through Web Audio (normalization off)');
+        });
+    }
+
+    // jellyfin-web's audio player started playing (its "playing", also after a pause or a wait for data).
+    function judgeAudioRoute(pm, el) {
+        if (audioRoute && audioRoute.el === el) {
+            return; // routed here, or waiting for its context to run
+        }
+        var player = audioPlayerOf(pm, el);
+        if (!player || !normalizationOff()) {
+            return; // with normalization on, jellyfin-web routes it itself
+        }
+        if (player.gainNode) {
+            if (el.__wcfRoutedOff) {
+                evidence('audio-route', 'clean', 'jellyfin-web played its audio through Web Audio with normalization off');
+            }
+            return;
+        }
+        if (contextsFor(el).length) {
+            return; // routed by another plugin (DogEar's voice boost)
+        }
+        if (bug('audio-route', 'the audio player played without Web Audio (normalization off)') && readableMedia(el) && (repairing('wake-audio') || watching('wake-audio'))) {
+            routeAudio(player, el);
+        }
+    }
+
+    FIXES['audio-route'] = function () {
+        // The Android app only, where the delay was seen. Chrome on Android plays media the same way and may have it
+        // too, but it hasn't been checked there.
+        if (!androidApp()) {
+            return;
+        }
+        onAudioRoute(noteRoute);
+        hookAudioContext(); // before jellyfin-web creates its context
+        withPlaybackManager(function (pm) {
+            // Media "playing" events don't bubble: heard in the capture phase.
+            document.addEventListener('playing', function (e) { judgeAudioRoute(pm, e.target); }, true);
         });
     };
 
