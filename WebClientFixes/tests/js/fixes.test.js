@@ -3753,6 +3753,25 @@ function fakePm(extra = {}) {
         check('episode-end: a stop that throws: counted as tried, saying the player stayed', failing.count() === 1 && /\(it stayed current\)$/.test(failing.w.__webClientFixes.log[0].detail), JSON.stringify(failing.w.__webClientFixes.log));
         failing.w.close();
     });
+    test('episode-end', async check => {
+        // A page in a layout of its own (the dashboard's, a plugin page): React takes the old layout's views, the video
+        // page among them, out of the document before viewManager closes it, so the page's viewbeforehide never reaches
+        // the document (app-fullscreen's review). The page was shown as viewManager shows it (viewbeforeshow).
+        const runs = await Promise.all([episodeSetup(['episode-end']), episodeSetup('f=&c=episode-end'), episodeSetup(['episode-end'])]);
+        const [e, checked, unshown] = runs;
+        runs.forEach(s => {
+            const page = s.doc.getElementById('videoOsdPage');
+            if (s !== unshown) { viewEvent(page, 'viewbeforeshow'); }
+            s.end();
+        });
+        await wait(10);
+        runs.forEach(s => { s.doc.getElementById('videoOsdPage').remove(); s.leave(); });
+        await wait(10);
+        check('episode-end: the video page closing out of the document: the player stopped, counted', e.leftovers() === '' && e.count() === 1 && e.pm._currentPlayer === null, e.leftovers());
+        check('episode-end check: ...told as the bug', checks(checked.posts).join() === 'episode-end:bug', checks(checked.posts).join());
+        check('episode-end: ...heard on the page from when it is shown (one never shown, as the fake\'s others, isn\'t heard there)', unshown.count() === 0 && unshown.leftovers() === 'container,hide-scroll,current', unshown.leftovers());
+        runs.forEach(s => s.w.close());
+    });
 
     // ================================================================ subtitle-offset (#3783)
     // jellyfin-web's subtitle offset (subtitlesync.js + template, the same in 12.z and master): init() builds a box and a

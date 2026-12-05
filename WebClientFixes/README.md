@@ -313,8 +313,9 @@ wrapped once it is set, and the `XMLHttpRequest` it sends through isn't heard a 
 `episode-end` hear the video page start to close through one `viewbeforehide` listener captured on `document`
 (`onVideoPageClosing`), which jellyfin-web's view manager fires on `#videoOsdPage` however the page is left; captured,
 it is heard ahead of the page's own handlers. A page in a layout of its own (the dashboard's) takes the video page out of
-the document before it closes, so `app-fullscreen` also listens on the page itself, from the moment it asks for
-fullscreen (still ahead of the page's own handlers).
+the document before it closes, so the same helper also listens on the page itself, captured, from when it is shown
+(`viewbeforeshow`; `app-fullscreen` adds it already as the page asks for fullscreen), still ahead of the page's own
+handlers.
 
 Two fixes work on the server. `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
 each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:

@@ -292,7 +292,11 @@
     // view it leaves, for the next of its own views (viewContainer's onBeforeChange) and for a React page alike
     // (Page.tsx, through viewManager.hideView()); viewhide follows it on the same view. The page's own handlers hang on
     // it too, among them onViewHideStopPlayback (a video still playing: fullscreen given back, the player stopped).
-    // Captured on the document, so each fn runs ahead of them.
+    // Captured on the document, so each fn runs ahead of them. A page in a layout of its own (the dashboard's, the
+    // metadata editor's, plugin pages) takes the old layout's views, the video page among them, out of the document
+    // before viewManager closes the one left, so that viewbeforehide reaches only the page: it is heard there too,
+    // captured on the page from when it is shown (viewbeforeshow), which runs it ahead of the page's own handlers
+    // (at the target, capturing listeners go first: Chromium 89 on, Firefox 89 on).
     var videoClosingFns = null;
 
     function onVideoPageClosing(fn) {
@@ -303,8 +307,25 @@
                     callEach(videoClosingFns, []);
                 }
             }, true);
+            document.addEventListener('viewbeforeshow', function (e) {
+                if (e.target && e.target.id === 'videoOsdPage') {
+                    hearVideoPage(e.target);
+                }
+            }, true);
         }
         videoClosingFns.push(fn);
+    }
+
+    // Hears the video page closing out of the document (in it, the document's listener hears it). Once a page: the
+    // same listener.
+    function hearVideoPage(page) {
+        page.addEventListener('viewbeforehide', videoPageClosingOutside, true);
+    }
+
+    function videoPageClosingOutside(e) {
+        if (videoClosingFns && !document.documentElement.contains(e.currentTarget)) {
+            callEach(videoClosingFns, []);
+        }
     }
 
     // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
@@ -1427,10 +1448,9 @@
     // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
     // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
     // stops the cast, as Jellyfin does. The page counts as left as it starts to close (onVideoPageClosing: the same
-    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left. A page in a
-    // layout of its own (the dashboard's: Back to it after a video started there with "Play on", say) takes the old
-    // layout's views out of the document before viewManager closes the video page, so that viewbeforehide reaches only
-    // the page: it is heard there too, ahead of the page's own handlers (added after it asks). Only the video page's
+    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left, also out of
+    // the document (Back to the dashboard after a video started there with "Play on", say): the page is heard from the
+    // moment it asks, ahead of its own handlers (added after it asks) in older web views too. Only the video page's
     // request is this bug's: the page asks as viewManager makes its controller, its view already in the document and
     // not hidden. The book reader asks for fullscreen too where the browser can't give it (BookOsd, in a dialog over
     // another page, no view of viewManager's), and gives it back itself.
@@ -1454,7 +1474,7 @@
             var page = shownVideoPage();
             appFullscreen = { video: !!page };
             if (page) {
-                page.addEventListener('viewbeforehide', closingOutOfDocument); // once a page: the same listener
+                hearVideoPage(page); // already, as the page asks (ahead of its handlers in older web views too)
             }
             return enable.apply(this, arguments);
         };
@@ -1466,13 +1486,6 @@
 
     function videoPageLeft() {
         stillFullscreen('the video page was left');
-    }
-
-    // The video page closing out of the document (in it, onVideoPageClosing hears it).
-    function closingOutOfDocument(e) {
-        if (!document.documentElement.contains(e.currentTarget)) {
-            videoPageLeft();
-        }
     }
 
     function hookPlayerChanges(pm) {
