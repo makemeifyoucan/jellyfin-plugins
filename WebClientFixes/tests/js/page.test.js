@@ -20,6 +20,9 @@ const STATUS = [
     { Id: 'stale-player', Enabled: true, Mode: 'Retired', Count: 0, VersionCount: 0, Reason: '<b>not markup</b>' }
 ];
 
+// A fix's row with nothing in its State, Stepped in and Last cells.
+const blank = r => ['.wcfState', '.wcfCount', '.wcfLast'].every(c => r.querySelector(c).innerHTML === '');
+
 // status / config: 'ok' or 'fail'
 async function open(status, config) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
@@ -35,7 +38,13 @@ async function open(status, config) {
     };
     w.eval(w.document.querySelector('script').textContent);
     s.q = id => w.document.getElementById(id);
-    s.status = () => s.q('wcfStatus').innerHTML;
+    s.row = id => w.document.querySelector('.wcfFix[data-fix="' + id + '"]');
+    s.summary = () => s.q('wcfSummary').innerHTML;
+    s.status = () => s.q('wcfFixes').innerHTML;
+    s.change = async id => {
+        s.q(id).dispatchEvent(new w.Event('change', { bubbles: true }));
+        await wait(1);
+    };
     s.save = async () => {
         s.q('WebClientFixesForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
@@ -52,21 +61,34 @@ async function open(status, config) {
         check('page: a fix checked by clean passes shows its count, days and devices, of what the server says a check needs', /handled it 2 of 6 times, on 1 of 3 days, on 1 of 4 devices/.test(s.status()), s.status());
         check('0.11 page: the subtitle fix (checked by one look) says what it waits for (its Waiting, from the server), not a count', /Waiting for a video with subtitles in a Chromium browser on a computer/.test(s.status()) && !/handled it 0 of 5/.test(s.status()), s.status());
         check('page: server text is escaped', s.status().includes('&lt;b&gt;not markup&lt;/b&gt;'));
-        check('0.14 page: each fix named by the server (no list of names of its own)', s.status().includes("Remote's Pause key ignored (LG TVs)") && s.status().includes('>stale-player<'), s.status());
+        // 0.18: one table, each row a fix's switch beside what it is doing, found by the fix's id.
+        check('0.18 page: a fix\'s status shows in its switch\'s row', s.row('pause-key').contains(s.q('FixPauseKey')) && /checking until/.test(s.row('pause-key').querySelector('.wcfState').innerHTML) &&
+            /Retired/.test(s.row('stale-player').querySelector('.wcfState').innerHTML), s.row('pause-key').innerHTML);
+        check('0.18 page: a fix the server gave no status for leaves its cells empty', blank(s.row('nowplaying-stop')) && blank(s.row('home-empty')));
         check('0.14 page: Stepped in on the version running, and in all since counting began', /3 on 12\.5\.0<br><small[^>]*>40 since /.test(s.status()), s.status());
         check('0.14 page: a fix never stepped in: "never", not "since the server started"', /never/.test(s.status()) && !/since the server started/.test(s.status()));
+        check('0.18 page: a fix that hasn\'t stepped in is faded, one that has isn\'t', /wcfMuted">0<\/span>/.test(s.row('native-subtitles').querySelector('.wcfCount').innerHTML) && /wcfMuted">never</.test(s.row('native-subtitles').querySelector('.wcfLast').innerHTML) &&
+            /^<span class="wcfLabel secondaryText">Stepped in<\/span>3 on /.test(s.row('pause-key').querySelector('.wcfCount').innerHTML), s.row('native-subtitles').querySelector('.wcfCount').innerHTML);
         // 0.15: the State column at a glance, a dot beside Checking and Watching, labels for the phone layout.
-        check('0.15 page: a summary counts the fixes by state, after the Jellyfin version', /Jellyfin 12\.5\.0 · 0 on, 2 checking, 1 retired<\/p>/.test(s.status()), s.status());
-        const rows = s.q('wcfStatus').querySelectorAll('tbody tr');
+        check('0.15 page: a summary counts the fixes by state, after the Jellyfin version', s.summary() === 'Jellyfin 12.5.0 · 0 on, 2 checking, 1 retired', s.summary());
+        const rows = ['native-subtitles', 'pause-key', 'stale-player'].map(s.row);
         check('0.15 page: a fix being checked has the dot, a retired one doesn\'t', rows.length === 3 && rows[0].querySelector('.wcfDot') && rows[1].querySelector('.wcfDot') && !rows[2].querySelector('.wcfDot'));
         check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
         check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
-        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification', 'AutoRetire'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h3')));
+        check('0.15 page: every switch the script loads is on the page once, under a heading', ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification'].every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfFix') && s.q(id).closest('.wcfGroup').querySelector('h4')));
+        // AutoRetire governs every fix: at the top, above the table, not a row of it.
+        const above = s.q('AutoRetire').compareDocumentPosition(s.q('wcfFixes')) & s.w.Node.DOCUMENT_POSITION_FOLLOWING;
+        check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes', s.w.document.querySelectorAll('#AutoRetire').length === 1 && above && !s.q('AutoRetire').closest('table') &&
+            s.q('AutoRetire').closest('.wcfAutoRetire') && s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('AutoRetire'));
+        const header = [...s.q('wcfFixes').querySelectorAll('thead th')].map(h => h.textContent).join();
+        check('0.18 page: the table\'s columns: Fix, State, Stepped in, Last', header === 'Fix,State,Stepped in,Last', header);
+        check('0.18 page: every row has its switch and the three status cells', [...s.w.document.querySelectorAll('.wcfFix')].every(r => r.querySelectorAll('input[type="checkbox"]').length === 1 &&
+            ['.wcfSwitch', '.wcfState', '.wcfCount', '.wcfLast'].every(c => r.querySelectorAll(c).length === 1)) && s.w.document.querySelectorAll('.wcfFix').length === 34);
         check('0.15 page: the four new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition'].every(id => s.q(id).checked));
         // A fix's row: under its device's heading, with a description and Details linking its issues (none: no link).
         const fixRow = (id, heading, issues) => {
             const row = s.q(id).closest('.checkboxContainer');
-            return s.q(id).closest('.wcfGroup').querySelector('h3').textContent === heading && row.classList.contains('checkboxContainer-withDescription') &&
+            return s.q(id).closest('.wcfGroup').querySelector('h4').textContent === heading && row.classList.contains('checkboxContainer-withDescription') &&
                 row.querySelector('.fieldDescription.checkboxFieldDescription') && row.querySelector('details.wcfMore > summary.button-link') &&
                 (issues.length ? issues.every(issue => row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]')) : !row.querySelector('details a'));
         };
@@ -87,12 +109,24 @@ async function open(status, config) {
         const lastInGroup = id => [...s.q(id).closest('.wcfGroup').querySelectorAll('.checkboxContainer')].pop() === s.q(id).closest('.checkboxContainer');
         check('0.17.1 page: episode-end and parental-refusal are the last switches under Computers and Every device', ['FixEpisodeEnd', 'FixParentalRefusal'].every(lastInGroup));
         check('0.17.2 page: app-notification and home-empty are the last switches under Android and Phones', ['FixAppNotification', 'FixHomeEmpty'].every(lastInGroup));
+        // A switch changed and not yet saved says so in its row, and stops saying so when changed back.
         s.q('FixPauseKey').checked = false;
+        await s.change('FixPauseKey');
+        check('0.18 page: a switch turned off and not saved says it turns off when you save', /Turns off when you save/.test(s.row('pause-key').querySelector('.wcfState').innerHTML), s.row('pause-key').innerHTML);
+        s.q('FixNowPlayingStop').checked = true;
+        await s.change('FixNowPlayingStop');
+        const np = s.row('nowplaying-stop');
+        check('0.18 page: ...and one turned on, its State cell named, with no status of its own', /Turns on when you save/.test(np.innerHTML) && np.querySelector('.wcfState .wcfLabel') && np.querySelector('.wcfCount').innerHTML === '', np.innerHTML);
+        s.q('FixNowPlayingStop').checked = false;
+        await s.change('FixNowPlayingStop');
+        check('0.18 page: ...changed back, it says nothing', blank(s.row('nowplaying-stop')), s.row('nowplaying-stop').innerHTML);
         await s.save();
+        check('0.18 page: saved, the switch no longer says it changes', !/when you save/.test(s.status()), s.row('pause-key').innerHTML);
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair'].every(id => s.saved[0][id] === true));
         const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
         check('page: every checkbox on the page is saved, under its id', boxes.length === 35 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
-        s.q('wcfStatus').querySelector('.wcfRestore').click();
+        check('0.18 page: Turn back on shows only in a retired or watching fix\'s row', s.q('wcfFixes').querySelectorAll('.wcfRestore').length === 1 && s.row('stale-player').querySelector('.wcfRestore'));
+        s.q('wcfFixes').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
         s.w.close();
@@ -102,7 +136,7 @@ async function open(status, config) {
         // turned every fix off.
         const s = await open('fail', 'ok');
         check('0.11 page: the status failing doesn\'t keep the settings from showing', s.q('FixStalePlayer').checked && s.q('FixPauseKey').checked && !s.q('FixNowPlayingStop').checked);
-        check('0.11 page: ...and says it failed', /Couldn't load the status/.test(s.status()), s.status());
+        check('0.11 page: ...and says it failed', /Couldn't load what the fixes are doing/.test(s.summary()) && s.q('wcfSummary').classList.contains('wcfError') && blank(s.row('pause-key')), s.summary());
         await s.save();
         check('0.11 page: ...and Save keeps the settings', s.saved.length === 1 && s.saved[0].FixStalePlayer === true && s.saved[0].FixPauseKey === true);
         s.w.close();
