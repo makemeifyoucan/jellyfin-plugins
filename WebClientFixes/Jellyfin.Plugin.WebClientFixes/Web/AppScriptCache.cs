@@ -1,6 +1,4 @@
 using System;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Api;
@@ -8,7 +6,11 @@ using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.WebClientFixes.Web;
@@ -32,9 +34,11 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// Checking: a request with ts is the bug (redirected all the same); a deferred=true request with the build hash and no
 /// ts is a clean pass: an app that no longer adds ts. The fix's own redirect target has that shape too, but it always
 /// follows a request with ts from the same start, whose bug ended the check (on until the next upgrade). Watching (off):
-/// a request with ts brings the fix back for every device, and is redirected. Both recorded here, as a device's report
-/// would be, for the device its user agent names (a script request carries no sign-in). Stepped in counts a device once
-/// an hour: every start of the app steps in.
+/// a request with ts brings the fix back for every device, and is redirected. A script request carries no sign-in, so
+/// each of these counts (Stepped in, a clean pass, a bug) only from an address the Android app was signed in from lately,
+/// and for that sign-in's device (<see cref="AndroidSignIns"/>): an invented user agent, from anywhere else, counts for
+/// nothing. A request from elsewhere is redirected all the same while the fix is on; watching, it's left as it came.
+/// Stepped in counts a device once an hour: every start of the app steps in.
 /// </summary>
 public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
 {
@@ -72,7 +76,7 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
     /// <summary>Whether a GET of <paramref name="path"/> with <paramref name="query"/> is the app's main script without a ts: a clean pass while checking. Pure, for tests.</summary>
     public static bool IsFixedShape(string path, string query) => MainScript().IsMatch(path) && FixedQuery().IsMatch(query);
 
-    /// <summary>The device a user agent names: an Android web view's model (as the app's own sign-in would), else null. Pure, for tests.</summary>
+    /// <summary>The device a user agent names: an Android web view's model, else null. It picks among the sign-ins from one address. Pure, for tests.</summary>
     public static string? DeviceName(string userAgent)
     {
         var m = AndroidModel().Match(userAgent);
@@ -109,10 +113,10 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         var target = RedirectTarget(path, query);
         if (target is null)
         {
-            if (IsFixedShape(path, query) && FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current) == FixMode.Checking)
+            if (IsFixedShape(path, query) && FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current) == FixMode.Checking
+                && SignedIn(context) is { } clean)
             {
-                var (cleanId, cleanName) = Device(request);
-                FixRetirement.Current?.Record(FixId, CheckResult.Clean, cleanId, cleanName, "the Android app asked for jellyfin-web's main script without a new URL");
+                FixRetirement.Current?.Record(FixId, CheckResult.Clean, clean.DeviceId, clean.Device, "the Android app asked for jellyfin-web's main script without a new URL");
             }
 
             return next();
@@ -124,15 +128,25 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
             return next(); // retired
         }
 
-        var (deviceId, device) = Device(request);
+        var signIn = SignedIn(context);
         if (mode != FixMode.Active)
         {
-            // Watching, this brings the fix back on, for every device and for this request.
-            FixRetirement.Current?.Record(FixId, CheckResult.Bug, deviceId, device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
+            if (signIn is not null)
+            {
+                // Watching, this brings the fix back on, for every device and for this request.
+                FixRetirement.Current?.Record(FixId, CheckResult.Bug, signIn.DeviceId, signIn.Device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
+            }
+            else if (mode == FixMode.Watching)
+            {
+                return next(); // off, and nothing vouches for this request to bring it back
+            }
         }
 
-        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-        context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, "Jellyfin Android", "sent jellyfin-web's main script to its cached URL", CountEvery, now);
+        if (signIn is not null)
+        {
+            var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+            context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, signIn.DeviceId, signIn.Device, signIn.Client, "sent jellyfin-web's main script to its cached URL", CountEvery, now);
+        }
 
         var response = context.Response;
         response.StatusCode = StatusCodes.Status302Found;
@@ -143,12 +157,38 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         return Task.CompletedTask;
     }
 
-    // A script request carries no sign-in: the device is its user agent (the model, as the app's sign-in names it; the
-    // whole user agent, hashed, as its id, so a device's starts count apart from another's).
-    private static (string Id, string? Name) Device(HttpRequest request)
+    // The Android app's recent sign-in from this request's address, the one its user agent names first; null if none.
+    private static AndroidSignIns.SignIn? SignedIn(HttpContext context) => context.RequestServices.GetService<AndroidSignIns>()
+        ?.Find(ClientAddress(context), DeviceName(context.Request.Headers[HeaderNames.UserAgent].ToString()));
+
+    /// <summary>
+    /// The address Jellyfin gives this request's client, as a session's address: through a reverse proxy Jellyfin knows
+    /// (its forwarded headers, as Jellyfin's own UseForwardedHeaders reads them later on, with its options), IPv4 as IPv4.
+    /// Worked out on a copy, so the request goes on as it came.
+    /// </summary>
+    public static string ClientAddress(HttpContext context)
     {
-        var userAgent = request.Headers[HeaderNames.UserAgent].ToString();
-        var id = "ua-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(userAgent)), 0, 8);
-        return (id, DeviceName(userAgent) ?? "an Android device");
+        var ip = context.Connection.RemoteIpAddress;
+        var options = context.RequestServices.GetService<IOptions<ForwardedHeadersOptions>>();
+        if (options is not null && options.Value.ForwardedHeaders != ForwardedHeaders.None)
+        {
+            var copy = new DefaultHttpContext();
+            copy.Connection.RemoteIpAddress = ip;
+            copy.Connection.RemotePort = context.Connection.RemotePort;
+            copy.Request.Scheme = context.Request.Scheme;
+            copy.Request.Host = context.Request.Host;
+            foreach (var header in context.Request.Headers)
+            {
+                copy.Request.Headers[header.Key] = header.Value;
+            }
+
+            var loggers = context.RequestServices.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
+            new ForwardedHeadersMiddleware(_ => Task.CompletedTask, loggers, options).ApplyForwarders(copy);
+            ip = copy.Connection.RemoteIpAddress;
+        }
+
+        // As Jellyfin's GetNormalizedRemoteIP: none (in tests) is loopback.
+        ip ??= System.Net.IPAddress.Loopback;
+        return (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();
     }
 }

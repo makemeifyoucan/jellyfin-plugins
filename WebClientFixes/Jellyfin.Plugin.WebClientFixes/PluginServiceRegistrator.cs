@@ -4,6 +4,7 @@ using Jellyfin.Plugin.WebClientFixes.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -20,6 +21,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
+        // app-script-cache's sign-ins: one instance, fed by session events, read by the startup filter's requests.
+        serviceCollection.AddSingleton(sp => new AndroidSignIns(sp.GetRequiredService<ISessionManager>()));
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<AndroidSignIns>());
         serviceCollection.AddHostedService<PlayingFavoriteService>();
     }
 }

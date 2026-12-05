@@ -2114,10 +2114,12 @@
     // speed change in the page (the audio element's seeked and ratechange) the notification gets the position again.
     // What another plugin sends under an id of its own (DogEar's chapters: '<id>#<chapter>@<speed>') is passed on as it
     // is, and while that shows nothing is sent again here. Hooked as the app sets NativeShell (nativeshell.js), so this
-    // sits behind any other plugin's hook (DogEar's wraps it).
-    // Checking: jellyfin-web sending the notification its data while its audio plays at a speed other than 1x is the
-    // situation; with a speed in it (playbackRate) a clean pass, and passed on as it is; without, the bug. Watching (off):
-    // the bug is reported, and from then on fixed.
+    // sits behind any other plugin's hook (DogEar's wraps it). A speed jellyfin-web might send someday (playbackRate) is
+    // taken out: the app copies a fixed list of keys (NativeInterface.kt updateMediaSession) and sets 1x itself
+    // (MediaExtensions.kt), and an app that read it would apply it to figures already in listening time.
+    // Not checked: jellyfin-web sending a speed wouldn't show that the app uses it, and an app that does would show
+    // nothing here. It stays on through upgrades until it's switched off, or a plugin release retires it, once both
+    // jellyfin-web and the app handle the speed.
     var notifyShown = null; // jellyfin-web's last data for the notification, while the notification shows it
     var notifyRate = 1;     // the speed the notification was last sent at (while it shows jellyfin-web's data)
 
@@ -2127,26 +2129,19 @@
         return typeof r === 'number' && r > 0 && isFinite(r) ? r : 1;
     }
 
-    // jellyfin-web's data for the notification at the speed its audio plays. judge: jellyfin-web is sending it now. Data
-    // with the speed in it (playbackRate) is passed on as it is, sent again after a seek too: the app applies that speed.
-    function atSpeed(info, judge) {
-        var r = audioRate();
-        if (r !== 1 && typeof info.playbackRate === 'number') {
-            if (judge) {
-                evidence('app-notification', 'clean', 'Jellyfin sent the notification the speed (' + info.playbackRate + 'x)');
-            }
-            r = 1;
-        } else if (r !== 1 && judge) {
-            bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x');
-        }
-        if (!repairing('app-notification')) {
-            r = 1;
-        }
+    // jellyfin-web's data for the notification at the speed its audio plays: in listening time, without a speed of its own.
+    function atSpeed(info) {
+        var r = repairing('app-notification') ? audioRate() : 1;
         if (r !== 1 && (r !== notifyRate || !notifyShown || notifyShown.itemId !== info.itemId)) {
             applied('app-notification', 'sent the notification ' + (info.title || 'the item') + ' at ' + r + 'x');
         }
         notifyRate = r;
-        return r === 1 ? info : copyOf(info, { itemId: info.itemId + '@' + r, position: Math.round((info.position || 0) / r), duration: Math.round((info.duration || 0) / r) });
+        if (r === 1) {
+            return info;
+        }
+        var sent = copyOf(info, { itemId: info.itemId + '@' + r, position: Math.round((info.position || 0) / r), duration: Math.round((info.duration || 0) / r) });
+        delete sent.playbackRate;
+        return sent;
     }
 
     // The app's notification (NativeShell), and the position sent to it again after a seek or a speed change in the
@@ -2162,7 +2157,7 @@
                 notifyShown = null; // another plugin's (DogEar's chapters), or a remote player's
                 return send.apply(shell, arguments);
             }
-            var sent = atSpeed(info, true);
+            var sent = atSpeed(info);
             notifyShown = info;
             return send.call(shell, sent);
         };
@@ -2183,7 +2178,7 @@
                     return;
                 }
                 notifyShown = copyOf(info, { action: 'timeupdate', position: Math.round(at.ticks / 10000), isPaused: at.paused });
-                send.call(shell, atSpeed(notifyShown, false));
+                send.call(shell, atSpeed(notifyShown));
             }, 0);
         };
         document.addEventListener('seeked', again, true);

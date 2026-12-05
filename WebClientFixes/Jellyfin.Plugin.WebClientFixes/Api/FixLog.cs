@@ -78,8 +78,8 @@ public sealed class FixLog : IDisposable
 
         var at = now ?? DateTime.UtcNow;
         count = Math.Clamp(count, 1, MaxCount); // scripts from before 0.11 send none: once
-        // All three come from the device (its sign-in names the device and app; app-script-cache's script request has no
-        // sign-in, only its user agent): one log line each, nothing forged.
+        // All three come from the device (its sign-in names the device and app; app-script-cache's are the app's latest
+        // sign-in from its script request's address): one log line each, nothing forged.
         detail = Clean(detail, 200);
         device = Clean(device, 100);
         client = Clean(client, 100);
@@ -115,8 +115,8 @@ public sealed class FixLog : IDisposable
             if (log)
             {
                 PruneLocked(_logged, at, LogEvery);
-                // Past MaxLogged devices logged lately, a new one counts but isn't logged: a device name from a request
-                // without a sign-in (app-script-cache's) can be anything, and mustn't be a line each.
+                // Past MaxLogged devices logged lately, a new one counts but isn't logged: devices name themselves, and
+                // however many names they send, the server log doesn't take a line each.
                 if (_logged.Count > MaxLogged && !_logged.ContainsKey(key))
                 {
                     log = false;
@@ -159,8 +159,8 @@ public sealed class FixLog : IDisposable
             }
 
             PruneLocked(_spaced, at, TimeSpan.Zero);
-            // Past MaxLogged devices still spaced, a new one isn't counted: app-script-cache's device ids come from a
-            // request without a sign-in, so the map can't grow without end.
+            // Past MaxLogged devices still spaced, a new one isn't counted: however many device ids requests carry, the
+            // map can't grow without end.
             if (_spaced.Count > MaxLogged && !_spaced.ContainsKey(key))
             {
                 return false;
