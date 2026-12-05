@@ -31,6 +31,12 @@ public sealed class SeriesWatch
     /// <summary>Gets or sets the places in the series (<see cref="SeriesEntry.NumberKey"/>) seen released: never new again.</summary>
     public List<string> Released { get; set; } = new();
 
+    /// <summary>
+    /// Gets or sets a value indicating whether <see cref="Released"/> keys a box set by its range ("1-3"). Recorded before
+    /// that, a box set was keyed by its first number, so on the next check its range key is the back catalogue, not news.
+    /// </summary>
+    public bool RangesKeyed { get; set; }
+
     /// <summary>Gets or sets the books found new, shown for <see cref="NewInSeries.Shown"/>.</summary>
     public List<NewBook> New { get; set; } = new();
 }
@@ -144,11 +150,17 @@ public sealed class NewInSeries
                 if (!_data.Series.TryGetValue(key, out var watch))
                 {
                     // The first look: what is listed now is the back catalogue, not news.
-                    _data.Series[key] = new SeriesWatch { Series = series, Author = author, Released = released.Select(e => e.NumberKey).Distinct().ToList() };
+                    _data.Series[key] = new SeriesWatch { Series = series, Author = author, Released = released.Select(e => e.NumberKey).Distinct().ToList(), RangesKeyed = true };
                 }
                 else
                 {
                     var known = watch.Released.ToHashSet(StringComparer.Ordinal);
+                    if (!watch.RangesKeyed)
+                    {
+                        known.UnionWith(released.Where(e => e.Number is null).Select(e => e.NumberKey));
+                        watch.RangesKeyed = true;
+                    }
+
                     foreach (var e in released)
                     {
                         if (known.Add(e.NumberKey) && !owns(e))

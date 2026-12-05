@@ -87,8 +87,9 @@ public sealed class BookProcessor
         if (c is not null)
         {
             // A cover an admin uploaded or set from a URL stays, even with "overwrite" on.
-            var ownCover = _overrides.Get(book.Key) is { } o && (o.CoverFile is not null || o.CoverUrl is not null);
-            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct, keepCover: ownCover).ConfigureAwait(false);
+            var o = _overrides.Get(book.Key);
+            var ownCover = o is not null && (o.CoverFile is not null || o.CoverUrl is not null);
+            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct, keepCover: ownCover, keepAsin: o is { HasItemEdits: true }).ConfigureAwait(false);
         }
 
         _state.MarkTried(attempt, complete: Complete(folder));

@@ -165,9 +165,10 @@ public sealed class BookMetadataService
     /// <see cref="ApplyMode.Replace"/> (Identify) replaces what the previous match brought, clearing what the new one
     /// lacks, so a wrong book's year, people, publisher, ids or description don't stay behind. <paramref name="keepCover"/>:
     /// the book has a cover an admin chose (uploaded or from a URL), which automatic runs leave alone.
+    /// <paramref name="keepAsin"/>: an admin edited the book, so automatic runs leave its ASIN as the edit set it.
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, bool keepCover = false)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, bool keepCover = false, bool keepAsin = false)
     {
         var replace = mode == ApplyMode.Replace;
         var overwrite = mode != ApplyMode.Fill;
@@ -214,11 +215,20 @@ public sealed class BookMetadataService
             item.Name = c.Title;
         }
 
-        var keepAsin = item.GetProviderId(ProviderKeys.Audible);
+        // An edited ASIN (or one an edit cleared) wins over automatic runs, not over Identify. A locked title keeps the
+        // ASIN too, as it always has.
+        var asin = item.GetProviderId(ProviderKeys.Audible);
         SetIds(item, c, replace);
-        if (!replace && locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(keepAsin))
+        if (!replace && (keepAsin || (locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(asin))))
         {
-            item.SetProviderId(ProviderKeys.Audible, keepAsin); // an edited ASIN wins over automatic runs, not over Identify
+            if (string.IsNullOrEmpty(asin))
+            {
+                item.ProviderIds?.Remove(ProviderKeys.Audible);
+            }
+            else
+            {
+                item.SetProviderId(ProviderKeys.Audible, asin);
+            }
         }
 
         var people = BuildPeople(c);

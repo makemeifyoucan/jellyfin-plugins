@@ -402,7 +402,7 @@ public sealed class BookIndex : IDisposable
                         seriesIndex = o.SeriesIndex;
                     }
 
-                    year = o.Year ?? year;
+                    year = o.Year == 0 ? null : o.Year ?? year;
                 }
 
                 books.Add(new Book

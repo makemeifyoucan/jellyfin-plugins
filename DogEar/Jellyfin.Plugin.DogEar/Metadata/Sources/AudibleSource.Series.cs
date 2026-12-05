@@ -114,6 +114,11 @@ public sealed partial class AudibleSource
             .ToList();
     }
 
-    public static decimal? Number(string? sequence) =>
-        decimal.TryParse(CleanSequence(sequence), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? n : null;
+    /// <summary>The place's number ("Book 2" is 2), or null when the sequence isn't one number: a box set's "1-3" keeps its
+    /// own place instead of taking book 1's.</summary>
+    public static decimal? Number(string? sequence)
+    {
+        var numbers = SequenceRegex().Matches(sequence ?? string.Empty);
+        return numbers.Count == 1 && decimal.TryParse(numbers[0].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? n : null;
+    }
 }

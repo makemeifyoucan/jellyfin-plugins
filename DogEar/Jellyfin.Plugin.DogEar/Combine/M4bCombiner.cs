@@ -50,6 +50,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly Storage.JsonFile _pendingFile;
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
+    private readonly object _startLock = new();
     private readonly object _pendingLock = new();
     private readonly CancellationTokenSource _stopping = new();
     private List<PendingMigration> _pending = new();
@@ -166,18 +167,22 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return why;
         }
 
-        if (_jobs.TryGetValue(book.Id, out var existing) && existing.State is "queued" or "running" or "verifying")
-        {
-            return null;
-        }
-
-        if (IsPlaying(book))
-        {
-            return "Someone is listening to this book. Stop playback first.";
-        }
-
         var status = new CombineStatusDto { State = "queued", Message = "Waiting for another book to finish" };
-        _jobs[book.Id] = status;
+        lock (_startLock) // two requests at once (a retry) start one job
+        {
+            if (_jobs.TryGetValue(book.Id, out var existing) && existing.State is "queued" or "running" or "verifying")
+            {
+                return null;
+            }
+
+            if (IsPlaying(book))
+            {
+                return "Someone is listening to this book. Stop playback first.";
+            }
+
+            _jobs[book.Id] = status;
+        }
+
         _ = Task.Run(() => RunAsync(book, status, _stopping.Token));
         return null;
     }
@@ -192,7 +197,17 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
     private async Task RunAsync(Book book, CombineStatusDto status, CancellationToken ct)
     {
-        await _one.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _one.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            status.State = "failed"; // the server stopped while it waited its turn
+            status.Message = "Cancelled.";
+            return;
+        }
+
         var folder = book.FolderPath!;
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var partial = Path.Combine(folder, FfTools.SafeFileName(book.Title) + PartialExtension);

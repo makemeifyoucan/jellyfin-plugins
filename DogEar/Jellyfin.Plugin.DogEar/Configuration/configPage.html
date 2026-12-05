@@ -90,6 +90,7 @@
                     </div>
                     <div class="inputContainer">
                         <input is="emby-input" type="number" id="PreviousChapterThresholdSeconds" min="0" max="60" label="Previous chapter restarts the current one if more than this many seconds in">
+                        <div class="fieldDescription">At 0, Previous always goes to the chapter before.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="NowPlayingBarChapters"><span>Chapter progress in the now-playing bar</span></label>
@@ -302,7 +303,8 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     bools.forEach(function (k) { config[k] = q(k).checked; });
-                    ints.forEach(function (k) { config[k] = parseInt(q(k).value, 10) || 0; });
+                    // an emptied field keeps the stored value rather than saving 0
+                    ints.forEach(function (k) { var n = parseInt(q(k).value, 10); if (!isNaN(n)) { config[k] = n; } });
                     config.MatchThreshold = parseFloat(q('MatchThreshold').value) || 0.72;
                     config.MetadataSources = q('MetadataSources').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
                     config.AudibleRegion = q('AudibleRegion').value;

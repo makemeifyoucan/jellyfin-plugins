@@ -68,20 +68,29 @@ public sealed class PlaybackController : AudiobooksControllerBase
             ? Books.FindSession(user!.Id, User.FindFirst(DeviceIdClaim)?.Value)
             : Books.FindSessionById(user!.Id, sessionId);
 
-        if (session is null)
-        {
-            plan.Error = "No active session found for this device.";
-            return Ok(plan);
-        }
-
         try
         {
+            if (session is null)
+            {
+                plan.Error = "No active session found for this device.";
+                return Ok(plan);
+            }
+
             await Books.SendPlanAsync(session, user.Id, plan, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book!.Title, session.DeviceName);
+            _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book!.Title, session!.DeviceName);
             plan.Error = ex.Message;
+        }
+        finally
+        {
+            // Not delivered: a "Play from beginning" lapses now, so a later start of the book some other way (Jellyfin's
+            // own Resume, another device) doesn't clear the listener's place.
+            if (!plan.Sent)
+            {
+                Books.NoteStartOver(book!, user!, false);
+            }
         }
 
         return Ok(plan);
