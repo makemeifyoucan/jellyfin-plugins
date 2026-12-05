@@ -1,8 +1,15 @@
 # Notes for Claude sessions in this repository
 
-Several Claude conversations work on this repository, often at the same time (one per plugin, or more), and all of
-them land work on `main` through pull requests. Read `README.md` first; this file adds what a Claude session has to do
+Several Claude conversations work on this repository, often at the same time (one per plugin), and all of them land
+work on `main` through pull requests. Read `README.md` first; this file adds what a Claude session has to do
 differently.
+
+## One plugin per conversation
+
+Each plugin has its own conversation, and a conversation works only on its own plugin. Work you find outside it is not
+yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to, and tell the user you added it. A bug
+in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
+Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`.
 
 ## The cloud environment
 
@@ -64,10 +71,10 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 
 - **At the start of a conversation**, read your plugin's open items: `query` with `where`
   `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`.
-- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with your plugin's prefix
-  (`wcf-`, `dogear-`, `hlp-`, or `all-`). Give it `status` `open`, today's date as `added` and `updated`, and your
-  branch as `by`, and write `details` so another conversation can pick it up without this one. Batch several items
-  into one `batch` call (one approval for the user).
+- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the
+  plugin it is for (`wcf-`, `dogear-`, `hlp-`, or `all-`), and that plugin's name as `plugin`. Give it `status` `open`,
+  today's date as `added` and `updated`, and your branch as `by`, and write `details` so another conversation can pick
+  it up without this one. Batch several items into one `batch` call (one approval for the user).
 - **Change or close an item** with `update`, passing the `version` you read as `if_version`. When a release ships an
   item, after the merge set `status` to `done`, `closedIn` to the release tag, and `updated` to today. An item waiting
   on a device closes once it has been checked on one.
