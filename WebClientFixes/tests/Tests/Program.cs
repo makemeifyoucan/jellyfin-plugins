@@ -43,7 +43,7 @@ void Check(string name, bool ok, string? detail = null)
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,nowplaying-stop,mouse-cursor,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,home-rows,shuffle-order,stream-position,playing-favorite,server-name,ui-language,cast-repair,parental-refusal";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -66,7 +66,7 @@ Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.
 // Every fix is named and logged with the issue it works around (four were never reported to Jellyfin), and checked for
 // evidence before it retires but for two with nothing to watch (app-links, dashboard-pages); native-subtitles' check is
 // settled by one look, which its Waiting says it waits for.
-var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
 Check("catalogue: evidence-checked but app-links and dashboard-pages (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)) == "app-links:none,dashboard-pages:none", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)));
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
@@ -557,7 +557,7 @@ using (var reader = new StreamReader(res))
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite" };
+var serverOnly = new[] { "playing-favorite", "app-script-cache" };
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 // A fix settled by one look calls fixed('<id>', ...), which stands it down on the device at once, and the server takes
@@ -994,6 +994,153 @@ using (var parentalHttp = new HttpClient())
 }
 
 await parentalApp.StopAsync();
+
+// ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
+// jellyfin-android's injectionScript.js asks for <index.html's src>?deferred=true&ts=<Date.now()>; index.html's src
+// carries the build hash (main.jellyfin.bundle.js?<hash>). Only that shape is sent to the same URL without ts.
+const string ScHash = "d66e3c0638b9381c83a7";
+const string AppQuery = "?" + ScHash + "?deferred=true&ts=1764950400000";
+const string FixedTarget = "main.jellyfin.bundle.js?" + ScHash + "?deferred=true";
+Check("0.17.1 app-script-cache: the app's request: sent to the same file and build hash with deferred=true, without ts, relative to its folder (any base URL)", AppScriptCacheStartupFilter.RedirectTarget("/web/main.jellyfin.bundle.js", AppQuery) == FixedTarget && AppScriptCacheStartupFilter.RedirectTarget("/jellyfin/web/main.jellyfin.bundle.js", AppQuery) == FixedTarget && AppScriptCacheStartupFilter.RedirectTarget("/WEB/main.jellyfin.bundle.js", AppQuery) == FixedTarget);
+var notRedirected = new (string Path, string Query)[]
+{
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash), // a browser's, as index.html has it
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=true"), // the redirect's target, or an app without ts
+    ("/web/main.jellyfin.bundle.js", "?deferred=true&ts=1764950400000"), // no build hash: that URL would outlive an upgrade
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "?ts=1764950400000"),
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=false&ts=1764950400000"),
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=true&ts=1764950400000&x=1"),
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=true&ts=now"),
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=true&ts="),
+    ("/web/main.jellyfin.bundle.js", "?" + ScHash + "&deferred=true&ts=1764950400000"),
+    ("/web/runtime.bundle.js", AppQuery), // another of jellyfin-web's scripts
+    ("/web/node_modules.%40mui.material.bundle.js", AppQuery),
+    ("/web/main.jellyfin.bundle.js.map", AppQuery),
+    ("/web/sub/../main.jellyfin.bundle.js/x", AppQuery),
+    ("/main.jellyfin.bundle.js", AppQuery), // not jellyfin-web's folder
+    ("/Plugins/web/x/main.jellyfin.bundle.jsx", AppQuery),
+};
+var wronglyRedirected = string.Join(" ", notRedirected.Where(r => AppScriptCacheStartupFilter.RedirectTarget(r.Path, r.Query) is not null).Select(r => r.Path + r.Query));
+Check("0.17.1 app-script-cache: nothing else is redirected (browsers' requests, no build hash, another query or script)", wronglyRedirected.Length == 0, wronglyRedirected);
+Check("0.17.1 app-script-cache: a clean pass's shape is exactly the build hash with deferred=true, no ts", AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", "?" + ScHash + "?deferred=true") && !AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", AppQuery) && !AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", "?" + ScHash) && !AppScriptCacheStartupFilter.IsFixedShape("/web/main.jellyfin.bundle.js", "?deferred=true"));
+const string PixelAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A.240805.005; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36";
+const string TabletAgent = "Mozilla/5.0 (Linux; Android 13; SM-X200; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.86 Safari/537.36";
+Check("0.17.1 app-script-cache: the device named from the web view's user agent (not Chrome's reduced \"K\", nor a computer)", AppScriptCacheStartupFilter.DeviceName(PixelAgent) == "Pixel 8" && AppScriptCacheStartupFilter.DeviceName(TabletAgent) == "SM-X200" && AppScriptCacheStartupFilter.DeviceName("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36") is null && AppScriptCacheStartupFilter.DeviceName("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36") is null && AppScriptCacheStartupFilter.DeviceName(string.Empty) is null);
+
+var scLogger = new ListLogger();
+var scLog = new FixLog(scLogger);
+var scClock = new ManualClock();
+var scBuilder = WebApplication.CreateBuilder();
+scBuilder.Logging.ClearProviders();
+scBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+scBuilder.Services.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
+scBuilder.Services.AddSingleton(scLog);
+scBuilder.Services.AddSingleton<TimeProvider>(scClock);
+var scApp = scBuilder.Build();
+var scServed = new List<string>(); // what reached Jellyfin's own handling, method and URL
+scApp.Run(context =>
+{
+    lock (scServed)
+    {
+        scServed.Add(context.Request.Method + " " + context.Request.PathBase + context.Request.Path + context.Request.QueryString);
+    }
+
+    context.Response.Headers.ETag = "\"jf\"";
+    return context.Response.WriteAsync("script");
+});
+await scApp.StartAsync();
+var scBase = scApp.Urls.First();
+var scNow = now;
+var scRetire = new FixRetirement(Path.Combine(dir, "app-script-cache", "retirement.json"), rlog, () => scNow);
+scRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixAppScriptCache = true;
+using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }))
+{
+    // Each an hour and a bit after the last (a device's starts count once an hour), unless soon.
+    async Task<(HttpStatusCode Status, string Location, string CacheControl, string Body)> Start(string query = AppQuery, string agent = PixelAgent, string path = "/web/main.jellyfin.bundle.js", HttpMethod? method = null, bool soon = false)
+    {
+        scClock.Now += soon ? TimeSpan.FromSeconds(5) : TimeSpan.FromMinutes(61);
+        var req = new HttpRequestMessage(method ?? HttpMethod.Get, scBase + path + query);
+        req.Headers.TryAddWithoutValidation("User-Agent", agent);
+        using var resp = await scHttp.SendAsync(req);
+        return (resp.StatusCode, resp.Headers.Location?.OriginalString ?? string.Empty, resp.Headers.CacheControl?.ToString() ?? string.Empty, await resp.Content.ReadAsStringAsync());
+    }
+
+    int ScStepped() => scLog.Status().Single(x => x.Id == "app-script-cache").Count;
+    var redirected = (HttpStatusCode.Found, FixedTarget, "no-store", string.Empty);
+    bool Passed((HttpStatusCode Status, string Location, string CacheControl, string Body) r) => r.Status == HttpStatusCode.OK && r.Location.Length == 0 && r.Body == "script";
+
+    var first = await Start();
+    Check("0.17.1 app-script-cache: the app's request: a 302 to the URL without ts (not kept itself), Jellyfin not asked; counted, logged with the device", first == redirected && scServed.Count == 0 && ScStepped() == 1 && scLogger.Lines.Count == 1 && scLogger.Lines[0].Contains("Pixel 8 (Jellyfin Android)", StringComparison.Ordinal) && scLogger.Lines[0].Contains("main script", StringComparison.Ordinal), $"{first} served {scServed.Count} stepped {ScStepped()} {string.Join(" | ", scLogger.Lines)}");
+    var follow = await Start("?" + ScHash + "?deferred=true", soon: true);
+    Check("0.17.1 app-script-cache: the redirect's target is served as Jellyfin serves it (its ETag kept), and doesn't count", Passed(follow) && scServed.SequenceEqual(new[] { "GET /web/main.jellyfin.bundle.js?" + ScHash + "?deferred=true" }) && ScStepped() == 1, string.Join(",", scServed));
+    using (var followingHttp = new HttpClient())
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, scBase + "/jellyfin/web/main.jellyfin.bundle.js" + AppQuery);
+        using var resp = await followingHttp.SendAsync(req);
+        Check("0.17.1 app-script-cache: under a base URL, the redirect is followed to the same folder, and the script arrives", resp.StatusCode == HttpStatusCode.OK && await resp.Content.ReadAsStringAsync() == "script" && resp.RequestMessage!.RequestUri!.PathAndQuery == "/jellyfin/web/" + FixedTarget, resp.RequestMessage?.RequestUri?.ToString());
+    }
+
+    var sameHour = await Start(soon: true);
+    var otherDevice = await Start(agent: TabletAgent, soon: true);
+    var steppedSoon = ScStepped();
+    var nextHour = await Start();
+    Check("0.17.1 app-script-cache: every start redirected; a device counted once an hour, another device apart", sameHour == redirected && otherDevice == redirected && nextHour == redirected && steppedSoon == 3 && ScStepped() == 4, $"stepped {steppedSoon} then {ScStepped()}");
+
+    scServed.Clear();
+    var browser = await Start("?" + ScHash, agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+    var chromeOnAndroid = await Start("?" + ScHash, agent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36");
+    var noHash = await Start("?deferred=true&ts=1764950400000");
+    var otherScript = await Start(path: "/web/runtime.bundle.js");
+    var head = await Start(method: HttpMethod.Head);
+    var post = await Start(method: HttpMethod.Post);
+    Check("0.17.1 app-script-cache: browsers' requests, one without the build hash, another script, HEAD and POST: passed on untouched, not counted", Passed(browser) && Passed(chromeOnAndroid) && Passed(noHash) && Passed(otherScript) && head.Status == HttpStatusCode.OK && head.Location.Length == 0 && Passed(post) && scServed.Count == 6 && scServed[4].StartsWith("HEAD ", StringComparison.Ordinal) && scServed[5].StartsWith("POST ", StringComparison.Ordinal) && ScStepped() == 4, string.Join(",", scServed));
+
+    cfg.FixAppScriptCache = false;
+    scServed.Clear();
+    var switchedOff = await Start();
+    cfg.FixAppScriptCache = true;
+    var switchedOn = await Start();
+    Check("0.17.1 app-script-cache: switched off: passed on as it came, not counted; back on, no restart: redirected", Passed(switchedOff) && scServed.Count == 1 && switchedOn == redirected && ScStepped() == 5, $"{switchedOff} {switchedOn}");
+
+    // Checking, after a Jellyfin upgrade: an app without ts a clean pass; one with ts the bug, redirected all the same.
+    scRetire.OnStartup(new Version(12, 5, 0), cfg);
+    var scChecking = scRetire.Modes(cfg).Check.Contains("app-script-cache");
+    var cleanStart = await Start("?" + ScHash + "?deferred=true");
+    var cleanState = S(scRetire, "app-script-cache");
+    Check("0.17.1 app-script-cache: checking, the main script asked for without ts: a clean pass, passed on", scChecking && Passed(cleanStart) && cleanState.Mode == FixMode.Checking && cleanState.Clean == 1 && ScStepped() == 5, $"{cleanState.Mode} {cleanState.Clean}");
+    var browserChecked = await Start("?" + ScHash, agent: TabletAgent);
+    Check("0.17.1 app-script-cache: checking, a browser's request tells nothing", Passed(browserChecked) && S(scRetire, "app-script-cache").Clean == 1 && S(scRetire, "app-script-cache").Mode == FixMode.Checking);
+    var checkedBug = await Start(agent: TabletAgent);
+    var bugState = S(scRetire, "app-script-cache");
+    var afterBug = await Start("?" + ScHash + "?deferred=true", agent: TabletAgent, soon: true);
+    var afterBugState = S(scRetire, "app-script-cache");
+    Check("0.17.1 app-script-cache: checking, a request with ts: the bug (on until the next upgrade), redirected all the same; the redirect's target counts for nothing", checkedBug == redirected && bugState.Mode == FixMode.Active && bugState.Reason!.Contains("on SM-X200: the Android app asked for jellyfin-web's main script with a new URL", StringComparison.Ordinal) && ScStepped() == 6 && Passed(afterBug) && afterBugState.Mode == FixMode.Active && afterBugState.Clean == bugState.Clean, bugState.Reason);
+
+    // Watching (off, after clean passes from apps without ts): a request with ts brings it back, and is redirected.
+    scRetire.OnStartup(new Version(12, 6, 0), cfg);
+    foreach (var model in new[] { "Pixel 6", "Pixel 7", "Pixel 9", "Pixel 10" })
+    {
+        await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", model, StringComparison.Ordinal), soon: true);
+    }
+
+    scNow = scNow.AddDays(1);
+    await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 6", StringComparison.Ordinal));
+    var scWatched = S(scRetire, "app-script-cache").Mode == FixMode.Watching && scRetire.Modes(cfg).Watch.Contains("app-script-cache");
+    var watchedClean = await Start("?" + ScHash + "?deferred=true");
+    var cameBack = await Start();
+    var backState = S(scRetire, "app-script-cache");
+    Check("0.17.1 app-script-cache: watched after clean passes (an app without ts passed on); then a request with ts: back on, and redirected", scWatched && Passed(watchedClean) && cameBack == redirected && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && ScStepped() == 7, $"{scWatched} {cameBack} {backState.Mode} {backState.Reason}");
+
+    // Retired (a Jellyfin listed as having fixed it): left alone.
+    var scFixedCatalog = FixCatalog.All.Select(f => f.Id == "app-script-cache" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
+    var scRetired = new FixRetirement(Path.Combine(dir, "app-script-cache-retired", "retirement.json"), rlog, () => scNow, scFixedCatalog);
+    scRetired.OnStartup(new Version(12, 12, 0), cfg);
+    var retiredStart = await Start();
+    Check("0.17.1 app-script-cache: retired: passed on, not counted", S(scRetired, "app-script-cache").Mode == FixMode.Retired && Passed(retiredStart) && ScStepped() == 7, retiredStart.ToString());
+}
+
+await scApp.StopAsync();
 
 // ---------------- 0.17.1: playing-favorite on the server: a favourite set while the item plays survives its reports
 // Jellyfin 12.4's user data (FavoriteWorld): each copy of an item holds the user data it was loaded with, refreshed only

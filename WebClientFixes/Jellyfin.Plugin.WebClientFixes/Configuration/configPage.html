@@ -168,6 +168,14 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/459" target="_blank" rel="noopener">jellyfin-android #459</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppScriptCache"><span>Web client downloaded again at every start (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Each time the app starts, it downloads the largest part of Jellyfin's web client again (about 520 KB, or 180 KB compressed) and prepares it from scratch, which slows the start on a phone and uses mobile data.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The app asks for that part with the time of day added to its address, so the address is new at every start and the phone never finds it among what it has kept. The fix, on the server, sends the app to the same address without the time, which the phone keeps, so later starts take it from the phone, already prepared. The address still changes whenever Jellyfin's web client does, so an upgrade is picked up at once. Android app only; browsers never ask this way. Not reported to Jellyfin.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">

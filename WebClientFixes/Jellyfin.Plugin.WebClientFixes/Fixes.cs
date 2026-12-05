@@ -27,7 +27,7 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
 /// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, a class in
-/// Web/, as playing-favorite's) and a checkbox in configPage.html.
+/// Web/, as playing-favorite's and app-script-cache's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
 {
@@ -49,6 +49,7 @@ public static class FixCatalog
         new FixInfo("app-autoplay", "Video frozen at 0:00 when started without a tap (Android app)", "started a video the Android app held back until a tap (jellyfin-android #2259)", c => c.FixAppAutoplay, Evidence),
         new FixInfo("app-bitrate", "Auto quality held to 1.5 Mbps in the app's player (Android app)", "gave the Android app's player its own Auto instead of 1.5 Mbps (jellyfin-android #2227)", c => c.FixAppBitrate, Evidence),
         new FixInfo("cast-rejoin", "Casting controls gone soon after casting starts (Android app)", "kept the casting controls when the Android app reconnected to the Chromecast it was casting to (jellyfin-android #459)", c => c.FixCastRejoin, Evidence),
+        new FixInfo("app-script-cache", "Web client downloaded again at every start (Android app)", "let the Android app keep jellyfin-web's main script cached across starts, instead of downloading and compiling it again at each one", c => c.FixAppScriptCache, Evidence),
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
         new FixInfo("mouse-cursor", "Mouse pointer gone in the video player (phone layout)", "showed the mouse pointer again over the video player in the phone layout (jellyfin-web #8716)", c => c.FixMouseCursor, Evidence),
         new FixInfo("pause-key", "Remote's Pause key ignored (LG TVs)", "passed the remote's Pause key on to Jellyfin, which has ignored it on LG TVs since 12.0 (jellyfin-web #8484)", c => c.FixPauseKey, Evidence),
