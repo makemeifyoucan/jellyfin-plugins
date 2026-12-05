@@ -10,6 +10,7 @@
     <style>
         #WebClientFixesPage .wcfIntro { margin: 0 0 1.5em; }
         #WebClientFixesPage .wcfAutoRetire { margin-bottom: 2.5em; }
+        #WebClientFixesPage .wcfUnsaved:empty { display: none; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
         #WebClientFixesPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
         #WebClientFixesPage .wcfMore > summary { display: inline-block; cursor: pointer; }
@@ -79,6 +80,7 @@
                     <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
                     <div class="fieldDescription checkboxFieldDescription">Devices check whether Jellyfin now handles each bug by itself. A fix is
                         turned off only once they've seen it do so, and comes back on at once if the bug shows up again.</div>
+                    <div class="fieldDescription checkboxFieldDescription wcfUnsaved" id="wcfAutoRetireNote"></div>
                     <details class="fieldDescription checkboxFieldDescription wcfMore">
                         <summary class="button-link focusable">Details</summary>
                         <div>After each Jellyfin upgrade, devices report when the situation behind a fix's bug comes up and whether Jellyfin
@@ -789,18 +791,21 @@
             var stored = null;  // the settings as last loaded or saved
             var HEADS = Array.prototype.map.call(q('wcfFixes').tHead.rows[0].cells, function (th) { return th.textContent; });
 
-            // A fix's row: its state, count and last time from the status, and a switch changed since the settings were
-            // loaded or saved says so. Each result cell starts with its column's name, shown beside the value on phones;
-            // nothing to show leaves it empty.
+            // A switch changed since the settings were loaded or saved says so.
+            function unsaved(box) {
+                return stored && box.checked !== on(stored, box.id) ? small(DOT + (box.checked ? 'Turns on when you save' : 'Turns off when you save')) : '';
+            }
+
+            // A fix's row: its state, count and last time from the status, and whether its switch is unsaved. Each result
+            // cell starts with its column's name, shown beside the value on phones; nothing to show leaves it empty.
             function render(row) {
-                var f = status[row.getAttribute('data-fix')], box = row.querySelector('input[type="checkbox"]');
-                var unsaved = stored && box.checked !== on(stored, box.id);
+                var f = status[row.getAttribute('data-fix')];
                 var back = f && (kind(f) === 'watching' || kind(f) === 'retired')
                     ? '<button is="emby-button" type="button" class="raised wcfRestore"><span>Turn back on</span></button>' : '';
                 [lines([
                     f ? state(f) : '',
                     f && f.Reason && f.Enabled ? small(esc(f.Reason)) : '',
-                    unsaved ? small(DOT + (box.checked ? 'Turns on when you save' : 'Turns off when you save')) : '',
+                    unsaved(row.querySelector('input[type="checkbox"]')),
                     back]),
                     f ? stepped(f) : '',
                     f ? last(f) : ''].forEach(function (value, i) {
@@ -808,12 +813,21 @@
                 });
             }
 
+            // Every row, and AutoRetire's note: saving it changes every fix's State.
             function renderAll() {
                 Array.prototype.forEach.call(page.querySelectorAll('.wcfFix'), render);
+                q('wcfAutoRetireNote').innerHTML = unsaved(q('AutoRetire'));
             }
 
+            // Refresh, Turn back on, Save and showing the page each ask again: only the latest answer is shown, so an older one
+            // arriving last doesn't put back what a newer one changed.
+            var asked = 0;
             function loadStatus() {
+                var mine = ++asked;
                 return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) { return list || []; }, function () { return null; }).then(function (list) {
+                    if (mine !== asked) {
+                        return;
+                    }
                     status = {};
                     (list || []).forEach(function (f) { status[f.Id] = f; });
                     q('wcfSummary').classList.toggle('wcfError', !list);
@@ -831,10 +845,12 @@
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.closest('.wcfFix').getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
-            q('wcfFixes').addEventListener('change', function (e) {
+            q('WebClientFixesForm').addEventListener('change', function (e) {
                 var row = e.target.closest('.wcfFix');
                 if (row) {
                     render(row);
+                } else if (e.target.id === 'AutoRetire') {
+                    q('wcfAutoRetireNote').innerHTML = unsaved(e.target);
                 }
             });
 
@@ -842,6 +858,8 @@
             var SWITCHES = Array.prototype.map.call(q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]'), function (box) { return box.id; });
 
             page.addEventListener('pageshow', function () {
+                stored = null; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
+                renderAll();
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
@@ -864,6 +882,7 @@
                     SWITCHES.forEach(function (id) { c[id] = q(id).checked; });
                     return ApiClient.updatePluginConfiguration(pluginId, c).then(function (result) {
                         stored = c;
+                        renderAll(); // saved: the rows stop saying they change, before the status comes back
                         return result;
                     });
                 }).then(function (result) {

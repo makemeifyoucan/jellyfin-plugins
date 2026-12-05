@@ -79,8 +79,11 @@ async function open(status, config) {
         const header = [...s.q('wcfFixes').querySelectorAll('thead th')].map(h => h.textContent).join();
         check('0.18 page: the table\'s columns: Fix, State, Stepped in, Last', header === 'Fix,State,Stepped in,Last', header);
         check('0.18 page: every row has its switch\'s cell, then the three result cells', [...s.w.document.querySelectorAll('.wcfFix')].every(r => ['wcfSwitch', ...CELLS].every((c, i) => r.cells[i] && r.cells[i].classList.contains(c)) && r.cells.length === 4));
-        check('0.18 page: colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(HTML) &&
-            (HTML.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (HTML.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
+        // In the style and the script (the page's text has issue numbers such as #8900): any hex, rgb() or hsl() colour.
+        const code = [...HTML.matchAll(/<(style|script)[^>]*>([\s\S]*?)<\/\1>/g)].map(m => m[2]).join('\n');
+        const COLOUR = '#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\b|(?:rgb|hsl)a?\\(';
+        check('0.18 page: colours only from Jellyfin\'s theme (no inline colours, a colour only as a theme variable\'s fallback)', !/style="[^"]*color/.test(HTML) &&
+            (code.match(new RegExp(COLOUR, 'g')) || []).length === (code.match(new RegExp('var\\(--jf-palette-[\\w-]+, (?:' + COLOUR + ')', 'g')) || []).length);
         check('0.15 page: the four new switches show (on by default)', ['FixHomeRows', 'FixShuffleOrder', 'FixAppLinks', 'FixStreamPosition'].every(id => s.q(id).checked));
         // A fix's row: under its device's heading, with a description and Details linking its issues (none: no link).
         const fixRow = (id, heading, issues) => {
@@ -117,8 +120,19 @@ async function open(status, config) {
         s.q('FixNowPlayingStop').checked = false;
         s.change('FixNowPlayingStop');
         check('0.18 page: ...changed back, it says nothing', blank(s.row('nowplaying-stop')), s.row('nowplaying-stop').innerHTML);
+        // Saving AutoRetire changes every fix's State, so it says so too, under its description.
+        s.q('AutoRetire').checked = false;
+        s.change('AutoRetire');
+        check('0.18 page: Turn off fixes Jellyfin no longer needs, changed and not saved, says so', /Turns off when you save/.test(s.q('wcfAutoRetireNote').innerHTML), s.q('wcfAutoRetireNote').innerHTML);
+        s.q('AutoRetire').checked = true;
+        s.change('AutoRetire');
+        check('0.18 page: ...changed back, it says nothing', s.q('wcfAutoRetireNote').innerHTML === '', s.q('wcfAutoRetireNote').innerHTML);
+        // The status reloaded after a save hasn't answered yet: the rows stop saying they change all the same.
+        const getJSON = s.w.ApiClient.getJSON;
+        s.w.ApiClient.getJSON = () => new Promise(() => {});
         await s.save();
-        check('0.18 page: saved, the switch no longer says it changes', !/when you save/.test(s.status()), s.row('pause-key').innerHTML);
+        check('0.18 page: saved, the switch no longer says it changes, before the status comes back', !/when you save/.test(s.status()), s.row('pause-key').innerHTML);
+        s.w.ApiClient.getJSON = getJSON;
         check('page: save writes the switches over the stored settings', s.saved.length === 1 && s.saved[0].FixPauseKey === false && s.saved[0].FixStalePlayer === true && s.saved[0].Other === 'kept' && s.saved[0].FixHomeRows === true && s.saved[0].FixStreamPosition === true && ['FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixPlayingFavorite', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair'].every(id => s.saved[0][id] === true));
         const boxes = [...s.q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]')];
         check('page: every checkbox on the page is saved, under its id', boxes.length === 35 && boxes.every(b => s.saved[0][b.id] === b.checked), boxes.map(b => b.id).join());
@@ -126,6 +140,29 @@ async function open(status, config) {
         s.q('wcfFixes').querySelector('.wcfRestore').click();
         await wait(20);
         check('page: Turn back on asks for that fix', s.restored.length === 1 && /Restore\?fix=stale-player/.test(s.restored[0]), s.restored.join());
+        s.w.close();
+    }
+    {
+        // Two status requests answered out of order (Refresh, then Turn back on): the older answer, arriving last, isn't shown.
+        const s = await open('ok', 'ok');
+        const answers = [];
+        s.w.ApiClient.getJSON = () => new Promise(r => answers.push(r));
+        s.q('wcfRefresh').click();
+        s.q('wcfRefresh').click();
+        answers[1]([{ ...STATUS[2], Mode: 'Active' }]);
+        await wait(5);
+        answers[0](STATUS);
+        await wait(5);
+        check('0.18 page: an older status answer arriving last doesn\'t put back what a newer one changed', /On/.test(s.cell('stale-player', 'wcfState')) && !s.row('stale-player').querySelector('.wcfRestore'), s.row('stale-player').innerHTML);
+        // Shown again from Jellyfin's cache with a switch left unsaved, and the settings fail to load this time: Save
+        // doesn't write the last visit's switches.
+        s.q('FixPauseKey').checked = false;
+        s.change('FixPauseKey');
+        s.w.ApiClient.getPluginConfiguration = () => Promise.reject(new Error('500'));
+        s.w.document.querySelector('#WebClientFixesPage').dispatchEvent(new s.w.Event('pageshow'));
+        await wait(20);
+        await s.save();
+        check('0.18 page: shown again, Save waits for this visit\'s settings, not the last one\'s', s.saved.length === 0 && s.alerts.length === 1 && !/when you save/.test(s.status()), s.alerts.join());
         s.w.close();
     }
     {

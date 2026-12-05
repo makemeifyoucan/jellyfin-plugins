@@ -97,7 +97,8 @@ Every plugin's settings page (`Configuration/configPage.html`) follows one desig
 and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Load Probe's follow it.
 
 - **Jellyfin's classes first.** The title in `sectionTitleContainer` with `h2.sectionTitle`. Each section a
-  `verticalSection verticalSection-extrabottompadding` with an `h3.sectionTitle`. Switches in `checkboxContainer`, with
+  `verticalSection verticalSection-extrabottompadding` with an `h3.sectionTitle` (the last before Save a plain
+  `verticalSection`). Switches in `checkboxContainer`, with
   `checkboxContainer-withDescription` and a `fieldDescription checkboxFieldDescription` when they need a sentence.
   Fields in `inputContainer` and `selectContainer`. Save is `raised button-submit block`; other buttons are `raised`.
   Tables are `detailTable` with `detailTableHeaderCell` and `detailTableBodyCell`. A notice is an `infoBanner`, quiet
@@ -118,8 +119,8 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   `tbody`s, each opened by a row holding an `h4` title across all columns, and each row carries the id its result is
   found by (`data-fix="<id>"`), so the page keeps no list of its own. A row the server says nothing about leaves its
   result cells empty; a switch changed and not saved says so in its row (dot, "Turns off when you save"). A setting
-  that governs every switch stays above the table, and the table's heading has a one-line summary under it and its
-  action button beside it.
+  that governs every switch sits on its own under the intro, above the sections, and says the same under its
+  description when changed. The table's heading has a one-line summary under it and its action button beside it.
 - **Words first.** A switch's label says what the user gets or sees, in a few words; detail goes in its description;
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
