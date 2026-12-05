@@ -37,7 +37,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the player offers Voice boost (a compressor that evens out quiet narration).</summary>
     public bool EnableVoiceBoost { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether Jellyfin's now-playing bar shows and seeks the chapter (not the file) while a book with chapters inside its files plays.</summary>
+    /// <summary>Gets or sets a value indicating whether Jellyfin's now-playing bar and the system's media controls (lock screen, media notification) show and seek the chapter (not the file) while a book with chapters inside its files plays.</summary>
     public bool NowPlayingBarChapters { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether a chapter restarts (rather than going back) when "previous" is pressed this many seconds in.</summary>

@@ -188,6 +188,22 @@ function installFakeAudio(w) {
     w.AudioContext = Ctx;
 }
 
+// A browser's media session, as Chromium's: metadata is an accessor on the prototype. Each write is logged: the
+// metadata in meta, the position state in positions (null for a clear). jellyfin-web's own metadata is set before
+// DogEar runs (mediaSessionSubscriber.ts).
+function fakeMediaSession(win, meta, positions) {
+    win.MediaMetadata = class { constructor(o) { Object.assign(this, { title: '', artist: '', album: '', artwork: [] }, o); } };
+    class MediaSession {
+        get metadata() { return this.__m || null; }
+        set metadata(m) { this.__m = m; meta.push(m); }
+        setActionHandler() {}
+        setPositionState(st) { positions.push(st === undefined ? null : st); }
+    }
+    const ms = new MediaSession();
+    Object.defineProperty(win.navigator, 'mediaSession', { value: ms, configurable: true });
+    ms.metadata = new win.MediaMetadata({ title: 'Project Hail Mary (file)', artist: 'Andy Weir', album: 'PHM', artwork: [{ src: 'cover' }] });
+}
+
 function nativeBarOpens(doc) {
     const bar = doc.querySelector('.nowPlayingBar');
     if (!bar.__count) {
@@ -2593,6 +2609,119 @@ function addAudio(w, itemId, seconds, opts = {}) {
         jf.previous();
         await wait(50);
         check('now-playing bar off: Previous still restarts the chapter', a.currentTime === 10 * 60 && seeks.length === 1, a.currentTime + ' ' + JSON.stringify(seeks));
+        w.close();
+    }
+
+    // ---------------- the lock screen (a browser's media session) follows the chapter too
+    {
+        const meta = [], positions = [];
+        const { w } = await setup('#/home', { __before: d => fakeMediaSession(d.defaultView, meta, positions) });
+        const seeks = [];
+        const here = { isLocalPlayer: true };
+        const pm = { play() {}, nextTrack() {}, previousTrack() {}, seekPercent() {}, seekMs: (ms, player) => { seeks.push(ms); }, getCurrentPlayer: () => here };
+        w.NavigationHelper = { playbackManager: pm };
+        const ms = w.navigator.mediaSession;
+        const last = () => positions[positions.length - 1];
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // 2 min into chapter 2 (10:00-20:00) of 30 min
+        await wait(1300);
+        check('lock screen: the chapter\'s title, the book as album, the author and cover kept', ms.metadata.title === 'Chapter 2' && ms.metadata.album === 'Project Hail Mary'
+            && ms.metadata.artist === 'Andy Weir' && ms.metadata.artwork[0].src === 'cover', JSON.stringify(ms.metadata));
+        check('lock screen: the chapter\'s length and position, at the book\'s speed', last() && last().duration === 600 && Math.abs(last().position - 120) < 1.5 && last().playbackRate === 1, JSON.stringify(last()));
+        ms.metadata = new w.MediaMetadata({ title: 'Project Hail Mary (file)', artist: 'Andy Weir', album: 'PHM', artwork: [{ src: 'cover' }] }); // jellyfin-web again, at a pause
+        check('lock screen: jellyfin-web\'s next write still shows the chapter', ms.metadata.title === 'Chapter 2' && ms.metadata.album === 'Project Hail Mary', ms.metadata.title);
+        pm.seekMs(5 * 60 * 1000, here); // its seek bar at 5:00, through jellyfin-web's seekto handler
+        await wait(50);
+        check('lock screen: a seek there is within the chapter', a.currentTime === 15 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
+        a.dispatchEvent(new w.Event('seeked'));
+        await wait(100);
+        check('lock screen: the position after it', Math.abs(last().position - 300) < 1.5, JSON.stringify(last()));
+        const writes = positions.length;
+        await wait(1000);
+        a.dispatchEvent(new w.Event('playing'));
+        await wait(100);
+        check('lock screen: nothing written while it plays on as the browser moves it', positions.length === writes, JSON.stringify(positions.slice(writes)));
+        a.playbackRate = 1.5;
+        a.dispatchEvent(new w.Event('ratechange'));
+        await wait(100);
+        check('lock screen: a new speed', last().playbackRate === 1.5, JSON.stringify(last()));
+        a.currentTime = 20 * 60 + 1;
+        a.dispatchEvent(new w.Event('seeked'));
+        await wait(100);
+        check('lock screen: the next chapter', ms.metadata.title === 'Chapter 3' && Math.abs(last().position - 1) < 1.5, ms.metadata.title + ' ' + JSON.stringify(last()));
+        // Stopped: jellyfin-web clears its metadata; the position is the element's again.
+        a.pause();
+        a.remove();
+        ms.metadata = null;
+        w.Events.trigger(pm, 'playbackstop', [{}]);
+        await wait(300);
+        check('lock screen: stopped: the position handed back, no title put back', last() === null && ms.metadata === null, JSON.stringify(last()));
+        pm.seekMs(1000, here);
+        check('lock screen: and a seek is Jellyfin\'s again', seeks.length === 1 && seeks[0] === 1000, JSON.stringify(seeks));
+        w.close();
+    }
+    {
+        // The switch off: jellyfin-web's title, the element's position, Jellyfin's seeks.
+        const meta = [], positions = [];
+        const { w } = await setup('#/home', { __cfg: { NowPlayingBarChapters: false }, __before: d => fakeMediaSession(d.defaultView, meta, positions) });
+        const seeks = [];
+        const here = { isLocalPlayer: true };
+        const pm = { play() {}, nextTrack() {}, previousTrack() {}, seekPercent() {}, seekMs: ms => { seeks.push(ms); }, getCurrentPlayer: () => here };
+        w.NavigationHelper = { playbackManager: pm };
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        const ms = w.navigator.mediaSession;
+        check('lock screen off: jellyfin-web\'s title and the element\'s position', ms.metadata.title === 'Project Hail Mary (file)' && positions.length === 0, ms.metadata.title + ' ' + positions.length);
+        pm.seekMs(5 * 60 * 1000, here);
+        check('lock screen off: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 300000, JSON.stringify(seeks));
+        w.close();
+    }
+
+    // ---------------- the Android app's notification follows the chapter, in listening time at the book's speed
+    {
+        const sent = [];
+        const { w } = await setup('#/home', { __before: d => { d.defaultView.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') }; } });
+        const seeks = [];
+        const here = { isLocalPlayer: true };
+        const pm = { play() {}, nextTrack() {}, previousTrack() {}, seekPercent() {}, seekMs: ms => { seeks.push(ms); }, getCurrentPlayer: () => here };
+        w.NavigationHelper = { playbackManager: pm };
+        const last = () => sent[sent.length - 1];
+        const jellyfin = over => w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+            artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, imageUrl: 'cover', canSeek: true, isPaused: false }, over));
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('notification: nothing sent before jellyfin-web sends its own', sent.length === 0, JSON.stringify(sent));
+        jellyfin();
+        check('notification: the chapter\'s title, the book as album, its length and position', sent.length === 1 && last().title === 'Chapter 2' && last().album === 'Project Hail Mary'
+            && last().artist === 'Andy Weir' && last().imageUrl === 'cover' && last().duration === 600000 && Math.abs(last().position - 120000) < 1500 && last().isPaused === false
+            && last().canSeek === true, JSON.stringify(last()));
+        check('notification: under an id of the file, chapter and speed (the app takes a new title and length only with a new id)', last().itemId === 'aaaa1111aaaa1111aaaa1111aaaa1111#1@1', last().itemId);
+        pm.seekMs(5 * 60 * 1000); // its seek bar at 5:00
+        await wait(50);
+        check('notification: a seek there is within the chapter', a.currentTime === 15 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
+        a.dispatchEvent(new w.Event('seeked'));
+        await wait(100);
+        check('notification: the position after it', Math.abs(last().position - 300000) < 1500, JSON.stringify(last()));
+        a.playbackRate = 1.5;
+        a.dispatchEvent(new w.Event('ratechange'));
+        await wait(100);
+        check('notification: at 1.5x, the chapter in listening time (the app moves it on at 1x)', last().duration === 400000 && Math.abs(last().position - 200000) < 1500
+            && last().itemId === 'aaaa1111aaaa1111aaaa1111aaaa1111#1@1.5', JSON.stringify(last()));
+        pm.seekMs(100 * 1000);
+        await wait(50);
+        check('notification: and a seek there at that speed', a.currentTime === 10 * 60 + 150, a.currentTime);
+        a.currentTime = 20 * 60 + 1;
+        a.dispatchEvent(new w.Event('seeked'));
+        await wait(100);
+        check('notification: the next chapter', last().title === 'Chapter 3' && last().itemId === 'aaaa1111aaaa1111aaaa1111aaaa1111#2@1.5', JSON.stringify(last()));
+        jellyfin({ action: 'pause', isPaused: true, position: 1201000 });
+        check('notification: jellyfin-web\'s next write (a pause) still shows the chapter, paused', last().title === 'Chapter 3' && last().isPaused === true && Math.abs(last().position - 667) < 1500, JSON.stringify(last()));
+        const before = sent.length;
+        w.NativeShell.hideMediaSession(); // jellyfin-web, at the stop
+        a.pause();
+        a.remove();
+        w.Events.trigger(pm, 'playbackstop', [{}]);
+        await wait(300);
+        check('notification: stopped: hidden, and not shown again', sent.length === before + 1 && sent[before] === 'hide', JSON.stringify(sent.slice(before)));
         w.close();
     }
 
