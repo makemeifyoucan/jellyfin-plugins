@@ -2386,6 +2386,20 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await pick(doc, 'chapter');
         const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
         check('chapter editor: no second chapter where one starts', !doc.querySelector('.abp-prompt') && /A chapter already starts here/.test(toasts) && saved().length === 4, toasts);
+        a.currentTime = 20 * 60 + 1; // a second into chapter 3
+        await wait(1100);
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        const nearToasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('chapter editor: no chapter under 2 seconds long: says which one it is too close to', !doc.querySelector('.abp-prompt')
+            && /Too close to "Chapter 3": a chapter is at least 2 seconds long/.test(nearToasts) && saved().length === 4, nearToasts);
+        a.currentTime = 19 * 60 + 59; // a second before chapter 3
+        await wait(1100);
+        await menuOf(1);
+        await pick(doc, 'move');
+        const moveToasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('chapter editor: no moving a start to under 2 seconds from the next', (moveToasts.match(/Too close to "Chapter 3"/g) || []).length === 2 && saved().length === 4, moveToasts);
         w.close();
     }
 
