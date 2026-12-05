@@ -286,6 +286,13 @@ function fakePm(extra = {}) {
         check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__abpGuarded === true);
         w.close();
     });
+    test('set-up', async check => {
+        // Every section shares the script's one scope, where a second function of the same name silently replaces the
+        // first, the earlier fix then calling the later one's (audio-route's first draft did that to stale-player's).
+        const names = [...SCRIPT.matchAll(/^ {4}(?:function (\w+)|var (\w+)\b)/gm)].map(m => m[1] || m[2]);
+        const twice = names.filter((n, i) => names.indexOf(n) !== i);
+        check('scope: no function or variable declared twice in the script\'s scope', names.length > 100 && !twice.length, twice.join());
+    });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
     test('reports', async check => {
@@ -744,6 +751,258 @@ function fakePm(extra = {}) {
         check('0.15 wake check: ...nor while checking', !checks(checked.posts).length && checked.ctx.resumes === 0, checks(checked.posts).join());
         check('0.15 wake: a context asleep while only a video plays (nothing it routes plays) is left asleep', onSleep.ctx.state === 'suspended' && onSleep.ctx.resumes === 0 && !appliedCount(onSleep.w, 'wake-audio'));
         check('0.15 wake check: ...and nothing told', !checks(checkSleep.posts).length, checks(checkSleep.posts).join());
+        runs.forEach(r => r.w.close());
+    });
+
+    // ================================================================ audio-route
+    // The Android app, jellyfin-web's audio player (htmlAudioPlayer: its element, and its gainNode once it routed it) and
+    // Web Audio as Chromium has it: an element is routed once, for good (a second createMediaElementSource throws); a
+    // context made where the browser wants a tap first starts suspended, and its resume() settles only once one allowed
+    // it; nodes note what they connect to. Normalization as userSettings keeps it ('<user id>-selectAudioNormalization').
+    const node = (ctx, kind) => ({ kind, context: ctx, gain: { value: 1 }, outputs: [], connect(n) { this.outputs.push(n); return n; } });
+    const routeSetup = async (query, opts = {}) => {
+        const made = [];
+        let allowed = !opts.suspended;
+        let audio = null, player = null;
+        const env0 = {}; // what before() made for the test
+        const env = await setup(query, {
+            before: win => {
+                class ChromiumCtx extends win.AudioContext {
+                    constructor() { super(); made.push(this); this.destination = { kind: 'destination' }; this.parked = []; this.closed = false; if (!allowed) { this.state = 'suspended'; } }
+                    createMediaElementSource(el) {
+                        if (el.__source) { throw new Error('HTMLMediaElement already connected previously to a different MediaElementSourceNode'); }
+                        el.__source = Object.assign(node(this, 'source'), { el });
+                        return el.__source;
+                    }
+                    createGain() { return node(this, 'gain'); }
+                    resume() {
+                        this.resumes++;
+                        if (!allowed) { return new Promise(r => this.parked.push(r)); }
+                        this.state = 'running';
+                        this.parked.splice(0).forEach(r => r());
+                        return Promise.resolve();
+                    }
+                    close() { this.state = 'closed'; this.closed = true; return Promise.resolve(); }
+                }
+                win.AudioContext = ChromiumCtx;
+                if (!opts.browser) { win.NativeInterface = {}; }
+                audio = addMedia(win, 'audio');
+                audio.classList.add('mediaPlayerAudio');
+                // jellyfin-web asks for CORS for the library's media (a remote source, opts.src, without it)
+                if (opts.src) { audio.setAttribute('src', opts.src); } else { audio.crossOrigin = 'anonymous'; }
+                player = { name: 'Html Audio Player', id: 'htmlaudioplayer', _mediaElement: audio };
+                win.NavigationHelper = { playbackManager: fakePm({ getPlayers: () => [player] }) };
+                win.ApiClient.getCurrentUserId = () => 'u1';
+                if (opts.normalization) { win.localStorage.setItem('u1-selectAudioNormalization', opts.normalization); }
+                if (opts.dogEar) { env0.dogEar = dogEar(win); }
+                if (opts.before) { opts.before(win); }
+            }
+        });
+        await wait(20); // playbackManager, a moment after the app's NavigationHelper
+        return Object.assign(env, env0, { audio, player, made, jellyfinErrors: [], activate: () => { allowed = true; } });
+    };
+    // DogEar's voice boost (audiobooks.js hookWebAudio, setBoost): its own wrapper of createMediaElementSource notes the
+    // element's graph and slips its nodes in (here: marks what connects through them); from a tap with no graph yet, it
+    // routes the element itself.
+    const dogEar = win => {
+        const graphs = new Map(), orig = win.AudioContext.prototype.createMediaElementSource;
+        win.AudioContext.prototype.createMediaElementSource = function (el) {
+            const src = orig.call(this, el);
+            graphs.set(el, { ctx: this });
+            const connect = src.connect;
+            src.connect = function (n) { src.boosted = true; return connect.call(src, n); };
+            return src;
+        };
+        return {
+            graphs,
+            setBoost(el) {
+                if (!graphs.has(el)) { const ctx = new win.AudioContext(); ctx.createMediaElementSource(el).connect(ctx.destination); }
+                return graphs.get(el);
+            }
+        };
+    };
+    // htmlAudioPlayer setCurrentSrc's graph (12.4): with TrackGain or AlbumGain (TrackGain when unset; always: a
+    // jellyfin-web that routes it whatever the setting), addGainElement routes the element once through a new context and
+    // a gain node (a failure caught and logged, no gainNode), then the gain is set; with normalization off, nothing.
+    const jellyfinTrack = (env, gain = 1, always = false) => {
+        const { w, player, audio } = env, n = w.localStorage.getItem('u1-selectAudioNormalization') || 'TrackGain';
+        if (!always && n !== 'TrackGain' && n !== 'AlbumGain') { return; }
+        if (!player.gainNode) {
+            try {
+                const ctx = new w.AudioContext(), src = ctx.createMediaElementSource(audio), g = ctx.createGain();
+                src.connect(g);
+                g.connect(ctx.destination);
+                player.gainNode = g;
+            } catch (e) { env.jellyfinErrors.push(e.message); }
+            if (!player.gainNode) { return; }
+        }
+        player.gainNode.gain.value = gain;
+        player.normalizationGain = gain;
+    };
+    const playing = env => env.audio.dispatchEvent(new env.w.Event('playing')); // as the element starts, or plays on after a pause
+    // The element's path to the speaker: the nodes from its source on, by kind.
+    const pathOf = el => { const p = []; let n = el.__source; while (n) { p.push(n.kind); n = n.outputs && n.outputs[0]; } return p.join('>'); };
+
+    test('audio-route', async check => {
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
+        const { w, audio, player, made } = env;
+        jellyfinTrack(env); // normalization off: plays the element as it is
+        playing(env);
+        await wait(20);
+        check('route: normalization off, nothing routing the element: routed through a context and a gain node to the speaker', made.length === 1 && pathOf(audio) === 'source>gain>destination' && audio.__source.context === made[0], pathOf(audio));
+        check('route: the gain node handed to jellyfin-web\'s player as its own, at 1', player.gainNode === audio.__source.outputs[0] && player.gainNode.gain.value === 1 && player.normalizationGain === 1);
+        check('route: counted once, and its context is one wake-audio wakes', appliedCount(w, 'audio-route') === 1 && /normalization off/.test(appliedDetails(w, 'audio-route')[0]) && w.__webClientFixes.contextStates() === 'running');
+        playing(env); // played on after a pause
+        jellyfinTrack(env); // the next track, still off
+        playing(env);
+        await wait(20);
+        check('route: a pause, or the next track on the same element: not routed again', made.length === 1 && appliedCount(w, 'audio-route') === 1 && !env.jellyfinErrors.length);
+        w.localStorage.setItem('u1-selectAudioNormalization', 'TrackGain');
+        jellyfinTrack(env, 0.5); // normalization turned on: jellyfin-web sets the gain node it has
+        playing(env);
+        await wait(20);
+        check('route: normalization turned on later: jellyfin-web sets that gain node, no second routing, no new context, no error', made.length === 1 && player.gainNode.gain.value === 0.5 && !env.jellyfinErrors.length && pathOf(audio) === 'source>gain>destination', env.jellyfinErrors.join());
+        made[0].sleep(); // Android takes the audio (a call)
+        await wait(20);
+        check('route: Android suspending its context while the element plays: woken by wake-audio', made[0].state === 'running' && made[0].resumes === 1 && appliedCount(w, 'wake-audio') === 1);
+        w.close();
+    });
+    test('audio-route', async check => {
+        const runs = await Promise.all([
+            routeSetup(['wake-audio', 'audio-route']), // normalization unset: TrackGain
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'AlbumGain' }),
+            routeSetup(['audio-route'], { normalization: 'Off', browser: true }),
+            routeSetup(['wake-audio'], { normalization: 'Off' }),
+            routeSetup(['audio-route'], { normalization: 'Off' }),
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: 'http://radio.example/stream.mp3' })
+        ]);
+        const [trackGain, albumGain, browser, switchedOff, noWake, remote] = runs;
+        runs.forEach(r => { jellyfinTrack(r); playing(r); });
+        await wait(20);
+        check('route: normalization on (unset or a gain chosen): jellyfin-web\'s own graph, left alone', [trackGain, albumGain].every(r => r.made.length === 1 && r.player.gainNode && r.player.gainNode.context === r.made[0] && !appliedCount(r.w, 'audio-route') && !r.jellyfinErrors.length));
+        check('route: not in the Android app (a browser): nothing routed, Web Audio not hooked', browser.made.length === 0 && !browser.player.gainNode && !browser.w.AudioContext.prototype.__wcfHooked);
+        check('route: switched off: nothing routed', switchedOff.made.length === 0 && !switchedOff.player.gainNode);
+        check('route: wake-audio off, so nothing would wake the context once Android suspends it: nothing routed', noWake.made.length === 0 && !noWake.player.gainNode);
+        check('route: another site\'s media without CORS (it would play silence through Web Audio): left as it is', remote.made.length === 0 && !remote.player.gainNode);
+        runs.forEach(r => r.w.close());
+    });
+    test('audio-route', async check => {
+        // From the page's own address, or asked for with CORS (jellyfin-web sets crossOrigin for all but remote sources).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: 'http://radio.example/stream.mp3' });
+        env.audio.crossOrigin = 'anonymous';
+        playing(env);
+        await wait(20);
+        check('route: another site\'s media fetched with CORS: routed', env.made.length === 1 && pathOf(env.audio) === 'source>gain>destination');
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // A remote source Jellyfin serves from the page's own address (transcoded) or through hls.js (blob:), with no
+        // CORS asked for: readable now, but the element, once routed, stays routed, and a remote source played next from
+        // another site without CORS would be silent through Web Audio.
+        const runs = await Promise.all([
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: '/Audio/remote/universal' }),
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', src: 'blob:http://localhost/0d9c' })
+        ]);
+        runs.forEach(r => playing(r));
+        await wait(20);
+        check('route: media from the page\'s own address or a blob: without CORS asked for: left as it is', runs.every(r => r.made.length === 0 && !r.player.gainNode && !r.audio.__source));
+        runs.forEach(r => r.w.close());
+    });
+    test('audio-route', async check => {
+        // DogEar's voice boost wrapping createMediaElementSource, after this script and before it.
+        const later = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
+        later.dogEar = dogEar(later.w);
+        const earlier = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
+        [later, earlier].forEach(r => playing(r));
+        await wait(20);
+        const routedThroughBoost = r => r.made.length === 1 && r.dogEar.graphs.get(r.audio).ctx === r.made[0] && r.audio.__source.boosted === true && pathOf(r.audio) === 'source>gain>destination';
+        check('route: DogEar\'s wrapper sees the element routed and slips its nodes in, whichever wraps first', routedThroughBoost(later) && routedThroughBoost(earlier));
+        let threw = null;
+        try { later.dogEar.setBoost(later.audio); } catch (e) { threw = e.message; }
+        check('route: DogEar\'s voice boost turned on afterwards uses that graph: not routed a second time', !threw && later.made.length === 1, threw);
+        [later, earlier].forEach(r => r.w.close());
+    });
+    test('audio-route', async check => {
+        // DogEar routed the element first (voice boost turned on from a tap, normalization off).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
+        env.dogEar.setBoost(env.audio);
+        playing(env);
+        await wait(20);
+        check('route: the element routed by another plugin already: left alone, no second context, nothing counted', env.made.length === 1 && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // A context the browser won't start without a tap (Chrome before any tap on the page; the app's web view lets
+        // Web Audio start without one).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', suspended: true });
+        playing(env);
+        await wait(20);
+        check('route: its context suspended: the element isn\'t routed into it (it would play silence)', env.made.length === 1 && !env.audio.__source && !env.player.gainNode);
+        playing(env);
+        await wait(20);
+        check('route: ...nor a second context made as it plays on', env.made.length === 1);
+        env.activate();
+        env.w.document.body.dispatchEvent(new env.w.MouseEvent('click', { bubbles: true }));
+        await wait(20);
+        check('route: ...the next tap starts it, and then the element is routed', env.made[0].state === 'running' && pathOf(env.audio) === 'source>gain>destination' && env.player.gainNode === env.audio.__source.outputs[0] && appliedCount(env.w, 'audio-route') === 1);
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // ...and jellyfin-web routing the element itself meanwhile (normalization turned on, the next track).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', suspended: true });
+        playing(env);
+        await wait(20);
+        env.w.localStorage.setItem('u1-selectAudioNormalization', 'TrackGain');
+        env.activate();
+        jellyfinTrack(env, 0.8);
+        env.w.document.body.dispatchEvent(new env.w.MouseEvent('click', { bubbles: true }));
+        await wait(20);
+        check('route: jellyfin-web routed it while its context waited: that context closed, jellyfin-web\'s graph kept, no error', env.made.length === 2 && env.made[0].closed && env.audio.__source.context === env.made[1] && env.player.gainNode.context === env.made[1] && !env.jellyfinErrors.length && !appliedCount(env.w, 'audio-route'));
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // The element routed by something that didn't go through the hooked method: createMediaElementSource throws.
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
+        env.audio.__source = node(null, 'source');
+        let threw = false;
+        try { playing(env); } catch (e) { threw = true; }
+        await wait(20);
+        playing(env);
+        await wait(20);
+        check('route: routing failing: nothing thrown, its context closed, and not tried again with a new context', !threw && env.made.length === 1 && env.made[0].closed && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
+        env.w.close();
+    });
+    test('audio-route', async check => {
+        // Checking and watching: normalization off is the situation behind the bug.
+        const runs = await Promise.all([
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off' }),
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off' }),
+            routeSetup('f=wake-audio&c=audio-route'),
+            routeSetup('f=wake-audio&c=audio-route'),
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off', dogEar: true }),
+            routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' }),
+            routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' })
+        ]);
+        const [plain, routesAnyway, normalized, turnedOff, boosted, watchPlain, watchRoutes] = runs;
+        jellyfinTrack(plain);
+        jellyfinTrack(routesAnyway, 1, true); // a jellyfin-web that routes it with normalization off too
+        jellyfinTrack(normalized);
+        jellyfinTrack(turnedOff); // routed with normalization on...
+        turnedOff.w.localStorage.setItem('u1-selectAudioNormalization', 'Off'); // ...which is then turned off
+        boosted.dogEar.setBoost(boosted.audio);
+        jellyfinTrack(watchRoutes, 1, true);
+        runs.forEach(r => playing(r));
+        await wait(20);
+        check('route check: normalization off and no graph: the bug, and routed', checks(plain.posts).join() === 'audio-route:bug' && plain.made.length === 1 && plain.player.gainNode, checks(plain.posts).join());
+        check('route check: jellyfin-web routing it itself with normalization off: clean, left alone', checks(routesAnyway.posts).join() === 'audio-route:clean' && routesAnyway.made.length === 1 && !appliedCount(routesAnyway.w, 'audio-route'), checks(routesAnyway.posts).join());
+        check('route check: normalization on: nothing told', !checks(normalized.posts).length);
+        check('route check: a graph from while normalization was on, turned off since: nothing told', !checks(turnedOff.posts).length, checks(turnedOff.posts).join());
+        check('route check: DogEar\'s graph with normalization off: nothing told', !checks(boosted.posts).length, checks(boosted.posts).join());
+        playing(plain);
+        await wait(20);
+        check('route check: the element routed here tells nothing more (no clean pass from its own graph)', checks(plain.posts).join() === 'audio-route:bug');
+        check('route watch: no graph: told, routed, and the fix is on again here', checks(watchPlain.posts).join() === 'audio-route:bug' && watchPlain.made.length === 1 && watchPlain.player.gainNode && watchPlain.w.__webClientFixes.modes['audio-route'] === 'fix', checks(watchPlain.posts).join());
+        check('route watch: jellyfin-web routing it itself: nothing told, left alone, still watching', !watchRoutes.posts.length && watchRoutes.made.length === 1 && watchRoutes.w.__webClientFixes.modes['audio-route'] === 'watch');
         runs.forEach(r => r.w.close());
     });
 
@@ -2321,6 +2580,405 @@ function fakePm(extra = {}) {
         c.w.close();
     });
 
+    // ================================================================ 0.17.2: app-notification (not reported)
+    // The Android app's media notification as jellyfin-web fills it (mediaSessionSubscriber.ts: NativeShell.updateMediaSession,
+    // which nativeshell.js hands to the app), the app's seek bar (WebappFunctionChannel.seekTo: playbackManager.seekMs(ms)
+    // alone), and jellyfin-web's audio player (its .mediaPlayerAudio element, at opts.rate). The app's injected scripts set
+    // NativeShell and NavigationHelper after this script starts. state: what playbackManager says plays (ticks).
+    // opts.dogEar: DogEar's hook in front, as it wraps NativeShell later: jellyfin-web's data passed on, or with
+    // dogEar.chapter set, sent as the chapter in its own words (DogEar's audiobooks.js, 'lock screen and notification').
+    const BOOK = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+    async function appNotify(fixes, opts = {}) {
+        const sent = [], seeks = [];
+        const state = { pos: 1200000000, paused: false, item: BOOK };
+        const s = await setup(fixes, { before: win => { if (opts.app !== false) { win.NativeInterface = {}; } } });
+        const audio = addMedia(s.w, 'audio');
+        audio.className = 'mediaPlayerAudio hide';
+        audio.playbackRate = opts.rate || 1;
+        const player = { isLocalPlayer: true };
+        const pm = fakePm({
+            getCurrentPlayer: () => player,
+            getPlayerState: () => ({ NowPlayingItem: { Id: state.item }, PlayState: { PositionTicks: state.pos, IsPaused: state.paused } }),
+            seekMs(ms) { seeks.push(ms); }
+        });
+        s.w.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') };
+        s.w.NavigationHelper = { playbackManager: pm };
+        await wait(10);
+        const dogEar = { chapter: false };
+        if (opts.dogEar) {
+            const inner = s.w.NativeShell.updateMediaSession;
+            s.w.NativeShell.updateMediaSession = function (info) {
+                if (dogEar.chapter && info.action !== 'playbackstop') {
+                    return inner.call(this, Object.assign({}, info, { action: 'timeupdate', itemId: info.itemId + '#2@' + audio.playbackRate, title: 'Chapter 3', duration: 400000, position: 1000 }));
+                }
+                return inner.apply(this, arguments);
+            };
+        }
+        const jellyfin = (over = {}) => s.w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: BOOK, title: 'Book',
+            duration: 3600000, position: 60000, canSeek: true, isPaused: false }, over));
+        const media = async type => { audio.dispatchEvent(new s.w.Event(type)); await wait(10); };
+        const last = () => sent[sent.length - 1];
+        const count = () => appliedCount(s.w, 'app-notification');
+        return Object.assign(s, { sent, seeks, state, audio, pm, player, jellyfin, media, last, count, dogEar });
+    }
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5 });
+        n.jellyfin();
+        check('0.17.2 app-notification: at 1.5x the notification gets the item in listening time, under an id with the speed', n.last().itemId === BOOK + '@1.5' &&
+            n.last().duration === 2400000 && n.last().position === 40000 && n.last().title === 'Book' && n.last().canSeek === true, JSON.stringify(n.last()));
+        check('0.17.2 app-notification: counted once for the item at that speed', n.count() === 1 && /Book at 1\.5x/.test(appliedDetails(n.w, 'app-notification')[0]));
+        n.jellyfin({ action: 'pause', position: 90000, isPaused: true });
+        check('0.17.2 app-notification: ...and jellyfin-web\'s later updates of it too, not counted again', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000 && n.last().isPaused === true && n.count() === 1);
+        n.pm.seekMs(20000);
+        check('0.17.2 app-notification: a seek from the bar (the time alone) is multiplied back by the speed', n.seeks.join() === '30000');
+        n.pm.seekMs(20000, n.player);
+        check('0.17.2 app-notification: ...a seek naming its player (jellyfin-web\'s own) left alone', n.seeks.join() === '30000,20000');
+        const before = n.sent.length;
+        n.state.pos = 1800000000;
+        await n.media('seeked');
+        check('0.17.2 app-notification: a seek in the page sends the notification the position again, at the speed', n.sent.length === before + 1 && n.last().action === 'timeupdate' &&
+            n.last().position === 120000 && n.last().itemId === BOOK + '@1.5' && n.last().isPaused === false, JSON.stringify(n.last()));
+        n.audio.playbackRate = 1;
+        await wait(10);
+        check('0.17.2 app-notification: back to 1x: the item\'s own id, length and position again', n.last().itemId === BOOK && n.last().duration === 3600000 && n.last().position === 180000 && n.count() === 1, JSON.stringify(n.last()));
+        n.pm.seekMs(20000);
+        check('0.17.2 app-notification: ...and a seek from the bar left alone', n.seeks.slice(-1)[0] === 20000);
+        n.audio.playbackRate = 2;
+        await wait(10);
+        check('0.17.2 app-notification: a speed change sends it at the new speed, counted', n.last().itemId === BOOK + '@2' && n.last().duration === 1800000 && n.last().position === 90000 && n.count() === 2, JSON.stringify(n.last()));
+        n.w.NativeShell.hideMediaSession();
+        const hidden = n.sent.length;
+        await n.media('seeked');
+        n.pm.seekMs(1000);
+        check('0.17.2 app-notification: once hidden (playback stopped), nothing is sent again, and seeks are left alone', n.sent.length === hidden && n.last() === 'hide' && n.seeks.slice(-1)[0] === 1000);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification']);
+        n.jellyfin();
+        check('0.17.2 app-notification: at 1x jellyfin-web\'s data is passed on as it is, not counted', n.last().itemId === BOOK && n.last().position === 60000 && n.last().duration === 3600000 && n.count() === 0);
+        n.state.pos = 600000000;
+        await n.media('seeked');
+        check('0.17.2 app-notification: a seek in the page at 1x sends the position again too', n.last().action === 'timeupdate' && n.last().position === 60000 && n.sent.length === 2);
+        n.state.item = 'bbbb2222bbbb2222bbbb2222bbbb2222';
+        await n.media('seeked');
+        check('0.17.2 app-notification: ...but not while another item plays than the notification shows', n.sent.length === 2);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5 });
+        n.jellyfin({ isLocalPlayer: false });
+        check('0.17.2 app-notification: another device\'s playback (remote control) passed on as it is', n.last().itemId === BOOK && n.last().position === 60000);
+        await n.media('seeked');
+        n.pm.seekMs(1000);
+        check('0.17.2 app-notification: ...and then nothing sent again, seeks left alone', n.sent.length === 1 && n.seeks.join() === '1000' && n.count() === 0);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify([], { rate: 1.5 });
+        n.jellyfin();
+        n.state.pos = 600000000;
+        await n.media('seeked');
+        n.pm.seekMs(20000);
+        check('0.17.2 app-notification: off: the notification gets 1x figures (the bug), nothing sent again, seeks left alone', n.sent.length === 1 && n.last().itemId === BOOK &&
+            n.last().position === 60000 && n.seeks.join() === '20000');
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5, app: false });
+        n.jellyfin();
+        check('0.17.2 app-notification: not the Android app: NativeShell left alone', n.last().itemId === BOOK && n.last().position === 60000 && n.count() === 0);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const n = await appNotify(['app-notification'], { rate: 1.5, dogEar: true });
+        n.jellyfin();
+        check('0.17.2 app-notification: with DogEar\'s hook in front, jellyfin-web\'s data it passes on still gets the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 40000);
+        n.dogEar.chapter = true;
+        n.jellyfin({ action: 'unpause' });
+        check('0.17.2 app-notification: DogEar\'s chapter, under its own id, passed on as DogEar sent it', n.last().itemId === BOOK + '#2@1.5' && n.last().position === 1000 && n.last().duration === 400000);
+        const shown = n.sent.length;
+        await n.media('seeked');
+        n.pm.seekMs(500);
+        check('0.17.2 app-notification: while DogEar\'s chapter shows, nothing is sent again and seeks are DogEar\'s', n.sent.length === shown && n.seeks.join() === '500');
+        n.dogEar.chapter = false;
+        n.jellyfin({ action: 'timeupdate', position: 90000 });
+        check('0.17.2 app-notification: jellyfin-web\'s own again (DogEar putting it back): at the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000);
+        n.w.close();
+    });
+    test('app-notification', async check => {
+        const runs = await Promise.all([appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&w=app-notification', { rate: 1.5 }), appNotify('f=&c=app-notification')]);
+        const [bugged, fixed, watched, normal] = runs;
+        bugged.jellyfin();
+        fixed.jellyfin({ playbackRate: 1.5 });
+        watched.jellyfin();
+        normal.jellyfin();
+        check('0.17.2 app-notification: checking: no speed for audio at 1.5x is the bug, and fixed', checks(bugged.posts).join() === 'app-notification:bug' && bugged.last().itemId === BOOK + '@1.5', checks(bugged.posts).join());
+        check('0.17.2 app-notification: checking: jellyfin-web sending the speed is a clean pass, passed on as it is', checks(fixed.posts).join() === 'app-notification:clean' && fixed.last().itemId === BOOK && fixed.last().position === 60000, checks(fixed.posts).join());
+        fixed.state.pos = 600000000;
+        await fixed.media('seeked');
+        fixed.pm.seekMs(20000);
+        check('0.17.2 app-notification: checking: ...and after a seek in the page, sent again as it is (the speed not applied twice), seeks from the bar left alone', fixed.last().itemId === BOOK && fixed.last().position === 60000 && fixed.last().playbackRate === 1.5 && fixed.seeks.join() === '20000' && fixed.count() === 0, JSON.stringify(fixed.last()));
+        check('0.17.2 app-notification: watching: the bug reported, and fixed from then on', checks(watched.posts).join() === 'app-notification:bug' && watched.last().itemId === BOOK + '@1.5', checks(watched.posts).join());
+        check('0.17.2 app-notification: checking: audio at 1x tells nothing', !checks(normal.posts).length && normal.last().itemId === BOOK);
+        runs.forEach(n => n.w.close());
+    });
+
+    // ================================================================ 0.17.2: home-empty (not reported)
+    // TanStack Query 5's query cache (5.91.2, jellyfin-web 12.4; 5.104.5 on master) as far as a cancelled fetch goes.
+    // Query.fetch: a query already fetching hands out the fetch's own promise (joined); otherwise it starts a fetch, whose
+    // request waits in `requests` until the test answers or fails it, and whose own promise, cancelled with revert, gives
+    // the answer the query had (none: the CancelledError). cancel(): the request aborted, the query put back as it was
+    // (fetchStatus idle), then the promise rejected (the retryer's reject and onCancel, at once). removeObserver: the last
+    // watcher going cancels the fetch with revert when the query function read its signal (opts.noSignal: only its
+    // retries stop), then the cache hears 'observerRemoved'. remove(q): a sign-out's removal, a silent cancel.
+    // opts.revertJoined: a TanStack that gives joined calls the reverted answer too (one that fixed the bug).
+    class CancelledError extends Error {
+        constructor(o) { super('CancelledError'); this.revert = o && o.revert; this.silent = o && o.silent; }
+    }
+    function cancelCache(now, opts = {}) {
+        const queries = new Map(), listeners = [], requests = [];
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const cancelled = e => e instanceof CancelledError;
+        const build = o => {
+            const hash = hashKey(o.queryKey);
+            let q = queries.get(hash);
+            if (!q) {
+                q = { queryKey: o.queryKey, queryHash: hash, observers: [], retryer: null, options: o,
+                    state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle' } };
+                q.getObserversCount = () => q.observers.length;
+                queries.set(hash, q);
+                notify({ type: 'added', query: q });
+            }
+            if (o.queryFn) { q.options = o; }
+            return q;
+        };
+        const fetch = q => {
+            if (q.state.fetchStatus !== 'idle' && q.retryer) {
+                return opts.revertJoined ? q.retryer.promise.catch(e => { if (cancelled(e) && e.revert && q.state.data !== undefined) { return q.state.data; } throw e; }) : q.retryer.promise;
+            }
+            const revertState = q.state;
+            q.state = Object.assign({}, q.state, { fetchStatus: 'fetching' });
+            const retryer = { done: false };
+            retryer.promise = new Promise((resolve, reject) => {
+                const req = { aborted: false, answer: resolve, fail: reject };
+                requests.push(req);
+                retryer.cancel = o => {
+                    if (retryer.done) { return; }
+                    retryer.done = true;
+                    req.aborted = true;
+                    q.state = Object.assign({}, revertState, { fetchStatus: 'idle' });
+                    reject(new CancelledError(o));
+                };
+            });
+            q.retryer = retryer;
+            return (async () => {
+                try {
+                    const data = await retryer.promise;
+                    q.state = { data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle' };
+                    return data;
+                } catch (e) {
+                    if (cancelled(e) && e.silent) { throw e; }
+                    if (cancelled(e) && e.revert) {
+                        if (q.state.data === undefined) { throw e; }
+                        return q.state.data;
+                    }
+                    q.state = Object.assign({}, q.state, { status: 'error', fetchStatus: 'idle' });
+                    throw e;
+                } finally {
+                    retryer.done = true;
+                    if (q.retryer === retryer) { q.retryer = null; }
+                }
+            })();
+        };
+        const stale = (q, staleTime = 60000) => q.state.data === undefined || now() - q.state.dataUpdatedAt >= staleTime;
+        const cache = {
+            listeners, scans: 0,
+            get: hash => queries.get(hash),
+            find(filters) { cache.scans++; return [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)); },
+            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
+        };
+        return {
+            requests,
+            getQueryCache: () => cache,
+            defaultQueryOptions: o => Object.assign({}, o, { queryHash: o.queryHash || hashKey(o.queryKey) }),
+            fetchQuery(o) { const q = build(o); return stale(q, o.staleTime) ? fetch(q) : Promise.resolve(q.state.data); },
+            async query(o) {
+                const q = build(o);
+                const data = stale(q, o.staleTime) ? await fetch(q) : q.state.data;
+                return o.select ? o.select(data) : data;
+            },
+            invalidateQueries: () => Promise.resolve(),
+            // useQuery's observer: mounting fetches a stale query (refetchOnMount), leaving takes it off the query.
+            observe(o) {
+                const q = build(o), ob = {};
+                q.observers.push(ob);
+                if (stale(q, o.staleTime)) { fetch(q).catch(() => {}); }
+                return () => {
+                    q.observers.splice(q.observers.indexOf(ob), 1);
+                    if (!q.observers.length && q.retryer && !opts.noSignal) { // noSignal: cancelRetry, the fetch goes on
+                        q.retryer.cancel({ revert: true });
+                    }
+                    notify({ type: 'observerRemoved', query: q, observer: ob });
+                };
+            },
+            remove(o) {
+                const q = build(o);
+                if (q.retryer) { q.retryer.cancel({ silent: true }); }
+                queries.delete(q.queryHash);
+                notify({ type: 'removed', query: q });
+            },
+            seed(o, data, ago) { const q = build(o); q.state = { data, dataUpdatedAt: now() - ago, status: 'success', fetchStatus: 'idle' }; }
+        };
+    }
+    // The phone back from a landscape video: the user views (['User', <id>, 'Views', ...]) answered 70 s ago and watched
+    // by the fixed side menu, which fetches them again as home is rebuilt; home (loadSections) waits on them through
+    // opts.via ('fetchQuery', 12.4, or 'query', master); the phone turns upright and the fixed menu goes (opts.swiped:
+    // the swiped menu's list mounts at once, fetching too; by default it isn't mounted while closed). The page loads at
+    // 1000 s. load(): home's call, its outcome kept; turn(): the menu swapping; answer(i): the server answering request i.
+    const USER = 'bbbb2222bbbb2222bbbb2222bbbb2222';
+    const VIEWS = ['User', USER, 'Views', { userId: USER }];
+    const views = () => ({ Items: [{ Id: 'movies', Name: 'Movies' }] });
+    async function homeEmpty(fixes, opts = {}) {
+        const clock = 1000000;
+        const s = await setup(fixes, { before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; win.Date.now = () => clock; } });
+        const client = cancelCache(() => clock, opts);
+        const original = { fetchQuery: client.fetchQuery, query: client.query };
+        const viewsOptions = (extra = {}) => Object.assign({ queryKey: VIEWS, queryFn: () => {} }, extra);
+        client.seed(viewsOptions(), { Items: [{ Id: 'old', Name: 'Old' }] }, opts.ago === undefined ? 70000 : opts.ago);
+        renderReact(s.w, client);
+        await wait(20);
+        let menu = opts.noMenu ? null : client.observe(viewsOptions());
+        const outcome = { settled: false };
+        const load = (extra = {}) => {
+            const via = opts.via || 'fetchQuery';
+            client[via](viewsOptions(extra)).then(data => { Object.assign(outcome, { settled: true, data }); },
+                error => { Object.assign(outcome, { settled: true, error }); });
+        };
+        const turn = () => {
+            if (menu) { menu(); }
+            menu = opts.swiped ? client.observe(viewsOptions()) : null;
+        };
+        const answer = i => { client.requests[i].answer(views()); };
+        const shown = () => (outcome.data && outcome.data.Items ? outcome.data.Items.map(v => v.Id).join() : outcome.data);
+        const count = () => appliedCount(s.w, 'home-empty');
+        return { s, client, original, load, turn, answer, outcome, shown, count, viewsOptions, mount: () => { menu = client.observe(viewsOptions()); } };
+    }
+    const cancelledAt = o => !!o.error && o.error.message === 'CancelledError';
+    test('home-empty', async check => {
+        const h = await homeEmpty(['home-empty']);
+        check('0.17.2 home-empty: the query cache found, its events listened to, fetchQuery and query wrapped', h.s.w.__webClientFixes.found.queryClient === true &&
+            h.client.getQueryCache().listeners.length === 1 && h.client.fetchQuery !== h.original.fetchQuery && h.client.query !== h.original.query);
+        check('0.17.2 home-empty: the menu fetches the stale list as home comes back', h.client.requests.length === 1);
+        h.load();
+        h.turn();
+        await wait(10);
+        check('0.17.2 home-empty: the menu going cancels the fetch home joined (request aborted): home\'s call made again, a new request', h.client.requests[0].aborted && h.client.requests.length === 2 && !h.outcome.settled);
+        h.answer(1);
+        await wait(10);
+        check('0.17.2 home-empty: ...whose answer home gets', h.shown() === 'movies' && !h.outcome.error);
+        check('0.17.2 home-empty: counted once, naming the query', h.count() === 1 && /^fetched User Views again/.test(appliedDetails(h.s.w, 'home-empty')[0]), appliedDetails(h.s.w, 'home-empty')[0]);
+        check('0.17.2 home-empty: the query looked up by its hash, not by a scan of the cache', h.client.getQueryCache().scans === 0);
+        check('0.17.2 home-empty: nothing reported as a check while simply on', !checks(h.s.posts).length);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const h = await homeEmpty([]);
+        h.load();
+        h.turn();
+        await wait(10);
+        check('0.17.2 home-empty: off: home\'s call rejects with the CancelledError (the bug the fix is for), nothing fetched again', cancelledAt(h.outcome) && h.client.requests.length === 1);
+        check('0.17.2 home-empty: off: nothing wrapped or listened to', h.client.fetchQuery === h.original.fetchQuery && h.client.query === h.original.query && !h.client.getQueryCache().listeners.length);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const h = await homeEmpty(['home-empty'], { swiped: true });
+        h.load();
+        h.turn();
+        await wait(10);
+        check('0.17.2 home-empty: the swiped menu mounting fetches at once: home\'s call made again joins its fetch (no third request)', h.client.requests.length === 2 && h.client.requests[0].aborted && !h.client.requests[1].aborted);
+        h.answer(1);
+        await wait(10);
+        check('0.17.2 home-empty: ...and gets its answer, counted', h.shown() === 'movies' && h.count() === 1);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const h = await homeEmpty(['home-empty'], { via: 'query' });
+        h.load({ select: d => ({ Items: d.Items.concat([{ Id: 'selected' }]) }) });
+        h.turn();
+        await wait(10);
+        h.answer(1);
+        await wait(10);
+        check('0.17.2 home-empty: master\'s queryClient.query: made again too, with its select', h.shown() === 'movies,selected' && h.count() === 1);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        // The phone turning four times, each new fetch cancelled in turn by the menu swapping back.
+        const h = await homeEmpty(['home-empty'], { swiped: true });
+        h.load();
+        for (let i = 0; i < 4; i++) { h.turn(); await wait(10); }
+        check('0.17.2 home-empty: made again three times at most, then the CancelledError is Jellyfin\'s', cancelledAt(h.outcome) && h.count() === 3);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        // Home starting the fetch itself (nothing fetching yet), a watcher coming and going while it waits.
+        const h = await homeEmpty(['home-empty'], { noMenu: true });
+        h.load();
+        h.mount();
+        h.turn();
+        await wait(10);
+        check('0.17.2 home-empty: a call that started the fetch gets the answer the query had: left alone, not counted', h.shown() === 'old' && h.client.requests.length === 1 && h.count() === 0);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const h = await homeEmpty(['home-empty']);
+        h.load();
+        h.client.remove(h.viewsOptions());
+        await wait(10);
+        check('0.17.2 home-empty: a sign-out removing the query (silent cancel, watchers still there): the rejection is Jellyfin\'s', cancelledAt(h.outcome) && h.outcome.error.silent && h.client.requests.length === 1 && h.count() === 0);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const h = await homeEmpty(['home-empty']);
+        h.load();
+        h.client.requests[0].fail(new Error('Request failed with status code 500'));
+        await wait(10);
+        check('0.17.2 home-empty: any other failure is Jellyfin\'s, not made again', h.outcome.error && h.outcome.error.message.includes('500') && h.client.requests.length === 1 && h.count() === 0);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const h = await homeEmpty(['home-empty'], { ago: 10000 });
+        h.load();
+        await wait(10);
+        check('0.17.2 home-empty: a list under a minute old: answered from the cache, nothing fetched', h.shown() === 'old' && h.client.requests.length === 0);
+        h.s.w.close();
+    });
+    test('home-empty', async check => {
+        const runs = await Promise.all([homeEmpty('f=&c=home-empty'), homeEmpty('f=&c=home-empty', { revertJoined: true }), homeEmpty('f=&w=home-empty'), homeEmpty('f=&c=home-empty', { noSignal: true })]);
+        runs.forEach(h => { h.load(); h.turn(); });
+        await wait(10);
+        runs.forEach(h => h.answer(h.client.requests.length - 1));
+        await wait(10);
+        const [bugged, fixed, watched, unsignalled] = runs;
+        check('0.17.2 home-empty: checking: the CancelledError reported as the bug, the call made again', checks(bugged.s.posts).join() === 'home-empty:bug' && bugged.shown() === 'movies' && bugged.count() === 1, checks(bugged.s.posts).join());
+        check('0.17.2 home-empty: checking: a TanStack answering the joined call after the cancel: a clean pass, nothing made again', checks(fixed.s.posts).join() === 'home-empty:clean' && fixed.shown() === 'old' && fixed.count() === 0, checks(fixed.s.posts).join());
+        check('0.17.2 home-empty: watching: the bug reported, and the call made again from then on', checks(watched.s.posts).join() === 'home-empty:bug' && watched.shown() === 'movies' && watched.count() === 1, checks(watched.s.posts).join());
+        check('0.17.2 home-empty: checking: a fetch that goes on when its last watcher goes (query function without the signal): not the situation, nothing reported', !checks(unsignalled.s.posts).length && unsignalled.shown() === 'movies' && unsignalled.client.requests.length === 1, checks(unsignalled.s.posts).join());
+        runs.forEach(h => h.s.w.close());
+    });
+    test('home-empty', async check => {
+        // With home-rows on too: both find the cache; home-rows still leaves fetchQuery and query to home-empty.
+        const h = await homeEmpty(['home-rows', 'home-empty']);
+        h.load();
+        h.turn();
+        await wait(10);
+        h.answer(1);
+        await wait(10);
+        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again', h.shown() === 'movies' && h.count() === 1 && h.client.getQueryCache().listeners.length === 2);
+        h.s.w.close();
+    });
+
     // ================================================================ pause-key (#8484)
     // jellyfin-web's key handler (keyboardNavigation.js): on window, bubbling, added after this script; names a key
     // by keyCode first, then code; acts on Pause and marks it handled. 12.x lost 19: 'Pause' from its table.
@@ -3752,6 +4410,25 @@ function fakePm(extra = {}) {
         await wait(10);
         check('episode-end: a stop that throws: counted as tried, saying the player stayed', failing.count() === 1 && /\(it stayed current\)$/.test(failing.w.__webClientFixes.log[0].detail), JSON.stringify(failing.w.__webClientFixes.log));
         failing.w.close();
+    });
+    test('episode-end', async check => {
+        // A page in a layout of its own (the dashboard's, a plugin page): React takes the old layout's views, the video
+        // page among them, out of the document before viewManager closes it, so the page's viewbeforehide never reaches
+        // the document (app-fullscreen's review). The page was shown as viewManager shows it (viewbeforeshow).
+        const runs = await Promise.all([episodeSetup(['episode-end']), episodeSetup('f=&c=episode-end'), episodeSetup(['episode-end'])]);
+        const [e, checked, unshown] = runs;
+        runs.forEach(s => {
+            const page = s.doc.getElementById('videoOsdPage');
+            if (s !== unshown) { viewEvent(page, 'viewbeforeshow'); }
+            s.end();
+        });
+        await wait(10);
+        runs.forEach(s => { s.doc.getElementById('videoOsdPage').remove(); s.leave(); });
+        await wait(10);
+        check('episode-end: the video page closing out of the document: the player stopped, counted', e.leftovers() === '' && e.count() === 1 && e.pm._currentPlayer === null, e.leftovers());
+        check('episode-end check: ...told as the bug', checks(checked.posts).join() === 'episode-end:bug', checks(checked.posts).join());
+        check('episode-end: ...heard on the page from when it is shown (one never shown, as the fake\'s others, isn\'t heard there)', unshown.count() === 0 && unshown.leftovers() === 'container,hide-scroll,current', unshown.leftovers());
+        runs.forEach(s => s.w.close());
     });
 
     // ================================================================ subtitle-offset (#3783)

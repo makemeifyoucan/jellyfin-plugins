@@ -83,6 +83,20 @@
                         </details>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAudioRoute"><span>Audio answers pause, seek and stop late (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With audio normalization off, music and audiobooks answer the
+                            now-playing bar's pause, seek, stop and play about half a second late.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>With normalization off, Jellyfin plays audio as it is, and the app plays that through Android's power-saving
+                                audio output, which answers late. With normalization on, Jellyfin plays it through an audio engine that answers
+                                at once. The fix uses that engine with normalization off too, at the volume Jellyfin would give it. The engine
+                                keeps the phone's fast audio output open until the app is closed, as normalization does, so it can use a
+                                little more battery. It works only while <i>Audio silent after a call, a video or another app</i> above is on,
+                                which keeps that engine awake. Android app only.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="FixBitrateCap"><span>Auto quality far too low away from home (Android phones and tablets)</span></label>
                         <div class="fieldDescription checkboxFieldDescription">With quality on Auto, a phone on 5G gets about 9 Mbps, and sometimes
                             under 1 Mbps, so videos look poor or are converted down needlessly.</div>
@@ -154,6 +168,22 @@
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/459" target="_blank" rel="noopener">jellyfin-android #459</a>.</div>
                         </details>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppScriptCache"><span>Web client downloaded again at every start (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Each time the app starts, it downloads the largest part of Jellyfin's web client again (about 520 KB, or 180 KB compressed) and prepares it from scratch, which slows the start on a phone and uses mobile data.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>The app asks for that part with the time of day added to its address, so the address is new at every start and the phone never finds it among what it has kept. The fix, on the server, sends the app to the same address without the time, which the phone keeps, so later starts take it from the phone, already prepared. The address still changes whenever Jellyfin's web client does, so an upgrade is picked up at once. Android app only; browsers never ask this way. Not reported to Jellyfin.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixAppNotification"><span>Notification's progress off at other speeds (Android app)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">With music or a book playing faster or slower, the notification's progress bar moves at normal speed and runs past the end. After a seek in the app, it stays where it was.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin tells the app where playback is only when it starts, pauses or goes on, and never at what speed, so the app moves the bar on at normal speed from there. The fix gives the app the position and length as listening time at the speed, so the bar keeps up and ends with the item, turns a seek on the bar back into the item's time, and tells the app the position again after a seek or a change of speed. Chapters that DogEar shows there are left to DogEar. Android app only. Not reported to Jellyfin.</div>
+                        </details>
+                    </div>
                 </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding wcfGroup">
@@ -177,6 +207,14 @@
                             <div>Jellyfin hides the pointer with the controls, but in the phone layout it never listens for the mouse to show it again. The fix shows it when the mouse moves, and hides it with the controls, as Jellyfin does on computers. Touch is left alone. Jellyfin issues:
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8716" target="_blank" rel="noopener">jellyfin-web #8716</a>,
                                 <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-android/issues/2231" target="_blank" rel="noopener">jellyfin-android #2231</a>.</div>
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="FixHomeEmpty"><span>Home screen empty after a landscape video (phones)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Back from a video watched in landscape, the home screen shows only its header, with no rows and no libraries, until you leave it and come back.</div>
+                        <details class="fieldDescription checkboxFieldDescription wcfMore">
+                            <summary class="button-link focusable">Details</summary>
+                            <div>Jellyfin's side menu is built differently on wide and narrow screens, and a phone in landscape counts as wide. When the phone turns upright as the video closes, the menu is rebuilt, and Jellyfin cancels the library list the home screen was still waiting for, so the home screen gives up. The fix asks for the list again. This affects the Android app, and any browser whose window crosses 900 pixels wide just as the home screen loads. Not reported to Jellyfin.</div>
                         </details>
                     </div>
                 </div>

@@ -10,11 +10,11 @@
  *   data-w  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
  *           back on, on this device at once and on the server for every device.
  *
- * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects); then one
- * section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each ending with
- * FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that are on,
- * each on its own so one failing can't stop the others. playing-favorite has no section: it works on the server alone
- * (Web/PlayingFavorite.cs).
+ * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects, Web
+ * Audio); then one section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each
+ * ending with FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that
+ * are on, each on its own so one failing can't stop the others. playing-favorite and app-script-cache have no section:
+ * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, wakeAudio(reason), contextStates() } for
@@ -84,13 +84,16 @@
     // For a callback that has nothing to do, or a promise whose failure doesn't matter (failed: nothing changed).
     function noop() {}
 
-    function copyOf(o) {
+    // A copy of o, with changes (optional) written over it.
+    function copyOf(o, changes) {
         var c = {};
-        for (var k in o) {
-            if (Object.prototype.hasOwnProperty.call(o, k)) {
-                c[k] = o[k];
+        [o, changes].forEach(function (from) {
+            for (var k in from) {
+                if (Object.prototype.hasOwnProperty.call(from, k)) {
+                    c[k] = from[k];
+                }
             }
-        }
+        });
         return c;
     }
 
@@ -292,7 +295,11 @@
     // view it leaves, for the next of its own views (viewContainer's onBeforeChange) and for a React page alike
     // (Page.tsx, through viewManager.hideView()); viewhide follows it on the same view. The page's own handlers hang on
     // it too, among them onViewHideStopPlayback (a video still playing: fullscreen given back, the player stopped).
-    // Captured on the document, so each fn runs ahead of them.
+    // Captured on the document, so each fn runs ahead of them. A page in a layout of its own (the dashboard's, the
+    // metadata editor's, plugin pages) takes the old layout's views, the video page among them, out of the document
+    // before viewManager closes the one left, so that viewbeforehide reaches only the page: it is heard there too,
+    // captured on the page from when it is shown (viewbeforeshow), which runs it ahead of the page's own handlers
+    // (at the target, capturing listeners go first: Chromium 89 on, Firefox 89 on).
     var videoClosingFns = null;
 
     function onVideoPageClosing(fn) {
@@ -303,8 +310,25 @@
                     callEach(videoClosingFns, []);
                 }
             }, true);
+            document.addEventListener('viewbeforeshow', function (e) {
+                if (e.target && e.target.id === 'videoOsdPage') {
+                    hearVideoPage(e.target);
+                }
+            }, true);
         }
         videoClosingFns.push(fn);
+    }
+
+    // Hears the video page closing out of the document (in it, the document's listener hears it). Once a page: the
+    // same listener.
+    function hearVideoPage(page) {
+        page.addEventListener('viewbeforehide', videoPageClosingOutside, true);
+    }
+
+    function videoPageClosingOutside(e) {
+        if (videoClosingFns && !document.documentElement.contains(e.currentTarget)) {
+            callEach(videoClosingFns, []);
+        }
     }
 
     // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
@@ -706,6 +730,16 @@
         });
     }
 
+    // Where playbackManager reads the player to be, in which item, and whether paused.
+    function readPosition(pm, player) {
+        try {
+            var st = pm.getPlayerState(player);
+            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null, paused: !!st.PlayState.IsPaused };
+        } catch (e) {
+            return null;
+        }
+    }
+
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
     // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
     // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
@@ -831,6 +865,13 @@
         return q.state.isInvalidated || q.state.fetchStatus === 'fetching';
     }
 
+    // A query's key as the server log names it: its words, without the user and item ids.
+    function keyWords(key) {
+        return (Array.isArray(key) ? key : [key]).filter(function (k) {
+            return typeof k === 'string' && !/^[0-9a-f]{32}$/.test(idOf(k));
+        }).join(' ') || 'a query';
+    }
+
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
     // the Android app). Not a global: it announces each CastPlayer it makes (one for each sign-in) with a
     // 'chromecastloaded' event on document, whose detail.player is the ChromecastPlayer that playbackManager knows and
@@ -852,6 +893,47 @@
             });
         }
         castFns.push(fn);
+    }
+
+    // ================================================================== shared: Web Audio
+    // The Web Audio contexts that route a media element (createMediaElementSource's argument): jellyfin-web's audio
+    // player makes one with audio normalization on (htmlAudioPlayer addGainElement), DogEar's voice boost may, and so
+    // does audio-route. Hooked before jellyfin-web starts; each fn(ctx, el, first) given to onAudioRoute hears of every
+    // element routed, first saying it is ctx's first, and one failing can't reach the caller.
+    var contexts = [], routes = [], routeFns = []; // routes[i]: the elements contexts[i] routes
+
+    function onAudioRoute(fn) {
+        routeFns.push(fn);
+    }
+
+    // The contexts that route el, or with no element, those routing one that plays.
+    function contextsFor(el) {
+        return contexts.filter(function (ctx, i) {
+            return el ? routes[i].indexOf(el) >= 0 : routes[i].some(elementPlays);
+        });
+    }
+
+    function hookAudioContext() {
+        [window.AudioContext, window.webkitAudioContext].forEach(function (AC) {
+            if (!AC || !AC.prototype || AC.prototype.__wcfHooked || typeof AC.prototype.createMediaElementSource !== 'function') {
+                return;
+            }
+            var orig = AC.prototype.createMediaElementSource;
+            AC.prototype.__wcfHooked = true;
+            AC.prototype.createMediaElementSource = function (el) {
+                var source = orig.apply(this, arguments);
+                var i = contexts.indexOf(this), first = i < 0;
+                if (first) {
+                    i = contexts.push(this) - 1;
+                    routes[i] = [];
+                }
+                if (el && routes[i].indexOf(el) < 0) {
+                    routes[i].push(el);
+                }
+                callEach(routeFns, [this, el, first]);
+                return source;
+            };
+        });
     }
 
     // ################################################################## fixes for Android
@@ -1077,44 +1159,10 @@
     // browser) to wake it. Awake by then is a clean pass (counted on Android only, where the bug is); still asleep is the
     // bug, and it's woken. Only the element that started counts: a video (jellyfin-web routes only its audio player
     // through Web Audio) says nothing about the audio player's sleeping context.
-    var contexts = [], routes = [], waitingForTap = false, lastWake = 0, wakes = 0, considering = null; // routes[i]: the elements contexts[i] routes
+    var waitingForTap = false, lastWake = 0, wakes = 0, considering = null;
 
     function asleep(ctx) {
         return ctx.state !== 'running' && ctx.state !== 'closed';
-    }
-
-    // The contexts that route el (createMediaElementSource's argument), or with no element, those routing one that plays.
-    function contextsFor(el) {
-        return contexts.filter(function (ctx, i) {
-            return el ? routes[i].indexOf(el) >= 0 : routes[i].some(elementPlays);
-        });
-    }
-
-    function hookAudioContext() {
-        [window.AudioContext, window.webkitAudioContext].forEach(function (AC) {
-            if (!AC || !AC.prototype || AC.prototype.__wcfHooked || typeof AC.prototype.createMediaElementSource !== 'function') {
-                return;
-            }
-            var orig = AC.prototype.createMediaElementSource;
-            AC.prototype.__wcfHooked = true;
-            AC.prototype.createMediaElementSource = function (el) {
-                var source = orig.apply(this, arguments);
-                var i = contexts.indexOf(this);
-                if (i < 0) {
-                    i = contexts.push(this) - 1;
-                    routes[i] = [];
-                    var ctx = this;
-                    if (typeof ctx.addEventListener === 'function') {
-                        // Android suspending it says so: no need to look every second.
-                        ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
-                    }
-                }
-                if (el && routes[i].indexOf(el) < 0) {
-                    routes[i].push(el);
-                }
-                return source;
-            };
-        });
     }
 
     function wake(reason) {
@@ -1227,6 +1275,12 @@
     };
 
     FIXES['wake-audio'] = function () {
+        onAudioRoute(function (ctx, el, first) {
+            if (first && typeof ctx.addEventListener === 'function') {
+                // Android suspending it says so: no need to look every second.
+                ctx.addEventListener('statechange', function () { fellAsleep(ctx); });
+            }
+        });
         hookAudioContext(); // before jellyfin-web creates its context
         // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
         document.addEventListener('play', function (e) { mediaWakes('play', e.target); }, true);
@@ -1234,6 +1288,179 @@
             if (anyMedia(elementPlays)) {
                 mediaWakes('back in front');
             }
+        });
+    };
+
+    // ================================================================== fix: audio-route
+    //
+    // Android app: music and audiobooks answer Jellyfin's own controls (the now-playing bar's pause, seek, stop and play)
+    // about half a second late, on the speaker and on Bluetooth; videos, which play in the app's own player, and audio
+    // in browsers on a computer answer at once. jellyfin-web's audio player (htmlAudioPlayer setCurrentSrc) routes its
+    // <audio> element through a Web Audio context and a gain node (addGainElement) only with audio normalization on
+    // (TrackGain or AlbumGain, the default; never on iOS), and then it answers at once; with normalization off the
+    // element plays as it is. Chromium on Android seems to play a plain media element through a power-saving output
+    // with deep buffers, and Web Audio through its low-latency one. Not reported to Jellyfin.
+    // Here, once jellyfin-web's audio player plays with normalization off and nothing routes its element, the element is
+    // routed as addGainElement routes it, with a gain of 1, and that gain node handed to the player as its own
+    // (gainNode, normalizationGain 1): normalization turned on later then sets the node, where routing the element again
+    // would fail (an element is routed once, for good) and leave a new context behind on every track. Only while
+    // wake-audio is on the page (on, checked or watched): Android suspends such a context whenever something else takes
+    // the audio, and Jellyfin never wakes it. The element is routed once its context runs (one made without a tap may
+    // start suspended, and the element would play silence into it; the app's web view lets Web Audio start without
+    // one), and only an element that asks for CORS (Web Audio gets silence from another site's media fetched without
+    // it, and the element stays routed for whatever it plays next). The context keeps the low-latency output open until
+    // the app closes, as normalization's does: some battery.
+    // Checking and watching: jellyfin-web's audio player playing with normalization off is the situation behind the bug.
+    // A graph jellyfin-web built itself while normalization was off is a clean pass; none at all is the bug. The delay
+    // itself can't be seen from the page, only its cause.
+    var NORMALIZATION_KEY = '-selectAudioNormalization'; // the end of userSettings' '<user id>-selectAudioNormalization'
+    var audioRoute = null; // { el, ctx }: the element routed here, or waiting for its context to run (once a page)
+
+    // Audio normalization off, as jellyfin-web reads it (userSettings.selectAudioNormalization, TrackGain when unset);
+    // false where it can't be read.
+    function normalizationOff() {
+        try {
+            var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+            var value = user && (window.localStorage.getItem(user + NORMALIZATION_KEY) || 'TrackGain');
+            return !!value && value !== 'TrackGain' && value !== 'AlbumGain';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // jellyfin-web's audio player (htmlAudioPlayer), if el is its element.
+    function audioPlayerOf(pm, el) {
+        var players = (typeof pm.getPlayers === 'function' && pm.getPlayers()) || [];
+        return players.filter(function (p) {
+            return p && p.id === 'htmlaudioplayer' && p._mediaElement === el;
+        })[0] || null;
+    }
+
+    // Media the page may read, now and in everything the element plays next (routed once, it stays routed): an element
+    // that asks for CORS (crossOrigin), which jellyfin-web sets for all but remote media sources and never takes off, so
+    // whatever it loads later is fetched with CORS too. One without it (only remote sources so far, perhaps from the
+    // page's own address or through hls.js) could next play another site's media without CORS, silent through Web Audio.
+    function readableMedia(el) {
+        return !!el.crossOrigin;
+    }
+
+    // An element routed by another while normalization is off (jellyfin-web, if it routes it anyway; DogEar's voice
+    // boost) is marked, for the clean pass: a graph jellyfin-web built while normalization was on stays once it is
+    // turned off, and tells nothing.
+    function noteRoute(ctx, el) {
+        if (el && !(audioRoute && audioRoute.ctx === ctx) && normalizationOff()) {
+            el.__wcfRoutedOff = true;
+        }
+    }
+
+    function closeContext(ctx) {
+        if (typeof ctx.close === 'function') {
+            ignoreFailure(ctx.close());
+        }
+    }
+
+    // fn() once ctx runs: at once if it does; else once resume() settles, which it does when the context may start (at
+    // the next tap or key press, where the browser wants one: Chrome before any tap on the page). Not if it is closed.
+    function whenRunning(ctx, fn) {
+        var done = false;
+        var stop = function () {
+            done = true;
+            document.removeEventListener('click', resume, true);
+            document.removeEventListener('keydown', resume, true);
+        };
+        var settle = function () {
+            if (!done && ctx.state === 'running') {
+                stop();
+                fn();
+            }
+        };
+        var resume = function () {
+            if (ctx.state === 'closed') {
+                stop();
+                return;
+            }
+            try {
+                ignoreFailure(Promise.resolve(ctx.resume()).then(settle));
+            } catch (e) { /* the next tap tries again */ }
+        };
+        if (ctx.state === 'running') {
+            settle();
+            return;
+        }
+        document.addEventListener('click', resume, true);
+        document.addEventListener('keydown', resume, true);
+        resume();
+    }
+
+    function routeAudio(player, el) {
+        var AC = window.AudioContext || window.webkitAudioContext, ctx;
+        try {
+            ctx = new AC();
+        } catch (e) {
+            say('audio-route: no Web Audio context: ' + message(e));
+            return;
+        }
+        var route = audioRoute = { el: el, ctx: ctx };
+        whenRunning(ctx, function () {
+            if (player.gainNode || contextsFor(el).length) {
+                // jellyfin-web (normalization turned on) or another plugin routed it meanwhile
+                closeContext(ctx);
+                if (audioRoute === route) {
+                    audioRoute = null;
+                }
+                return;
+            }
+            var source;
+            try {
+                source = ctx.createMediaElementSource(el); // hooked: wake-audio wakes ctx from now on, DogEar adds its voice boost
+            } catch (e) {
+                say('audio-route: could not route the audio player: ' + message(e));
+                closeContext(ctx); // and not tried again on this page
+                return;
+            }
+            var gain = ctx.createGain();
+            source.connect(gain);
+            gain.connect(ctx.destination);
+            player.gainNode = gain;
+            player.normalizationGain = 1;
+            applied('audio-route', 'routed the audio player through Web Audio (normalization off)');
+        });
+    }
+
+    // jellyfin-web's audio player started playing (its "playing", also after a pause or a wait for data).
+    function judgeAudioRoute(pm, el) {
+        if (audioRoute && audioRoute.el === el) {
+            return; // routed here, or waiting for its context to run
+        }
+        var player = audioPlayerOf(pm, el);
+        if (!player || !normalizationOff()) {
+            return; // with normalization on, jellyfin-web routes it itself
+        }
+        if (player.gainNode) {
+            if (el.__wcfRoutedOff) {
+                evidence('audio-route', 'clean', 'jellyfin-web played its audio through Web Audio with normalization off');
+            }
+            return;
+        }
+        if (contextsFor(el).length) {
+            return; // routed by another plugin (DogEar's voice boost)
+        }
+        if (bug('audio-route', 'the audio player played without Web Audio (normalization off)') && readableMedia(el) && (repairing('wake-audio') || watching('wake-audio'))) {
+            routeAudio(player, el);
+        }
+    }
+
+    FIXES['audio-route'] = function () {
+        // The Android app only, where the delay was seen. Chrome on Android plays media the same way and may have it
+        // too, but it hasn't been checked there.
+        if (!androidApp()) {
+            return;
+        }
+        onAudioRoute(noteRoute);
+        hookAudioContext(); // before jellyfin-web creates its context
+        withPlaybackManager(function (pm) {
+            // Media "playing" events don't bubble: heard in the capture phase.
+            document.addEventListener('playing', function (e) { judgeAudioRoute(pm, e.target); }, true);
         });
     };
 
@@ -1427,10 +1654,9 @@
     // been left, or playback has moved to another device, and Jellyfin hasn't given fullscreen back within a second,
     // the app is asked to leave fullscreen (the app then lets the screen turn again). Pressing Back on that page still
     // stops the cast, as Jellyfin does. The page counts as left as it starts to close (onVideoPageClosing: the same
-    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left. A page in a
-    // layout of its own (the dashboard's: Back to it after a video started there with "Play on", say) takes the old
-    // layout's views out of the document before viewManager closes the video page, so that viewbeforehide reaches only
-    // the page: it is heard there too, ahead of the page's own handlers (added after it asks). Only the video page's
+    // viewbeforehide its own onViewHideStopPlayback gives fullscreen back on), whichever way it is left, also out of
+    // the document (Back to the dashboard after a video started there with "Play on", say): the page is heard from the
+    // moment it asks, ahead of its own handlers (added after it asks) in older web views too. Only the video page's
     // request is this bug's: the page asks as viewManager makes its controller, its view already in the document and
     // not hidden. The book reader asks for fullscreen too where the browser can't give it (BookOsd, in a dialog over
     // another page, no view of viewManager's), and gives it back itself.
@@ -1454,7 +1680,7 @@
             var page = shownVideoPage();
             appFullscreen = { video: !!page };
             if (page) {
-                page.addEventListener('viewbeforehide', closingOutOfDocument); // once a page: the same listener
+                hearVideoPage(page); // already, as the page asks (ahead of its handlers in older web views too)
             }
             return enable.apply(this, arguments);
         };
@@ -1466,13 +1692,6 @@
 
     function videoPageLeft() {
         stillFullscreen('the video page was left');
-    }
-
-    // The video page closing out of the document (in it, onVideoPageClosing hears it).
-    function closingOutOfDocument(e) {
-        if (!document.documentElement.contains(e.currentTarget)) {
-            videoPageLeft();
-        }
     }
 
     function hookPlayerChanges(pm) {
@@ -1881,6 +2100,118 @@
         }
     };
 
+    // ================================================================== fix: app-notification: not reported
+    //
+    // The Android app: the media notification's progress bar, for audio played in the page, runs at 1x whatever the
+    // playback speed (a book at 1.5x drifts behind, and ends past the end), and stays where it was after a seek made in
+    // the page. jellyfin-web fills it through NativeShell.updateMediaSession (mediaSessionSubscriber.ts) with the
+    // position and length and no speed, and only at its playback events (a start, pause, unpause); the app
+    // (RemotePlayerService) moves the bar on at 1x from the last position it was sent, takes a new length only with a new
+    // itemId, and seeks from the bar with playbackManager.seekMs(<ms>) (WebappFunctionChannel.seekTo). Here, for
+    // jellyfin-web's own local audio: at a speed other than 1x the notification gets the position and length in
+    // listening time (divided by the speed) under the item's id with the speed after it ('<id>@1.5'), so its bar keeps up
+    // and ends with the item, and a seek from it (seekMs with the time alone) is multiplied back; and after a seek or a
+    // speed change in the page (the audio element's seeked and ratechange) the notification gets the position again.
+    // What another plugin sends under an id of its own (DogEar's chapters: '<id>#<chapter>@<speed>') is passed on as it
+    // is, and while that shows nothing is sent again here. Hooked as the app sets NativeShell (nativeshell.js), so this
+    // sits behind any other plugin's hook (DogEar's wraps it).
+    // Checking: jellyfin-web sending the notification its data while its audio plays at a speed other than 1x is the
+    // situation; with a speed in it (playbackRate) a clean pass, and passed on as it is; without, the bug. Watching (off):
+    // the bug is reported, and from then on fixed.
+    var notifyShown = null; // jellyfin-web's last data for the notification, while the notification shows it
+    var notifyRate = 1;     // the speed the notification was last sent at (while it shows jellyfin-web's data)
+
+    // The speed jellyfin-web's audio player plays at (htmlAudioPlayer's element).
+    function audioRate() {
+        var a = document.querySelector('audio.mediaPlayerAudio'), r = a && a.playbackRate;
+        return typeof r === 'number' && r > 0 && isFinite(r) ? r : 1;
+    }
+
+    // jellyfin-web's data for the notification at the speed its audio plays. judge: jellyfin-web is sending it now. Data
+    // with the speed in it (playbackRate) is passed on as it is, sent again after a seek too: the app applies that speed.
+    function atSpeed(info, judge) {
+        var r = audioRate();
+        if (r !== 1 && typeof info.playbackRate === 'number') {
+            if (judge) {
+                evidence('app-notification', 'clean', 'Jellyfin sent the notification the speed (' + info.playbackRate + 'x)');
+            }
+            r = 1;
+        } else if (r !== 1 && judge) {
+            bug('app-notification', 'Jellyfin sent the notification no speed for audio at ' + r + 'x');
+        }
+        if (!repairing('app-notification')) {
+            r = 1;
+        }
+        if (r !== 1 && (r !== notifyRate || !notifyShown || notifyShown.itemId !== info.itemId)) {
+            applied('app-notification', 'sent the notification ' + (info.title || 'the item') + ' at ' + r + 'x');
+        }
+        notifyRate = r;
+        return r === 1 ? info : copyOf(info, { itemId: info.itemId + '@' + r, position: Math.round((info.position || 0) / r), duration: Math.round((info.duration || 0) / r) });
+    }
+
+    // The app's notification (NativeShell), and the position sent to it again after a seek or a speed change in the
+    // page, once for the events of one change, after jellyfin-web's own handlers.
+    function hookAppNotification(shell) {
+        var send = shell && shell.updateMediaSession, queued = false;
+        if (typeof send !== 'function') {
+            return;
+        }
+        shell.updateMediaSession = function (info) {
+            var ours = !!info && typeof info === 'object' && info.isLocalPlayer && /^[0-9a-f]{32}$/i.test(info.itemId);
+            if (!ours) {
+                notifyShown = null; // another plugin's (DogEar's chapters), or a remote player's
+                return send.apply(shell, arguments);
+            }
+            var sent = atSpeed(info, true);
+            notifyShown = info;
+            return send.call(shell, sent);
+        };
+        afterMethod(shell, 'hideMediaSession', null, function () {
+            notifyShown = null;
+        });
+        var again = function (e) {
+            var a = e.target;
+            if (queued || !notifyShown || !foundPm || !a || !a.classList || !a.classList.contains('mediaPlayerAudio') || !repairing('app-notification')) {
+                return;
+            }
+            queued = true;
+            setTimeout(function () {
+                queued = false;
+                var info = notifyShown, player = foundPm.getCurrentPlayer();
+                var at = info && player && player.isLocalPlayer && readPosition(foundPm, player);
+                if (!at || at.item !== info.itemId) {
+                    return;
+                }
+                notifyShown = copyOf(info, { action: 'timeupdate', position: Math.round(at.ticks / 10000), isPaused: at.paused });
+                send.call(shell, atSpeed(notifyShown, false));
+            }, 0);
+        };
+        document.addEventListener('seeked', again, true);
+        document.addEventListener('ratechange', again, true);
+    }
+
+    // The notification's seek bar (seekMs with the time alone): from the listening time it was sent in to the item's.
+    function hookNotificationSeeks(pm) {
+        var seekMs = pm.seekMs;
+        if (typeof seekMs !== 'function') {
+            return;
+        }
+        pm.seekMs = function (ms) {
+            if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1) {
+                return seekMs.call(pm, Math.round(ms * notifyRate));
+            }
+            return seekMs.apply(pm, arguments);
+        };
+    }
+
+    FIXES['app-notification'] = function () {
+        if (!androidApp()) {
+            return;
+        }
+        whenSet('NativeShell', hookAppNotification);
+        withPlaybackManager(hookNotificationSeeks);
+    };
+
     // ################################################################## fixes for phones
 
     // ================================================================== fix: nowplaying-stop
@@ -2082,6 +2413,101 @@
                 document.body.classList.add('mouseIdle');
             }
         });
+    };
+
+    // ================================================================== fix: home-empty: not reported
+    //
+    // Phones (the Android app, a phone's browser in fullscreen), and any window that crosses 900 px wide just then: back
+    // from a video watched in landscape, the home screen stays empty, without an error, when its library list is over a
+    // minute old. jellyfin-web 12.x's side menu (ResponsiveDrawer) is a fixed one at 900 px wide and over and a swiped
+    // one under, and the menu's library list watches ['User', id, 'Views'] (useUserViews). Back on the home screen
+    // with that list stale, the menu fetches it again, and the home screen waits on the same query (homesections.js
+    // loadSections: queryClient.fetchQuery; query, on master), which joins that fetch. The phone turns upright as the
+    // video page closes, the fixed menu goes, and with it the fetch's last watcher: TanStack Query 5 cancels the fetch
+    // (Query.removeObserver: cancel({ revert: true }), the request aborted), and a call that joined it rejects with the
+    // CancelledError (one that started the fetch gets the list it had), which loadSections only logs. Here a fetchQuery
+    // or query call waiting on a fetch that lost its last watcher meanwhile, and rejected with that CancelledError, is
+    // made again (three times at most), which fetches the list anew or joins the new menu's fetch. Any other failure,
+    // and a cancellation with the watchers still there (a sign-out removing the query), is left as Jellyfin's.
+    // Checking: a call that joined a fetch that was cancelled as its last watcher went is the situation; the call
+    // answering is a clean pass, the CancelledError the bug. Watching (off): the CancelledError is reported, and from
+    // then on the call is made again.
+    var HOME_EMPTY_TRIES = 3;
+
+    // TanStack Query's CancelledError (retryer.ts), as a minified bundle has it: its message, and revert and silent.
+    function cancelledFetch(e) {
+        return !!e && typeof e === 'object' && e.message === 'CancelledError' && 'revert' in e && !e.silent;
+    }
+
+    // Whether a query has a fetch under way.
+    function underWay(q) {
+        return !!q && !!q.state && q.state.fetchStatus !== 'idle';
+    }
+
+    function hookHomeEmpty(client) {
+        var cache = client.getQueryCache();
+        if (!cache || typeof cache.subscribe !== 'function') {
+            return;
+        }
+        // A query losing its last watcher is marked (a new mark each time), with whether its fetch was cancelled then and
+        // there (TanStack puts the query back as it was, fetchStatus idle, before telling the cache).
+        cache.subscribe(function (event) {
+            var q = event && event.type === 'observerRemoved' && event.query;
+            if (q && typeof q.getObserversCount === 'function' && q.getObserversCount() === 0) {
+                q.__wcfCut = { cancelled: !underWay(q) };
+            }
+        });
+        ['fetchQuery', 'query'].forEach(function (name) {
+            var original = client[name];
+            if (typeof original !== 'function') {
+                return;
+            }
+            client[name] = function (options) {
+                var self = this, args = arguments, tries = 0, hash;
+                try { // the hash the call files the query under, for looking it up without a scan of the cache
+                    hash = options.queryHash || client.defaultQueryOptions(options).queryHash;
+                } catch (e) { /* looked up by its key */ }
+                var find = function () {
+                    try {
+                        return cachedQuery(cache, hash, options.queryKey);
+                    } catch (e) {
+                        return null;
+                    }
+                };
+                var attempt = function () {
+                    var joined = underWay(find());
+                    var p = original.apply(self, args), q = find();
+                    // Answered from the cache (or not a promise): nothing to wait on.
+                    if (!underWay(q) || !p || typeof p.then !== 'function') {
+                        return p;
+                    }
+                    var seen = q.__wcfCut, what = keyWords(q.queryKey);
+                    var cut = function () { // the query's last watcher went while the call waited
+                        return q.__wcfCut !== seen ? q.__wcfCut : null;
+                    };
+                    return p.then(function (data) {
+                        var c = cut();
+                        if (joined && c && c.cancelled) {
+                            evidence('home-empty', 'clean', 'Jellyfin answered a page waiting on ' + what + ' after its fetch was cancelled as the side menu changed');
+                        }
+                        return data;
+                    }, function (e) {
+                        if (!cut() || !cancelledFetch(e) || tries >= HOME_EMPTY_TRIES ||
+                            !bug('home-empty', what + ' cancelled under a page waiting on it, as the side menu changed')) {
+                            throw e;
+                        }
+                        tries++;
+                        applied('home-empty', 'fetched ' + what + ' again, which the side menu changing had cancelled while the page waited on it');
+                        return attempt();
+                    });
+                };
+                return attempt();
+            };
+        });
+    }
+
+    FIXES['home-empty'] = function () {
+        withQueryClient(hookHomeEmpty);
     };
 
     // ################################################################## fixes for TVs
@@ -3642,9 +4068,7 @@
                             queue[i] = queue[j];
                             queue[j] = t;
                         }
-                        var shuffled = copyOf(options);
-                        shuffled.items = queue;
-                        shuffled.startIndex = 0;
+                        var shuffled = copyOf(options, { items: queue, startIndex: 0 });
                         applied('shuffle-order', 'shuffled ' + what);
                         var args = Array.prototype.slice.call(arguments);
                         args[0] = shuffled;
@@ -3685,16 +4109,6 @@
     function clock(ticks) {
         var s = Math.max(0, Math.round((ticks || 0) / 10000000));
         return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
-    }
-
-    // Where playbackManager reads the player to be, and in which item.
-    function readPosition(pm, player) {
-        try {
-            var st = pm.getPlayerState(player);
-            return { ticks: st.PlayState.PositionTicks || 0, item: (st.NowPlayingItem && st.NowPlayingItem.Id) || null };
-        } catch (e) {
-            return null;
-        }
     }
 
     function endReload() {
@@ -3844,13 +4258,6 @@
     // the fresh answer is left until that bug is seen.
     function unauthorized(error) {
         return (error && ((error.response && error.response.status) || error.status || error.statusCode)) === 401;
-    }
-
-    // A query's key as the server log names it: its words, without the user and item ids.
-    function keyWords(key) {
-        return (Array.isArray(key) ? key : [key]).filter(function (k) {
-            return typeof k === 'string' && !/^[0-9a-f]{32}$/.test(idOf(k));
-        }).join(' ') || 'a query';
     }
 
     // Whether the refused query was given an answer counted fresh: a success written since the refusal (setQueryData
@@ -4060,8 +4467,7 @@
         if (!repairing('ui-language')) {
             return null;
         }
-        var changed = copyOf(init || {});
-        changed.headers = withHeader(headers, 'Accept-Language', acceptLanguage(culture));
+        var changed = copyOf(init, { headers: withHeader(headers, 'Accept-Language', acceptLanguage(culture)) });
         if (uiLanguageRequests !== culture) {
             uiLanguageRequests = culture;
             applied('ui-language', 'sent jellyfin-web\'s requests in the display language (' + culture + '), not the browser\'s');
