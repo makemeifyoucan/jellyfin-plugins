@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.WebClientFixes.Api;
 using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Hosting;
 
@@ -22,8 +23,8 @@ public sealed class AndroidSignIns : IHostedService
     /// <summary>How long a sign-in vouches for its address.</summary>
     public static readonly TimeSpan Recent = TimeSpan.FromDays(7);
 
-    /// <summary>At most this many devices' addresses are kept; past it, the one seen longest ago goes.</summary>
-    public const int MaxKept = 500;
+    /// <summary>At most this many devices' addresses are kept (FixLog's bound on device maps); past it, the one seen longest ago goes.</summary>
+    public const int MaxKept = FixLog.MaxLogged;
 
     private readonly ISessionManager _sessions;
     private readonly TimeProvider _time;
@@ -38,8 +39,8 @@ public sealed class AndroidSignIns : IHostedService
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>The Android app's sign-in from <paramref name="Address"/> on <paramref name="DeviceId"/>, seen last at <paramref name="Seen"/> (UTC).</summary>
-    public sealed record SignIn(string Address, string DeviceId, string Device, string Client, DateTime Seen);
+    /// <summary>The Android app's sign-in on <paramref name="DeviceId"/> from an address, seen there last at <paramref name="Seen"/> (UTC).</summary>
+    public sealed record SignIn(string DeviceId, string Device, string Client, DateTime Seen);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -74,20 +75,13 @@ public sealed class AndroidSignIns : IHostedService
 
         var now = _time.GetUtcNow().UtcDateTime;
         var key = (session.RemoteEndPoint, session.DeviceId);
-        var signIn = new SignIn(session.RemoteEndPoint, session.DeviceId, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : session.DeviceName, session.Client, now);
+        var signIn = new SignIn(session.DeviceId, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : session.DeviceName, session.Client, now);
         lock (_lock)
         {
+            // The one seen longest ago is a stale one while there are any (Find passes them over anyway).
             if (_kept.Count >= MaxKept && !_kept.ContainsKey(key))
             {
-                foreach (var stale in _kept.Where(p => now - p.Value.Seen > Recent).Select(p => p.Key).ToList())
-                {
-                    _kept.Remove(stale);
-                }
-
-                if (_kept.Count >= MaxKept)
-                {
-                    _kept.Remove(_kept.MinBy(p => p.Value.Seen).Key);
-                }
+                _kept.Remove(_kept.MinBy(p => p.Value.Seen).Key);
             }
 
             _kept[key] = signIn;
@@ -101,25 +95,10 @@ public sealed class AndroidSignIns : IHostedService
     public SignIn? Find(string address, string? model)
     {
         var since = _time.GetUtcNow().UtcDateTime - Recent;
-        SignIn? best = null;
         lock (_lock)
         {
-            foreach (var s in _kept.Values)
-            {
-                if (s.Address != address || s.Seen < since)
-                {
-                    continue;
-                }
-
-                bool named = s.Device == model, bestNamed = best is not null && best.Device == model;
-                if (best is null || (named && !bestNamed) || (named == bestNamed && s.Seen > best.Seen))
-                {
-                    best = s;
-                }
-            }
+            return _kept.Where(p => p.Key.Address == address && p.Value.Seen >= since).Select(p => p.Value).MaxBy(s => (s.Device == model, s.Seen));
         }
-
-        return best;
     }
 
     private void OnSession(object? sender, SessionEventArgs e) => Note(e.SessionInfo);

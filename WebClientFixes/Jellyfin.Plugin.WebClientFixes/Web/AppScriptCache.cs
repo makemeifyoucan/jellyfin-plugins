@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
+using MediaBrowser.Common.Extensions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -129,21 +130,19 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         }
 
         var signIn = SignedIn(context);
-        if (mode != FixMode.Active)
+        if (signIn is null && mode == FixMode.Watching)
         {
-            if (signIn is not null)
-            {
-                // Watching, this brings the fix back on, for every device and for this request.
-                FixRetirement.Current?.Record(FixId, CheckResult.Bug, signIn.DeviceId, signIn.Device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
-            }
-            else if (mode == FixMode.Watching)
-            {
-                return next(); // off, and nothing vouches for this request to bring it back
-            }
+            return next(); // off, and nothing vouches for this request to bring it back
         }
 
         if (signIn is not null)
         {
+            if (mode != FixMode.Active)
+            {
+                // Checking, the bug; watching, it brings the fix back on, for every device and for this request.
+                FixRetirement.Current?.Record(FixId, CheckResult.Bug, signIn.DeviceId, signIn.Device, "the Android app asked for jellyfin-web's main script with a new URL (ts=) at its start");
+            }
+
             var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
             context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, signIn.DeviceId, signIn.Device, signIn.Client, "sent jellyfin-web's main script to its cached URL", CountEvery, now);
         }
@@ -161,34 +160,27 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
     private static AndroidSignIns.SignIn? SignedIn(HttpContext context) => context.RequestServices.GetService<AndroidSignIns>()
         ?.Find(ClientAddress(context), DeviceName(context.Request.Headers[HeaderNames.UserAgent].ToString()));
 
-    /// <summary>
-    /// The address Jellyfin gives this request's client, as a session's address: through a reverse proxy Jellyfin knows
-    /// (its forwarded headers, as Jellyfin's own UseForwardedHeaders reads them later on, with its options), IPv4 as IPv4.
-    /// Worked out on a copy, so the request goes on as it came.
-    /// </summary>
-    public static string ClientAddress(HttpContext context)
+    // The address Jellyfin gives this request's client, as it gives a session's (GetNormalizedRemoteIP): through a reverse
+    // proxy Jellyfin knows, its forwarded headers as Jellyfin's own UseForwardedHeaders reads them later on, with its
+    // options. Worked out on a copy (every header: the proto and host ones can stop forwarding), so the request goes on
+    // as it came.
+    private static string ClientAddress(HttpContext context)
     {
-        var ip = context.Connection.RemoteIpAddress;
         var options = context.RequestServices.GetService<IOptions<ForwardedHeadersOptions>>();
-        if (options is not null && options.Value.ForwardedHeaders != ForwardedHeaders.None)
+        if (options is null || options.Value.ForwardedHeaders == ForwardedHeaders.None)
         {
-            var copy = new DefaultHttpContext();
-            copy.Connection.RemoteIpAddress = ip;
-            copy.Connection.RemotePort = context.Connection.RemotePort;
-            copy.Request.Scheme = context.Request.Scheme;
-            copy.Request.Host = context.Request.Host;
-            foreach (var header in context.Request.Headers)
-            {
-                copy.Request.Headers[header.Key] = header.Value;
-            }
-
-            var loggers = context.RequestServices.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
-            new ForwardedHeadersMiddleware(_ => Task.CompletedTask, loggers, options).ApplyForwarders(copy);
-            ip = copy.Connection.RemoteIpAddress;
+            return context.GetNormalizedRemoteIP().ToString();
         }
 
-        // As Jellyfin's GetNormalizedRemoteIP: none (in tests) is loopback.
-        ip ??= System.Net.IPAddress.Loopback;
-        return (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();
+        var copy = new DefaultHttpContext();
+        copy.Connection.RemoteIpAddress = context.Connection.RemoteIpAddress;
+        foreach (var header in context.Request.Headers)
+        {
+            copy.Request.Headers[header.Key] = header.Value;
+        }
+
+        var loggers = context.RequestServices.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
+        new ForwardedHeadersMiddleware(_ => Task.CompletedTask, loggers, options).ApplyForwarders(copy);
+        return copy.GetNormalizedRemoteIP().ToString();
     }
 }

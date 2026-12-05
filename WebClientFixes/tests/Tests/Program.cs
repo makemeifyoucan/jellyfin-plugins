@@ -1085,7 +1085,7 @@ var scSessionManager = Fake<ISessionManager>.Of((m, a) =>
 });
 var scSignIns = new AndroidSignIns(scSessionManager, scClock);
 await scSignIns.StartAsync(CancellationToken.None);
-void AppSignIn(string device, string address = "127.0.0.1", bool activity = false) => (activity ? scSessionActivity : scSessionStarted)?.Invoke(scSessionManager, new SessionEventArgs { SessionInfo = new SessionInfo(scSessionManager, NullLogger.Instance) { Id = device, UserId = signedUser, DeviceId = device + "-id", DeviceName = device, Client = "Jellyfin for Android", RemoteEndPoint = address } });
+void AppSignIn(string device, string address = "127.0.0.1", bool activity = false) => (activity ? scSessionActivity : scSessionStarted)?.Invoke(scSessionManager, new SessionEventArgs { SessionInfo = AppSession(device, address) });
 var scBuilder = WebApplication.CreateBuilder();
 scBuilder.Logging.ClearProviders();
 scBuilder.WebHost.UseUrls("http://127.0.0.1:0");
