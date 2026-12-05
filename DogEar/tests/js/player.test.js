@@ -934,41 +934,80 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await openQueue(w);
         const row = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]');
         check('credits tagged in the chapter list', row && row.classList.contains('abp-credits') && /credits/i.test(row.querySelector('.secondary').textContent));
+        check('opening credits: listed as skipped', /skipped unless picked/.test(row.querySelector('.secondary').textContent), row.querySelector('.secondary').textContent);
+        const endRow = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]');
+        check('end credits: tagged, not listed as skipped (they play)', endRow.classList.contains('abp-credits') && endRow.querySelector('.secondary').textContent === 'Credits', endRow.querySelector('.secondary').textContent);
         row.click();
         await wait(3200);
         check('picked credits chapter is not skipped', a.currentTime === 0, a.currentTime);
         w.close();
     }
 
-    // ---------------- up next during the last chapter, then the next book starts before the end credits
+    // The end of the book's last file: the element's last moment, then Jellyfin's stop at the end of its queue.
+    const playToEnd = async (w, pm, a) => {
+        a.currentTime = 30 * 60 - 0.4;
+        a.dispatchEvent(new w.Event('ended'));
+        await wait(300);
+        a.setAttribute('src', '');
+        w.Events.trigger(pm, 'playbackstop', [{ nextItem: null }]);
+        await wait(400);
+    };
+    const stopSent = calls => calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
+    // A seek, as the element reports it (a time update alone is read only while the player is open or a moment is due).
+    const seekTo = (w, a, seconds) => { a.currentTime = seconds; a.dispatchEvent(new w.Event('seeked')); };
+
+    // ---------------- the end credits play; up next in the book's last seconds; the next book starts at its end
     {
         const { w, calls, doc } = await setup('#/home', CRED_ROUTES);
+        const pm = { play() {}, nextTrack() {}, previousTrack() {} };
+        w.NavigationHelper = { playbackManager: pm };
         const a = addAudio(w, CRED, 28 * 60 - 6); // 6 s before the end credits
+        const shown = () => doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)');
+        await wait(1300);
+        check('no up next before the end credits', !shown());
+        seekTo(w, a, 28 * 60 + 1); // into the end credits
+        await wait(1300);
+        check('end credits play: not skipped, not stopped', a.currentTime === 28 * 60 + 1 && !stopSent(calls), a.currentTime);
+        check('end credits: the book is not over yet (not finished, no next book)', !posted(calls, 'Audiobooks/Books/book5/Finished').length && !posted(calls, 'Audiobooks/Books/book6/Play').length);
+        seekTo(w, a, 30 * 60 - 6); // the end credits' last seconds
         await wait(1300);
         const banner = doc.querySelector('.abp-upnext');
-        check('up next shown in the last seconds', banner && !banner.classList.contains('upNextDialog-hidden') && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
-        a.currentTime = 28 * 60 + 1; // the story is over
-        await wait(1300);
-        check('book marked finished', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1);
-        check('next book started', posted(calls, 'Audiobooks/Books/book6/Play').length === 1);
-        check('end credits not played to the end (no stop needed)', !calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop'));
-        check('banner closed', !doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)'));
+        check('up next shown in the book\'s last seconds', !!shown() && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
+        await playToEnd(w, pm, a);
+        check('played to the end: book marked finished', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1);
+        check('played to the end: next book started', posted(calls, 'Audiobooks/Books/book6/Play').length === 1);
+        check('banner closed', !shown());
         w.close();
     }
 
-    // ---------------- cancelled up next: stops at the end credits instead
+    // ---------------- cancelled up next: the end credits play out, the book is finished, nothing plays next
     {
         const { w, calls, doc } = await setup('#/home', CRED_ROUTES);
-        const a = addAudio(w, CRED, 28 * 60 - 6);
+        const pm = { play() {}, nextTrack() {}, previousTrack() {} };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, CRED, 30 * 60 - 6);
         await wait(1300);
         doc.querySelector('.abp-upnext [data-act="cancel"]').click();
         check('cancel hides up next', !doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)'));
         check('hidden up next is out of reach of focus (not only faded out)', doc.querySelector('.abp-upnext').classList.contains('hide'));
-        a.currentTime = 28 * 60 + 2;
-        await wait(1300);
+        await playToEnd(w, pm, a);
         check('cancelled: no next book', posted(calls, 'Audiobooks/Books/book6/Play').length === 0);
-        check('cancelled: finished and stopped before the credits', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1
-            && calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop'));
+        check('cancelled: finished at the end, no stop sent', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1 && !stopSent(calls));
+        w.close();
+    }
+
+    // ---------------- auto-play off, skip on: the end credits play and the book ends with them
+    {
+        const { w, calls } = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, { AutoPlayNextInSeries: false }) }));
+        const pm = { play() {}, nextTrack() {}, previousTrack() {} };
+        w.NavigationHelper = { playbackManager: pm };
+        const a = addAudio(w, CRED, 28 * 60 - 2);
+        await wait(1300);
+        seekTo(w, a, 28 * 60 + 2);
+        await wait(1300);
+        check('skip on, auto-play off: end credits play (no stop, not finished at their start)', a.currentTime === 28 * 60 + 2 && !stopSent(calls) && !posted(calls, 'Audiobooks/Books/book5/Finished').length);
+        await playToEnd(w, pm, a);
+        check('skip on, auto-play off: finished at the end of the last chapter', posted(calls, 'Audiobooks/Books/book5/Finished').length === 1 && !posted(calls, 'Audiobooks/Books/book6/Play').length);
         w.close();
     }
 

@@ -590,7 +590,7 @@
 
         rewindAfterPause(a, wasPaused);
         checkSleep();
-        checkCreditsAndEnd();
+        checkCreditsAndUpNext();
         render();
     }
 
@@ -599,8 +599,9 @@
     // The player is looked at when something happens to the element (a file loaded or emptied, play, pause, a seek, a
     // speed change, the end) or to Jellyfin's playback (a start, a stop), and at the next moment that matters: each check
     // that waits names its moment (notYet), and nextMoment adds the timer's and the book's (the next chapter, the sleep
-    // timer's end, the up-next countdown, the end of the story). While the player is open its time is shown each second of
-    // the stream (timeupdate). A slow check stays as a safety net, for an element swapped without events.
+    // timer's end, the up-next countdown). The book's end is Jellyfin's stop at the end of its last file. While the player
+    // is open its time is shown each second of the stream (timeupdate). A slow check stays as a safety net, for an
+    // element swapped without events.
     var SAFETY_MS = 10000;
     var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
@@ -673,8 +674,8 @@
     }
 
     // How long until the next moment that matters, in ms (-1: none): those the checks named (notYet), the sleep timer
-    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter,
-    // the up-next countdown and the end of the story (positions, at the element's speed).
+    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter
+    // and the up-next countdown (positions, at the element's speed).
     function nextMoment() {
         var now = Date.now(), at = wakeTimes;
         wakeTimes = [];
@@ -690,7 +691,7 @@
         }
         var d = state.detail;
         if (d && state.playing && !state.paused && state.offsetKnown) {
-            var pos = bookPos(), r = rate(), end = storyEnd(), marks = [end - TICKS / 2];
+            var pos = bookPos(), r = rate(), end = d.Book.DurationTicks, marks = [];
             var list = chapters();
             for (var i = 0; i < list.length; i++) {
                 if (list[i].BookStartTicks > pos) {
@@ -750,21 +751,25 @@
         }
     }
 
-    // Where the story ends: the start of the end credits, or the end of the book.
-    function storyEnd() {
-        var list = chapters(), end = state.detail.Book.DurationTicks;
-        for (var i = list.length - 1; i > 0 && list[i].IsCredits; i--) {
-            end = list[i].BookStartTicks;
+    // The first chapter after the opening credits (0 when there are none): the chapters before it are the opening
+    // credits. Only those are skipped: end credits play, as the book ends with its last chapter.
+    function firstStoryIndex(list) {
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i].IsCredits) {
+                return i;
+            }
         }
-        return end;
+        return 0;
     }
 
-    function checkCreditsAndEnd() {
+    // Opening credits skipped, and "Up next" in the book's last seconds. The book ends with its last chapter, end credits
+    // included: that end (the stop at the end of its last file) marks it finished and starts the next book (onStopped).
+    function checkCreditsAndUpNext() {
         var d = state.detail;
         if (!d || state.paused || notYet((state.lastSeekAt || 0) + SEEK_SETTLE_MS)) {
             return; // right after a seek the position can still be the old one
         }
-        var c = currentChapter(), pos = bookPos(), end = storyEnd();
+        var c = currentChapter(), pos = bookPos(), end = d.Book.DurationTicks;
         var allowed = state.creditsAllowed;
         if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !notYet(allowed.at + 3000)))) {
             state.creditsAllowed = allowed = null;
@@ -789,19 +794,9 @@
             hideUpNext();
         }
 
-        var inCredits = c && c.IsCredits && !(allowed && allowed.index === c.Index);
-        if (inCredits && cfg.SkipCredits && c.BookStartTicks < end) {
-            // Opening credits: on to the first real chapter.
-            var list = chapters();
-            for (var i = c.Index + 1; i < list.length; i++) {
-                if (!list[i].IsCredits) {
-                    goChapter(i, true);
-                    return;
-                }
-            }
-        }
-        if (pos >= end - TICKS / 2 && end < d.Book.DurationTicks - TICKS && (next || (inCredits && cfg.SkipCredits))) {
-            bookEnded(); // the last chapter is over and only credits are left
+        var first = firstStoryIndex(chapters());
+        if (cfg.SkipCredits && c && c.Index < first && !(allowed && allowed.index === c.Index)) {
+            goChapter(first, true); // opening credits: on to the first real chapter
         }
     }
 
@@ -814,8 +809,9 @@
         return cfg.AutoPlayNextInSeries && d.NextBook && state.upNextCancelled !== d.Book.Id ? d.NextBook : null;
     }
 
-    // The story is over: mark it finished, then start the next book of the series or stop before the credits.
-    function bookEnded(fromStop) {
+    // The book is over (played to the end, or "Start now" in Up next): mark it finished, then start the next book of the
+    // series if there is one.
+    function bookEnded() {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
             return;
@@ -826,10 +822,6 @@
         api.post('Books/' + d.Book.Id + '/Finished').catch(function () {}).then(function () {
             if (next) {
                 return playBook(next.Id, {}).then(function () { toast('Now playing: ' + next.Title); });
-            }
-            if (!fromStop && audioEl()) {
-                control('Stop');
-                toast('Finished: ' + d.Book.Title);
             }
         }).then(refreshShelfSoon);
     }
@@ -957,7 +949,7 @@
         hideUpNext();
         var d = state.detail;
         if (d && state.endHandledFor !== d.Book.Id && bookPos() >= d.Book.DurationTicks - 3 * TICKS) {
-            bookEnded(true); // played to the very end
+            bookEnded(); // played to the very end
         }
         state.itemId = null;
         state.src = null;
@@ -3324,6 +3316,7 @@
         var cur = playingThis ? (currentChapter() || {}).Index
             : live ? (heard >= d.Book.DurationTicks - TICKS ? -1 : chapterIndexAt(d, heard))
             : (p.IsStarted && !p.IsFinished ? chapterIndexAt(d, heard) : -1);
+        var skippedBefore = cfg.SkipCredits ? firstStoryIndex(d.Chapters) : 0; // the opening credits
         return d.Chapters.map(function (c) {
             var done = chapterHeard(c, heard);
             var now = c.Index === cur;
@@ -3332,7 +3325,7 @@
                     ? '<span class="playlistIndexIndicatorImage abp-eq' + (state.paused ? ' playlistIndexIndicatorPausedImage' : '') + '"></span>'
                     : (c.Index + 1)) + '</div>' +
                 '<div class="listItemBody itemAction listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(c.Title) + '</bdi></div>' +
-                    (c.IsCredits ? '<div class="listItemBodyText secondary">Credits' + (cfg.SkipCredits ? ' · skipped unless picked' : '') + '</div>' : '') + '</div>' +
+                    (c.IsCredits ? '<div class="listItemBodyText secondary">Credits' + (c.Index < skippedBefore ? ' · skipped unless picked' : '') + '</div>' : '') + '</div>' +
                 '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + fmt(c.DurationTicks) + '</div></div>' +
                 '<div class="listViewUserDataButtons">' +
                     '<button type="button" class="listItemButton paper-icon-button-light emby-button" data-mark="' + c.Index + '" title="' + (done ? 'Listened' : 'Mark listened up to here') + '">' +
