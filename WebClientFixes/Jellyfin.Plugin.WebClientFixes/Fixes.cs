@@ -6,12 +6,11 @@ using Jellyfin.Plugin.WebClientFixes.Configuration;
 namespace Jellyfin.Plugin.WebClientFixes;
 
 /// <summary>
-/// A fix, everywhere the server needs it: its id (as the device script and its settings know it), what the settings page
-/// and the server log call it, its switch, how devices check it after a Jellyfin upgrade, and the Jellyfin release known
-/// to fix its bug.
+/// A fix, everywhere the server needs it: its id (as the device script and its settings know it), what the server log calls
+/// it, its switch, how devices check it after a Jellyfin upgrade, and the Jellyfin release known to fix its bug.
 /// </summary>
 /// <param name="Id">The fix id.</param>
-/// <param name="Name">What the settings page and the retirement log call it.</param>
+/// <param name="Name">What the retirement log and the Status API call it (the settings page shows its switch's label).</param>
 /// <param name="Logged">What the server log says it did when a device reports it stepped in.</param>
 /// <param name="IsOn">Its switch in the settings.</param>
 /// <param name="Checks">How devices check it: <see cref="FixCatalog.Evidence"/> or <see cref="FixCatalog.None"/>.</param>

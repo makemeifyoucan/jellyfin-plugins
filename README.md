@@ -101,8 +101,9 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   `checkboxContainer-withDescription` and a `fieldDescription checkboxFieldDescription` when they need a sentence.
   Fields in `inputContainer` and `selectContainer`. Save is `raised button-submit block`; other buttons are `raised`.
   Tables are `detailTable` with `detailTableHeaderCell` and `detailTableBodyCell`. A notice is an `infoBanner`, quiet
-  text `secondaryText`, a link `button-link`. A settings page's text already has `secondaryText`'s colour, so a value
-  with nothing to report ("never", "0", "Off") is faded with `opacity: .7` instead (4.5:1 still on Jellyfin Dark).
+  text `secondaryText`, a link `button-link`. In Jellyfin's Dark theme `secondaryText` is the page's own text colour, so
+  it quiets nothing there: a value with nothing to report ("never", "0", "Off") is faded with `opacity: .7` instead
+  (4.5:1 still on Dark).
 - **Colours only from Jellyfin.** Use those classes and Jellyfin's theme variables, each with a fallback:
   `var(--jf-palette-warning-main, #f2b01e)`, `var(--jf-palette-error-light, #f44336)` and
   `var(--jf-palette-divider, rgba(255, 255, 255, .12))`. Never hand-pick a colour, so every Jellyfin theme applies.
@@ -113,11 +114,12 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   switch table (below).
 - **Switch tables.** Many switches that each have a result of their own (Web Client Fixes' fixes) are one `detailTable`:
   the first column is the switch, its `checkboxContainer` whole (label, description, *Details*), and the result's
-  columns follow, their text lined up with the label's first line. Rows are grouped in `tbody`s, each opened by a row
-  holding an `h4` title across all columns, and each row carries the id its result is found by (`data-fix="<id>"`), so
-  the page keeps no list of its own. A row the server says nothing about leaves its result cells empty; a switch
-  changed and not saved says so in its row (dot, "Turns off when you save"). A setting that governs every switch stays
-  above the table, and the table's heading has a one-line summary under it and its action button beside it.
+  columns follow, every cell `vertical-align: baseline` so their first lines sit on the label's. Rows are grouped in
+  `tbody`s, each opened by a row holding an `h4` title across all columns, and each row carries the id its result is
+  found by (`data-fix="<id>"`), so the page keeps no list of its own. A row the server says nothing about leaves its
+  result cells empty; a switch changed and not saved says so in its row (dot, "Turns off when you save"). A setting
+  that governs every switch stays above the table, and the table's heading has a one-line summary under it and its
+  action button beside it.
 - **Words first.** A switch's label says what the user gets or sees, in a few words; detail goes in its description;
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
@@ -125,7 +127,8 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
   padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
   column names beside the values (Home Load Probe's `table()` helper). In a switch table the result's cells go under
-  the switch's description, each value's column name beside it, indented to the label; empty cells are hidden.
+  the switch's description, each value's column name floated beside it from the label's indent (2.4em); empty cells are
+  hidden.
 
 What a plugin adds to jellyfin-web follows the same rules, built from Jellyfin's own parts (cards, list items, action
 sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, first used by DogEar's *Listening stats*:

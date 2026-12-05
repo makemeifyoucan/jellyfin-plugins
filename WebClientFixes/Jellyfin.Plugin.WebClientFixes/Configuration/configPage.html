@@ -9,8 +9,7 @@
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
         #WebClientFixesPage .wcfIntro { margin: 0 0 1.5em; }
-        #WebClientFixesPage .wcfAutoRetire { margin: 0 0 2.5em; }
-        #WebClientFixesPage .wcfAutoRetire > .checkboxContainer { margin-bottom: 0; }
+        #WebClientFixesPage .wcfAutoRetire { margin-bottom: 2.5em; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
         #WebClientFixesPage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
         #WebClientFixesPage .wcfMore > summary { display: inline-block; cursor: pointer; }
@@ -32,11 +31,10 @@
         #WebClientFixesPage .wcfGroupHead > td { padding: 2.2em 0 .5em; }
         #WebClientFixesPage .wcfGroup:first-of-type .wcfGroupHead > td { padding-top: 1.2em; }
         #WebClientFixesPage .wcfGroupTitle { margin: 0; font-size: 1.1em; font-weight: 700; }
-        #WebClientFixesPage .wcfFix > td { padding: .75em .6em 1em; vertical-align: top; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #WebClientFixesPage .wcfFix { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        /* On the baseline: each result's first line sits on the switch label's, whatever Jellyfin's checkbox spacing. */
+        #WebClientFixesPage .wcfFix > td { padding: .75em .6em 1em; vertical-align: baseline; }
         #WebClientFixesPage .wcfFix > .wcfSwitch { padding-left: 0; }
-        #WebClientFixesPage .wcfFix > .wcfState,
-        #WebClientFixesPage .wcfFix > .wcfCount,
-        #WebClientFixesPage .wcfFix > .wcfLast { padding-top: 1.15em; }
         #WebClientFixesPage .wcfFix .checkboxContainer { margin-bottom: 0; }
         #WebClientFixesPage .wcfCount { white-space: nowrap; }
         #WebClientFixesPage .wcfLabel { display: none; }
@@ -56,15 +54,15 @@
             #WebClientFixesPage .wcfFixes td { display: block; }
             #WebClientFixesPage .wcfGroupHead > td,
             #WebClientFixesPage .wcfGroup:first-of-type .wcfGroupHead > td { padding: 1.8em 0 .4em; }
-            #WebClientFixesPage .wcfFix { padding: .7em 0 .9em; border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-            #WebClientFixesPage .wcfFix > td,
-            #WebClientFixesPage .wcfFix > .wcfSwitch { padding: 0; border: 0; }
-            #WebClientFixesPage .wcfFix > .wcfState,
-            #WebClientFixesPage .wcfFix > .wcfCount,
-            #WebClientFixesPage .wcfFix > .wcfLast { position: relative; padding: .2em 0 .2em 8.9em; white-space: normal; }
+            #WebClientFixesPage .wcfFix { padding: .7em 0 .9em; }
+            /* The name floats in the cell's left padding, from the label's indent, so a long one wraps there instead of
+               running into the value. */
+            #WebClientFixesPage .wcfFix > td { display: flow-root; padding: .2em 0 .2em 8.9em; }
+            #WebClientFixesPage .wcfFix > .wcfSwitch { padding: 0; }
+            #WebClientFixesPage .wcfCount { white-space: normal; }
             #WebClientFixesPage .wcfFix > .wcfState { margin-top: .5em; }
             #WebClientFixesPage .wcfFix > td:empty { display: none; }
-            #WebClientFixesPage .wcfLabel { display: block; position: absolute; left: 2.4em; top: .2em; }
+            #WebClientFixesPage .wcfLabel { display: block; float: left; width: 6.1em; margin-left: -6.5em; }
         }
     </style>
     <div data-role="content">
@@ -77,27 +75,25 @@
                     them. The fixes apply to all media: music, video and audiobooks. Each fix shows beside its switch what it is doing
                     now, how often it stepped in, and when it last did.</p>
 
-                <div class="wcfAutoRetire">
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">Devices check whether Jellyfin now handles each bug by itself. A fix is
-                            turned off only once they've seen it do so, and comes back on at once if the bug shows up again.</div>
-                        <details class="fieldDescription checkboxFieldDescription wcfMore">
-                            <summary class="button-link focusable">Details</summary>
-                            <div>After each Jellyfin upgrade, devices report when the situation behind a fix's bug comes up and whether Jellyfin
-                                handled it by itself. The fix stays on meanwhile. Handled 5 times on 2 different days, on at least 2 devices, with
-                                no sign of the bug, and the fix is turned off while devices keep watching for the bug. If it shows up, the fix is
-                                back on at once. After a month without it, the fix is retired. Checks stop after 30 days either way, and start
-                                again only with the next upgrade. The subtitle fix is checked by playing one video with Jellyfin's own Auto
-                                choice, the first with subtitles in a Chromium browser after the upgrade: that video shows subtitles the
-                                browser's way, and from the next subtitle track on the fix is back, unless Jellyfin now picks its own subtitle
-                                element by itself. Plugin updates also retire fixes for bugs a Jellyfin release is known to fix. Switched off
-                                here, every fix simply follows its switch.</div>
-                        </details>
-                    </div>
+                <div class="checkboxContainer checkboxContainer-withDescription wcfAutoRetire">
+                    <label><input is="emby-checkbox" type="checkbox" id="AutoRetire"><span>Turn off fixes Jellyfin no longer needs</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">Devices check whether Jellyfin now handles each bug by itself. A fix is
+                        turned off only once they've seen it do so, and comes back on at once if the bug shows up again.</div>
+                    <details class="fieldDescription checkboxFieldDescription wcfMore">
+                        <summary class="button-link focusable">Details</summary>
+                        <div>After each Jellyfin upgrade, devices report when the situation behind a fix's bug comes up and whether Jellyfin
+                            handled it by itself. The fix stays on meanwhile. Handled 5 times on 2 different days, on at least 2 devices, with
+                            no sign of the bug, and the fix is turned off while devices keep watching for the bug. If it shows up, the fix is
+                            back on at once. After a month without it, the fix is retired. Checks stop after 30 days either way, and start
+                            again only with the next upgrade. The subtitle fix is checked by playing one video with Jellyfin's own Auto
+                            choice, the first with subtitles in a Chromium browser after the upgrade: that video shows subtitles the
+                            browser's way, and from the next subtitle track on the fix is back, unless Jellyfin now picks its own subtitle
+                            element by itself. Plugin updates also retire fixes for bugs a Jellyfin release is known to fix. Switched off
+                            here, every fix simply follows its switch.</div>
+                    </details>
                 </div>
 
-                <div class="wcfFixesSection">
+                <div class="verticalSection">
                     <div class="sectionTitleContainer flex align-items-center wcfFixesHead">
                         <h3 class="sectionTitle">Fixes</h3>
                         <button is="emby-button" type="button" class="raised" id="wcfRefresh"><span>Refresh</span></button>
@@ -786,28 +782,30 @@
                     where ? small(where) : '', f.LastDetail ? small(esc(f.LastDetail)) : '']);
             }
 
-            // A value cell starts with its column's name, shown beside the value on phones; nothing to show leaves it empty.
-            function fill(row, cls, label, value) {
-                row.querySelector('.' + cls).innerHTML = value ? '<span class="wcfLabel secondaryText">' + label + '</span>' + value : '';
-            }
+            // Every setting is on unless the stored settings say false.
+            function on(c, id) { return c[id] !== false; }
 
             var status = {};    // the fixes' status as the server last gave it, by fix id
             var stored = null;  // the settings as last loaded or saved
+            var HEADS = Array.prototype.map.call(q('wcfFixes').tHead.rows[0].cells, function (th) { return th.textContent; });
 
             // A fix's row: its state, count and last time from the status, and a switch changed since the settings were
-            // loaded or saved says so.
+            // loaded or saved says so. Each result cell starts with its column's name, shown beside the value on phones;
+            // nothing to show leaves it empty.
             function render(row) {
                 var f = status[row.getAttribute('data-fix')], box = row.querySelector('input[type="checkbox"]');
-                var unsaved = stored && box.checked !== (stored[box.id] !== false);
+                var unsaved = stored && box.checked !== on(stored, box.id);
                 var back = f && (kind(f) === 'watching' || kind(f) === 'retired')
-                    ? '<button is="emby-button" type="button" class="raised wcfRestore" data-fix="' + esc(f.Id) + '"><span>Turn back on</span></button>' : '';
-                fill(row, 'wcfState', 'State', lines([
+                    ? '<button is="emby-button" type="button" class="raised wcfRestore"><span>Turn back on</span></button>' : '';
+                [lines([
                     f ? state(f) : '',
                     f && f.Reason && f.Enabled ? small(esc(f.Reason)) : '',
                     unsaved ? small(DOT + (box.checked ? 'Turns on when you save' : 'Turns off when you save')) : '',
-                    back]));
-                fill(row, 'wcfCount', 'Stepped in', f ? stepped(f) : '');
-                fill(row, 'wcfLast', 'Last', f ? last(f) : '');
+                    back]),
+                    f ? stepped(f) : '',
+                    f ? last(f) : ''].forEach(function (value, i) {
+                    row.cells[i + 1].innerHTML = value ? '<span class="wcfLabel secondaryText">' + HEADS[i + 1] + '</span>' + value : '';
+                });
             }
 
             function renderAll() {
@@ -815,17 +813,11 @@
             }
 
             function loadStatus() {
-                return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) {
-                    list = list || [];
+                return ApiClient.getJSON(ApiClient.getUrl('WebClientFixes/Status')).then(function (list) { return list || []; }, function () { return null; }).then(function (list) {
                     status = {};
-                    list.forEach(function (f) { status[f.Id] = f; });
-                    q('wcfSummary').className = 'wcfSummary';
-                    q('wcfSummary').innerHTML = summary(list);
-                    renderAll();
-                }, function () {
-                    status = {};
-                    q('wcfSummary').className = 'wcfSummary wcfError';
-                    q('wcfSummary').textContent = 'Couldn\'t load what the fixes are doing. Try Refresh.';
+                    (list || []).forEach(function (f) { status[f.Id] = f; });
+                    q('wcfSummary').classList.toggle('wcfError', !list);
+                    q('wcfSummary').innerHTML = list ? summary(list) : 'Couldn\'t load what the fixes are doing. Try Refresh.';
                     renderAll();
                 });
             }
@@ -836,7 +828,7 @@
                     return;
                 }
                 btn.disabled = true;
-                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('WebClientFixes/Restore', { fix: btn.closest('.wcfFix').getAttribute('data-fix') }) }).then(loadStatus, loadStatus);
             });
 
             q('wcfFixes').addEventListener('change', function (e) {
@@ -846,15 +838,14 @@
                 }
             });
 
-            // Each checkbox on the form is a setting, its id the setting's name; every one is on unless the stored settings
-            // say false.
+            // Each checkbox on the form is a setting, its id the setting's name.
             var SWITCHES = Array.prototype.map.call(q('WebClientFixesForm').querySelectorAll('input[type="checkbox"]'), function (box) { return box.id; });
 
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 loadStatus(); // on its own: the settings don't wait for it, or fail with it
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    SWITCHES.forEach(function (id) { q(id).checked = c[id] !== false; });
+                    SWITCHES.forEach(function (id) { q(id).checked = on(c, id); });
                     stored = c;
                     renderAll();
                     Dashboard.hideLoadingMsg();
