@@ -2680,6 +2680,69 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    {
+        // The Plasma Browser Integration's shim: metadata is the session's own accessor, made without configurable. That
+        // session keeps jellyfin-web's title and the element's position, Jellyfin's seeks, and nothing throws.
+        const meta = [], positions = [], errors = [];
+        const { w } = await setup('#/home', { __before: d => {
+            const win = d.defaultView;
+            win.addEventListener('error', e => errors.push(e.message));
+            fakeMediaSession(win, meta, positions);
+            let shown = win.navigator.mediaSession.metadata;
+            Object.defineProperty(win.navigator.mediaSession, 'metadata', { get: () => shown, set: m => { shown = m; meta.push(m); } });
+        } });
+        const { pm, seeks, here } = seekingPm(w);
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('lock screen, Plasma\'s shim: no error, jellyfin-web\'s title, the element\'s position', errors.length === 0 && meta.length === 1 && positions.length === 0,
+            errors.join(' | ') + ' ' + meta.length + ' ' + positions.length);
+        pm.seekMs(5 * 60 * 1000, here);
+        check('lock screen, Plasma\'s shim: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 300000, JSON.stringify(seeks));
+        w.close();
+    }
+    {
+        // A shim whose own accessor can be redefined: the chapter goes through its setter.
+        const meta = [], positions = [], shim = [];
+        const { w } = await setup('#/home', { __before: d => {
+            const win = d.defaultView;
+            fakeMediaSession(win, meta, positions);
+            const ms = win.navigator.mediaSession;
+            let shown = ms.metadata;
+            Object.defineProperty(ms, 'metadata', { configurable: true, get: () => shown, set: m => { shown = m; shim.push(m); } });
+        } });
+        seekingPm(w);
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('lock screen, a shim\'s own accessor: the chapter through it', shim.length > 0 && shim[shim.length - 1].title === 'Chapter 2', JSON.stringify(shim));
+        w.close();
+    }
+    {
+        // No setPositionState (Safari before 15): the browser shows the element's position and seek bar, so the title is
+        // the file's too.
+        const meta = [], positions = [];
+        const { w } = await setup('#/home', { __before: d => {
+            fakeMediaSession(d.defaultView, meta, positions);
+            delete Object.getPrototypeOf(d.defaultView.navigator.mediaSession).setPositionState;
+        } });
+        const { pm, seeks, here } = seekingPm(w);
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('lock screen without setPositionState: jellyfin-web\'s title', meta.length === 1 && meta[0].title === 'Project Hail Mary (file)', meta.length + ' ' + JSON.stringify(meta[meta.length - 1]));
+        pm.seekMs(5 * 60 * 1000, here);
+        check('lock screen without setPositionState: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 300000, JSON.stringify(seeks));
+        w.close();
+    }
+    {
+        // No playbackManager for DogEar (no hand-over): jellyfin-web's seekto would seek the file, so the lock screen
+        // shows the file.
+        const meta = [], positions = [];
+        const { w } = await setup('#/home', { __before: d => fakeMediaSession(d.defaultView, meta, positions) });
+        addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        check('lock screen without Jellyfin\'s playbackManager: jellyfin-web\'s title and the element\'s position', meta.length === 1 && positions.length === 0, meta.length + ' ' + positions.length);
+        w.close();
+    }
+
     // ---------------- the Android app's notification follows the chapter, in listening time at the book's speed
     {
         const sent = [];
@@ -2723,6 +2786,26 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.Events.trigger(pm, 'playbackstop', [{}]);
         await wait(300);
         check('notification: stopped: hidden, and not shown again', sent.length === before + 1 && sent[before] === 'hide', JSON.stringify(sent.slice(before)));
+        w.close();
+    }
+
+    {
+        // Something else starts in the app: jellyfin-web's own for it, not the book's file put back first.
+        const sent = [];
+        const { w } = await setup('#/home', { __before: d => { d.defaultView.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') }; } });
+        seekingPm(w);
+        const a = addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        const start = (itemId, title) => w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId, title, artist: 'Andy Weir', album: 'PHM',
+            duration: 1800000, position: 0, imageUrl: 'cover', canSeek: true, isPaused: false });
+        start('aaaa1111aaaa1111aaaa1111aaaa1111', 'Project Hail Mary (file)');
+        check('notification, then something else: the chapter', sent.length === 1 && sent[0].title === 'Chapter 2', JSON.stringify(sent));
+        a.setAttribute('src', 'http://srv/Audio/cccc2222cccc2222cccc2222cccc2222/stream.mp3?Static=true');
+        a.dispatchEvent(new w.Event('loadstart'));
+        await wait(300);
+        check('notification, then something else: the book\'s file not put back', sent.length === 1, JSON.stringify(sent.slice(1)));
+        start('cccc2222cccc2222cccc2222cccc2222', 'A song');
+        check('notification, then something else: jellyfin-web\'s own for it', sent.length === 2 && sent[1].title === 'A song' && sent[1].itemId === 'cccc2222cccc2222cccc2222cccc2222', JSON.stringify(sent[1]));
         w.close();
     }
 

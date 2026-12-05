@@ -2027,6 +2027,7 @@
                 }
                 return seekMs.apply(pm, arguments);
             };
+            pm.seekMs.__abpChapters = true;
         }
         ['nextTrack', 'previousTrack'].forEach(function (name) {
             var orig = pm[name];
@@ -5244,30 +5245,39 @@
     var nativeUpdate = null;  // the app's NativeShell.updateMediaSession, hooked
     var nativeOurs = false;   // the app's notification shows what DogEar sent, not jellyfin-web's
 
+    // Only while their seeks reach DogEar (jellyfin-web's playbackManager hooked): otherwise a seek there would be taken
+    // as the file's time.
     function controlsChapters() {
-        return barChapters() && !remoteOn();
+        var pm = playbackManager();
+        return !!(pm && pm.seekMs && pm.seekMs.__abpChapters) && barChapters() && !remoteOn();
     }
 
     function sessionHooked() {
         return !!(navigator.mediaSession && navigator.mediaSession.__abpChapters);
     }
 
+    // A browser's metadata accessor is on MediaSession's prototype; a page shim's is the session's own (the Plasma
+    // Browser Integration's, which can't be redefined: that session keeps the file's). Without setPositionState the
+    // browser shows the file's position and seek bar, so it keeps the file's title too.
     function hookMediaControls() {
         var ms = navigator.mediaSession;
-        if (ms && !ms.__abpChapters && typeof window.MediaMetadata === 'function') {
-            var proto = Object.getPrototypeOf(ms);
-            var d = proto && Object.getOwnPropertyDescriptor(proto, 'metadata');
-            if (d && d.get && d.set) {
-                ms.__abpChapters = true;
-                jellyfinMeta = d.get.call(ms);
-                Object.defineProperty(ms, 'metadata', {
-                    configurable: true,
-                    get: function () { return jellyfinMeta; },
-                    set: function (m) {
-                        jellyfinMeta = m;
-                        d.set.call(ms, (m && controlsShown && chapterMeta(m, controlsShown.c)) || m);
-                    }
-                });
+        if (ms && !ms.__abpChapters && typeof window.MediaMetadata === 'function' && typeof ms.setPositionState === 'function') {
+            var own = Object.getOwnPropertyDescriptor(ms, 'metadata'), proto = Object.getPrototypeOf(ms);
+            var d = own || (proto && Object.getOwnPropertyDescriptor(proto, 'metadata'));
+            if (d && d.get && d.set && (!own || own.configurable)) {
+                try {
+                    var current = d.get.call(ms);
+                    Object.defineProperty(ms, 'metadata', {
+                        configurable: true,
+                        get: function () { return jellyfinMeta; },
+                        set: function (m) {
+                            jellyfinMeta = m;
+                            d.set.call(ms, (m && controlsShown && controlsChapters() && chapterMeta(m, controlsShown.c)) || m);
+                        }
+                    });
+                    jellyfinMeta = current;
+                    ms.__abpChapters = true;
+                } catch (e) { /* left as it is */ }
             }
         }
         var shell = window.NativeShell;
@@ -5323,6 +5333,9 @@
             return false;
         }
         var r = rate(), p = paused == null ? !!state.paused : paused, s = controlsShown;
+        if (!force && s && (state.goneAt || state.switching)) {
+            return true; // between two files: left as they are until the next one plays (look waits for it)
+        }
         var newChapter = !s || s.c !== b.c; // a book's details loaded again are new chapters too (an edit can rename them)
         if (!force && !newChapter && s.rate === r && s.paused === p && Math.abs(movedOn(s, s.at) - b.into) < JUMP_TICKS) {
             return true;
@@ -5353,6 +5366,7 @@
     }
 
     // jellyfin-web's own again: the file's position (the browser's from the element, the app's from it too) and title.
+    // When the app plays something else, or nothing, jellyfin-web's own for it is on its way (or it hides the notification).
     function restoreMediaControls() {
         if (sessionHooked()) {
             var ms = navigator.mediaSession;
@@ -5365,7 +5379,9 @@
         }
         if (nativeInfo && nativeOurs) {
             var a = audioEl();
-            sendNative(a && playingItemId(a) === normId(nativeInfo.itemId) ? { position: Math.round(livePos(a) / (TICKS / 1000)), isPaused: !!a.paused } : {});
+            if (a && playingItemId(a) === normId(nativeInfo.itemId)) {
+                sendNative({ position: Math.round(livePos(a) / (TICKS / 1000)), isPaused: !!a.paused });
+            }
             nativeOurs = false;
         }
     }
