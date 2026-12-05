@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.7.3.0",
+        "changelog": "Play from beginning clears your place only when the book starts on the device it was sent to. Before, when that device never started it, starting the book anywhere else within 2 minutes (Jellyfin's own Resume, another device) wiped your place. The chapter editor no longer makes chapters under 2 seconds long: Add chapter here and Move start here say which chapter, or the end of the file, is too close. A file's own short chapters don't stop other edits.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.7.3.0/dogear_0.7.3.0.zip",
+        "checksum": "111484a6c364bf2bbeb4287d023f3033",
+        "timestamp": "2026-12-05T05:01:21Z"
+      },
+      {
         "version": "0.7.2.0",
         "changelog": "fixes from a code review of the whole plugin. Play from beginning that couldn't reach your device no longer wipes your place a little later: when the book was then started another way within 2 minutes (Jellyfin's own Resume, another device), it started over from the beginning. With the Previous chapter setting at 0, Previous now always goes to the chapter before (0 was read as 5); the settings page says so. Emptying a number on the settings page keeps that setting instead of saving 0. In a series with a box set (\"Books 1-3\"), book 1 and the box set both show in Not in your library and New in Your Series, where one of them was missing; box sets listed before aren't announced as new. Clearing the year in Edit metadata clears it, and an ASIN set or cleared there stays through automatic metadata runs, also when the title was left as the folder's. A book whose folder name holds a \"|\" is no longer searched for on every metadata pass. Two combine requests at once no longer start the same book twice.",
         "targetAbi": "12.0.0.0",
