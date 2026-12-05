@@ -63,6 +63,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, in the Android app, a reconnect to the Chromecast it is casting to keeps the playing bar and Remote Control, which jellyfin-web takes down as if playback had stopped (jellyfin-android #459).</summary>
     public bool FixCastRejoin { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the Android app's request for jellyfin-web's main script with a new URL at every start (?deferred=true&amp;ts=) is sent to the same URL without the time, so the app keeps the script cached and compiled across starts.</summary>
+    public bool FixAppScriptCache { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the Chromecast can be picked again after Disconnect, which leaves its session connected so that jellyfin-web refuses to pair it until a reload (jellyfin-android #1842, jellyfin-web #35).</summary>
     public bool FixCastRepair { get; set; } = true;
 
