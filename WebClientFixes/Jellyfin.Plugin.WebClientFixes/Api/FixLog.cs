@@ -34,7 +34,7 @@ public sealed class FixLog : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _logged = new(); // fix|device -> last log line, under _lock
-    private readonly Dictionary<string, DateTime> _spaced = new(); // fix|device id -> last counted by RecordSpaced, under _lock
+    private readonly Dictionary<string, DateTime> _spaced = new(); // fix|device id -> when RecordSpaced counts it again, under _lock
     private readonly ILogger _logger;
     private readonly string? _path;
     private readonly Func<string?> _version;
@@ -78,7 +78,8 @@ public sealed class FixLog : IDisposable
 
         var at = now ?? DateTime.UtcNow;
         count = Math.Clamp(count, 1, MaxCount); // scripts from before 0.11 send none: once
-        // All three come from the device (its sign-in names the device and app): one log line each, nothing forged.
+        // All three come from the device (its sign-in names the device and app; app-script-cache's script request has no
+        // sign-in, only its user agent): one log line each, nothing forged.
         detail = Clean(detail, 200);
         device = Clean(device, 100);
         client = Clean(client, 100);
@@ -114,7 +115,16 @@ public sealed class FixLog : IDisposable
             if (log)
             {
                 PruneLocked(_logged, at, LogEvery);
-                _logged[key] = at;
+                // Past MaxLogged devices logged lately, a new one counts but isn't logged: a device name from a request
+                // without a sign-in (app-script-cache's) can be anything, and mustn't be a line each.
+                if (_logged.Count > MaxLogged && !_logged.ContainsKey(key))
+                {
+                    log = false;
+                }
+                else
+                {
+                    _logged[key] = at;
+                }
             }
         }
 
@@ -141,13 +151,22 @@ public sealed class FixLog : IDisposable
         var key = fix + "|" + Clean(deviceId ?? device, 100);
         lock (_lock)
         {
-            if (_spaced.TryGetValue(key, out var last) && at >= last && at - last < every)
+            // Each entry holds when its spacing ends, so fixes spaced differently (a minute, an hour) share the map
+            // without one's pruning cutting another's spacing short.
+            if (_spaced.TryGetValue(key, out var until) && at >= until - every && at < until)
             {
                 return false;
             }
 
-            PruneLocked(_spaced, at, every);
-            _spaced[key] = at;
+            PruneLocked(_spaced, at, TimeSpan.Zero);
+            // Past MaxLogged devices still spaced, a new one isn't counted: app-script-cache's device ids come from a
+            // request without a sign-in, so the map can't grow without end.
+            if (_spaced.Count > MaxLogged && !_spaced.ContainsKey(key))
+            {
+                return false;
+            }
+
+            _spaced[key] = at + every;
         }
 
         return Record(fix, device, client, detail, at);

@@ -15,6 +15,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether to wake Web Audio contexts that Android suspended while media plays.</summary>
     public bool WakeAudio { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the Android app with audio normalization off, Jellyfin's audio player plays through Web Audio as it does with normalization on, so it answers pause, seek and stop at once instead of about half a second late.</summary>
+    public bool FixAudioRoute { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether subtitle styling "Auto" uses Jellyfin's subtitle element in desktop Chromium browsers, whose own subtitles vanish in fullscreen (jellyfin-web #6728, #8621).</summary>
     public bool FixNativeSubtitles { get; set; } = true;
 
@@ -63,11 +66,20 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, in the Android app, a reconnect to the Chromecast it is casting to keeps the playing bar and Remote Control, which jellyfin-web takes down as if playback had stopped (jellyfin-android #459).</summary>
     public bool FixCastRejoin { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the Android app's request for jellyfin-web's main script with a new URL at every start (?deferred=true&amp;ts=) is sent to the same URL without the time, so the app keeps the script cached and compiled across starts.</summary>
+    public bool FixAppScriptCache { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether, in the Android app, the media notification gets the position and length of audio in listening time at the playback speed (seeks from it turned back), and the position again after a seek or a speed change in the page.</summary>
+    public bool FixAppNotification { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether the Chromecast can be picked again after Disconnect, which leaves its session connected so that jellyfin-web refuses to pair it until a reload (jellyfin-android #1842, jellyfin-web #35).</summary>
     public bool FixCastRepair { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether, in the phone layout, moving the mouse shows the pointer the video player hid (jellyfin-web #8716, jellyfin-android #2231).</summary>
     public bool FixMouseCursor { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a home screen request that jellyfin-web's query cache cancelled because the side menu changed under it (a phone turning, the window crossing 900 px) is made again, instead of leaving the home screen empty.</summary>
+    public bool FixHomeEmpty { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether the library's letter bar keeps its letters inside the window, scrolling when they don't fit (jellyfin-web #8562).</summary>
     public bool FixLetterBar { get; set; } = true;
