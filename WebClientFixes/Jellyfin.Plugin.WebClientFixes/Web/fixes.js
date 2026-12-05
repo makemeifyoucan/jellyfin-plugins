@@ -3115,7 +3115,9 @@
     var pageChange = null;
 
     // The Plasma Browser Integration's shim of the media session, on this page: its own setActionHandler and its
-    // playbackState accessor (DogEar's wrapper, over the browser's session or over the shim, adds neither accessor).
+    // playbackState accessor. DogEar wraps setActionHandler too, and since 0.8.0.0 adds an own metadata accessor for
+    // its lock screen chapters (over a browser's own session only: the shim's metadata isn't configurable), but never
+    // a playbackState one, so playbackState still tells the shim apart.
     function mediaSessionShim() {
         var session = navigator.mediaSession;
         if (!session || !Object.prototype.hasOwnProperty.call(session, 'setActionHandler')) {
