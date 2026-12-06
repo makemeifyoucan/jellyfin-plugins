@@ -777,6 +777,17 @@
         });
     }
 
+    // Jellyfin's own local players, the only ones the fixes act on: jellyfin-web's (its audio and video players, and those
+    // for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv) and the Android app's (ExoPlayer, an external
+    // app). Another plugin's player (DogEar's, for books) fixes Jellyfin's bugs for itself, and is left alone: the
+    // plugins split by player, neither looking for the other.
+    var JELLYFIN_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'photoplayer', 'bookplayer', 'pdfplayer', 'comicsplayer',
+        'youtubeplayer', 'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer'];
+
+    function jellyfinPlayer(player) {
+        return !!player && !!player.isLocalPlayer && JELLYFIN_PLAYERS.indexOf(player.id) >= 0;
+    }
+
     // Where playbackManager reads the player to be, in which item, and whether paused.
     function readPosition(pm, player) {
         try {
