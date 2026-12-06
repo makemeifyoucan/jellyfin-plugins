@@ -32,6 +32,14 @@ function checker(block) {
     };
 }
 
+// Whether a page's Events.trigger is nowplaying-stop's guard: changed from jellyfin-web's own (jellyfinTrigger), and a
+// failing playbackstop listener contained.
+const stopGuarded = (events, jellyfinTrigger) => {
+    const player = {};
+    events.on(player, 'playbackstop', () => { throw new Error('a listener failed'); });
+    try { events.trigger(player, 'playbackstop', [{ NextMediaType: 'Audio' }]); } catch (e) { return false; }
+    return events.trigger !== jellyfinTrigger;
+};
 // The check results a page sent, as "<fix>:<result>".
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
 // How many times a fix stepped in on a page, and the style rules the script added to it.
@@ -63,7 +71,7 @@ function jellyfinEvents() {
 // jellyfin-web's viewManager (dispatchViewEvent): a view event from a view, bubbling (viewbeforehide cancelable).
 const viewEvent = (view, name) => view.dispatchEvent(new view.ownerDocument.defaultView.CustomEvent(name, { detail: { type: view.getAttribute('data-type'), properties: [] }, bubbles: true, cancelable: name === 'viewbeforehide' }));
 
-// A minimal Web Audio context: the prototype method is what jellyfin-web (and DogEar's voice boost) call.
+// A minimal Web Audio context: the prototype method is what jellyfin-web (and another plugin routing an element) calls.
 function webAudio(w) {
     class Ctx {
         constructor() { this.state = 'running'; this.resumes = 0; this.resumedAt = []; this.listeners = []; }
@@ -240,7 +248,7 @@ function fakePm(extra = {}) {
         await wait(500);
         check('off: Events left alone', w.Events.trigger === origTrigger);
         check('off: Web Audio left alone', w.AudioContext.prototype.createMediaElementSource === proto && !w.AudioContext.prototype.__wcfHooked);
-        check('off: API for other plugins still there', typeof w.__webClientFixes.wakeAudio === 'function' && w.__webClientFixes.wakeAudio('x') === false);
+        check('off: contextStates still there for checking a device, and no API for other plugins (no wakeAudio)', typeof w.__webClientFixes.contextStates === 'function' && w.__webClientFixes.contextStates() === 'none' && !('wakeAudio' in w.__webClientFixes));
         w.close();
     });
     test('set-up', async check => {
@@ -282,8 +290,9 @@ function fakePm(extra = {}) {
         const { w } = await setup(['stale-player', 'nowplaying-stop', 'wake-audio', 'native-subtitles', 'pause-key', 'bitrate-cap'], { before: t.before });
         await wait(300);
         check('0.13 timer: every fix on: no polling timer', t.started === 0);
-        w.Events = jellyfinEvents();
-        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__abpGuarded === true);
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
+        w.Events = events;
+        check('0.13 timer: jellyfin-web setting window.Events guards it at once', stopGuarded(w.Events, jellyfinTrigger));
         w.close();
     });
     test('set-up', async check => {
@@ -298,16 +307,17 @@ function fakePm(extra = {}) {
     test('reports', async check => {
         // Reports wait for the sign-in.
         const { w, posts } = await setup(['wake-audio'], { apiClient: false });
-        const ctx = new w.AudioContext();
-        ctx.createMediaElementSource(addMedia(w, 'audio'));
+        const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
+        a.className = 'mediaPlayerAudio hide';
+        ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
-        w.__webClientFixes.wakeAudio('x');
+        a.dispatchEvent(new w.Event('play'));
         await wait(50);
         check('report: none before Jellyfin has signed in', posts.length === 0 && appliedCount(w, 'wake-audio') === 1);
         const later = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { later.push(JSON.parse(r.data)); return Promise.resolve(); } };
         await wait(2200);
-        check('report: sent once signed in', later.length === 1 && later[0].Fix === 'wake-audio' && /x \(was suspended\)/.test(later[0].Detail));
+        check('report: sent once signed in', later.length === 1 && later[0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0].Detail));
         w.close();
     });
     test('reports', async check => {
@@ -383,6 +393,28 @@ function fakePm(extra = {}) {
         w.close();
     });
     test('stale-player', async check => {
+        // jellyfin-web empties the audio player's element at every stop (resetSrc: src = '', then the attribute removed),
+        // and Chromium keeps the old address in currentSrc, with nothing loaded (networkState empty, or no source). That
+        // element has nothing loaded, so the leftover is still cleared once idle; one that picked a <source> and holds it
+        // (networkState idle or loading) has media loaded.
+        for (const [networkState, loaded] of [[0, false], [3, false], [1, true], [2, true]]) {
+            const pm = buggyPm();
+            const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
+            const el = addMedia(w, 'audio', { paused: true });
+            el.className = 'mediaPlayerAudio';
+            el.src = '';
+            el.removeAttribute('src');
+            Object.defineProperty(el, 'currentSrc', { get: () => 'http://srv/Audio/x/universal', configurable: true });
+            Object.defineProperty(el, 'networkState', { get: () => networkState, configurable: true });
+            await wait(4600);
+            check(loaded ? 'stale: a <source> the element holds (networkState ' + networkState + ') is media loaded: not cleared'
+                : 'stale: an element Jellyfin emptied, its old currentSrc kept (networkState ' + networkState + '): cleared once idle',
+            loaded ? pm._currentPlayer !== null && !appliedCount(w, 'stale-player')
+                : pm._currentPlayer === null && /idle/.test((w.__webClientFixes.log[0] || {}).detail || ''), JSON.stringify(w.__webClientFixes.log));
+            w.close();
+        }
+    });
+    test('stale-player', async check => {
         const pm = buggyPm();
         const play = pm.play;
         const { w } = await setup(['wake-audio'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });
@@ -430,7 +462,7 @@ function fakePm(extra = {}) {
         // stale-player: in the app the leftover forms only after playbackManager's asynchronous bitrate detection, often
         // more than half a second after play(); playbackManager then announces the audio player's stop (nextMediaType
         // Video), and play()'s promise settles once the app's player has the video. The idle clean-up must still happen.
-        const audioPlayer = { name: 'Html Audio Player', isLocalPlayer: true };
+        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
         const events = jellyfinEvents();
         const pm = {
             _currentPlayer: audioPlayer, loaded: true, plays: 0,
@@ -454,9 +486,24 @@ function fakePm(extra = {}) {
         w.close();
     });
 
+    test('stale-player', async check => {
+        // Another plugin's player left current with nothing loaded: that plugin's to let go, so it is neither cleared
+        // before a play nor once idle.
+        const pm = buggyPm();
+        pm._currentPlayer = { name: 'Other Player', id: 'otherplayer', isLocalPlayer: true };
+        const { w, posts } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
+        await wait(300);
+        pm.play({ ids: ['a'] });
+        check('stale: another plugin\'s player current with nothing loaded: not cleared before play (Jellyfin\'s play as it is)', pm.swallowed === 1 && !pm.plays.length && pm._currentPlayer.id === 'otherplayer' && !appliedCount(w, 'stale-player'));
+        await wait(4300);
+        check('stale: ...nor once idle, and nothing reported', pm._currentPlayer.id === 'otherplayer' && !appliedCount(w, 'stale-player') && !posts.length, JSON.stringify(w.__webClientFixes.log));
+        w.close();
+    });
+
     // Checking (c=) and watching (w=): a playbackManager where a video takes over from audio, buggy (#8900) or fixed
-    const videoPm = fixed => {
-        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
+    // (player: the one playing the audio, Jellyfin's audio player unless given)
+    const videoPm = (fixed, player) => {
+        const audioPlayer = player || { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
         return {
             audioPlayer, plays: [], item: { Id: 'song', MediaType: 'Audio' },
             _currentPlayer: audioPlayer,
@@ -484,7 +531,7 @@ function fakePm(extra = {}) {
         };
     };
     const staleRun = async (query, fixed, playArgs, opts = {}) => {
-        const pm = videoPm(fixed);
+        const pm = videoPm(fixed, opts.player);
         const events = jellyfinEvents();
         pm.events = opts.noStopEvent ? null : events;
         const env = await setup(query, { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; win.Events = events; } });
@@ -515,6 +562,23 @@ function fakePm(extra = {}) {
         check('stale watch: the leftover: told, repaired, and the fix is on again here', checks(watchBuggy.posts).join() === 'stale-player:bug' && watchBuggy.pm._currentPlayer === null && watchBuggy.w.__webClientFixes.modes['stale-player'] === 'fix');
         check('stale watch: Jellyfin handling it tells nothing (clean passes are only for checks)', checks(watchFixed.posts).length === 0 && watchFixed.posts.length === 0);
         check('stale on: no checks told', checks(plain.posts).length === 0);
+        runs.forEach(r => r.w.close());
+    });
+    test('stale-player', async check => {
+        // Another plugin's player playing the audio when a video starts: neither judged nor cleared, whether it lets go
+        // or stays current with nothing loaded.
+        const other = () => ({ name: 'Other Player', id: 'otherplayer', isLocalPlayer: true });
+        const film = { items: [{ Id: 'film', MediaType: 'Video' }] };
+        const runs = await Promise.all([
+            staleRun('f=&c=stale-player', false, film, { player: other() }),
+            staleRun('f=&c=stale-player', true, film, { player: other() }),
+            staleRun('f=&w=stale-player', false, film, { player: other() }),
+            staleRun(['stale-player'], false, film, { player: other() })
+        ]);
+        const [left, letGo, watched, on] = runs;
+        check('stale check: another plugin\'s player left current with nothing loaded after a video: not the bug, not cleared', !checks(left.posts).length && left.pm._currentPlayer === left.pm.audioPlayer && !appliedCount(left.w, 'stale-player'), checks(left.posts).join());
+        check('stale check: ...letting go: no clean pass either', !checks(letGo.posts).length, checks(letGo.posts).join());
+        check('stale watch and on: ...nothing reported or cleared', [watched, on].every(r => !r.posts.length && r.pm._currentPlayer === r.pm.audioPlayer && !appliedCount(r.w, 'stale-player')), [watched, on].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
     });
 
@@ -585,7 +649,7 @@ function fakePm(extra = {}) {
         const held = [];
         let offset = 0;
         const events = jellyfinEvents();
-        const audioPlayer = { name: 'Html Audio Player', isLocalPlayer: true };
+        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
         const pm = {
             _currentPlayer: audioPlayer, loaded: true,
             getCurrentPlayer() { return this._currentPlayer; },
@@ -616,9 +680,12 @@ function fakePm(extra = {}) {
     });
 
     // ================================================================ wake-audio
+    // jellyfin-web's audio player's element (htmlAudioPlayer createMediaElement), which it routes through Web Audio with
+    // normalization on.
+    const playerAudio = (w, opts) => { const a = addMedia(w, 'audio', opts); a.className = 'mediaPlayerAudio hide'; return a; };
     test('wake-audio', async check => {
         const { w, posts } = await setup(['wake-audio']);
-        const a = addMedia(w, 'audio');
+        const a = playerAudio(w);
         const ctx = new w.AudioContext(); // what jellyfin-web's player does with normalization on
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
@@ -639,13 +706,12 @@ function fakePm(extra = {}) {
         ctx.sleep();
         await wait(20);
         check('wake: left asleep while nothing plays', ctx.state === 'suspended');
-        check('wake: other plugins can ask (DogEar before starting a book)', w.__webClientFixes.wakeAudio('play pressed') === true && ctx.state === 'running');
-        check('wake: context states for diagnostics', w.__webClientFixes.contextStates() === 'running');
+        check('wake: context states for checking a device', w.__webClientFixes.contextStates() === 'suspended');
         w.close();
     });
     test('wake-audio', async check => {
         const { w } = await setup(['wake-audio']);
-        const a = addMedia(w, 'audio');
+        const a = playerAudio(w);
         const ctx = new w.AudioContext();
         ctx.createMediaElementSource(a);
         let tries = 0;
@@ -660,15 +726,17 @@ function fakePm(extra = {}) {
         w.close();
     });
     test('wake-audio', async check => {
-        // Another plugin wrapping the same method after this one (DogEar's voice boost): both run, its result returned.
+        // Another plugin wrapping the same method after this one: both run, its result returned.
         const { w } = await setup(['wake-audio']);
         const inner = w.AudioContext.prototype.createMediaElementSource;
         w.AudioContext.prototype.createMediaElementSource = function (el) { const s = inner.call(this, el); s.boosted = true; return s; };
-        const a = addMedia(w, 'audio');
+        const a = playerAudio(w);
         const ctx = new w.AudioContext();
         const src = ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
-        check('wake: works under another wrapper', src.boosted === true && w.__webClientFixes.wakeAudio('x') === true);
+        a.dispatchEvent(new w.Event('play'));
+        await wait(20);
+        check('wake: works under another wrapper', src.boosted === true && ctx.state === 'running' && ctx.resumes === 1);
         w.close();
     });
     test('wake-audio', async check => {
@@ -680,23 +748,72 @@ function fakePm(extra = {}) {
             }
         });
         const ctx = new w.AudioContext();
-        const src = ctx.createMediaElementSource(addMedia(w, 'audio'));
+        const src = ctx.createMediaElementSource(playerAudio(w));
         check('wake: works over an earlier wrapper', src.boosted === true && w.__webClientFixes.contextStates() === 'running');
         w.close();
+    });
+    // Another plugin's player, in an element of its own (<audio class="otherPlayerAudio">) that it routes through a
+    // context of its own, with its own wrapper of createMediaElementSource, made after this script's (or before it,
+    // opts.wrapFirst). Its element plays, its context is put to sleep while it plays, and the app comes back to the
+    // front; meanwhile jellyfin-web's audio player's context sleeps, its element paused (the app's own player took the
+    // audio earlier). Then jellyfin-web's element plays.
+    const otherPluginAudio = async (query, opts = {}) => {
+        const wrap = win => {
+            const inner = win.AudioContext.prototype.createMediaElementSource;
+            win.AudioContext.prototype.createMediaElementSource = function (el) { const s = inner.call(this, el); s.wrapped = true; return s; };
+        };
+        const env = await setup(query, {
+            before: win => {
+                Object.defineProperty(win.navigator, 'userAgent', { get: () => UA.webview, configurable: true });
+                if (opts.wrapFirst) { wrap(win); }
+            }
+        });
+        const { w } = env;
+        if (!opts.wrapFirst) { wrap(w); }
+        const audio = playerAudio(w, { paused: true }), jctx = new w.AudioContext(), jsrc = jctx.createMediaElementSource(audio);
+        jctx.state = 'suspended';
+        const other = addMedia(w, 'audio');
+        other.className = 'otherPlayerAudio hide';
+        const ctx = new w.AudioContext(), src = ctx.createMediaElementSource(other);
+        ctx.state = 'suspended';
+        other.dispatchEvent(new w.Event('play'));
+        await wait(20);
+        ctx.state = 'running';
+        ctx.sleep(); // suspended while it plays
+        w.document.dispatchEvent(new w.Event('visibilitychange')); // back in front, while it plays
+        await wait(1700); // past the 1.5 s Jellyfin gets while checking
+        const before = { states: w.__webClientFixes.contextStates(), jellyfinResumes: jctx.resumes, applied: appliedCount(w, 'wake-audio'), checks: checks(env.posts) };
+        audio.__paused = false;
+        audio.dispatchEvent(new w.Event('play'));
+        await wait(20);
+        return Object.assign(env, { audio, jctx, jsrc, other, ctx, src, before });
+    };
+    test('wake-audio', async check => {
+        const runs = await Promise.all([
+            otherPluginAudio(['wake-audio']),
+            otherPluginAudio(['wake-audio'], { wrapFirst: true }),
+            otherPluginAudio('f=&c=wake-audio'),
+            otherPluginAudio('f=&w=wake-audio', { wrapFirst: true })
+        ]);
+        const [after, first, checked, watched] = runs;
+        check('wake: another plugin\'s wrapper, after this script\'s or before it, still runs for its own element and for jellyfin-web\'s', runs.every(r => r.src.wrapped === true && r.jsrc.wrapped === true));
+        check('wake: another plugin\'s element and its context: its context not counted, not woken as it plays, sleeps while it plays, or the app comes back', runs.every(r => r.before.states === 'suspended' && r.ctx.resumes === 0 && r.ctx.state === 'suspended'), runs.map(r => r.before.states + ' ' + r.ctx.resumes).join());
+        check('wake: ...nor jellyfin-web\'s sleeping context woken for it, nothing counted', [after, first].every(r => r.before.jellyfinResumes === 0 && r.before.applied === 0));
+        check('wake check: ...and nothing told, checking or watching', [checked, watched].every(r => !r.before.checks.length && r.before.jellyfinResumes === 0) && watched.w.__webClientFixes.modes['wake-audio'] === 'watch', checked.before.checks.concat(watched.before.checks).join());
+        check('wake: jellyfin-web\'s element playing then: its context woken, whichever wrapper came first', [after, first].every(r => r.jctx.state === 'running' && r.jctx.resumes === 1 && appliedCount(r.w, 'wake-audio') === 1 && r.ctx.resumes === 0));
+        runs.forEach(r => r.w.close());
     });
 
     // Checking and watching: Jellyfin (or the browser) waking the context by itself, or not
     const wakeRun = async (query, opts = {}) => {
         const env = await setup(query, { before: win => { Object.defineProperty(win.navigator, 'userAgent', { get: () => opts.ua || UA.webview, configurable: true }); } });
-        const a = addMedia(env.w, 'audio');
+        const a = playerAudio(env.w);
         const ctx = new env.w.AudioContext();
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
         if (opts.selfWake) { setTimeout(() => { ctx.state = 'running'; }, opts.selfWake); }
         const playAt = Date.now();
         a.dispatchEvent(new env.w.Event('play'));
-        // Before the script's look 1.5 s on, however late this block's own timers run while the others run too.
-        if (opts.during) { opts.during(env.w); }
         await wait(1800);
         // Woken within a second of play: at once, not after Jellyfin's chance.
         const early = ctx.resumedAt.filter(t => t - playAt < 1000).length;
@@ -708,28 +825,27 @@ function fakePm(extra = {}) {
             wakeRun('f=&c=wake-audio', { selfWake: 500, ua: UA.chrome }),
             wakeRun('f=&c=wake-audio'),
             wakeRun('f=&w=wake-audio'),
-            wakeRun('f=&c=wake-audio', { selfWake: 800, during: w => w.__webClientFixes.wakeAudio('another plugin') }),
             wakeRun('f=&w=wake-audio', { selfWake: 500 })
         ]);
-        const [selfAndroid, selfDesktop, asleep, watchAsleep, askedMeanwhile, watchSelf] = runs;
+        const [selfAndroid, selfDesktop, asleep, watchAsleep, watchSelf] = runs;
         check('wake check: not woken at once: Jellyfin gets its chance', selfAndroid.early === 0 && asleep.early === 0 && watchAsleep.early === 0);
         check('wake check: woke by itself on Android: clean', checks(selfAndroid.posts).join() === 'wake-audio:clean' && selfAndroid.ctx.resumes === 0, checks(selfAndroid.posts).join());
         check('wake check: woke by itself on a computer: nothing told (the bug is Android\'s)', checks(selfDesktop.posts).length === 0);
         check('wake check: still asleep 1.5 s on: woken, and told as the bug', asleep.ctx.state === 'running' && asleep.ctx.resumes === 1 && checks(asleep.posts).join() === 'wake-audio:bug' && /still suspended 1.5 s after play/.test(asleep.posts.find(p => p.body.Result).body.Detail), checks(asleep.posts).join());
         check('wake watch: still asleep: told, woken, and the fix is on again here', watchAsleep.ctx.state === 'running' && checks(watchAsleep.posts).join() === 'wake-audio:bug' && watchAsleep.w.__webClientFixes.modes['wake-audio'] === 'fix');
-        check('wake check: another plugin waking it meanwhile: nothing told', checks(askedMeanwhile.posts).length === 0 && askedMeanwhile.ctx.resumes === 1);
-        check('wake watch: off, so other plugins can\'t wake it; woke by itself: nothing told', watchSelf.w.__webClientFixes.wakeAudio('x') === false && watchSelf.posts.length === 0);
+        check('wake watch: woke by itself: nothing told, nothing woken here', watchSelf.posts.length === 0 && watchSelf.ctx.resumes === 0);
         runs.forEach(r => r.w.close());
     });
     // The audio player's element routed through a context (normalization on), paused, its context asleep (the app's own
     // player or a call took the audio meanwhile); then a video, which jellyfin-web never routes through Web Audio.
     const videoWhileAudioSleeps = async (query, opts = {}) => {
         const env = await setup(query, { before: win => { Object.defineProperty(win.navigator, 'userAgent', { get: () => UA.webview, configurable: true }); } });
-        const audio = addMedia(env.w, 'audio', { paused: true });
+        const audio = playerAudio(env.w, { paused: true });
         const ctx = new env.w.AudioContext();
         ctx.createMediaElementSource(audio);
         ctx.state = 'suspended';
         const video = addMedia(env.w, 'video');
+        video.className = 'htmlvideoplayer';
         if (opts.sleepWhileVideo) {
             ctx.state = 'running';
             ctx.sleep(); // put to sleep while only the video plays
@@ -794,30 +910,34 @@ function fakePm(extra = {}) {
                 win.NavigationHelper = { playbackManager: fakePm({ getPlayers: () => [player] }) };
                 win.ApiClient.getCurrentUserId = () => 'u1';
                 if (opts.normalization) { win.localStorage.setItem('u1-selectAudioNormalization', opts.normalization); }
-                if (opts.dogEar) { env0.dogEar = dogEar(win); }
+                if (opts.other) { env0.other = otherPlugin(win); }
                 if (opts.before) { opts.before(win); }
             }
         });
         await wait(20); // playbackManager, a moment after the app's NavigationHelper
         return Object.assign(env, env0, { audio, player, made, jellyfinErrors: [], activate: () => { allowed = true; } });
     };
-    // DogEar's voice boost (audiobooks.js hookWebAudio, setBoost): its own wrapper of createMediaElementSource notes the
-    // element's graph and slips its nodes in (here: marks what connects through them); from a tap with no graph yet, it
-    // routes the element itself.
-    const dogEar = win => {
+    // Another plugin (made before this script's hook with opts.other, after it with otherPlugin(env.w)): its own wrapper
+    // of createMediaElementSource notes each element's graph and slips its node in (here: marks what connects through
+    // it). Its player plays in an element of its own (<audio class="otherPlayerAudio">, el), which route() sends through
+    // a context of its own; route(audio) stands for something else routing jellyfin-web's element before Jellyfin has.
+    const otherPlugin = win => {
         const graphs = new Map(), orig = win.AudioContext.prototype.createMediaElementSource;
         win.AudioContext.prototype.createMediaElementSource = function (el) {
             const src = orig.call(this, el);
             graphs.set(el, { ctx: this });
             const connect = src.connect;
-            src.connect = function (n) { src.boosted = true; return connect.call(src, n); };
+            src.connect = function (n) { src.wrapped = true; return connect.call(src, n); };
             return src;
         };
+        const el = addMedia(win, 'audio');
+        el.className = 'otherPlayerAudio hide';
+        el.crossOrigin = 'anonymous';
         return {
-            graphs,
-            setBoost(el) {
-                if (!graphs.has(el)) { const ctx = new win.AudioContext(); ctx.createMediaElementSource(el).connect(ctx.destination); }
-                return graphs.get(el);
+            graphs, el,
+            route(target = el) {
+                if (!graphs.has(target)) { const ctx = new win.AudioContext(); ctx.createMediaElementSource(target).connect(ctx.destination); }
+                return graphs.get(target);
             }
         };
     };
@@ -909,27 +1029,55 @@ function fakePm(extra = {}) {
         runs.forEach(r => r.w.close());
     });
     test('audio-route', async check => {
-        // DogEar's voice boost wrapping createMediaElementSource, after this script and before it.
+        // Another plugin wrapping createMediaElementSource, after this script and before it.
         const later = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
-        later.dogEar = dogEar(later.w);
-        const earlier = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
+        later.other = otherPlugin(later.w);
+        const earlier = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', other: true });
         [later, earlier].forEach(r => playing(r));
         await wait(20);
-        const routedThroughBoost = r => r.made.length === 1 && r.dogEar.graphs.get(r.audio).ctx === r.made[0] && r.audio.__source.boosted === true && pathOf(r.audio) === 'source>gain>destination';
-        check('route: DogEar\'s wrapper sees the element routed and slips its nodes in, whichever wraps first', routedThroughBoost(later) && routedThroughBoost(earlier));
-        let threw = null;
-        try { later.dogEar.setBoost(later.audio); } catch (e) { threw = e.message; }
-        check('route: DogEar\'s voice boost turned on afterwards uses that graph: not routed a second time', !threw && later.made.length === 1, threw);
+        const routedThroughWrapper = r => r.made.length === 1 && r.other.graphs.get(r.audio).ctx === r.made[0] && r.audio.__source.wrapped === true && pathOf(r.audio) === 'source>gain>destination';
+        check('route: another plugin\'s wrapper sees the element routed here and slips its node in, whichever wraps first', routedThroughWrapper(later) && routedThroughWrapper(earlier));
         [later, earlier].forEach(r => r.w.close());
     });
     test('audio-route', async check => {
-        // DogEar routed the element first (voice boost turned on from a tap, normalization off).
-        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
-        env.dogEar.setBoost(env.audio);
+        // jellyfin-web's element routed by something else first (normalization off).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', other: true });
+        env.other.route(env.audio);
         playing(env);
         await wait(20);
-        check('route: the element routed by another plugin already: left alone, no second context, nothing counted', env.made.length === 1 && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
+        check('route: jellyfin-web\'s element routed by something else already: left alone, no second context, nothing counted', env.made.length === 1 && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
         env.w.close();
+    });
+    test('audio-route', async check => {
+        // Another plugin's player in an element of its own, which it routes through a context of its own (its wrapper
+        // made after this script's or before it), with normalization off: it plays, and Android suspends its context
+        // while it plays. Then jellyfin-web's audio player plays too.
+        const runs = await Promise.all([
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' }),
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', other: true }),
+            routeSetup('f=&c=wake-audio,audio-route', { normalization: 'Off', other: true }),
+            routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' })
+        ]);
+        runs.forEach(r => { if (!r.other) { r.other = otherPlugin(r.w); } });
+        const [later, earlier, checked, watched] = runs;
+        runs.forEach(r => {
+            r.other.route();
+            r.other.el.dispatchEvent(new r.w.Event('play'));
+            r.other.el.dispatchEvent(new r.w.Event('playing'));
+        });
+        await wait(20);
+        runs.forEach(r => r.made[0].sleep());
+        await wait(1700); // past the 1.5 s Jellyfin gets while checking
+        const theirs = r => r.made.length === 1 && r.other.graphs.get(r.other.el).ctx === r.made[0] && r.other.el.__source.wrapped === true;
+        check('route: another plugin routing its own element: its wrapper runs, one context (its own), whichever wraps first', runs.every(theirs), runs.map(r => r.made.length).join());
+        check('route: ...its element not marked, its context not counted or woken while it plays, nothing counted', runs.every(r => !r.other.el.__wcfRoutedOff && r.w.__webClientFixes.contextStates() === 'none' &&
+            r.made[0].resumes === 0 && r.made[0].state === 'suspended' && !appliedCount(r.w, 'audio-route') && !appliedCount(r.w, 'wake-audio')), runs.map(r => !!r.other.el.__wcfRoutedOff + ' ' + r.w.__webClientFixes.contextStates() + ' ' + r.made[0].resumes).join());
+        check('route check: ...and nothing told, checking or watching', [checked, watched].every(r => !checks(r.posts).length) && watched.w.__webClientFixes.modes['audio-route'] === 'watch', checks(checked.posts).concat(checks(watched.posts)).join());
+        [later, earlier].forEach(r => { jellyfinTrack(r); playing(r); });
+        await wait(20);
+        check('route: jellyfin-web\'s audio player then: its element routed as ever, through the other plugin\'s wrapper too', [later, earlier].every(r => r.made.length === 2 && pathOf(r.audio) === 'source>gain>destination' &&
+            r.audio.__source.context === r.made[1] && r.audio.__source.wrapped === true && appliedCount(r.w, 'audio-route') === 1 && r.w.__webClientFixes.contextStates() === 'running'));
+        runs.forEach(r => r.w.close());
     });
     test('audio-route', async check => {
         // A context the browser won't start without a tap (Chrome before any tap on the page; the app's web view lets
@@ -979,7 +1127,7 @@ function fakePm(extra = {}) {
             routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off' }),
             routeSetup('f=wake-audio&c=audio-route'),
             routeSetup('f=wake-audio&c=audio-route'),
-            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off', dogEar: true }),
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off', other: true }),
             routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' }),
             routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' })
         ]);
@@ -989,7 +1137,7 @@ function fakePm(extra = {}) {
         jellyfinTrack(normalized);
         jellyfinTrack(turnedOff); // routed with normalization on...
         turnedOff.w.localStorage.setItem('u1-selectAudioNormalization', 'Off'); // ...which is then turned off
-        boosted.dogEar.setBoost(boosted.audio);
+        boosted.other.route(boosted.audio);
         jellyfinTrack(watchRoutes, 1, true);
         runs.forEach(r => playing(r));
         await wait(20);
@@ -997,7 +1145,7 @@ function fakePm(extra = {}) {
         check('route check: jellyfin-web routing it itself with normalization off: clean, left alone', checks(routesAnyway.posts).join() === 'audio-route:clean' && routesAnyway.made.length === 1 && !appliedCount(routesAnyway.w, 'audio-route'), checks(routesAnyway.posts).join());
         check('route check: normalization on: nothing told', !checks(normalized.posts).length);
         check('route check: a graph from while normalization was on, turned off since: nothing told', !checks(turnedOff.posts).length, checks(turnedOff.posts).join());
-        check('route check: DogEar\'s graph with normalization off: nothing told', !checks(boosted.posts).length, checks(boosted.posts).join());
+        check('route check: something else\'s graph on jellyfin-web\'s element with normalization off: nothing told', !checks(boosted.posts).length, checks(boosted.posts).join());
         playing(plain);
         await wait(20);
         check('route check: the element routed here tells nothing more (no clean pass from its own graph)', checks(plain.posts).join() === 'audio-route:bug');
@@ -1147,7 +1295,7 @@ function fakePm(extra = {}) {
         });
         const w = s.w, pm = s.pm;
         class ExoPlayerPlugin {
-            constructor() { w.ExoPlayer = this; this.playbackManager = pm; this.isLocalPlayer = true; }
+            constructor() { w.ExoPlayer = this; this.playbackManager = pm; this.id = 'exoplayer'; this.isLocalPlayer = true; }
             play(options) {
                 this.played = options.items.map(i => i.Id);
                 if (opts.fixed) { this.stopLater = options.items[0]; }
@@ -2198,12 +2346,12 @@ function fakePm(extra = {}) {
 
     // ================================================================ nowplaying-stop
     const stopSetup = async (hash, opts = {}) => {
-        const events = jellyfinEvents();
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
         let backs = 0;
         const env = await setup(['nowplaying-stop'], { hash, before: win => { if (!opts.lateEvents) { win.Events = events; } win.Emby = { Page: { back() { backs++; return Promise.resolve(); } } }; } });
         if (opts.lateEvents) { await wait(600); env.w.Events = events; }
         await wait(300);
-        return Object.assign(env, { events, backs: () => backs });
+        return Object.assign(env, { events, jellyfinTrigger, backs: () => backs });
     };
     test('nowplaying-stop', async check => {
         const s = await stopSetup('#/queue');
@@ -2219,7 +2367,6 @@ function fakePm(extra = {}) {
         check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /closed Now Playing/.test(s.w.__webClientFixes.log[0].detail));
         await wait(50);
         check('stop: reported', s.posts.some(p => p.body.Fix === 'nowplaying-stop'));
-        check('stop: Audiobooks (now DogEar) from before 1.8 sees the guard and stands down', s.w.Events.trigger.__abpGuarded === true);
         s.w.close();
     });
     test('nowplaying-stop', async check => {
@@ -2253,7 +2400,7 @@ function fakePm(extra = {}) {
         s.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         let otherThrew = false;
         try { s.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
-        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger.__abpGuarded && otherThrew);
+        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger !== s.jellyfinTrigger && otherThrew);
         const okPlayer = {}, seen = [];
         s.events.on(okPlayer, 'playbackstop', (e, st) => seen.push(e.type + ':' + st.x));
         s.events.trigger(okPlayer, 'playbackstop', [{ x: 1 }]);
@@ -2262,8 +2409,9 @@ function fakePm(extra = {}) {
         s.w.close();
     });
     test('nowplaying-stop', async check => {
-        const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = jellyfinEvents(); } });
-        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__abpGuarded === true);
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
+        const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = events; } });
+        check('0.13 timer: Events already there: guarded at once', stopGuarded(w.Events, jellyfinTrigger));
         w.close();
     });
     test('nowplaying-stop', async check => {
@@ -2454,6 +2602,95 @@ function fakePm(extra = {}) {
         check('0.15 stop check: ...nor told while checking (still contained)', [checkDesktop, checkVideo, checkOther].every(r => !checks(r.posts).length && !r.threw && appliedCount(r.w, 'nowplaying-stop') === 1), [checkDesktop, checkVideo, checkOther].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
     });
+    // Another plugin's local player, and Jellyfin's audio player, for the tests below.
+    const otherPlayer = () => ({ id: 'otherplayer', name: 'Other Player', isLocalPlayer: true });
+    const htmlAudioPlayer = () => ({ id: 'htmlaudioplayer', name: 'Html Audio Player', isLocalPlayer: true });
+    test('nowplaying-stop', async check => {
+        // Another plugin's player stopping in the bug's situation (Now Playing open in the phone layout, a listener of its
+        // stop failing as Now Playing's does), and playbackManager's stop naming it failing a listener: left to the
+        // trigger as it is in every mode (that plugin guards its own): the error goes on, nothing contained, closed or
+        // told. Jellyfin's audio player stopping the same way on that page is still the fix's.
+        const run = async query => {
+            const s = await npRun(query);
+            const other = otherPlayer(), audio = htmlAudioPlayer(), pm = {};
+            nowPlaying(s.events, other, true);
+            s.events.on(pm, 'playbackstop', (e, info) => { if (info.player === other) { throw new TypeError('x is undefined'); } });
+            const threw = [[other, [{ NextMediaType: null }]], [pm, [{ player: other, state: {} }]]].map(([obj, args]) => {
+                try { s.events.trigger(obj, 'playbackstop', args); return false; } catch (e) { return true; }
+            });
+            await wait(30);
+            const r = { threw, otherPosts: checks(s.posts).join(), otherApplied: appliedCount(s.w, 'nowplaying-stop'), otherBacks: s.backs() };
+            nowPlaying(s.events, audio, true);
+            try { s.events.trigger(audio, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { r.audioThrew = true; }
+            await wait(30);
+            Object.assign(r, { posts: checks(s.posts).join(), applied: appliedCount(s.w, 'nowplaying-stop'), backs: s.backs() });
+            s.w.close();
+            return r;
+        };
+        const [fix, chk, watch] = await Promise.all(['f=nowplaying-stop', 'f=&c=nowplaying-stop', 'f=&w=nowplaying-stop'].map(run));
+        check('stop: another plugin\'s player\'s stop, its own and playbackManager\'s: the trigger as it is (the error goes on), nothing contained, closed or told, in every mode', [fix, chk, watch].every(r => r.threw.join() === 'true,true' && !r.otherPosts && !r.otherApplied && !r.otherBacks), JSON.stringify([fix, chk, watch]));
+        check('stop: ...Jellyfin\'s audio player\'s stop on that page: contained and Now Playing closed (on), the bug told (checking, watching)', !fix.audioThrew && fix.applied === 1 && fix.backs === 1 && !chk.audioThrew && chk.posts === 'nowplaying-stop:bug' && chk.applied === 1 && watch.audioThrew && watch.posts === 'nowplaying-stop:bug', JSON.stringify([fix, chk, watch]));
+    });
+    test('nowplaying-stop', async check => {
+        // Every one of Jellyfin's own local players (jellyfin-web's, Jellyfin Desktop's, and the Android, iOS and Xbox
+        // apps' own) stopping with Now Playing open in the phone layout: the failing listener contained and Now Playing
+        // closed, as for jellyfin-web's audio player (review: the iOS and Xbox apps' players were left out at first).
+        const ids = ['htmlaudioplayer', 'htmlvideoplayer', 'photoplayer', 'bookplayer', 'pdfplayer', 'comicsplayer', 'youtubeplayer',
+            'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer', 'expoaudioplayer', 'expovideoplayer',
+            'uwpmediaplayervideoplayer', 'uwpvlcvideoplayer'];
+        const runs = await Promise.all(ids.map(async id => {
+            const s = await npRun('f=nowplaying-stop');
+            const player = { id, name: id, isLocalPlayer: true };
+            nowPlaying(s.events, player, true);
+            let threw = false;
+            try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = true; }
+            await wait(30);
+            const r = { id, threw, applied: appliedCount(s.w, 'nowplaying-stop'), backs: s.backs() };
+            s.w.close();
+            return r;
+        }));
+        const missed = runs.filter(r => r.threw || r.applied !== 1 || r.backs !== 1);
+        check('stop: each of Jellyfin\'s own players\' stops contained and Now Playing closed, the iOS and Xbox apps\' too', !missed.length, JSON.stringify(missed));
+    });
+    test('nowplaying-stop', async check => {
+        // Another plugin guarding its own player's playbackstop with a wrapper of Events.trigger of its own (it runs that
+        // stop's listeners each on its own), put there before this script's or after it: its player's stops reach its
+        // guard, whichever wrapped first, and Jellyfin's audio player's stop is still this fix's.
+        const guard = (events, other, guarded) => {
+            const before = events.trigger;
+            events.trigger = function (obj, type, args) {
+                const info = args && args[0];
+                if (type !== 'playbackstop' || (obj !== other && !(info && info.player === other))) { return before.apply(this, arguments); }
+                guarded.push(obj === other ? 'own' : 'playbackManager\'s');
+                ((obj._callbacks || {})[type] || []).slice(0).forEach(fn => { try { fn.apply(obj, [{ type }].concat(args)); } catch (e) { /* its own guard */ } });
+                return undefined;
+            };
+        };
+        const run = async first => {
+            const events = jellyfinEvents(), other = otherPlayer(), audio = htmlAudioPlayer(), pm = {}, guarded = [], heard = [];
+            if (first) { guard(events, other, guarded); }
+            const s = await setup(['nowplaying-stop'], { hash: '#/queue', before: win => { win.Events = events; win.Emby = { Page: { back() {} } }; } });
+            s.doc.documentElement.classList.add('layout-mobile');
+            await wait(50);
+            if (!first) { guard(events, other, guarded); }
+            nowPlaying(events, other, true);
+            events.on(other, 'playbackstop', () => heard.push('own'));
+            events.on(pm, 'playbackstop', () => heard.push('playbackManager\'s'));
+            nowPlaying(events, audio, true);
+            let threw = false;
+            try {
+                events.trigger(other, 'playbackstop', [{ NextMediaType: null }]);
+                events.trigger(pm, 'playbackstop', [{ player: other, state: {} }]);
+                events.trigger(audio, 'playbackstop', [{ NextMediaType: null }]);
+            } catch (e) { threw = true; }
+            const r = { guarded: guarded.join(), heard: heard.join(), threw, applied: appliedDetails(s.w, 'nowplaying-stop') };
+            s.w.close();
+            return r;
+        };
+        const [first, after] = await Promise.all([run(true), run(false)]);
+        check('stop: another plugin\'s guard of Events.trigger, put there before this script\'s or after: its player\'s stops reach it, every listener heard them, nothing thrown', [first, after].every(r => r.guarded === 'own,playbackManager\'s' && r.heard === 'own,playbackManager\'s' && !r.threw), JSON.stringify([first, after]));
+        check('stop: ...and only Jellyfin\'s audio player\'s stop was this fix\'s, in either order', [first, after].every(r => r.applied.length === 1), JSON.stringify([first, after]));
+    });
 
     // ================================================================ mouse-cursor (jellyfin-web #8716)
     // The video page hides the pointer with its controls (body.mouseIdle) and triggers SHOW_VIDEO_OSD; jellyfin-web's
@@ -2584,10 +2821,12 @@ function fakePm(extra = {}) {
     // The Android app's media notification as jellyfin-web fills it (mediaSessionSubscriber.ts: NativeShell.updateMediaSession,
     // which nativeshell.js hands to the app), the app's seek bar (WebappFunctionChannel.seekTo: playbackManager.seekMs(ms)
     // alone), and jellyfin-web's audio player (its .mediaPlayerAudio element, at opts.rate). The app's injected scripts set
-    // NativeShell and NavigationHelper after this script starts. state: what playbackManager says plays (ticks).
-    // opts.dogEar: DogEar's hook in front, as it wraps NativeShell later: jellyfin-web's data passed on, or with
-    // dogEar.chapter set, sent as the chapter in its own words (DogEar's audiobooks.js, 'lock screen and notification').
+    // NativeShell and NavigationHelper after this script starts. state: what playbackManager says plays (ticks), with
+    // jellyfin-web's audio player current (use(player) makes another current). opts.other: another plugin's hook in
+    // front, as it wraps NativeShell and seekMs later: jellyfin-web's data passed on, or with other.chapter set, sent as
+    // a chapter under an id of its own ('<id>#<chapter>@<speed>'); its seekMs wrapper notes each seek it passes on.
     const BOOK = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+    const OTHER_PLAYER = { name: 'Other Player', id: 'otherplayer', isLocalPlayer: true };
     async function appNotify(fixes, opts = {}) {
         const sent = [], seeks = [];
         const state = { pos: 1200000000, paused: false, item: BOOK };
@@ -2595,31 +2834,35 @@ function fakePm(extra = {}) {
         const audio = addMedia(s.w, 'audio');
         audio.className = 'mediaPlayerAudio hide';
         audio.playbackRate = opts.rate || 1;
-        const player = { isLocalPlayer: true };
+        const player = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
+        let current = player;
+        const use = p => { current = p; };
         const pm = fakePm({
-            getCurrentPlayer: () => player,
+            getCurrentPlayer: () => current,
             getPlayerState: () => ({ NowPlayingItem: { Id: state.item }, PlayState: { PositionTicks: state.pos, IsPaused: state.paused } }),
             seekMs(ms) { seeks.push(ms); }
         });
         s.w.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') };
         s.w.NavigationHelper = { playbackManager: pm };
         await wait(10);
-        const dogEar = { chapter: false };
-        if (opts.dogEar) {
+        const other = { chapter: false, seeks: [] };
+        if (opts.other) {
             const inner = s.w.NativeShell.updateMediaSession;
             s.w.NativeShell.updateMediaSession = function (info) {
-                if (dogEar.chapter && info.action !== 'playbackstop') {
+                if (other.chapter && info.action !== 'playbackstop') {
                     return inner.call(this, Object.assign({}, info, { action: 'timeupdate', itemId: info.itemId + '#2@' + audio.playbackRate, title: 'Chapter 3', duration: 400000, position: 1000 }));
                 }
                 return inner.apply(this, arguments);
             };
+            const seekMs = pm.seekMs;
+            pm.seekMs = function (ms) { other.seeks.push(ms); return seekMs.apply(this, arguments); };
         }
         const jellyfin = (over = {}) => s.w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: BOOK, title: 'Book',
             duration: 3600000, position: 60000, canSeek: true, isPaused: false }, over));
         const media = async type => { audio.dispatchEvent(new s.w.Event(type)); await wait(10); };
         const last = () => sent[sent.length - 1];
         const count = () => appliedCount(s.w, 'app-notification');
-        return Object.assign(s, { sent, seeks, state, audio, pm, player, jellyfin, media, last, count, dogEar });
+        return Object.assign(s, { sent, seeks, state, audio, pm, player, use, jellyfin, media, last, count, other });
     }
     test('app-notification', async check => {
         const n = await appNotify(['app-notification'], { rate: 1.5 });
@@ -2691,20 +2934,54 @@ function fakePm(extra = {}) {
         n.w.close();
     });
     test('app-notification', async check => {
-        const n = await appNotify(['app-notification'], { rate: 1.5, dogEar: true });
+        const n = await appNotify(['app-notification'], { rate: 1.5, other: true });
         n.jellyfin();
-        check('0.17.2 app-notification: with DogEar\'s hook in front, jellyfin-web\'s data it passes on still gets the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 40000);
-        n.dogEar.chapter = true;
+        check('0.17.2 app-notification: with another plugin\'s hook in front, jellyfin-web\'s data it passes on still gets the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 40000);
+        n.pm.seekMs(20000);
+        check('app-notification: ...and a seek from the bar through its seekMs wrapper in front is still multiplied back behind it', n.other.seeks.join() === '20000' && n.seeks.join() === '30000');
+        n.other.chapter = true;
         n.jellyfin({ action: 'unpause' });
-        check('0.17.2 app-notification: DogEar\'s chapter, under its own id, passed on as DogEar sent it', n.last().itemId === BOOK + '#2@1.5' && n.last().position === 1000 && n.last().duration === 400000);
+        check('0.17.2 app-notification: its chapter, under an id of its own, passed on as it sent it', n.last().itemId === BOOK + '#2@1.5' && n.last().position === 1000 && n.last().duration === 400000);
         const shown = n.sent.length;
         await n.media('seeked');
         n.pm.seekMs(500);
-        check('0.17.2 app-notification: while DogEar\'s chapter shows, nothing is sent again and seeks are DogEar\'s', n.sent.length === shown && n.seeks.join() === '500');
-        n.dogEar.chapter = false;
+        check('0.17.2 app-notification: while its chapter shows, nothing is sent again and seeks are its own', n.sent.length === shown && n.seeks.join() === '30000,500');
+        n.other.chapter = false;
         n.jellyfin({ action: 'timeupdate', position: 90000 });
-        check('0.17.2 app-notification: jellyfin-web\'s own again (DogEar putting it back): at the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000);
+        check('0.17.2 app-notification: jellyfin-web\'s own again (the hook putting it back): at the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000);
         n.w.close();
+    });
+    test('app-notification', async check => {
+        // Another plugin's local player current (playbackManager's, the one mediaSessionSubscriber reports), while
+        // jellyfin-web's audio element keeps the 1.5x of music it played earlier: what goes to the notification for it,
+        // under the item's id (jellyfin-web's data for it) or ids of its own, passes as it was sent, and its seeks are its
+        // own. Then the same after jellyfin-web's audio player showed at 1.5x.
+        const runs = await Promise.all([appNotify(['app-notification'], { rate: 1.5 }), appNotify(['app-notification'], { rate: 1.5, other: true })]);
+        const [fresh, after] = runs;
+        fresh.use(OTHER_PLAYER);
+        fresh.jellyfin();
+        check('app-notification: another plugin\'s player at 1x: its data passed on as it is (the item\'s own id, figures not divided), not counted', fresh.last().itemId === BOOK && fresh.last().position === 60000 &&
+            fresh.last().duration === 3600000 && fresh.count() === 0, JSON.stringify(fresh.last()));
+        fresh.pm.seekMs(20000);
+        const shown = fresh.sent.length;
+        await fresh.media('seeked');
+        await fresh.media('ratechange');
+        check('app-notification: ...its seeks from the bar left alone, and jellyfin-web\'s element seeking or changing speed sends nothing', fresh.seeks.join() === '20000' && fresh.sent.length === shown);
+        fresh.jellyfin({ itemId: BOOK + '@1.25', duration: 2880000, position: 48000 });
+        const file = fresh.last();
+        fresh.jellyfin({ itemId: BOOK + '#2@1.25', duration: 320000, position: 800 });
+        check('app-notification: ...and what it sends under ids of its own (\'<id>@<rate>\', \'<id>#<chapter>@<speed>\') untouched', file.itemId === BOOK + '@1.25' && file.position === 48000 && file.duration === 2880000 &&
+            fresh.last().itemId === BOOK + '#2@1.25' && fresh.last().position === 800 && fresh.last().duration === 320000 && fresh.count() === 0);
+        after.jellyfin();
+        check('app-notification: jellyfin-web\'s audio player first: at the speed', after.last().itemId === BOOK + '@1.5' && after.count() === 1);
+        after.use(OTHER_PLAYER);
+        after.jellyfin({ action: 'timeupdate', position: 90000 });
+        check('app-notification: ...then another plugin\'s player current: its data passed on as it is', after.last().itemId === BOOK && after.last().position === 90000 && after.last().duration === 3600000 && after.count() === 1, JSON.stringify(after.last()));
+        after.pm.seekMs(20000);
+        const now = after.sent.length;
+        await after.media('seeked');
+        check('app-notification: ...its seeks from the bar left alone, behind another plugin\'s seekMs wrapper too, and nothing sent again', after.seeks.join() === '20000' && after.other.seeks.join() === '20000' && after.sent.length === now);
+        runs.forEach(n => n.w.close());
     });
     test('app-notification', async check => {
         // Not checked (the app ignores a speed in the data): jellyfin-web sending one someday is sent in listening time
@@ -3187,14 +3464,14 @@ function fakePm(extra = {}) {
         alone.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
         let threw = false;
         try { alone.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threw = true; }
-        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on), DogEar\'s old guard not told to stand down', threw && !alone.w.Events.trigger.__abpGuarded);
+        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on)', threw);
         alone.w.close();
         const both = await tvSetup(['nowplaying-stop', 'tv-header'], { saved: '' });
         both.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
         let threwBoth = false;
         try { both.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threwBoth = true; }
         await both.save();
-        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one guarded wrapper', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.w.Events.trigger.__abpGuarded);
+        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one wrapper of Events.trigger', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.hooked());
         let otherThrew = false;
         both.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         try { both.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
@@ -3932,8 +4209,8 @@ function fakePm(extra = {}) {
     // session actions on a pagehide at window (content-script.js sendPlayerGone); its page script replaces
     // navigator.mediaSession.setActionHandler with its own (an own property) and hands the content script that list
     // whenever it changes, and defines metadata and playbackState as accessors (page-script.js). Both run as the page
-    // starts; opts.dogear: DogEar's hook (an own setActionHandler of its own, for chapter keys) on top, as DogEar's
-    // script runs after this one; opts.late: the shim comes after this script
+    // starts; opts.other: another plugin's hook (an own setActionHandler of its own) on top, as a plugin's script
+    // running after this one would add it; opts.late: the shim comes after this script
     // (the extension reads its settings first), still before jellyfin-web sets its handlers. opts.shim false: a browser
     // without the extension (its own media session; a window listener stands in for any other); opts.session false: no
     // media session at all. jellyfin-web sets its eight handlers once, at start-up (mediaSessionSubscriber.ts), and on
@@ -3954,9 +4231,8 @@ function fakePm(extra = {}) {
             const kept = { metadata: null, playbackState: 'none' };
             ['metadata', 'playbackState'].forEach(k => Object.defineProperty(session, k, { get: () => kept[k], set: v => { kept[k] = v; } }));
         };
-        const dogear = win => { // DogEar's hookMediaSession (audiobooks.js)
+        const otherHook = win => { // another plugin wrapping setActionHandler (an own property)
             const ms = win.navigator.mediaSession, original = ms.setActionHandler.bind(ms);
-            ms.__abpHooked = true;
             ms.setActionHandler = (action, handler) => original(action, handler);
         };
         const s = await setup(fixes, {
@@ -3972,7 +4248,7 @@ function fakePm(extra = {}) {
         });
         const { w, doc } = s;
         if (opts.late) { shim(w); }
-        if (opts.dogear) { dogear(w); }
+        if (opts.other) { otherHook(w); }
         if (opts.session !== false) { MEDIA_ACTIONS.forEach(a => w.navigator.mediaSession.setActionHandler(a, () => {})); }
         const heard = { doc: 0, view: 0 };
         doc.addEventListener('pagehide', e => { if (e.target.classList && e.target.classList.contains('page')) { heard.doc++; } });
@@ -4041,12 +4317,12 @@ function fakePm(extra = {}) {
         app.w.close();
     });
     test('kde-media-keys', async check => {
-        // DogEar wraps setActionHandler too (an own property, as the extension's shim is): 0.16.0.0 took that for the
-        // extension in every browser with DogEar, stopping each page change's pagehide and counting it.
-        const [alone, both] = [await kdeSetup(['kde-media-keys'], { shim: false, dogear: true }), await kdeSetup(['kde-media-keys'], { dogear: true })];
+        // Another plugin may wrap setActionHandler too (an own property, as the extension's shim is): 0.16.0.0 took that
+        // for the extension, stopping each page change's pagehide and counting it.
+        const [alone, both] = [await kdeSetup(['kde-media-keys'], { shim: false, other: true }), await kdeSetup(['kde-media-keys'], { other: true })];
         alone.change(); both.change();
-        check('0.16.1 kde-media-keys: DogEar\'s hook without the extension: the page change goes on to window, nothing counted', alone.ext.gone === 1 && alone.count() === 0 && alone.heard.doc === 1, JSON.stringify(alone.ext) + ' ' + alone.count());
-        check('0.16.1 kde-media-keys: DogEar\'s hook over the extension\'s shim: still kept', both.ext.gone === 0 && both.count() === 1 && both.keeps(), JSON.stringify(both.ext) + ' ' + both.count());
+        check('0.16.1 kde-media-keys: another plugin\'s hook without the extension: the page change goes on to window, nothing counted', alone.ext.gone === 1 && alone.count() === 0 && alone.heard.doc === 1, JSON.stringify(alone.ext) + ' ' + alone.count());
+        check('0.16.1 kde-media-keys: another plugin\'s hook over the extension\'s shim: still kept', both.ext.gone === 0 && both.count() === 1 && both.keeps(), JSON.stringify(both.ext) + ' ' + both.count());
         alone.w.close(); both.w.close();
     });
     test('kde-media-keys', async check => {
@@ -4111,11 +4387,12 @@ function fakePm(extra = {}) {
     // player if playbackManager.isPlayingVideo(); then the router shows the next page (viewhide). opts.fixed: a Jellyfin
     // whose page stops the player if it is on an item at all; opts.fixedAtEnd: one that destroys an ended player at once
     // when nothing plays next. opts.app false: a browser (no window.jmpInfo). opts.slow: plays take that many ms.
+    // opts.player: the player's parts changed (another plugin's, say).
     const EPISODES = [1, 2, 3].map(n => ({ Id: 'ep' + n, Name: 'Episode ' + n, Type: 'Episode', MediaType: 'Video' }));
     const episodeSetup = async (query, opts = {}) => {
         const s = await setup(query, { hash: '#/video', before: win => { if (opts.app !== false) { win.jmpInfo = { settings: {} }; } win.Events = jellyfinEvents(); } });
         const { w, doc } = s, Ev = w.Events, html = !!opts.html;
-        const player = { name: html ? 'Html Video Player' : 'MPV Video Player', id: html ? 'htmlvideoplayer' : 'mpvvideoplayer', isLocalPlayer: true, src: null, element: false, destroys: 0 };
+        const player = Object.assign({ name: html ? 'Html Video Player' : 'MPV Video Player', id: html ? 'htmlvideoplayer' : 'mpvvideoplayer', isLocalPlayer: true, src: null, element: false, destroys: 0 }, opts.player);
         player.currentSrc = () => player.src;
         player.play = item => {
             if (!doc.querySelector('.videoPlayerContainer')) {
@@ -4261,6 +4538,21 @@ function fakePm(extra = {}) {
         await wait(10);
         check('episode-end: ...and that is all: nothing more on later page changes', e.count() === 1);
         e.w.close();
+    });
+    test('episode-end', async check => {
+        // Another plugin's player in the desktop app, its video ending with the next one queued and still current as the
+        // video page closes (its currentSrc emptied, as mpv's is): that plugin's to stop; nothing done or judged here.
+        const other = { id: 'otherplayer', name: 'Other Player' };
+        const runs = await Promise.all([episodeSetup(['episode-end'], { player: other }), episodeSetup('f=&c=episode-end', { player: other })]);
+        for (const e of runs) {
+            e.end();
+            e.leave();
+        }
+        await wait(10);
+        const [on, checked] = runs;
+        check('episode-end: another plugin\'s player left current after Back: not stopped, nothing counted', on.leftovers() === 'container,hide-scroll,current' && on.player.destroys === 0 && on.count() === 0, on.leftovers());
+        check('episode-end check: ...nor judged', !checks(checked.posts).length && checked.count() === 0 && checked.leftovers() === 'container,hide-scroll,current', checks(checked.posts).join() + ' ' + checked.leftovers());
+        runs.forEach(e => e.w.close());
     });
     test('episode-end', async check => {
         const e = await episodeSetup([]);
@@ -6513,10 +6805,12 @@ function fakePm(extra = {}) {
 
     // ================================================================ 0.15: stream-position (#8725)
     // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
-    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS).
-    async function streamChanges(fixes, startOffset = 0) {
+    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS). The player
+    // is jellyfin-web's video player with its <video class="htmlvideoplayer"> (opts.player: its parts changed;
+    // opts.videoClass: its element's class).
+    async function streamChanges(fixes, startOffset = 0, opts = {}) {
         let clock = 7000000;
-        const player = { isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } };
+        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } }, opts.player);
         const pm = fakePm({
             offset: startOffset, reads: [], item: 'film1',
             getCurrentPlayer: () => player,
@@ -6527,7 +6821,7 @@ function fakePm(extra = {}) {
             setAudioStreamIndex(i, p) { this.changeStream(p || player); },
             setSubtitleStreamIndex(i, p) { this.changeStream(p || player); }
         });
-        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="htmlvideoplayer"></video>'; } });
+        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="' + (opts.videoClass || 'htmlvideoplayer') + '"></video>'; } });
         s.w.Events.on(pm, 'playerchange', () => {});
         const video = s.doc.querySelector('video');
         const media = type => video.dispatchEvent(new s.w.Event(type));
@@ -6571,6 +6865,32 @@ function fakePm(extra = {}) {
         t.reload();
         t.pm.setAudioStreamIndex(2);
         check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.pm.reads[1] === 0, t.pm.reads.join());
+        t.s.w.close();
+    });
+    test('stream-position', async check => {
+        // Another plugin's player, with a video element of its own, changing its stream again while that reloads: left to
+        // Jellyfin (0:00, as the bug has it), nothing kept, answered, counted or judged.
+        const runs = await Promise.all(['f=stream-position', 'f=&c=stream-position'].map(f => streamChanges(f, 0, { player: { id: 'otherplayer', name: 'Other Player' }, videoClass: 'otherPlayerVideo' })));
+        for (const t of runs) {
+            t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+            t.reload();
+            t.pm.setAudioStreamIndex(2);
+        }
+        await wait(30);
+        check('stream-position: another plugin\'s player: its second change during the reload read as Jellyfin reads it, nothing done or told', runs.every(t => t.pm.reads.join() === '5060000000,0' && !t.player.__wcfCurrentTime && !appliedCount(t.s.w, 'stream-position') && !checks(t.s.posts).length), runs.map(t => t.pm.reads.join() + ' ' + checks(t.s.posts).join()).join(' | '));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-position', async check => {
+        // Another plugin's video element starting to load while a change of Jellyfin's video player waits for its reload:
+        // not that reload (Jellyfin's element plays on), so a second change is Jellyfin's as it is, and says nothing.
+        const t = await streamChanges('f=&c=stream-position');
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        const theirs = t.s.doc.body.appendChild(t.s.doc.createElement('video'));
+        theirs.className = 'otherPlayerVideo';
+        theirs.dispatchEvent(new t.s.w.Event('loadstart'));
+        t.pm.setAudioStreamIndex(2);
+        await wait(30);
+        check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.pm.reads.join() === '5060000000,5060000000' && !checks(t.s.posts).length && !appliedCount(t.s.w, 'stream-position'), checks(t.s.posts).join());
         t.s.w.close();
     });
     // A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
@@ -7040,6 +7360,22 @@ function fakePm(extra = {}) {
         await later.plays(); // the abandoned load plays after all, on the element taken away
         await later.plays(); // the next item's
         check('stream-stop: a load playing after all once the next item has begun: that item left playing', later.player.destroyed === destroyed && later.videos() === 1 && later.player.all[1].playing && appliedCount(later.s.w, 'stream-stop') === 1, `${later.player.destroyed - destroyed} ${later.videos()}`);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-stop', async check => {
+        // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
+        // during its change is left to Jellyfin as it is (12.4 sets it aside; that plugin handles it for itself): its play
+        // isn't wrapped, nothing is carried out, kept from playing, counted or judged.
+        const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop'].map(f => streamStops(f, { player: { id: 'otherplayer', name: 'Other Player' } })));
+        for (const t of runs) {
+            await t.change();
+            await t.info();
+            await t.stop();
+        }
+        check('stream-stop: another plugin\'s player stopped during a change: its play not wrapped', runs.every(t => t.player.play === t.ownPlay && !t.player.__wcfStop));
+        check('stream-stop: ...the stop set aside by Jellyfin, as 12.4 does: not carried out here', runs.every(t => !t.pm.stops && !t.pm.stopReports.length && t.pm._currentPlayer === t.player && t.player.isChangingStream === true && !appliedCount(t.s.w, 'stream-stop')), runs.map(t => `${t.pm.stops} ${t.pm.stopReports} ${t.player.isChangingStream}`).join(' | '));
+        for (const t of runs) { await t.encodings(); }
+        check('stream-stop: ...the change then going on into Jellyfin\'s play, not kept from it; nothing counted or told', runs.every(t => t.loaded() === 1 && !appliedCount(t.s.w, 'stream-stop') && !checks(t.s.posts).length), runs.map(t => `${t.loaded()} ${checks(t.s.posts)}`).join(' | '));
         runs.forEach(t => t.s.w.close());
     });
     test('stream-stop', async check => {
