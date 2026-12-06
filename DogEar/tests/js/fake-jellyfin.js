@@ -50,9 +50,11 @@
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
  * rejected play(); default 100), library (id → item, for play({ids})).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
- * stops (playbackstop infos), streamInfos (every one given to player.play), changes (changeStream with params or a new
- * stream: {ticks, params, streamInfo}), nativeSeeks, errors ({type, retried, ticks}), messages (error messages shown),
- * playbackInfos (server answers), profiles.
+ * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), streamInfos (every one given to
+ * player.play), changes (changeStream with params or a new stream: {ticks, params, streamInfo}), nativeSeeks, errors
+ * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
+ * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
+ * notification; each goes on to seek, unless it names another player or nothing plays).
  *
  * makeDeps(window, pm, extra): events, loading, appSettings (get/set over a Map of strings; extra.settings),
  * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
@@ -529,8 +531,8 @@ function makePlaybackManager(window, player, options) {
     let playNextAfterEnded = true;
     let sessions = 0;
     const pm = {
-        player: null, reports: [], stops: [], streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
-        playbackInfos: [], profiles: [], playlist: [], index: -1
+        player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
+        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1
     };
 
     // ---- the server's PlaybackInfo, and createStreamInfo
@@ -873,6 +875,7 @@ function makePlaybackManager(window, player, options) {
         return Promise.resolve();
     };
     pm.stop = function () {
+        pm.stopCalls++;
         if (current) {
             playNextAfterEnded = false;
             return current.stop(true, true);
@@ -881,6 +884,21 @@ function makePlaybackManager(window, player, options) {
     };
     pm.seek = function (ticks) { changeStream(Math.max(0, ticks)); };
     pm.seekRelative = function (offsetTicks) { pm.seek(getCurrentTicks() + offsetTicks); };
+    // jellyfin-web's seekPercent and seekMs, on to seek. One for another player (a device this page controls, not
+    // modelled) or with nothing playing goes no further here (jellyfin-web would throw, with no player).
+    const ours = p => !!player && (!p || p === player) && !!player.streamInfo;
+    pm.seekPercent = function (percent, p) {
+        pm.percentSeeks.push(percent);
+        if (ours(p)) {
+            pm.seek(parseInt((pm.duration() || 0) * percent / 100, 10));
+        }
+    };
+    pm.seekMs = function (ms, p) {
+        pm.msSeeks.push(ms);
+        if (ours(p)) {
+            pm.seek(ms * 10000);
+        }
+    };
     pm.getCurrentTicks = () => getCurrentTicks();
     pm.currentTime = () => getCurrentTicks() / 10000;
     pm.duration = function () {
