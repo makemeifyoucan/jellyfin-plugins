@@ -1265,9 +1265,11 @@
     // event unbound, so the audio player stays _currentPlayer with nothing loaded (the video runs in the app's own
     // player, which never becomes current). The next play throws in onPlaybackChanging
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
-    // state: no audio or video plays until the app restarts. A local player that is current with nothing loaded is
-    // that leftover; it is cleared before every play, and once it has sat idle 3 s, looked at when playbackManager
-    // announces a stop (the leftover forms right then) and when the app comes back to the front: no timer runs between.
+    // state: no audio or video plays until the app restarts. One of Jellyfin's own local players that is current with
+    // nothing loaded is that leftover; it is cleared before every play, and once it has sat idle 3 s, looked at when
+    // playbackManager announces a stop (the leftover forms right then) and when the app comes back to the front: no timer
+    // runs between. Another plugin's player left current with nothing loaded is that plugin's to let go: neither cleared
+    // nor judged.
     // Every change of item looks the same for a moment: playbackManager stops the old item (onPlaybackChanging sets its
     // streamInfo to null and announces the stop) and sets the new one only once the server has answered (getItem,
     // PlaybackInfo), so while a play is under way nothing is judged or cleared: from playbackManager.play until the
@@ -1275,10 +1277,10 @@
     // next item (nextTrack and the queue go round play()) until playbackManager announces playbackstart,
     // playbackcancelled or playbackerror; 15 s at most either way. The bug's own play (a video handed to the app's
     // player) settles with the leftover in place, so it is looked at then.
-    // Checking: a video started while audio played is the situation behind the bug. Six seconds on (or once that play
-    // has settled), the audio player having let go (it isn't current any more) is a clean pass; still current with
-    // nothing loaded is the bug. Watching (off): only that leftover is cleared, once seen, which is all this fix ever
-    // does; it just gets reported as well.
+    // Checking: a video started while audio played in Jellyfin's own player is the situation behind the bug. Six seconds
+    // on (or once that play has settled), the audio player having let go (it isn't current any more) is a clean pass;
+    // still current with nothing loaded is the bug. Watching (off): only that leftover is cleared, once seen, which is
+    // all this fix ever does; it just gets reported as well.
     var PLAY_SETTLES = 15000; // a play under way longer than this no longer holds the judgement back
     var staleSince = 0, staleRepairs = 0, staleCheck = null;
     var playsUnderWay = [], changeUnderWay = 0; // the start of each play() not settled yet; of a change of item announced
@@ -1308,7 +1310,7 @@
     function isStale(pm) {
         try {
             var cur = pm && pm._currentPlayer;
-            return !!(cur && cur.isLocalPlayer && !pm.currentItem(cur));
+            return !!(jellyfinPlayer(cur) && !pm.currentItem(cur));
         } catch (e) {
             return false;
         }
@@ -1329,7 +1331,7 @@
 
     function audioPlaying(pm) {
         try {
-            var cur = pm._currentPlayer, item = cur && cur.isLocalPlayer && pm.currentItem(cur);
+            var cur = pm._currentPlayer, item = jellyfinPlayer(cur) && pm.currentItem(cur);
             return item && item.MediaType === 'Audio' ? cur : null;
         } catch (e) {
             return null;
@@ -2551,7 +2553,10 @@
     // handling, which fired the event: the stopped player stays current, and the now-playing bar comes back showing
     // the old item with a play button that does nothing. Now Playing's back step after that line is skipped too.
     // Here, listeners of that one event run each on their own; when one failed and none asked to go back, the back
-    // step Now Playing meant to take is taken. Every other event goes to Jellyfin's own trigger unchanged.
+    // step Now Playing meant to take is taken. Every other event goes to Jellyfin's own trigger unchanged, and so does
+    // the stop of another plugin's local player (its own event, or playbackManager's naming it): that plugin guards
+    // its own, whichever of the two wrapped Events.trigger first. Jellyfin's own players' stops are taken here, remote
+    // ones' (a cast's) included.
     // Checking: a player's stop with nothing next while Now Playing is open in the phone layout is the situation behind
     // the bug; every listener getting through it is a clean pass, one failing with a TypeError (item.Type on undefined,
     // whatever the browser words it) is the bug. A listener failing anywhere else is still contained, but says nothing
@@ -2585,14 +2590,22 @@
         }
     }
 
-    // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is Jellyfin's own trigger.
+    // Whether a stop is another plugin's player's: a local player that isn't one of Jellyfin's, named by
+    // playbackManager's stop (its .player) or firing its own (obj).
+    function otherPlayersStop(obj, state) {
+        var player = state.player || obj;
+        return !!player && !!player.isLocalPlayer && !jellyfinPlayer(player);
+    }
+
+    // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is the trigger it found
+    // (Jellyfin's own, or another plugin's wrapper of it).
     function onStopEvent(obj, args, dispatch) {
         var type = 'playbackstop';
         var list = obj && obj._callbacks && obj._callbacks[type];
-        if (!Array.isArray(list)) {
-            return dispatch();
-        }
         var state = (args && args[0]) || {};
+        if (!Array.isArray(list) || otherPlayersStop(obj, state)) {
+            return dispatch(); // another plugin's player: untouched, neither contained nor judged
+        }
         var situation = stopSituation(state, list);
         if (watching('nowplaying-stop')) {
             try {
@@ -2650,11 +2663,7 @@
     FIXES['nowplaying-stop'] = function () {
         // jellyfin-web sets window.Events as it starts
         whenSet('Events', function (ev) {
-            var wrapper = onTrigger(ev, 'playbackstop', onStopEvent);
-            if (wrapper) {
-                // DogEar before 1.8 carried its own copy of this guard: it sees this one and stands down
-                wrapper.__abpGuarded = true;
-            }
+            onTrigger(ev, 'playbackstop', onStopEvent);
         });
         // found, foundPm says whether a video plays
         withPlaybackManager(noop);
@@ -3519,7 +3528,9 @@
     // previousTrack: the up-next prompt, the page's buttons, autoplay, when playbackManager has one to play), which may
     // still be on its way. The page staying
     // open at the end is left as Jellyfin has it (its Next button still plays the next episode there). Only in the
-    // desktop app (window.jmpInfo, set by its script as each page is created, ahead of this one).
+    // desktop app (window.jmpInfo, set by its script as each page is created, ahead of this one), and only for
+    // Jellyfin's own video players there (its mpv player, jellyfin-web's html one): another plugin's player is that
+    // plugin's to stop.
     // Checking: the video page closing after such an end, with jellyfin-web's own test missing the ended player (or the
     // player let go already), is the situation; the player let go with nothing of it left (no .videoPlayerContainer, no
     // hide-scroll) is a clean pass, still current on the ended episode is the bug. jellyfin-web's html player (mpv
@@ -3530,6 +3541,7 @@
     // { pm, player, id }: an episode that ended with the next video queued, until the next start, stop, Next or Previous
     var endedEpisode = null;
     var MPV_PLAYER = 'mpvvideoplayer'; // the app's player (its mpvVideoPlayer.js)
+    var EPISODE_PLAYERS = [MPV_PLAYER, 'htmlvideoplayer']; // Jellyfin's own video players in the desktop app
 
     // Jellyfin Desktop: its script, run as each page is created (ahead of this one), sets window.jmpInfo.
     function desktopApp() {
@@ -3553,10 +3565,12 @@
         return left;
     }
 
-    // playbackManager's stop: a local player's that names a next video notes the episode; any other forgets it.
+    // playbackManager's stop: one of Jellyfin's video players' that names a next video notes the episode; any other
+    // forgets it.
     function onEpisodeStop(pm, info) {
         var player = info && info.player, item = info && info.state && info.state.NowPlayingItem;
-        endedEpisode = player && player.isLocalPlayer && info.nextItem && info.nextMediaType === 'Video' && item
+        var ours = jellyfinPlayer(player) && EPISODE_PLAYERS.indexOf(player.id) >= 0;
+        endedEpisode = ours && info.nextItem && info.nextMediaType === 'Video' && item
             ? { pm: pm, player: player, id: idOf(item.Id) } : null;
     }
 
@@ -5015,7 +5029,10 @@
     // playing while a later change's is still to come (it hasn't started loading) leaves the position kept for that one,
     // so a third quick change, during the second reload, still finds it. A kept position belongs to its item and player,
     // and a seek replaces it; a change that reloads nothing within 15 s lets it go, so no later, unrelated reload
-    // (another video's, a seek's) takes it.
+    // (another video's, a seek's) takes it. Only jellyfin-web's video player and its element (video.htmlvideoplayer),
+    // whose reload the kept position waits for: Jellyfin's other players reload no video element on the page (the audio
+    // player reloads its <audio>, which this fix has never followed; the desktop app's and the Android app's players
+    // play outside the page). Another plugin's player and its element are left alone.
     // Checking: a change during a reload where Jellyfin's own position is over 10 s off the kept one is the bug; one
     // where it agrees is a clean pass. Watching (off): Jellyfin's position is used, and the bug reported.
     var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'];
@@ -5069,8 +5086,13 @@
         return true;
     }
 
+    // Whether a media event is from jellyfin-web's video element, whose reload a kept position waits for.
+    function keptPositionVideo(el) {
+        return !!el && typeof el.matches === 'function' && el.matches('video.htmlvideoplayer');
+    }
+
     function beforeStreamChange(pm, player, name) {
-        if (!player || !player.isLocalPlayer) {
+        if (!jellyfinPlayer(player) || player.id !== 'htmlvideoplayer') {
             return;
         }
         var now = readPosition(pm, player);
@@ -5105,7 +5127,7 @@
         // Media events don't bubble; on the document in the capture phase they are seen for every video element.
         document.addEventListener('loadstart', function (e) {
             var p = reloadPending;
-            if (p && e.target && e.target.tagName === 'VIDEO') {
+            if (p && keptPositionVideo(e.target)) {
                 if (p.reloading || Date.now() - p.since <= RELOAD_STARTS) {
                     p.reloading = true;
                     p.expected = Math.max(0, p.expected - 1);
@@ -5117,7 +5139,7 @@
         }, true);
         document.addEventListener('playing', function (e) {
             var p = reloadPending;
-            if (p && p.reloading && e.target && e.target.tagName === 'VIDEO') {
+            if (p && p.reloading && keptPositionVideo(e.target)) {
                 if (p.expected > 0) {
                     p.reloading = false; // a later change's reload is still to start: kept for it
                 } else {
@@ -5281,14 +5303,18 @@
     // Once a player is stopped, a reload reaching it before its next item's play is a change left over (stopped during
     // the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream the stop cleared), and isn't
     // started: its play never answers (an answer would have Jellyfin report the item playing again).
+    // Only Jellyfin's own players: another plugin's player that playbackManager drives the same way (a stream change
+    // with isChangingStream) handles a stop during the change itself, so nothing is done or judged for it, and its play
+    // isn't wrapped.
     // Checking: a stop set aside is the bug, and so is a change left over after a stop (both repaired); a stop Jellyfin
     // handled with the flag set is a clean pass. Watching: the bug reported, and repaired from then on.
     var stopAsked = null; // the player a playbackManager.stop is stopping, until its 'stopped' (or that stop settling)
     var stopsHeard = 0; // playbackManager's playbackstop events (onPlaybackStopped fires one for each stop it handles)
 
-    // jellyfin-web's 'stopped' from a player: one fired while playbackManager.stop stops that player is the user's.
+    // jellyfin-web's 'stopped' from a player: one fired while playbackManager.stop stops that player (one of Jellyfin's
+    // own) is the user's.
     function onStopped(player, args, dispatch) {
-        if (!player || player !== stopAsked || !player.isLocalPlayer) {
+        if (!player || player !== stopAsked || !jellyfinPlayer(player)) {
             return dispatch();
         }
         stopAsked = null; // one stop, one 'stopped'
@@ -5354,7 +5380,8 @@
         }
     }
 
-    // A local player's play (onPlay): an item's first stream ends what a stop left; a reload after a stop isn't started.
+    // The play of one of Jellyfin's own players (onPlay): an item's first stream ends what a stop left; a reload after a
+    // stop isn't started.
     function stopPlay(streamInfo, play, player) {
         var reloading = isReload(streamInfo);
         if (!reloading) {
@@ -5428,7 +5455,7 @@
             stopsHeard++;
         });
         onPlaybackEvent(pm, 'playbackstart', function (e, player) {
-            if (player && player.isLocalPlayer) {
+            if (jellyfinPlayer(player)) {
                 try {
                     onPlay(player, '__wcfStop', stopPlay);
                 } catch (x) { /* the item plays all the same */ }
