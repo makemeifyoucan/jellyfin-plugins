@@ -572,6 +572,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="dashboard-live">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDashboardLive"><span>Dashboard's Activity and Devices not updating</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With the dashboard left open, its Activity list never changes, and under Devices someone who closed the page or the app, or signed out, stays on as if still playing, until the page is reloaded.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Since Jellyfin 10.11 the dashboard adds and updates devices as the server reports them, but never takes one away, and doesn't listen for new activity at all. The fix takes a device off once the server stops listing it, or once it has been idle for a minute and a half (Jellyfin's own rule for that list), and fetches the Activity list again when the server reports a new entry, as Jellyfin did up to 10.10. Every browser and app the dashboard is used from. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/7561" target="_blank" rel="noopener">jellyfin-web #7561</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-rows">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -605,6 +621,38 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="library-flash">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLibraryFlash"><span>Library shows in Name order for a moment</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Opening a library, its items show briefly in Name order with the default filters, then jump to the sort and filters you chose for it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin remembers each library's sort and filters, but as you open a library it first asks for the items with the settings of the page before, and shows them if it still has them from earlier, before it reads the library's own. The fix makes that first look come up empty, so the library shows its loading spinner and then its items in your order. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8489" target="_blank" rel="noopener">jellyfin-web #8489</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="random-sort">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixRandomSort"><span>Library sorted by Random keeps reshuffling</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A library sorted by Random comes up in a new order at every track change, after marking something played, and when you go back to it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin asks the server for the library's items again whenever something is played or marked, and when you come back to it after a minute, and the server shuffles them anew each time. The fix keeps the order you were shown and updates the played and favourite marks in it. The library shuffles anew when you choose Random again, reload the page, or delete or edit items. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8892" target="_blank" rel="noopener">jellyfin-web #8892</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="stream-position">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -614,6 +662,21 @@
                                                 <summary class="button-link focusable">Details</summary>
                                                 <div>Until the new stream starts, Jellyfin still uses the old stream's starting point, so a second change reads the position as that start. The fix keeps the position from before the first change for any change made while the video reloads. Jellyfin issue:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8725" target="_blank" rel="noopener">jellyfin-web #8725</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="stream-speed">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamSpeed"><span>Playback speed back to 1x after a quality, audio or subtitle change</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Changing the quality, the audio track or a burned-in subtitle while a video plays faster or slower puts it back at normal speed, and the speed menu shows 1x, though the next video plays at your speed again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Each of these changes makes the player load the video again, and a video loaded again starts at normal speed. Jellyfin sets your speed again only when the next video starts, not after such a reload; the same happens when Jellyfin switches a video that failed to play to a converted one. The fix sets your speed again as soon as the reloaded video plays. A speed you pick while it loads is kept, and SyncPlay's own speed changes are left alone. Every browser, and the Android app with its Web player; the app's own player, which no plugin can reach, has a similar report (jellyfin-android #1023). Not reported to Jellyfin for the web player.</div>
                                             </details>
                                         </div>
                                     </td>
@@ -631,6 +694,22 @@
                                                 <div>Each time a player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix, on the server, puts your choice back as soon as a report undoes it, so it sticks and every app shows it. Every app: the web client, the Android and Android TV apps, Swiftfin, Kodi and the others. Jellyfin issues:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="still-watching">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStillWatching"><span>"Are you still watching?" right after you chose the next episode</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With the Still Watching Prompt turned on (Settings › Playback), Jellyfin asks "Are you still watching?" even when you have just skipped to the next or previous episode yourself.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin counts the episodes that play one after another, and once enough have played over a long enough time it asks before each next one, even one you just chose with Next, Previous, a media key or Start Now. The fix lets an episode you chose start the count over, as answering the question does, so Jellyfin asks only after that many episodes have played on by themselves. Episodes that play on by themselves are counted as before; any other Next or Previous counts as your choice, including one from the Android app's notification, headphones, or a remote control on another device. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8492" target="_blank" rel="noopener">jellyfin-web #8492</a>.</div>
                                             </details>
                                         </div>
                                     </td>
@@ -671,6 +750,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="movie-posters">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixMoviePosters"><span>Movies shown as squares instead of posters (Movies tab)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">In a movies library's Movies tab, every movie shows as a square instead of a poster when many of them have squarish pictures, or none has a picture of known size.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's newer layout picks one card shape for the whole page from the pictures on it: when half or more of them are squarish (concert films, home videos, fan art), or none has a known size, every movie is shown as a square. The older layout always showed posters. The fix shows them as posters again, at a poster's size; a picture of another shape fills the poster, with its sides cut off. Only on the Movies tab with the Primary image type (the default); the other image types keep their own shapes, and the TV layout isn't affected. Computers, phones and the Android app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8485" target="_blank" rel="noopener">jellyfin-web #8485</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="cast-repair">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -698,6 +793,22 @@
                                                 <div>The server refuses the user's requests without saying it is the schedule, and Jellyfin signs out only a refusal that says so, and only for some of its requests; the message it means to show then never appears. The fix has the server say so (other apps can read it too), and the web client sign out at the first refused request, with Jellyfin's message. Administrators aren't affected. Every browser and the Android app. Jellyfin issues:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/17740" target="_blank" rel="noopener">jellyfin #17740</a>,
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/4447" target="_blank" rel="noopener">jellyfin-web #4447</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="keep-sign-in">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixKeepSignIn"><span>Signed out when the server can't answer for a moment as Jellyfin opens</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Opening or reloading Jellyfin while the server can't answer for a moment (an error from a proxy in front of it, a dropped connection, a page reloaded quickly in some browsers) forgets your sign-in, and you have to sign in again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>As it opens, Jellyfin checks that your saved sign-in still works, and forgets it if the check fails for any reason, not only when the server refuses it. The fix asks the server again, for up to a minute and a half while Jellyfin shows its loading circle, and lets Jellyfin forget the sign-in only if the server refuses it or still can't answer. Every browser and the Android app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8905" target="_blank" rel="noopener">jellyfin-web #8905</a>.</div>
                                             </details>
                                         </div>
                                     </td>

@@ -51,11 +51,20 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a library opens straight in its saved sort and filters, which jellyfin-web 12.x shows for a moment in Name order with the default settings first (jellyfin-web #8489).</summary>
+    public bool FixLibraryFlash { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a library sorted by Random keeps its order until the sort is changed, which jellyfin-web 12.x reshuffles at every track change and on coming back to it (jellyfin-web #8892).</summary>
+    public bool FixRandomSort { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the Android app, a link to another site opens in the phone's browser instead of inside the app with no way back (jellyfin-web #8394).</summary>
     public bool FixAppLinks { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether changing quality, audio or subtitles while the video is still loading from a change keeps the position instead of starting at 0:00 (jellyfin-web #8725).</summary>
     public bool FixStreamPosition { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether the web player keeps the playback speed when a quality, audio or subtitle change (or the retry after a playback error) reloads the video, instead of dropping back to 1x (not reported for the web player; jellyfin-android #1023 reports it in the app's own player).</summary>
+    public bool FixStreamSpeed { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether, in the Android app, a video the app's web view refused to start without a tap (SyncPlay, "Play on") starts at the next tap (jellyfin-android #2259).</summary>
     public bool FixAppAutoplay { get; set; } = true;
@@ -96,17 +105,29 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether an episode the user chose (Next, Previous, a media key, Up Next's Start Now) starts the Still Watching Prompt's count over, instead of being asked about as one that played on by itself (jellyfin-web #8492).</summary>
+    public bool FixStillWatching { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a query refused while signing out (401), which jellyfin-web keeps as a fresh empty answer for a minute and across reloads, is marked stale, so the server name and the rest are fetched again at the next sign-in (jellyfin-web #8753).</summary>
     public bool FixServerName { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether, in Dashboard › Users, a user saved on the Access or Parental Control tab is loaded again, so saving the Profile tab afterwards doesn't put the old access and parental settings back.</summary>
     public bool FixUserPolicy { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a dashboard left open keeps up: its Devices list drops the sessions the server no longer lists as active, and its Activity list is fetched again when the server reports a new entry (jellyfin-web #7561).</summary>
+    public bool FixDashboardLive { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, while the display language isn't the browser's, the server socket and the API client's requests ask the server for the display language, so its text (scheduled tasks, track names) isn't in the browser's (jellyfin #18516, jellyfin-web #8708).</summary>
     public bool FixUiLanguage { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the modern layout, a movies library's Movies tab with the Primary image type shows its movies as posters, where jellyfin-web draws them as squares when half or more of the page's pictures are squarish, or none has a known size (jellyfin-web #8485).</summary>
+    public bool FixMoviePosters { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, once a signed-in user's access schedule has ended, the server's refusals say so (X-Application-Error-Code: ParentalControl) and the web client signs them out with Jellyfin's "Access restricted" message, instead of showing empty pages (jellyfin #17740, jellyfin-web #4447).</summary>
     public bool FixParentalRefusal { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether jellyfin-web's check of the saved sign-in as it starts is asked again while the server can't answer (a network failure, 408, 429 or 5xx, for up to 90 s), instead of the sign-in being forgotten (jellyfin-web #8905).</summary>
+    public bool FixKeepSignIn { get; set; } = true;
 
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs

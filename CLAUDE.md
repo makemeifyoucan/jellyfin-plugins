@@ -62,6 +62,28 @@ build or change a page, start a new plugin's page from that pattern, and give it
 When a page needs something the design doesn't cover yet, say so to the user and add it to both, so the next
 conversation finds it.
 
+## Web Client Fixes: the bug ledger
+
+Web Client Fixes keeps a record of every Jellyfin bug it has looked at, in the user's **WCF Bug Ledger** page in Claude:
+https://claude.ai/artifact/14npUcc6S6n5mNATo2JxMu. Read and write it with the ArtifactData tool, collection `bugs`. There
+is one document per fix (`fix-<fix id>`, with every issue it covers) and one per other bug (`web-N`, `android-N`,
+`server-N`). Each document has a `status`:
+- `fixed`: a fix ships
+- `chosen`: picked to implement
+- `candidate`: still being weighed
+- `rejected`: not fixable here, with the reason
+- `retired`: Jellyfin fixed it and the fix was removed
+
+The page's *How the ledger is kept* section names the fields.
+
+- **Before proposing or researching a bug**, look it up: `query` with `where` `[["issues", "array-contains",
+  "jellyfin-web #1234"]]` (or `jellyfin-android #N`, `jellyfin #N`). Skip bugs already `rejected` unless something
+  has changed, and say what changed.
+- **Record every verdict**, whether a new candidate, a rejection or a fix shipped, with `set` (a new document) or
+  `update` (passing `if_version`). Set `updated` to today and `by` to your branch.
+- When a release ships a fix, set its bug to `fixed` with `fix` and `since`.
+- This is a record, not open work: the work itself still goes in *Plugin TODOs*.
+
 ## Open work: Plugin TODOs
 
 Every plugin's open work (fixes waiting for a release or a device, known limitations, ideas, upstream patches) lives in
