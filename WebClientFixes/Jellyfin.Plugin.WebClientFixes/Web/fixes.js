@@ -3167,9 +3167,9 @@
     // alone, so this never sees it. Only where the extension's media session shim is on the page: its page script
     // replaces setActionHandler with its own and defines metadata and playbackState as accessors, all own properties of
     // navigator.mediaSession (a browser's own are on MediaSession's prototype). An own setActionHandler alone isn't
-    // the extension: DogEar wraps it too, for its chapter keys (0.16.0.0 took every browser with DogEar for Plasma's).
-    // The extension listens for none of jellyfin-web's other page events (pagebeforehide, pageshow), and they are left
-    // as they are.
+    // the extension: DogEar wraps it too, for its chapter keys (0.16.0.0 took every browser with DogEar for Plasma's),
+    // and so does still-watching, to note the media keys. The extension listens for none of jellyfin-web's other page
+    // events (pagebeforehide, pageshow), and they are left as they are.
     // Checking: a page change (jellyfin-web's viewhide, sent just before its pagehide) with the shim on the page is the
     // situation; its pagehide reaching the document on its way to window is the bug (and it stops there, as the fix
     // always does), none on its way there a clean pass. Watching (off): the bug is caught at the document as well, so it
@@ -4740,6 +4740,131 @@
 
     FIXES['stream-speed'] = function () {
         withPlaybackManager(hookStreamSpeed);
+    };
+
+    // ================================================================== fix: still-watching: jellyfin-web #8492
+    //
+    // Every web client with the Still Watching Prompt on (Settings › Playback; off by default, kept per device): "Are you
+    // still watching?" comes up right after the user chose the next episode themselves (Next on the player or the
+    // now-playing bar, Shift+N, a media key, Up Next's Start Now, Previous). The Still Watching plugin
+    // (plugins/stillWatching/plugin.ts, a preplay interceptor) starts its session over only for a play's first item
+    // (isFirstItem) or once the question is answered; when the session has lasted the set time and the set number of
+    // episodes has played (by default 90 min and 3), it asks before every episode. playbackManager's nextTrack and
+    // previousTrack, the user's and the automatic one at an episode's end alike, call playInternal with the previous
+    // media source, so isFirstItem is false (`playOptions.isFirstItem || !prevSource`). A pick from the queue
+    // (setCurrentPlaylistItem) passes none, so it starts a session already.
+    // Here the plugin is taken as pluginManager registers it (Events.trigger(pluginManager, 'registered', [plugin]),
+    // through onTrigger: jellyfin-web sets window.Events before it loads its plugins), and its intercept is wrapped on
+    // that instance: an episode reaching it within 3 s of the user's own input, with isFirstItem false, gets a copy of the
+    // options with isFirstItem true, so the plugin starts its session over there, as when the question is answered, and
+    // doesn't ask. An episode that plays on by itself is counted and asked about as before. The user's input: a press,
+    // tap, click or key the browser marks trusted (captured on window), a gamepad button (jellyfin-web raises those as
+    // keys of its own, untrusted: gamepadtokey.js), and a media key (the Next and Previous handlers jellyfin-web gives
+    // the media session, mediaSessionSubscriber.ts, note it first: setActionHandler is wrapped as this script starts,
+    // ahead of jellyfin-web, over the Plasma Browser Integration's own; DogEar's, set later, goes over this one). Within
+    // 3 s: the plugin hears the play a moment after the input (Start Now waits for Up Next's 300 ms fade; the
+    // interceptors before it answer at once), and a play that starts by itself just after the user touched something
+    // finds them there anyway. Only while the prompt is on for the user ('<user id>-stillWatchingPrompt' in
+    // localStorage, as userSettings reads it), and for episodes, the only items the plugin asks about. Nothing of
+    // playbackManager is wrapped and no item's playOptions changed: SyncPlay's swaps of nextTrack are left alone, and
+    // remote players never reach the plugin. In the Android app, Next in the media notification or on a headset
+    // (RemotePlayerService calls playbackManager.nextTrack() from outside the page) brings no input, so it is asked
+    // about as an episode that played on by itself, and so is a Next sent from another device by remote control
+    // (serverNotifications.js).
+    // Not checked: with the fix on, Jellyfin's decision is never seen (the plugin makes it inside its intercept, on an
+    // episode the user chose that reaches it as a new start); with it off, only the question showing would tell.
+    var STILL_WATCHING = 'still-watching'; // the plugin's id (plugins/stillWatching/constants.ts)
+    var STILL_WATCHING_KEY = '-stillWatchingPrompt'; // the end of userSettings' '<user id>-stillWatchingPrompt'
+    var USER_INPUT = 3000; // an episode starting this soon after the user's own input is theirs
+    var inputAt = 0; // when the user last pressed, tapped, clicked, typed, or used a gamepad or a media key
+
+    function noteInput(e) {
+        if (e.isTrusted || /^Gamepad/.test(e.key)) {
+            inputAt = Date.now();
+        }
+    }
+
+    // Whether the prompt is on for the user (userSettings.stillWatchingPrompt: missing or 'disabled' when it's off).
+    function stillWatchingOn() {
+        try {
+            var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+            var value = user && window.localStorage.getItem(user + STILL_WATCHING_KEY);
+            return !!value && value !== 'disabled';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // The media keys: the Next and Previous handlers given to the media session note the input before they run.
+    function hookMediaKeys() {
+        var session = navigator.mediaSession, set = session && session.setActionHandler;
+        if (typeof set !== 'function') {
+            return;
+        }
+        try {
+            session.setActionHandler = function (action, handler) {
+                var given = handler;
+                if (typeof handler === 'function' && (action === 'nexttrack' || action === 'previoustrack')) {
+                    given = function () {
+                        inputAt = Date.now();
+                        return handler.apply(this, arguments);
+                    };
+                }
+                return set.call(session, action, given);
+            };
+        } catch (e) { /* a session that keeps its own: media keys aren't noted */ }
+    }
+
+    // Whether the plugin is about to judge an episode the user chose, as a play that isn't a first item.
+    function userChose(options) {
+        var item = options && options.item;
+        return repairing(STILL_WATCHING) && !!item && item.Type === 'Episode' && !options.isFirstItem &&
+            Date.now() - inputAt <= USER_INPUT && stillWatchingOn();
+    }
+
+    // What the plugin had counted since its session began, for the log (its own fields; nothing where they differ).
+    function sessionSoFar(plugin) {
+        var played = plugin.playedItems && plugin.playedItems.size, since = plugin.sessionStartTime;
+        if (typeof played !== 'number' || !since || typeof since.getTime !== 'function') {
+            return '';
+        }
+        return ' (it had counted ' + played + ' episode' + (played === 1 ? '' : 's') + ' in ' + Math.round((Date.now() - since.getTime()) / 60000) + ' min)';
+    }
+
+    function hookStillWatching(plugin) {
+        var intercept = plugin.intercept;
+        if (typeof intercept !== 'function' || intercept.__wcfStillWatching) {
+            return;
+        }
+        var wrapped = function (options) {
+            var chosen = false;
+            try {
+                chosen = userChose(options);
+                if (chosen) {
+                    applied(STILL_WATCHING, 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin));
+                }
+            } catch (e) { /* as Jellyfin has it */ }
+            return chosen ? intercept.call(this, copyOf(options, { isFirstItem: true })) : intercept.apply(this, arguments);
+        };
+        wrapped.__wcfStillWatching = true;
+        plugin.intercept = wrapped;
+        W.found.stillWatching = true;
+    }
+
+    FIXES['still-watching'] = function () {
+        ['pointerdown', 'mousedown', 'touchstart', 'keydown'].forEach(function (type) {
+            window.addEventListener(type, noteInput, { capture: true, passive: true });
+        });
+        hookMediaKeys(); // before jellyfin-web sets its handlers
+        whenSet('Events', function (ev) {
+            onTrigger(ev, 'registered', function (obj, args, dispatch) {
+                var plugin = args && args[0];
+                if (plugin && plugin.id === STILL_WATCHING) {
+                    hookStillWatching(plugin);
+                }
+                return dispatch();
+            });
+        });
     };
 
     // ================================================================== fix: server-name: jellyfin-web #8753

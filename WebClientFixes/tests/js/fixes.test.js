@@ -6345,6 +6345,224 @@ function fakePm(extra = {}) {
         s.w.close();
     });
 
+    // ================================================================ still-watching (jellyfin-web #8492)
+    // jellyfin-web 12.4's Still Watching Prompt as far as a skip goes. index.jsx sets window.Events after this script has
+    // started (opts.eventsFirst: before), then loads the plugins: pluginManager registers each with
+    // Events.trigger(pluginManager, 'registered', [plugin]). The plugin (plugins/stillWatching/plugin.ts, its methods on
+    // the prototype) starts its session over for a first item (isFirstItem); asks before an episode once the session has
+    // lasted the set time and the set number of episodes has played (or the user has been idle that long, opts.idle); on
+    // Continue starts over. Its setting is the device's '<user id>-stillWatchingPrompt' (opts.prompt; none: off).
+    // playbackManager (playbackmanager.js) reaches the interceptors in priority order through playInternal, which sets
+    // isFirstItem = playOptions.isFirstItem || !prevSource and copies the options as the play starts: nextTrack and
+    // previousTrack pass the previous source, setCurrentPlaylistItem none, and the automatic advance at an episode's end
+    // is nextTrack too. heard: what each interceptor was given; asked: the episodes the plugin asked about. The page's
+    // clock is the test's (tick). The user's own input is trusted as the browser marks it: jsdom's dispatchEvent() marks
+    // every event untrusted, as a script's is, and its own dispatch keeps an event's flag (as its events.js fires them).
+    const implOf = require('jsdom/lib/jsdom/living/generated/utils').implForWrapper;
+    const PROMPTS = { short: [2, 1], default: [3, 1.5], long: [5, 2.5], veryLong: [8, 4] }; // [episodes, hours]: constants.ts
+    async function stillWatching(fixes, opts = {}) {
+        const HOUR = 3600000;
+        let clock = 1800000000000;
+        const now = () => clock;
+        const heard = [], asked = [], played = [];
+        const s = await setup(fixes, {
+            before: win => {
+                win.Date.now = now;
+                win.ApiClient.getCurrentUserId = () => 'user1';
+                if (opts.prompt) { win.localStorage.setItem('user1-stillWatchingPrompt', opts.prompt); }
+                if (opts.session) { opts.session(win); }
+                if (opts.eventsFirst) { win.Events = jellyfinEvents(); }
+            }
+        });
+        const { w } = s;
+        class StillWatchingPlugin {
+            constructor() { this.name = 'Still Watching'; this.id = 'still-watching'; this.type = 'preplayintercept'; this.priority = 10; this.playedItems = new Set(); }
+            resetSession() { this.sessionStartTime = new w.Date(now()); this.playedItems.clear(); }
+            intercept({ isFirstItem, item }) {
+                heard.push(item.Id + (isFirstItem ? ':first' : ''));
+                if (isFirstItem) { this.resetSession(); }
+                const option = w.localStorage.getItem('user1-stillWatchingPrompt') || 'disabled';
+                if (option === 'disabled' || item.Type !== 'Episode') { return Promise.resolve(); }
+                const duration = PROMPTS[option][1] * HOUR, session = this.sessionStartTime ? now() - this.sessionStartTime.getTime() : 0;
+                if (session >= duration && ((opts.idle || 0) >= duration || this.playedItems.size >= PROMPTS[option][0])) {
+                    asked.push(item.Id);
+                    return Promise.resolve().then(() => { this.resetSession(); this.playedItems.add(item.Id); });
+                }
+                this.playedItems.add(item.Id);
+                return Promise.resolve();
+            }
+        }
+        const plugin = new StillWatchingPlugin();
+        const validation = { name: 'Playback validation', type: 'preplayintercept', id: 'playaccessvalidation', priority: -2, intercept(o) { heard.push('validation' + (o.isFirstItem ? ':first' : '')); return Promise.resolve(); } };
+        const pluginManager = { pluginsList: [] };
+        if (!opts.eventsFirst) { w.Events = jellyfinEvents(); }
+        [validation, plugin, { name: 'Html Video Player', type: 'mediaplayer', id: 'htmlvideoplayer' }].forEach(p => {
+            pluginManager.pluginsList.push(p);
+            w.Events.trigger(pluginManager, 'registered', [p]);
+        });
+        const episodes = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ Id: 'e' + n, Type: opts.type || 'Episode', MediaType: 'Video', PlaylistItemId: 'p' + n }));
+        let index = -1, lastOptions = null;
+        const playInternal = (i, playOptions, prevSource) => {
+            const item = episodes[i];
+            playOptions.fullscreen = playOptions.fullscreen !== false;
+            playOptions.isFirstItem = playOptions.isFirstItem || !prevSource;
+            lastOptions = playOptions;
+            const options = Object.assign({}, playOptions, { mediaType: item.MediaType, item });
+            pluginManager.pluginsList.filter(p => p.type === 'preplayintercept').sort((a, b) => (a.priority || 0) - (b.priority || 0))
+                .reduce((p, interceptor) => p.then(() => interceptor.intercept(options)), Promise.resolve())
+                .then(() => { index = i; played.push(item.Id); }, () => {});
+        };
+        const source = { Id: 'source' };
+        const pm = {
+            play() { episodes[0].playOptions = { fullscreen: true }; playInternal(0, episodes[0].playOptions); },
+            nextTrack() { if (episodes[index + 1]) { playInternal(index + 1, episodes[index + 1].playOptions || { fullscreen: true }, source); } },
+            previousTrack() { if (index > 0) { playInternal(index - 1, Object.assign(episodes[index - 1].playOptions || { fullscreen: true }, { startPositionTicks: 0 }), source); } },
+            setCurrentPlaylistItem(id) { const i = episodes.findIndex(e => e.PlaylistItemId === id); playInternal(i, episodes[i].playOptions || { fullscreen: true }); }
+        };
+        // n episodes played one after another (the first started, then automatic advances), then hours on into the last.
+        const watch = async (n, hours) => {
+            pm.play();
+            await wait(0);
+            for (let k = 1; k < n; k++) { pm.nextTrack(); await wait(0); }
+            clock += hours * HOUR;
+        };
+        const skip = async (how = 'nextTrack', arg) => { pm[how](arg); await wait(0); };
+        const user = (type = 'pointerdown', init = {}) => {
+            const Ev = /^key/.test(type) ? w.KeyboardEvent : (w.PointerEvent || w.MouseEvent);
+            const ev = new Ev(type, Object.assign({ bubbles: true }, init));
+            implOf(ev).isTrusted = true;
+            implOf(w.document.body)._dispatch(implOf(ev));
+        };
+        const count = () => appliedCount(w, 'still-watching');
+        return Object.assign(s, { plugin, StillWatchingPlugin, pm, heard, asked, played, watch, skip, user, count, tick: ms => { clock += ms; }, lastOptions: () => lastOptions });
+    }
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        check('0.18.2 still-watching: the plugin taken as pluginManager registers it, its intercept wrapped on the instance', sw.plugin.intercept !== sw.StillWatchingPlugin.prototype.intercept && sw.w.__webClientFixes.found.stillWatching === true);
+        await sw.watch(3, 2);
+        check('0.18.2 still-watching: (Jellyfin: three episodes played on by themselves, no question yet)', sw.played.join() === 'e1,e2,e3' && !sw.asked.length && sw.heard.join() === 'validation:first,e1:first,validation,e2,validation,e3', sw.heard.join());
+        sw.user('pointerdown');
+        sw.tick(400);
+        await sw.skip();
+        check('0.18.2 still-watching: Next pressed by the user: the plugin hears the episode as a new start and doesn\'t ask', sw.played.join() === 'e1,e2,e3,e4' && !sw.asked.length && sw.heard.slice(-1)[0] === 'e4:first', sw.heard.join());
+        check('0.18.2 still-watching: ...only the plugin\'s copy says so: Jellyfin\'s play options and the other interceptor keep it false', sw.lastOptions().isFirstItem === false && sw.heard.slice(-2)[0] === 'validation');
+        check('0.18.2 still-watching: counted, with what the plugin had counted', sw.count() === 1 && /^started Still Watching's count over at an episode the user chose, instead of asking \(it had counted 3 episodes in 120 min\)$/.test(appliedDetails(sw.w, 'still-watching')[0]), appliedDetails(sw.w, 'still-watching').join());
+        // From there, episodes playing on by themselves (each 40 minutes on) are counted, and asked about once due.
+        for (let k = 0; k < 3; k++) {
+            sw.tick(2400000);
+            await sw.skip();
+        }
+        check('0.18.2 still-watching: from there, episodes playing on by themselves are counted, and asked about once due', sw.asked.join() === 'e7' && sw.heard.slice(-1)[0] === 'e7' && sw.count() === 1, sw.heard.join());
+        await wait(20);
+        check('0.18.2 still-watching: nothing told the server beyond the count (not checked)', !checks(sw.posts).length);
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        sw.user('keydown', { key: 'N', shiftKey: true });
+        sw.tick(3001);
+        await sw.skip();
+        check('0.18.2 still-watching: an episode starting over 3 s after the user\'s last input plays on by itself: asked, as Jellyfin does', sw.asked.join() === 'e4' && sw.heard.slice(-1)[0] === 'e4' && sw.count() === 0, sw.heard.join());
+        await sw.skip();
+        await sw.skip();
+        sw.tick(2 * 3600000);
+        sw.user('keydown', { key: 'N', shiftKey: true });
+        sw.tick(3000);
+        await sw.skip();
+        check('0.18.2 still-watching: ...3 s after (Shift+N): the user\'s, not asked', sw.asked.join() === 'e4' && sw.heard.slice(-1)[0] === 'e7:first' && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'short' });
+        await sw.watch(2, 1);
+        sw.w.document.body.dispatchEvent(new sw.w.KeyboardEvent('keydown', { key: 'n', shiftKey: true, bubbles: true }));
+        sw.w.document.body.dispatchEvent(new sw.w.MouseEvent('pointerdown', { bubbles: true }));
+        await sw.skip();
+        check('0.18.2 still-watching: a key or press a script sends (untrusted) isn\'t the user\'s: asked', sw.asked.join() === 'e3' && sw.count() === 0, sw.heard.join());
+        await sw.skip();
+        sw.tick(3600000);
+        const pad = new sw.w.Event('keydown', { bubbles: true, cancelable: true });
+        pad.key = 'GamepadA';
+        sw.w.document.body.dispatchEvent(pad); // jellyfin-web's gamepadtokey.js raiseEvent
+        await sw.skip();
+        check('0.18.2 still-watching: a gamepad button, as jellyfin-web raises it (untrusted, its own key name): the user\'s, not asked', sw.asked.join() === 'e3' && sw.heard.slice(-1)[0] === 'e5:first' && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(4, 2);
+        sw.user('touchstart');
+        await sw.skip('previousTrack');
+        check('0.18.2 still-watching: Previous tapped: not asked', sw.played.slice(-1)[0] === 'e3' && sw.heard.slice(-1)[0] === 'e3:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.tick(2 * 3600000);
+        sw.user('mousedown');
+        await sw.skip('setCurrentPlaylistItem', 'p6');
+        check('0.18.2 still-watching: a pick from the queue is a first item already (no previous source): left to Jellyfin, not counted', sw.played.slice(-1)[0] === 'e6' && sw.heard.slice(-1)[0] === 'e6:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        // The media keys: jellyfin-web gives the media session its handlers once, at start-up (mediaSessionSubscriber.ts),
+        // after this script; the browser calls them for a key or the system's media controls, with no event in the page.
+        const handlers = {};
+        const session = win => { win.navigator.mediaSession = { setActionHandler(action, handler) { handlers[action] = handler; } }; };
+        const sw = await stillWatching(['still-watching'], { prompt: 'default', session });
+        const play = () => {};
+        ['nexttrack', 'previoustrack'].forEach(a => sw.w.navigator.mediaSession.setActionHandler(a, details => sw.pm[a === 'nexttrack' ? 'nextTrack' : 'previousTrack'](details)));
+        sw.w.navigator.mediaSession.setActionHandler('play', play);
+        sw.w.navigator.mediaSession.setActionHandler('seekto', null);
+        check('0.18.2 still-watching: the media session still gets every handler; Play and a removal as given', typeof handlers.nexttrack === 'function' && typeof handlers.previoustrack === 'function' && handlers.play === play && handlers.seekto === null && 'seekto' in handlers);
+        await sw.watch(3, 2);
+        handlers.nexttrack({ action: 'nexttrack' });
+        await wait(0);
+        check('0.18.2 still-watching: the Next media key: the user\'s, not asked', sw.played.slice(-1)[0] === 'e4' && sw.heard.slice(-1)[0] === 'e4:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        // KDE's Plasma Browser Integration (its shim of the media session, from before this script) and DogEar's
+        // setActionHandler on top: the extension still has Jellyfin's actions, and kde-media-keys still finds the shim.
+        const k = await kdeSetup(['kde-media-keys', 'still-watching'], { dogear: true });
+        k.change();
+        await wait(10);
+        check('0.18.2 still-watching: with the Plasma Browser Integration and DogEar: the extension has Jellyfin\'s actions, and kde-media-keys keeps them', k.ext.actions.length === 8 && k.keeps() && k.count() === 1, k.ext.actions.join());
+        k.w.close();
+    });
+    test('still-watching', async check => {
+        // The prompt off (the default: no setting, or Disabled), an item the plugin doesn't ask about: nothing done.
+        const runs = await Promise.all([stillWatching(['still-watching']), stillWatching(['still-watching'], { prompt: 'disabled' }), stillWatching(['still-watching'], { prompt: 'default', type: 'Audio' })]);
+        for (const sw of runs) {
+            await sw.watch(3, 2);
+            sw.user();
+            await sw.skip();
+        }
+        check('0.18.2 still-watching: the prompt off, or not an episode: the plugin hears the play as Jellyfin sends it, nothing counted', runs.every(sw => sw.heard.slice(-1)[0] === 'e4' && !sw.asked.length && sw.count() === 0), runs.map(sw => sw.heard.join()).join(' | '));
+        runs.forEach(sw => sw.w.close());
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default', eventsFirst: true, idle: 2 * 3600000 });
+        await sw.watch(2, 2);
+        sw.user();
+        await sw.skip();
+        check('0.18.2 still-watching: window.Events set before this script: the plugin hooked all the same; and asked for having been idle: the user\'s Next not asked about either', sw.heard.slice(-1)[0] === 'e3:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        // Off: the bug, left as Jellyfin has it. Checking and watching (modes the server never sends it in: not checked):
+        // checking repairs as always, watching leaves it; neither reports anything.
+        const runs = await Promise.all([stillWatching([], { prompt: 'default' }), stillWatching('f=&c=still-watching', { prompt: 'default' }), stillWatching('f=&w=still-watching', { prompt: 'default' })]);
+        for (const sw of runs) {
+            await sw.watch(3, 2);
+            sw.user();
+            await sw.skip();
+        }
+        await wait(20);
+        const [off, asked, watched] = runs;
+        check('0.18.2 still-watching: off: the plugin left alone, and it asks about the episode the user chose (the bug)', off.plugin.intercept === off.StillWatchingPlugin.prototype.intercept && off.asked.join() === 'e4' && !off.w.__webClientFixes.found.stillWatching);
+        check('0.18.2 still-watching: checking: repaired, nothing reported; watching: left as it is, nothing reported, still watching', asked.heard.slice(-1)[0] === 'e4:first' && !asked.asked.length && !checks(asked.posts).length &&
+            watched.asked.join() === 'e4' && !checks(watched.posts).length && watched.w.__webClientFixes.modes['still-watching'] === 'watch', checks(asked.posts).concat(checks(watched.posts)).join());
+        runs.forEach(sw => sw.w.close());
+    });
+
     // ================================================================ 0.16: server-name (jellyfin-web #8753)
     // jellyfin-web 12.4's query cache (TanStack Query 5.91) as far as a refused request goes. A fetch that fails
     // dispatches 'error' (status 'error', marked stale), tells the cache's listeners, then calls the cache's onError:

@@ -99,6 +99,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether an episode the user chose (Next, Previous, a media key, Up Next's Start Now) starts the Still Watching Prompt's count over, instead of being asked about as one that played on by itself (jellyfin-web #8492).</summary>
+    public bool FixStillWatching { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a query refused while signing out (401), which jellyfin-web keeps as a fresh empty answer for a minute and across reloads, is marked stale, so the server name and the rest are fetched again at the next sign-in (jellyfin-web #8753).</summary>
     public bool FixServerName { get; set; } = true;
 
