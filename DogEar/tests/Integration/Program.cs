@@ -1543,6 +1543,12 @@ svc.MarkUnplayed(slip, user);
 Check("finishes: ...a finish some of it was heard after stays", listening.TimesFinished(user.Id, slip.Id) == 1 && svc.ToDetail(slip, user).Book.TimesFinished == 1);
 svc.MarkUnplayed(older, user);
 Check("finishes: ...as does one that was played to", listening.TimesFinished(user.Id, older.Id) == 2);
+svc.MarkUnplayed(slip, user);
+var slipTimes = listening.TimesFinished(user.Id, slip.Id);
+listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-151), DateTime.UtcNow); // more than half of its 300 minutes
+svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped end credits
+svc.MarkUnplayed(slip, user);
+Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
 svc.MarkFinished(older, user);
 Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && svc.GetHome(user, 50, true).ContinueListening.All(b => b.TimesFinished == 0));
 

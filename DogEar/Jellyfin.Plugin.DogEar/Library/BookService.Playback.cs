@@ -231,7 +231,8 @@ public sealed partial class BookService
         }
     }
 
-    public void MarkFinished(Book book, User user)
+    /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>
+    public void MarkFinished(Book book, User user, bool byHand = true)
     {
         var wasFinished = GetResume(book, user).IsFinished;
         for (var i = 0; i < book.Files.Count; i++)
@@ -242,7 +243,7 @@ public sealed partial class BookService
             SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
 
-        NoteFinished(book, user, wasFinished, byHand: true);
+        NoteFinished(book, user, wasFinished, byHand);
     }
 
     /// <summary>

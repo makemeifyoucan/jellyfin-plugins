@@ -876,7 +876,7 @@
             askStop();
             toast('Finished: ' + d.Book.Title);
         }
-        api.post('Books/' + d.Book.Id + '/Finished').catch(function () {}).then(function () {
+        api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {}).then(function () {
             if (next) {
                 return playBook(next.Id, {}).then(function () { toast('Now playing: ' + next.Title); });
             }

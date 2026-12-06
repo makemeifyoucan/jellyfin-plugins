@@ -277,8 +277,12 @@ public sealed class BooksController : AudiobooksControllerBase
         return NoContent();
     }
 
+    /// <summary>
+    /// Marks the book finished. <paramref name="played"/>: the player reached its end (skipped end credits), so the finish
+    /// is a real listen that an early Mark unplayed doesn't take back; otherwise it was marked by hand (Mark played).
+    /// </summary>
     [HttpPost("Books/{id}/Finished")]
-    public ActionResult MarkFinished([FromRoute] Guid id)
+    public ActionResult MarkFinished([FromRoute] Guid id, [FromQuery] bool played = false)
     {
         var (user, book, error) = Resolve(id);
         if (error is not null)
@@ -286,7 +290,7 @@ public sealed class BooksController : AudiobooksControllerBase
             return error;
         }
 
-        Books.MarkFinished(book!, user!);
+        Books.MarkFinished(book!, user!, byHand: !played);
         return NoContent();
     }
 

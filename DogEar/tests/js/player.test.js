@@ -833,7 +833,7 @@ function addAudio(w, itemId, seconds, opts = {}) {
         const played = doc.querySelector('.abp-browser .abp-card[data-book="book1"] [data-card-act="played"]');
         played.click();
         await wait(2000);
-        check('away from home: marking a book played doesn\'t fetch the home rows', homeGets() === before && calls.some(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Finished'), homeGets() - before);
+        check('away from home: marking a book played doesn\'t fetch the home rows', homeGets() === before && calls.some(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Finished' && !c.query.played), homeGets() - before);
         w.location.hash = '#/home';
         await wait(800);
         check('back home: the rows are fetched', homeGets() === before + 1, homeGets() - before);
@@ -975,7 +975,12 @@ function addAudio(w, itemId, seconds, opts = {}) {
     // A seek, as the element reports it (a time update alone is read only while the player is open or a moment is due).
     const seekTo = (w, a, seconds) => { a.currentTime = seconds; a.dispatchEvent(new w.Event('seeked')); };
     const stopSent = calls => calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
-    const finished = calls => posted(calls, 'Audiobooks/Books/book5/Finished').length;
+    // The finishes posted; -1 if one isn't marked as played (the player reached the end, not Mark played): a real listen,
+    // which Mark unplayed doesn't take back.
+    const finished = calls => {
+        const f = posted(calls, 'Audiobooks/Books/book5/Finished');
+        return f.every(c => c.query.played === 'true') ? f.length : -1;
+    };
     const nextStarted = calls => posted(calls, 'Audiobooks/Books/book6/Play').length;
     const upNextShown = doc => doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)');
     // The credits book playing at <seconds>, with Jellyfin's playbackManager (for its stop events).
