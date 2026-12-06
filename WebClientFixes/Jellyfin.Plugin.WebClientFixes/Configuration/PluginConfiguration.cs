@@ -111,6 +111,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, once a signed-in user's access schedule has ended, the server's refusals say so (X-Application-Error-Code: ParentalControl) and the web client signs them out with Jellyfin's "Access restricted" message, instead of showing empty pages (jellyfin #17740, jellyfin-web #4447).</summary>
     public bool FixParentalRefusal { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether jellyfin-web's check of the saved sign-in as it starts is asked again while the server can't answer (a network failure, 408, 429 or 5xx, for up to 90 s), instead of the sign-in being forgotten (jellyfin-web #8905).</summary>
+    public bool FixKeepSignIn { get; set; } = true;
+
     /// <summary>
     /// Gets or sets a value indicating whether, after each Jellyfin upgrade, devices check whether Jellyfin still needs
     /// each fix, and a fix it no longer needs is turned off (and retired after a month without the bug).

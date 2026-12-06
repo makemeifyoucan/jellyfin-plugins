@@ -72,7 +72,8 @@ public static class FixCatalog
         new FixInfo("ui-language", "Server text in the browser's language, not the display language", "asked the server for the display language on the socket and requests jellyfin-web left in the browser's language (jellyfin #18516)", c => c.FixUiLanguage, Evidence),
         new FixInfo("movie-posters", "Movies shown as squares instead of posters (Movies tab)", "drew the Movies tab's movies as posters, which jellyfin-web drew as squares from the shape of their pictures (jellyfin-web #8485)", c => c.FixMoviePosters, Evidence),
         new FixInfo("cast-repair", "Chromecast can't be picked again after Disconnect", "let the Chromecast be picked again after Disconnect, which leaves its session connected (jellyfin-android #1842)", c => c.FixCastRepair, Evidence),
-        new FixInfo("parental-refusal", "Empty pages when an access schedule ends", "said why the server refused a user whose access schedule had ended, so the web client signs them out (jellyfin #17740)", c => c.FixParentalRefusal, Evidence)
+        new FixInfo("parental-refusal", "Empty pages when an access schedule ends", "said why the server refused a user whose access schedule had ended, so the web client signs them out (jellyfin #17740)", c => c.FixParentalRefusal, Evidence),
+        new FixInfo("keep-sign-in", "Signed out when the server can't answer for a moment", "kept the saved sign-in, which jellyfin-web forgets when the server can't answer its check at start-up for a moment (jellyfin-web #8905)", c => c.FixKeepSignIn, None)
     };
 
     public static FixInfo? Find(string id) => All.FirstOrDefault(f => f.Id == id);
