@@ -112,8 +112,11 @@ def main():
     ap.add_argument('--manifest', action='store_true', help='record new versions in manifest.json')
     ap.add_argument('--repo', help='GitHub OWNER/NAME of this repository (implies --manifest)')
     ap.add_argument('--replace', action='store_true', help='let a listed version that was never published take the new build')
+    ap.add_argument('--plugin', action='append', default=[], help='only this plugin folder (repeatable); not with --manifest')
     args = ap.parse_args()
     update = args.manifest or bool(args.repo)
+    if update and args.plugin:
+        raise SystemExit('--manifest packages every plugin together (the final check before a release): leave out --plugin')
     (ROOT / 'artifacts').mkdir(exist_ok=True)
     manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else []
     now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -123,6 +126,8 @@ def main():
 
     new, refused = [], []
     for yaml in sorted(ROOT.glob('*/build.yaml')):
+        if args.plugin and yaml.parent.name not in args.plugin:
+            continue
         folder, y = yaml.parent.name, read_build_yaml(yaml)
         old = listed(manifest, y['guid'], y['version'])
         zip_path, changelog, md5 = package(folder, y, old['timestamp'] if old else now)

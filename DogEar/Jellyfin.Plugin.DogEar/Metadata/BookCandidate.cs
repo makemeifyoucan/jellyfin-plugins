@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -146,6 +147,9 @@ internal static class Json
             }
         }
     }
+
+    /// <summary>The <c>name</c> of each object in an array of people.</summary>
+    public static List<string> Names(this JsonElement e, string name) => e.Arr(name).Select(a => a.Str("name")).OfType<string>().ToList();
 
     public static JsonElement? Obj(this JsonElement e, string name)
     {

@@ -825,6 +825,24 @@ Check("index: a change during a rebuild keeps it dirty", rebuilds == rebuildsBef
 index.GetBooks();
 await Task.Delay(200);
 Check("index: then settles", rebuilds == rebuildsBefore + 2);
+
+// ---------- the index: readers don't wait for a rebuild after a library change, only for one Invalidate asked for
+await Task.Delay(100);
+var gate = new ManualResetEventSlim(false);
+var listing = new ManualResetEventSlim(false);
+duringItemList = () => { listing.Set(); gate.Wait(10000); };
+Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
+var slowBuild = Task.Run(() => index.GetBooks());
+listing.Wait(5000);
+var readTimer = System.Diagnostics.Stopwatch.StartNew();
+var during = index.GetBooks();
+Check("index: a read during a rebuild for a library change doesn't wait for it", readTimer.ElapsedMilliseconds < 2000 && during.Count > 0 && !slowBuild.IsCompleted, readTimer.ElapsedMilliseconds + " ms");
+index.Invalidate();
+var forcedRead = Task.Run(() => index.GetBooks());
+await Task.Delay(300);
+Check("index: a read after Invalidate waits for the rebuild", !forcedRead.IsCompleted);
+gate.Set();
+Check("index: both then finish", await Task.WhenAny(Task.WhenAll(slowBuild, forcedRead), Task.Delay(10000)) is var done && done != null && slowBuild.IsCompleted && forcedRead.IsCompleted);
 BookIndex.MinRebuildInterval = TimeSpan.FromSeconds(5);
 
 // ---------- the index: a rebuild that fails keeps the last list and isn't retried on every request
@@ -1525,6 +1543,12 @@ svc.MarkUnplayed(slip, user);
 Check("finishes: ...a finish some of it was heard after stays", listening.TimesFinished(user.Id, slip.Id) == 1 && svc.ToDetail(slip, user).Book.TimesFinished == 1);
 svc.MarkUnplayed(older, user);
 Check("finishes: ...as does one that was played to", listening.TimesFinished(user.Id, older.Id) == 2);
+svc.MarkUnplayed(slip, user);
+var slipTimes = listening.TimesFinished(user.Id, slip.Id);
+listening.Add(user.Id, slip.Id, DateTime.UtcNow.AddMinutes(-151), DateTime.UtcNow); // more than half of its 300 minutes
+svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped end credits
+svc.MarkUnplayed(slip, user);
+Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
 svc.MarkFinished(older, user);
 Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && svc.GetHome(user, 50, true).ContinueListening.All(b => b.TimesFinished == 0));
 

@@ -10,6 +10,8 @@
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
 # JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
 # "live-test": a throwaway account on a server that only this container can reach).
+# JELLYFIN_LIVE_PLUGINS (default: all): the plugin folders to install, space-separated, e.g. "DogEar" to check one
+# plugin alone; the others are removed from the server.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,6 +60,11 @@ mkdir -p "$DIR/data/plugins" "$DIR/cache" "$DIR/log"
 for yaml in "$ROOT"/*/build.yaml; do
     folder=$(basename "$(dirname "$yaml")")
     slug=$(echo "$folder" | tr '[:upper:]' '[:lower:]')
+    if [ -n "${JELLYFIN_LIVE_PLUGINS:-}" ] && [[ " $JELLYFIN_LIVE_PLUGINS " != *" $folder "* ]]; then
+        find "$DIR/data/plugins" -maxdepth 1 -name "${slug}_*" -exec rm -rf {} +
+        echo "left out $folder"
+        continue
+    fi
     version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$yaml")
     zip="$ROOT/artifacts/${slug}_$version.zip"
     [ -f "$zip" ] || { echo "missing $zip: run ./build.sh first"; exit 1; }

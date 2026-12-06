@@ -227,7 +227,7 @@ public sealed class NewInSeries
         foreach (var (key, watch, fresh) in watched)
         {
             var books = bySeries[key].ToList();
-            if (!books.Any(x => x.Resume is { IsStarted: true } or { IsFinished: true }))
+            if (!books.Any(x => x.Resume.IsListened))
             {
                 continue; // a series this user isn't reading
             }
@@ -261,5 +261,5 @@ public sealed class NewInSeries
         }
     }
 
-    private bool HasListened(Book book, User user) => _books.GetResume(book, user) is { IsStarted: true } or { IsFinished: true };
+    private bool HasListened(Book book, User user) => _books.GetResume(book, user).IsListened;
 }

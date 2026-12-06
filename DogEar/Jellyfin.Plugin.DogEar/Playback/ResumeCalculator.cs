@@ -44,6 +44,12 @@ public sealed class ResumePoint
 
     public DateTime? LastActivityUtc { get; set; }
 
+    /// <summary>Gets whether the book is started and not finished.</summary>
+    public bool IsInProgress => IsStarted && !IsFinished;
+
+    /// <summary>Gets whether the user has listened to the book at all.</summary>
+    public bool IsListened => IsStarted || IsFinished;
+
     public double Percent => BookDurationTicks <= 0 ? 0 : Math.Clamp(100.0 * BookPositionTicks / BookDurationTicks, 0, 100);
 }
 
@@ -98,12 +104,7 @@ public static class ResumeCalculator
 
         if (finishedCount == files.Count)
         {
-            result.IsStarted = true;
-            result.IsFinished = true;
-            result.FileIndex = files.Count - 1;
-            result.PositionTicks = 0;
-            result.BookPositionTicks = total;
-            return result;
+            return Finished();
         }
 
         if (lastIndex < 0)
@@ -131,11 +132,7 @@ public static class ResumeCalculator
 
             if (next < 0)
             {
-                result.IsFinished = true;
-                result.FileIndex = files.Count - 1;
-                result.PositionTicks = 0;
-                result.BookPositionTicks = total;
-                return result;
+                return Finished();
             }
 
             result.FileIndex = next;
@@ -155,6 +152,16 @@ public static class ResumeCalculator
 
         result.BookPositionTicks = before + result.PositionTicks;
         return result;
+
+        ResumePoint Finished()
+        {
+            result.IsStarted = true;
+            result.IsFinished = true;
+            result.FileIndex = files.Count - 1;
+            result.PositionTicks = 0;
+            result.BookPositionTicks = total;
+            return result;
+        }
     }
 
     private static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)

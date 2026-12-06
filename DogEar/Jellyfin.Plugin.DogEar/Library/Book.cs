@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.DogEar.Library;
 
@@ -47,11 +48,18 @@ public sealed class Book
 
     public long DurationTicks => _duration >= 0 ? _duration : _duration = Files.Sum(f => f.RunTimeTicks ?? 0);
 
+    /// <summary>Gets the item whose cover the book shows: the representative item, else the first file with one.</summary>
+    public BaseItem? CoverItem => new[] { Representative }.Concat(Files).FirstOrDefault(i => i.HasImage(ImageType.Primary, 0));
+
     /// <summary>The path-independent key of the file at <paramref name="index"/>, if known.</summary>
     public FileKey? KeyAt(int index) => index >= 0 && index < Keys.Count ? Keys[index] : null;
 
     /// <summary>Where the file at <paramref name="index"/> starts in the book, in ticks.</summary>
     public long StartOf(int index) => Files.Take(index).Sum(f => f.RunTimeTicks ?? 0);
+
+    /// <summary>Orders books in reading order: by series number (unnumbered last), then by title.</summary>
+    public static IOrderedEnumerable<T> InSeriesOrder<T>(IEnumerable<T> items, Func<T, Book> book) =>
+        items.OrderBy(x => book(x).SeriesIndex ?? decimal.MaxValue).ThenBy(x => book(x).Title, NaturalStringComparer.Instance);
 
     public int IndexOf(Guid fileId)
     {

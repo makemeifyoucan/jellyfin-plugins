@@ -452,12 +452,17 @@ button.abp-card {
     position: relative;
 }
 
-.abp-speed-label {
+/* The numbers on the toolbar's buttons: speed, and the sleep timer's +5. */
+.abp-speed-label,
+.abp-sleep-more-label {
     display: inline-block;
-    min-width: 2.4em;
     font-size: 0.95em;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+}
+
+.abp-speed-label {
+    min-width: 2.4em;
 }
 
 .abp-sleep-label:not(:empty) {
@@ -468,11 +473,7 @@ button.abp-card {
 
 /* "+5": the sleep timer's last minute, next to its button. */
 .abp-sleep-more-label {
-    display: inline-block;
     min-width: 1.6em;
-    font-size: 0.95em;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
 }
 
 /* On phones Jellyfin hides Now Playing's stop button; a book player keeps it among the secondary buttons. */

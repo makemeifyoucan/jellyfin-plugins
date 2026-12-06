@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.8.4.0",
+        "changelog": "a book whose end credits are skipped counts as a real listen. At the start of its end credits the player marked the book finished the way Mark played does, so a Mark unplayed in the next 10 minutes took the finish back with it, and the listen dropped out of the listening stats and the book's times-finished count. It is now recorded as an ordinary finish. The plugin's code was also tidied after a review of the whole plugin, with no change in behaviour intended: the book list rebuilds after library changes without holding up requests, pages other than home no longer fetch the home rows and favourites, and Play asks for the book's details while it starts the book.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.8.4.0/dogear_0.8.4.0.zip",
+        "checksum": "8e1ab4f717b301c5455afc53d77d4e1d",
+        "timestamp": "2026-12-06T07:32:19Z"
+      },
+      {
         "version": "0.8.3.0",
         "changelog": "end credits are skipped again, and a book is marked finished where they start. 0.8.2.0 made them play; that is undone (with Skip opening and end credits chapters turned off they still play, and the book ends after them). This fixes why a book whose end credits were skipped could be left unfinished: Jellyfin's own report of where playback stopped arrived just after DogEar marked the book finished and reopened it, so it stayed in Continue Listening. The same happened with Start now in Up next. Now the reports that follow a finish for 30 seconds don't reopen the book. Next chapter on the last chapter ends the book instead of playing the end credits; end credits picked from the chapter list play and keep your place; and Mark listened up to here on the last chapter before the end credits marks the book finished. Books left unfinished at their end credits by earlier versions end a few seconds after you play them again, or can be marked played.",
         "targetAbi": "12.0.0.0",

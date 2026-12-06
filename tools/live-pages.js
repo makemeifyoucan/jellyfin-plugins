@@ -1,7 +1,8 @@
 'use strict';
 // Signs in to the server tools/live-server.sh started and screenshots every plugin's settings page in Jellyfin's real
 // dashboard, on a desktop and a phone, and reports script errors on the way.
-//   node tools/live-pages.js <out-dir>     (JELLYFIN_LIVE_PASSWORD as for live-server.sh)
+//   node tools/live-pages.js <out-dir>     (JELLYFIN_LIVE_PASSWORD and JELLYFIN_LIVE_PLUGINS as for live-server.sh:
+//                                          only the plugins installed there)
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
@@ -12,7 +13,9 @@ const BASE = 'http://127.0.0.1:8096/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
 const ROOT = path.join(__dirname, '..');
 // Each plugin's page is named after the plugin: the name in its build.yaml.
-const PAGES = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')))
+const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean);
+const PAGES = fs.readdirSync(ROOT)
+    .filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')) && (!ONLY.length || ONLY.includes(d)))
     .map(d => fs.readFileSync(path.join(ROOT, d, 'build.yaml'), 'utf8').match(/^name: *"(.*)"/m)[1]);
 const DEVICES = [
     ['desktop', { viewport: { width: 1440, height: 1000 } }],
