@@ -5440,105 +5440,80 @@
     // onVolumeChange do nothing while it is set, currentTime() falls back to the element, emptied by then at a stop, and
     // createMediaElement sets the saved volume only on the element it first makes (it returns the one it has after that).
     // A second stop(true) cutting the fade fades out again from the cut volume, and puts that one back.
-    // Here the audio player (found as playbackManager announces playbackstart with it) has its stop and play wrapped:
-    // the volume a stop's fade began at is kept until the fade ends. A stop that cuts it and begins no fade of its own
-    // finds the flag still set (the bug): it is cleared and the volume put back, after Jellyfin's stop has paused the
-    // element. One that fades out again carries the first fade's volume, put back once its own fade ends where Jellyfin
-    // put back the cut volume instead. A play, or a stop that cuts no fade of the fix's, finding the flag set with no fade
-    // under way clears it (a fade the fix didn't see: its volume isn't known, so it is left). A full fade, a stop without
-    // one, other players and a TV (no fade there) are left alone.
-    // Checking: a stop cutting a fade, then the flag still set (or the volume left lowered after a second fade) is the bug
-    // (and repaired); cleared (or put back) a clean pass. Watching (off): the bug reported, and repaired from then on.
-    // Volumes as the element keeps them (some browsers round them): the same within a thousandth.
-    function sameVolume(a, b) {
-        return Math.abs(a - b) < 0.001;
-    }
-
-    // The flag found set with no fade under way: cleared, and the volume of the fade that was cut (cut) put back.
-    function unstick(player, cut, when) {
-        player._isFadingOut = false;
-        var elem = player._mediaElement, back = '';
-        if (cut && elem && typeof cut.volume === 'number' && !sameVolume(elem.volume, cut.volume)) {
-            elem.volume = cut.volume;
-            back = ', and put its volume back';
-        }
-        applied('audio-fade', 'let the audio player report its time again ' + when + back);
-    }
-
-    // After a stop that began no fade: the flag as Jellyfin left it, cut being the fade that stop cut short (if any).
-    function judgeStop(player, cut) {
-        if (player._isFadingOut !== true) {
+    // Here the audio player (found as playbackManager announces playbackstart with it) has its stop wrapped. A stop that
+    // fades out answers with a promise of the fix's, which settles with Jellyfin's, and the volume it began at is kept
+    // until the fade ends. A stop that cuts the fade and begins none of its own finds the flag still set (the bug): it is
+    // cleared and the volume put back, after Jellyfin's stop has paused the element, and the cut stop's promise settles
+    // (playbackManager.stop's, which would never settle otherwise). A second stop(true) during the fade isn't passed on:
+    // it answers with the first one's promise, so that fade runs to its end, where Jellyfin puts back the volume it began
+    // at. A stop finding the flag set with no fade the fix saw clears it, leaving the volume, which isn't known. A full
+    // fade, a stop without one, other players and a TV (no fade there) are left alone.
+    // Checking: a stop cutting a fade, then the flag still set or the volume not put back, is the bug (and repaired); both
+    // as they were, a clean pass. A second stop(true) during a fade tells nothing (Jellyfin's would fade out again): it
+    // waits for the first fade, as when on. Watching (off): Jellyfin's stops run as they are until the bug is seen.
+    // After a stop that began no fade of its own (cut: the fade it cut short, if the fix saw it, { volume, end }): the
+    // flag still set, or the volume not back where that fade began, is the bug.
+    function settleFade(player, cut) {
+        var elem = player._mediaElement, stuck = player._isFadingOut === true;
+        var lowered = !!(cut && elem) && Math.abs(elem.volume - cut.volume) >= 0.001; // within what browsers round off
+        if (!stuck && !lowered) {
             if (cut) {
                 evidence('audio-fade', 'clean', 'Jellyfin ended the fade-out a stop cut short');
             }
             return;
         }
-        var when = cut ? 'after a stop cut its fade-out short' : 'at a stop, its fade-out flag left set';
-        if (bug('audio-fade', 'time and volume stuck ' + when)) {
-            unstick(player, cut, when);
+        if (bug('audio-fade', (stuck ? 'time stuck' : 'volume left lowered') + ' after a stop cut its fade-out short')) {
+            player._isFadingOut = false;
+            if (lowered) {
+                elem.volume = cut.volume;
+            }
+            if (cut) {
+                cut.end(); // the cut stop's promise (playbackManager.stop's), as the fade's end would have settled it
+            }
+            applied('audio-fade', stuck ? 'let the audio player report its time again after a stop cut its fade-out short' + (lowered ? ', and put its volume back' : '') : 'put the audio player\'s volume back after a stop cut its fade-out short');
         }
     }
 
-    // A fade begun by a stop that cut another (f.volume, the first one's volume) has ended: Jellyfin put back the volume
-    // this fade began at, the cut one.
-    function judgeRefade(player, f) {
-        var elem = player._mediaElement;
-        if (!elem || typeof f.volume !== 'number') {
-            return;
-        }
-        if (sameVolume(elem.volume, f.volume)) {
-            evidence('audio-fade', 'clean', 'Jellyfin put the volume back after a stop cut its fade-out short');
-            return;
-        }
-        if (bug('audio-fade', 'volume left at ' + Math.round(elem.volume * 100) / 100 + ' instead of ' + Math.round(f.volume * 100) / 100 + ' after a stop cut its fade-out short')) {
-            elem.volume = f.volume;
-            applied('audio-fade', 'put the audio player\'s volume back after a stop cut its fade-out short');
-        }
-    }
-
-    // jellyfin-web's audio player (htmlAudioPlayer): its stop and play wrapped, once. Jellyfin's run and answer as they are.
+    // jellyfin-web's audio player (htmlAudioPlayer): its stop wrapped, once.
     function hookFades(player) {
-        if (!player || player.id !== 'htmlaudioplayer' || player.__wcfFade || typeof player.stop !== 'function' || typeof player.play !== 'function') {
+        if (!player || player.id !== 'htmlaudioplayer' || player.__wcfFade || typeof player.stop !== 'function') {
             return;
         }
-        var stop = player.stop, play = player.play;
-        var fading = null; // the fade one of the player's stops began, { volume: what it began at, cut }, until it ends or is cut
+        var stop = player.stop;
+        var fading = null; // the fade one of the player's stops began, { volume: what it began at, done, end }, until it ends or is cut
         player.__wcfFade = true;
         player.stop = function (destroyPlayer) {
-            var cut = fading, from = null, hadSrc = false;
+            var cut = fading;
+            if (cut && destroyPlayer && player._isFadingOut === true && repairing('audio-fade')) {
+                applied('audio-fade', 'let a second stop wait for the audio player\'s fade-out, which then puts its volume back');
+                return cut.done;
+            }
             fading = null;
-            try {
-                var elem = player._mediaElement;
-                hadSrc = !!(elem && player._currentSrc);
-                from = cut ? cut.volume : elem && elem.volume;
-            } catch (e) { /* judged as a stop without a source */ }
+            // Whether Jellyfin's stop fades out (but on a TV): the volume it puts back then, read as Jellyfin's stop reads it.
+            var elem = player._mediaElement, fades = !!(destroyPlayer && elem && player._currentSrc);
+            var volume = fades ? elem.volume : null;
             var result = stop.apply(this, arguments);
             try {
-                if (destroyPlayer && hadSrc && player._isFadingOut === true && result && typeof result.then === 'function') {
-                    var f = fading = { volume: from, cut: !!cut }; // it fades out (again, from a cut fade's level)
-                    result.then(function () {
+                if (!fades) {
+                    if (cut || player._isFadingOut === true) {
+                        settleFade(player, cut);
+                    }
+                } else if (player._isFadingOut === true && result && typeof result.then === 'function') {
+                    var f = fading = { volume: volume };
+                    f.done = new Promise(function (resolve, reject) {
+                        f.end = resolve;
+                        result.then(resolve, reject);
+                    });
+                    var over = function () {
                         if (fading === f) {
                             fading = null;
                         }
-                        if (f.cut) {
-                            try {
-                                judgeRefade(player, f);
-                            } catch (e) { /* as Jellyfin left it */ }
-                        }
-                    }, noop);
-                } else if (cut || player._isFadingOut === true) {
-                    judgeStop(player, cut);
+                    };
+                    f.done.then(over, over);
+                    return f.done;
                 }
             } catch (e) { /* as Jellyfin left it */ }
             return result;
-        };
-        player.play = function () {
-            try {
-                if (!fading && player._isFadingOut === true && bug('audio-fade', 'time stuck as a new item plays, its fade-out flag left set')) {
-                    unstick(player, null, 'as a new item played');
-                }
-            } catch (e) { /* plays as Jellyfin has it */ }
-            return play.apply(this, arguments);
         };
     }
 
