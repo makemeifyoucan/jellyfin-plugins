@@ -7242,7 +7242,8 @@ function fakePm(extra = {}) {
     // it first makes. The element's timeupdate and volumechange reach onTimeUpdate and onVolumeChange, which do nothing
     // while the flag is set. playbackManager announces playbackstart with the player as each item plays; its stop is
     // stop(true), and onPlaybackChanging's for the same player stop(false). opts.fixed: a Jellyfin whose stop ends a fade
-    // it cuts (the flag cleared, the volume put back); opts.tv: no fade (supportsFade false); opts.id: another player.
+    // it cuts (the flag cleared, the volume put back; 'flag': only the flag cleared); opts.tv: no fade (supportsFade
+    // false); opts.id: another player.
     async function audioFades(fixes, opts = {}) {
         const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); } });
         const Events = s.w.Events, STEP = 20;
@@ -7276,7 +7277,10 @@ function fakePm(extra = {}) {
                 return Promise.resolve();
             },
             stop(destroyPlayer) {
-                if (opts.fixed && fadeTimeout) { self._isFadingOut = false; self._mediaElement.volume = fadeFrom; }
+                if (opts.fixed && fadeTimeout) {
+                    self._isFadingOut = false;
+                    if (opts.fixed !== 'flag') { self._mediaElement.volume = fadeFrom; }
+                }
                 cancelFadeTimeout();
                 const elem = self._mediaElement, src = self._currentSrc;
                 if (elem && src) {
@@ -7353,7 +7357,7 @@ function fakePm(extra = {}) {
         t.player.stop(true, true);
         await wait(t.STEP * 20);
         check('audio-fade: song 2\'s stop, a full fade: reported at 5 s, the volume back at 1, nothing more done', t.player.reports.slice(-1)[0] === 5 && elem.volume === 1 && t.player._isFadingOut === false && appliedCount(t.s.w, 'audio-fade') === 1, t.player.reports.join());
-        check('audio-fade: the player wrapped (its own stop and play run inside)', t.player.stop !== t.ownStop && t.player.play !== t.ownPlay);
+        check('audio-fade: the player\'s stop wrapped (its own runs inside), its play left as Jellyfin\'s', t.player.stop !== t.ownStop && t.player.play === t.ownPlay);
         t.s.w.close();
     });
     test('audio-fade', async check => {
@@ -7371,12 +7375,13 @@ function fakePm(extra = {}) {
         t.s.w.close();
     });
     test('audio-fade', async check => {
-        // Checking: 12.4, and a Jellyfin that ends a fade its stop cuts.
-        const runs = await Promise.all([audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade', { fixed: true })]);
-        const [buggy, fixed] = runs;
+        // Checking: 12.4, a Jellyfin that ends a fade its stop cuts, and one that only clears the flag.
+        const runs = await Promise.all([audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade', { fixed: true }), audioFades('f=&c=audio-fade', { fixed: 'flag' })]);
+        const [buggy, fixed, half] = runs;
         await Promise.all(runs.map(async t => { await t.plays('song1'); t.ticks(30); await t.quickChange(); t.ticks(5); }));
         check('audio-fade check: 12.4: the bug, and repaired (flag cleared, volume back, time reported)', checks(buggy.s.posts).join() === 'audio-fade:bug' && buggy.player._isFadingOut === false && buggy.player._mediaElement.volume === 1 && buggy.player._currentTime === 5 && appliedCount(buggy.s.w, 'audio-fade') === 1, checks(buggy.s.posts).join());
         check('audio-fade check: a Jellyfin that ends the cut fade itself: a clean pass, nothing done', checks(fixed.s.posts).join() === 'audio-fade:clean' && fixed.player._isFadingOut === false && fixed.player._mediaElement.volume === 1 && !appliedCount(fixed.s.w, 'audio-fade'), checks(fixed.s.posts).join());
+        check('audio-fade check: a Jellyfin that clears the flag but leaves the volume cut: the bug, the volume put back', checks(half.s.posts).join() === 'audio-fade:bug' && half.player._mediaElement.volume === 1 && half.player._currentTime === 5 && appliedDetails(half.s.w, 'audio-fade').join() === 'put the audio player\'s volume back after a stop cut its fade-out short', checks(half.s.posts).join() + ' ' + appliedDetails(half.s.w, 'audio-fade').join());
         runs.forEach(t => t.s.w.close());
     });
     test('audio-fade', async check => {
@@ -7409,35 +7414,99 @@ function fakePm(extra = {}) {
         runs.forEach(t => t.s.w.close());
     });
     test('audio-fade', async check => {
-        // A second stop(true) cutting the fade (Stop twice; something played on another player): Jellyfin fades out
-        // again from the cut level and puts that back. On, off, checking 12.4 and checking a Jellyfin that ends the cut fade.
-        const runs = await Promise.all([audioFades(['audio-fade']), audioFades([]), audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade', { fixed: true })]);
-        const [on, off, buggy, fixed] = runs;
+        // A second stop(true) cutting the fade (Stop twice; something played on another player), then the next item plays:
+        // Jellyfin fades out again from the cut level, puts that back and saves it. On, the first fade's volume is put back
+        // once the second ends. Off, on, checking 12.4 and a Jellyfin that ends the cut fade, watching 12.4, and on with
+        // the second stop in the first fade's last step (from 0.15 or less, Jellyfin's second fade has a single step).
+        // Either way the first stop's promise never settles (see the next test).
+        const runs = await Promise.all([audioFades([]), audioFades(['audio-fade']), audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade', { fixed: true }), audioFades('f=&w=audio-fade'), audioFades(['audio-fade'])]);
+        const [off, on, buggy, fixed, watched, late] = runs;
         await Promise.all(runs.map(async t => {
             await t.plays('song1');
-            t.player.stop(true, true);
-            await wait(t.STEP * 2 + t.STEP / 2);
-            t.player.stop(true, true);
+            t.ticks(30);
+            t.settled = [false, false];
+            t.player.stop(true, true).then(() => { t.settled[0] = true; });
+            if (t === late) {
+                while (t.player._mediaElement.volume > 0.15) { await sleep(1); }
+            } else {
+                await wait(t.STEP * 2 + t.STEP / 2);
+            }
+            t.cutAt = t.player._mediaElement.volume;
+            t.player.stop(true, true).then(() => { t.settled[1] = true; });
             await wait(t.STEP * 20);
+            await t.plays('song2');
+            t.ticks(4);
+            await wait(10);
         }));
         const v = t => t.player._mediaElement.volume;
-        check('audio-fade: off: the volume left at the cut level, and saved', v(off) > 0 && v(off) < 1 && off.saved() === v(off) && off.player._isFadingOut === false, v(off));
-        check('audio-fade: on: the first fade\'s volume put back once the second ends, and saved', v(on) === 1 && on.saved() === 1 && on.player._isFadingOut === false && appliedDetails(on.s.w, 'audio-fade').join() === 'put the audio player\'s volume back after a stop cut its fade-out short', appliedDetails(on.s.w, 'audio-fade').join());
-        check('audio-fade check: 12.4: the bug, the volume put back; a Jellyfin that ends the cut fade: a clean pass', checks(buggy.s.posts).join() === 'audio-fade:bug' && v(buggy) === 1 && checks(fixed.s.posts).join() === 'audio-fade:clean' && v(fixed) === 1 && !appliedCount(fixed.s.w, 'audio-fade'), checks(buggy.s.posts).join() + ' ' + checks(fixed.s.posts).join());
+        check('audio-fade: off: song 2 plays at the cut level, saved; one stop report (30 s)', v(off) > 0 && v(off) < 1 && off.saved() === v(off) && off.player._currentTime === 4 && off.player.reports.join() === '30' && off.settled.join() === 'false,true', v(off) + ' ' + off.settled);
+        check('audio-fade: on: the first fade\'s volume put back once the second ends: song 2 plays at 1, saved; one stop report', v(on) === 1 && on.saved() === 1 && on.player._currentTime === 4 && on.player.reports.join() === '30' && on.settled.join() === 'false,true' && appliedDetails(on.s.w, 'audio-fade').join() === 'put the audio player\'s volume back after a stop cut its fade-out short', v(on) + ' ' + on.settled + ' ' + appliedDetails(on.s.w, 'audio-fade').join());
+        check('audio-fade: on: cut in the first fade\'s last step (a one-step second fade): put back all the same', late.cutAt > 0 && late.cutAt <= 0.15 && v(late) === 1 && late.saved() === 1 && appliedCount(late.s.w, 'audio-fade') === 1, late.cutAt + ' ' + v(late));
+        check('audio-fade check: 12.4: the bug, the volume put back; a Jellyfin that ends the cut fade: a clean pass', checks(buggy.s.posts).join() === 'audio-fade:bug' && v(buggy) === 1 && buggy.saved() === 1 && checks(fixed.s.posts).join() === 'audio-fade:clean' && v(fixed) === 1 && !appliedCount(fixed.s.w, 'audio-fade'), checks(buggy.s.posts).join() + ' ' + checks(fixed.s.posts).join());
+        check('audio-fade watch: 12.4: the bug reported, the fix back on, the volume put back', checks(watched.s.posts).join() === 'audio-fade:bug' && watched.s.w.__webClientFixes.modes['audio-fade'] === 'fix' && v(watched) === 1 && watched.saved() === 1, checks(watched.s.posts).join() + ' ' + v(watched));
         runs.forEach(t => t.s.w.close());
     });
     test('audio-fade', async check => {
-        // The flag found set with no fade the fix saw (one cut before the page hooked the player): the next play clears it,
-        // leaving the volume, which isn't known; checking, that is the bug.
+        // The stop whose fade a stop(false) cuts (playbackManager.stop's promise: player.stop(true, true)) stays unsettled,
+        // on and checking as off: in 12.4 that is what drops what the new play superseded (a player switch's play, which
+        // playAfterBitrateDetect chains on onPlaybackChanging's stop; remotecontrolautoplay's transfer to a remote player,
+        // on playbackManager.stop's), so settling it would let that go ahead too: two items playing, or a Stopped one
+        // starting. Then Stop twice and the cut: neither settles, and the volume from before both is put back.
+        const runs = await Promise.all([audioFades(['audio-fade']), audioFades('f=&c=audio-fade'), audioFades([]), audioFades(['audio-fade'])]);
+        const [on, checked, off, twice] = runs;
+        await Promise.all(runs.map(async t => {
+            await t.plays('song1');
+            t.settled = [];
+            t.player.stop(true, true).then(() => { t.settled.push(1); }, () => { t.settled.push('failed'); });
+            await wait(t.STEP * 2 + t.STEP / 2);
+            if (t === twice) {
+                t.player.stop(true, true).then(() => { t.settled.push(2); }, () => { t.settled.push('failed'); }); // cut at once
+            }
+            t.player.stop(false);
+            await t.plays('song2');
+            await wait(t.STEP * 20);
+        }));
+        check('audio-fade: on, checking and off: the cut stop\'s promise never settles', [on, checked, off].every(t => !t.settled.length), [on, checked, off].map(t => t.settled.join()).join(' | '));
+        check('audio-fade: on and checking: the cut repaired all the same', [on, checked].every(t => t.player._isFadingOut === false && t.player._mediaElement.volume === 1 && appliedCount(t.s.w, 'audio-fade') === 1));
+        check('audio-fade: Stop twice, then the cut: neither settles, the volume back at 1 (the first fade\'s)', !twice.settled.length && twice.player._mediaElement.volume === 1 && twice.player._isFadingOut === false && appliedCount(twice.s.w, 'audio-fade') === 1, twice.settled.join() + ' ' + twice.player._mediaElement.volume);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        // Audio playing, a video picked (onPlaybackChanging switching players: stop(true), the video's play chained on its
+        // promise), then a song within the fade (onPlaybackChanging for the same player: stop(false)): the switch stays
+        // dropped, as in 12.4, and the flag and the volume are put right for the song.
+        const runs = await Promise.all([audioFades(['audio-fade']), audioFades([])]);
+        const [on, off] = runs;
+        await Promise.all(runs.map(async t => {
+            await t.plays('song1');
+            t.ticks(20);
+            t.videoPlays = 0;
+            t.player.stop(true).then(() => { t.videoPlays++; });
+            await wait(t.STEP * 2 + t.STEP / 2);
+            t.player.stop(false);
+            await t.plays('song2');
+            t.ticks(3);
+            await wait(t.STEP * 20);
+        }));
+        check('audio-fade: a switch cut by a song: the video never plays (on, as off)', on.videoPlays === 0 && off.videoPlays === 0, on.videoPlays + ' ' + off.videoPlays);
+        check('audio-fade: the song: the flag cleared, its time reported, the volume back at 1, saved', on.player._isFadingOut === false && on.player._currentTime === 3 && on.player._mediaElement.volume === 1 && on.saved() === 1 && appliedDetails(on.s.w, 'audio-fade').join() === 'let the audio player report its time again after a stop cut its fade-out short, and put its volume back', appliedDetails(on.s.w, 'audio-fade').join());
+        check('audio-fade: off: the song stuck (12.4)', off.player._isFadingOut === true && off.player._currentTime !== 3 && off.player._mediaElement.volume < 1);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        // A fade the fix didn't see (Jellyfin's own stop, as if begun before the page hooked the player), cut by a stop:
+        // that stop finds the flag set and clears it, leaving the volume, which isn't known; checking, that is the bug.
         const runs = await Promise.all([audioFades(['audio-fade']), audioFades('f=&c=audio-fade')]);
         await Promise.all(runs.map(async t => {
             await t.plays('song1');
-            t.player._isFadingOut = true;
-            t.player._mediaElement.volume = 0.4;
+            t.ownStop(true, true);
+            await wait(t.STEP * 2 + t.STEP / 2);
+            t.cutAt = t.player._mediaElement.volume;
+            t.player.stop(false);
             await t.plays('song2');
             t.ticks(3);
         }));
-        check('audio-fade: a flag left set: cleared as the next item plays, its time reported, the volume left', runs.every(t => t.player._isFadingOut === false && t.player._currentTime === 3 && t.player._mediaElement.volume === 0.4 && appliedDetails(t.s.w, 'audio-fade').join() === 'let the audio player report its time again as a new item played'), runs.map(t => appliedDetails(t.s.w, 'audio-fade').join()).join(' | '));
+        check('audio-fade: a fade the fix didn\'t see, cut: the flag cleared at that stop, the next item\'s time reported, the volume left', runs.every(t => t.player._isFadingOut === false && t.player._currentTime === 3 && t.cutAt < 1 && t.player._mediaElement.volume === t.cutAt && appliedDetails(t.s.w, 'audio-fade').join() === 'let the audio player report its time again after a stop cut its fade-out short'), runs.map(t => appliedDetails(t.s.w, 'audio-fade').join()).join(' | '));
         check('audio-fade check: that is the bug', checks(runs[1].s.posts).join() === 'audio-fade:bug' && !checks(runs[0].s.posts).length);
         runs.forEach(t => t.s.w.close());
     });
