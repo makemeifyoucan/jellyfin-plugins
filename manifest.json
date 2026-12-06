@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.8.2.0",
+        "changelog": "end credits play: a book ends with its last chapter. Before, the start of a book's end credits counted as its end: playback stopped there and the book was marked finished, or the next book of the series started. Now the end credits play to the end. The book is marked finished when its last chapter ends, the Up next countdown runs in its last seconds, and the next book of the series starts after the credits. Opening credits are still skipped: the setting is now called Skip opening credits chapters, and the chapter list marks only them as skipped. A book whose last file ends up to 2 minutes before the length Jellyfin measured for it (common with MP3 files) now ends there too, so the next book of the series starts; a stream cut off earlier (a transcode stopped, the server restarting) doesn't finish the book. Played directly, such a file's Up next counts down to where it really ends.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.8.2.0/dogear_0.8.2.0.zip",
+        "checksum": "d3ed05e442f4dc32ab6c68dece3170d0",
+        "timestamp": "2026-12-06T02:39:18Z"
+      },
+      {
         "version": "0.8.1.0",
         "changelog": "removes the code that carried settings and data over from older versions: from the plugin's earlier name (Audiobooks), the 1.7 card and text size defaults, the Recently Added exclusions kept before 0.5.4, and the speed and voice boost a browser kept before 0.5.2.0. Every install has already been through these, so nothing changes in use; one less job runs at start-up. Settings files from older versions still load.",
         "targetAbi": "12.0.0.0",
