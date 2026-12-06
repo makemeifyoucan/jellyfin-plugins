@@ -247,6 +247,26 @@ public sealed partial class BookService
         NoteFinished(book, user, wasFinished, byHand: true);
     }
 
+    /// <summary>
+    /// Where the book ends while credits are skipped: the start of its end credits, in book ticks; null when credits play
+    /// or the book has none. The player marks the book finished there, then stops or starts the next book.
+    /// </summary>
+    public long? SkippedCreditsStart(Book book) =>
+        Plugin.Config.SkipCredits && Credits.FirstEndCredits(GetChapters(book, out _)) is { } credits ? credits.BookStartTicks : null;
+
+    /// <summary>
+    /// Playback reached the book's end in the file at <paramref name="fileIndex"/> (where its skipped end credits start,
+    /// see <see cref="SkippedCreditsStart"/>): that file and the files after it, all end credits, are finished.
+    /// </summary>
+    public void FinishFrom(Book book, User user, int fileIndex)
+    {
+        for (var i = Math.Max(0, fileIndex); i < book.Files.Count; i++)
+        {
+            var f = book.Files[i];
+            SetFileProgress(book, user, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
+        }
+    }
+
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
 

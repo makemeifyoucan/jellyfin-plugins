@@ -50,6 +50,18 @@ public sealed class Book
     /// <summary>The path-independent key of the file at <paramref name="index"/>, if known.</summary>
     public FileKey? KeyAt(int index) => index >= 0 && index < Keys.Count ? Keys[index] : null;
 
+    /// <summary>Where the file at <paramref name="index"/> starts in the book, in ticks.</summary>
+    public long StartOf(int index)
+    {
+        long ticks = 0;
+        for (var i = 0; i < index && i < Files.Count; i++)
+        {
+            ticks += Files[i].RunTimeTicks ?? 0;
+        }
+
+        return ticks;
+    }
+
     public int IndexOf(Guid fileId)
     {
         for (var i = 0; i < Files.Count; i++)

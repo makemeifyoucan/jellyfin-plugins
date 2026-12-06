@@ -1,6 +1,6 @@
 name: "DogEar"
 guid: "ef06ba72-e80c-4f01-b8f2-1394c9d9b014"
-version: "0.8.2.0"
+version: "0.8.3.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"

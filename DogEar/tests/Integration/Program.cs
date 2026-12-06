@@ -1022,6 +1022,52 @@ Check("last file: a complete stop 3 minutes before its end is not the end", stor
 Raise("PlaybackStopped", Stop(parts[2], 28.5, completed: true));
 Check("last file: a complete stop in its last 2 minutes is the end", store.Get(user.Id, parts[2].Id) is { F: true } && svc.GetResume(spaceborn, user).IsFinished);
 
+// ---------- end credits skipped: the book ends where they start, and Jellyfin's reports there don't reopen it
+var ecFile = Ab($"{Root}/Mary Doria Russell/The Sparrow/The Sparrow.m4b", 60, mixed: false, name: "The Sparrow");
+ecFile.Size = 66_000_001;
+chapters[ecFile.Id] = new[] { (0, "Opening Credits"), (1, "Chapter 1"), (30, "Chapter 2"), (57, "End Credits") }
+    .Select(c => new ChapterInfo { StartPositionTicks = TimeSpan.FromMinutes(c.Item1).Ticks, Name = c.Item2 }).ToList();
+allItems.Add(ecFile);
+index.Invalidate();
+var ecBook = index.FindByAnyId(ecFile.Id)!;
+double SecMin(double seconds) => seconds / 60; // seconds, in minutes
+Check("end credits: the book ends where they start while credits are skipped", svc.SkippedCreditsStart(ecBook) == TimeSpan.FromMinutes(57).Ticks, svc.SkippedCreditsStart(ecBook)?.ToString());
+Raise("PlaybackProgress", Prog(ecFile, 40));
+await Task.Delay(20);
+// The player at the end credits' start (half a second short): Finished, then Jellyfin's last progress report and its stop.
+svc.MarkFinished(ecBook, user);
+await Task.Delay(20);
+Raise("PlaybackProgress", Prog(ecFile, 57 - SecMin(0.4)));
+Raise("PlaybackStopped", Stop(ecFile, 57 + SecMin(0.2)));
+rp = svc.GetResume(ecBook, user);
+Check("end credits skipped: Jellyfin's reports at their start after the player's finish leave the book finished", rp.IsFinished && store.Get(user.Id, ecFile.Id) is { F: true }, $"{rp.IsFinished} {rp.PositionTicks}");
+Check("end credits skipped: ...off Continue Listening, finished once", !svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);
+svc.ResetProgress(ecBook, user);
+Raise("PlaybackProgress", Prog(ecFile, 40));
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(ecFile, 57 - SecMin(2)));
+Check("end credits skipped: a stop at their start finishes the book without the player's finish", svc.GetResume(ecBook, user).IsFinished);
+svc.ResetProgress(ecBook, user);
+Raise("PlaybackStopped", Stop(ecFile, 57 - SecMin(10)));
+rp = svc.GetResume(ecBook, user);
+Check("end credits skipped: a stop 10 s before them is not the end", !rp.IsFinished && rp.PositionTicks == TimeSpan.FromMinutes(57 - SecMin(10)).Ticks, $"{rp.IsFinished} {rp.PositionTicks}");
+cfg16.SkipCredits = false;
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(ecFile, 58));
+rp = svc.GetResume(ecBook, user);
+Check("credits played (skip off): a stop in the end credits is not the end", !rp.IsFinished && rp.PositionTicks == TimeSpan.FromMinutes(58).Ticks && svc.SkippedCreditsStart(ecBook) is null, $"{rp.IsFinished} {rp.PositionTicks}");
+cfg16.SkipCredits = true;
+
+// end credits in a file of their own (Guards! Guards!, above): the last chapter's end finishes the book, the credits file too
+Raise("PlaybackProgress", Prog(credFiles[1], 20));
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(credFiles[2], 20));
+Check("end credits file: a stop in the last chapter is not the end", !svc.GetResume(credBook, user).IsFinished && store.Get(user.Id, credFiles[3].Id) is null);
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(credFiles[2], 40 - SecMin(0.4)));
+rp = svc.GetResume(credBook, user);
+Check("end credits file: the last chapter's end finishes the book and the credits file", rp.IsFinished && store.Get(user.Id, credFiles[3].Id) is { F: true }, $"{rp.IsFinished} {rp.FileIndex}");
+
 // ---------- a book split across two folders: each bookmark goes to the book its file is in now
 var duoPath = $"{Root}/Iain M. Banks/Culture Omnibus";
 var duoA = Ab($"{duoPath}/01 Consider Phlebas.mp3", 60, name: "Consider Phlebas"); duoA.Size = 77_000_001;

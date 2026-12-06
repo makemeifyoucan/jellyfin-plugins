@@ -92,6 +92,12 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             var finished = runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks;
+            if (AtSkippedCredits(ref book, e.Item.Id, finished ? runtime : pos))
+            {
+                _books.FinishFrom(book!, user, book!.IndexOf(e.Item.Id));
+                continue;
+            }
+
             SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
     }
@@ -122,6 +128,12 @@ public sealed class PlaybackMonitor : IHostedService
             var finished = e.PlaybackPositionTicks is null
                 ? e.PlayedToCompletion
                 : runtime > 0 && (pos >= runtime - StopAtEndTicks || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
+            if (AtSkippedCredits(ref book, e.Item.Id, finished ? runtime : pos))
+            {
+                _books.FinishFrom(book!, user, book!.IndexOf(e.Item.Id));
+                continue;
+            }
+
             if (!finished && e.PlayedToCompletion)
             {
                 _completeStops.Set((user.Id, e.Item.Id), true);
@@ -206,6 +218,22 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
+
+    // While credits are skipped, the book ends where its end credits start: the player marks it finished there, then
+    // stops or starts the next book, and Jellyfin's stop report for the file (or a last progress report) follows. A
+    // position from there on, or from just before (the player ends the book half a second short), is the book's end,
+    // so that report doesn't reopen it.
+    private bool AtSkippedCredits(ref Book? book, Guid itemId, long ticks)
+    {
+        if (!Plugin.Config.SkipCredits)
+        {
+            return false;
+        }
+
+        book ??= _books.Index.FindByAnyId(itemId);
+        var at = book?.IndexOf(itemId) ?? -1;
+        return at >= 0 && _books.SkippedCreditsStart(book!) is long credits && book!.StartOf(at) + ticks >= credits - ResumeCalculator.EndToleranceTicks;
+    }
 
     private static string SessionOf(PlaybackProgressEventArgs e) => e.PlaySessionId ?? e.Session?.Id ?? e.DeviceId ?? string.Empty;
 

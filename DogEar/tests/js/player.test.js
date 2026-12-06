@@ -934,9 +934,8 @@ function addAudio(w, itemId, seconds, opts = {}) {
         await openQueue(w);
         const row = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]');
         check('credits tagged in the chapter list', row && row.classList.contains('abp-credits') && /credits/i.test(row.querySelector('.secondary').textContent));
-        check('opening credits: listed as skipped', /skipped unless picked/.test(row.querySelector('.secondary').textContent), row.querySelector('.secondary').textContent);
         const endRow = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]');
-        check('end credits: tagged, not listed as skipped (they play)', endRow.classList.contains('abp-credits') && endRow.querySelector('.secondary').textContent === 'Credits', endRow.querySelector('.secondary').textContent);
+        check('opening and end credits: listed as skipped', [row, endRow].every(r => /skipped unless picked/.test(r.querySelector('.secondary').textContent)), endRow.querySelector('.secondary').textContent);
         row.click();
         await wait(3200);
         check('picked credits chapter is not skipped', a.currentTime === 0, a.currentTime);
@@ -975,51 +974,88 @@ function addAudio(w, itemId, seconds, opts = {}) {
         return Object.assign(t, { pm, a });
     };
 
-    // ---------------- the end credits play; up next in the book's last seconds; the next book starts at its end
+    // ---------------- end credits skipped: up next before them, then at their start the book is finished and the next starts
     {
-        const { w, calls, doc, pm, a } = await credBook(28 * 60 - 6); // 6 s before the end credits
-        check('no up next before the end credits', !upNextShown(doc));
-        seekTo(w, a, 28 * 60 + 1); // into the end credits
-        await wait(300);
-        check('end credits play: not skipped, not stopped', a.currentTime === 28 * 60 + 1 && !stopSent(calls), a.currentTime);
-        check('end credits: the book is not over yet (not finished, no next book)', !finished(calls) && !nextStarted(calls));
-        seekTo(w, a, 30 * 60 - 6); // the end credits' last seconds
-        await wait(300);
+        const { w, calls, doc, a } = await credBook(28 * 60 - 6); // 6 s before the end credits
         const banner = doc.querySelector('.abp-upnext');
-        check('up next shown in the book\'s last seconds', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
-        await playToEnd(w, pm, a);
-        check('played to the end: book marked finished', finished(calls) === 1);
-        check('played to the end: next book started', nextStarted(calls) === 1);
+        check('up next in the last seconds before the end credits', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two') && /Up next in 6 s/.test(banner.textContent), banner && banner.textContent);
+        seekTo(w, a, 28 * 60 + 1); // the story is over
+        await wait(300);
+        check('end credits skipped: book marked finished', finished(calls) === 1);
+        check('end credits skipped: next book started', nextStarted(calls) === 1);
+        check('end credits skipped: no stop needed (the next book replaces it)', !stopSent(calls));
         check('banner closed', !upNextShown(doc));
         w.close();
     }
 
-    // ---------------- cancelled up next: the end credits play out, the book is finished, nothing plays next
+    // ---------------- cancelled up next: finished and stopped at the end credits, nothing plays next
     {
-        const { w, calls, doc, pm, a } = await credBook(30 * 60 - 6);
+        const { w, calls, doc, a } = await credBook(28 * 60 - 6);
         doc.querySelector('.abp-upnext [data-act="cancel"]').click();
         check('cancel hides up next', !upNextShown(doc));
         check('hidden up next is out of reach of focus (not only faded out)', doc.querySelector('.abp-upnext').classList.contains('hide'));
-        await playToEnd(w, pm, a);
+        seekTo(w, a, 28 * 60 - 0.3); // the end credits' start, the moment the player looks
+        await wait(300);
         check('cancelled: no next book', !nextStarted(calls));
-        check('cancelled: finished at the end, no stop sent', finished(calls) === 1 && !stopSent(calls));
+        check('cancelled: finished and stopped at the end credits', finished(calls) === 1 && stopSent(calls));
         w.close();
     }
 
-    // ---------------- auto-play off, skip on: the end credits play and the book ends with them
+    // ---------------- auto-play off, skip on: the book ends where the end credits start
     {
-        const { w, calls, pm, a } = await credBook(28 * 60 - 2, { AutoPlayNextInSeries: false });
-        seekTo(w, a, 28 * 60 + 2);
+        const { w, calls, a } = await credBook(28 * 60 - 2, { AutoPlayNextInSeries: false });
+        check('skip on, auto-play off: nothing before the end credits', !finished(calls) && !stopSent(calls));
+        seekTo(w, a, 28 * 60 + 1);
         await wait(300);
-        check('skip on, auto-play off: end credits play (no stop, not finished at their start)', a.currentTime === 28 * 60 + 2 && !stopSent(calls) && !finished(calls));
+        check('skip on, auto-play off: finished and stopped at the end credits, nothing next', finished(calls) === 1 && stopSent(calls) && !nextStarted(calls));
+        w.close();
+    }
+
+    // ---------------- picked end credits play to the book's end, then the book is finished and the next starts
+    {
+        const { w, calls, doc, pm, a } = await credBook(20 * 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click();
+        await wait(3200);
+        check('picked end credits play: not stopped, not finished at their start', a.currentTime === 28 * 60 && !stopSent(calls) && !finished(calls), a.currentTime);
+        seekTo(w, a, 30 * 60 - 6);
+        await wait(300);
+        check('picked end credits: up next counts down to the book\'s end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
         await playToEnd(w, pm, a);
-        check('skip on, auto-play off: finished at the end of the last chapter', finished(calls) === 1 && !nextStarted(calls));
+        check('picked end credits: at the book\'s end, finished and the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls));
+        w.close();
+    }
+
+    // ---------------- skip off: the end credits play; up next in the book's last seconds; the next book starts at its end
+    const PLAY_CREDITS = { SkipCredits: false };
+    {
+        const { w, calls, doc, pm, a } = await credBook(28 * 60 - 6, PLAY_CREDITS); // 6 s before the end credits
+        check('skip off: no up next before the end credits', !upNextShown(doc));
+        seekTo(w, a, 28 * 60 + 1); // into the end credits
+        await wait(300);
+        check('skip off: end credits play (not stopped)', a.currentTime === 28 * 60 + 1 && !stopSent(calls), a.currentTime);
+        check('skip off: the book is not over at the end credits (not finished, no next book)', !finished(calls) && !nextStarted(calls));
+        seekTo(w, a, 30 * 60 - 6); // the end credits' last seconds
+        await wait(300);
+        const banner = doc.querySelector('.abp-upnext');
+        check('skip off: up next shown in the book\'s last seconds', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
+        await playToEnd(w, pm, a);
+        check('skip off: played to the end, book marked finished', finished(calls) === 1);
+        check('skip off: played to the end, next book started', nextStarted(calls) === 1);
+        check('skip off: banner closed', !upNextShown(doc));
+        w.close();
+    }
+    {
+        const { w, calls, doc, pm, a } = await credBook(30 * 60 - 6, PLAY_CREDITS);
+        doc.querySelector('.abp-upnext [data-act="cancel"]').click();
+        await playToEnd(w, pm, a);
+        check('skip off, cancelled: the end credits play out, finished at the end, no stop sent, nothing next', finished(calls) === 1 && !stopSent(calls) && !nextStarted(calls));
         w.close();
     }
 
     // ---------------- a last file shorter than Jellyfin measured (VBR): its end is the book's end; a stop there isn't
     {
-        const { w, calls, doc, pm, a } = await credBook(29 * 60, null, 29 * 60 + 30); // the file ends 30 s before the measured length
+        const { w, calls, doc, pm, a } = await credBook(29 * 60, PLAY_CREDITS, 29 * 60 + 30); // the file ends 30 s before the measured length
         seekTo(w, a, 29 * 60 + 24);
         await wait(300);
         check('last file shorter than measured: Up next counts down to its real end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
@@ -1034,13 +1070,13 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
     {
-        const { w, calls, pm, a } = await credBook(29 * 60);
+        const { w, calls, pm, a } = await credBook(29 * 60, PLAY_CREDITS);
         seekTo(w, a, 29 * 60 + 30);
         await wait(300);
         a.setAttribute('src', ''); // the listener's Stop there: no end from the element
         w.Events.trigger(pm, 'playbackstop', [{ nextItem: null }]);
         await wait(400);
-        check('a stop in the end credits, short of the end: not finished, nothing next', !finished(calls) && !nextStarted(calls));
+        check('skip off: a stop in the end credits, short of the end: not finished, nothing next', !finished(calls) && !nextStarted(calls));
         w.close();
     }
 
