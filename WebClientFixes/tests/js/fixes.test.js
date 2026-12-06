@@ -6860,6 +6860,232 @@ function fakePm(extra = {}) {
         runs.forEach(t => t.s.w.close());
     });
 
+    // ================================================================ audio-fade (not reported)
+    // jellyfin-web 12.4's audio player (plugins/htmlAudioPlayer/plugin.js), its fade, stop and play as they are, with a
+    // plain object for its <audio> (volume, src, currentTime) and steps of 20 ms instead of 100: stop(true) fades the
+    // volume out by 0.15 a step with _isFadingOut set, clearing it at the last step, then puts the volume back and ends
+    // (onEndedInternal: the source emptied, 'stopped', whose report reads currentTime(), the saved time or else the
+    // element's); every stop begins with cancelFadeTimeout(). createMediaElement sets the saved volume only on the element
+    // it first makes. The element's timeupdate and volumechange reach onTimeUpdate and onVolumeChange, which do nothing
+    // while the flag is set. playbackManager announces playbackstart with the player as each item plays; its stop is
+    // stop(true), and onPlaybackChanging's for the same player stop(false). opts.fixed: a Jellyfin whose stop ends a fade
+    // it cuts (the flag cleared, the volume put back); opts.tv: no fade (supportsFade false); opts.id: another player.
+    async function audioFades(fixes, opts = {}) {
+        const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); } });
+        const Events = s.w.Events, STEP = 20;
+        let fadeTimeout = null, fadeFrom = null, saved = 1;
+        const cancelFadeTimeout = () => {
+            if (fadeTimeout) { clearTimeout(fadeTimeout); fadeTimeout = null; }
+        };
+        const fade = (instance, elem, startingVolume) => {
+            instance._isFadingOut = true;
+            const newVolume = Math.max(0, startingVolume - 0.15);
+            elem.volume = newVolume;
+            if (newVolume <= 0) {
+                instance._isFadingOut = false;
+                return Promise.resolve();
+            }
+            return new Promise((resolve, reject) => {
+                cancelFadeTimeout();
+                fadeTimeout = setTimeout(() => { fade(instance, elem, newVolume).then(resolve, reject); }, STEP);
+            });
+        };
+        const self = {
+            id: opts.id || 'htmlaudioplayer', name: 'Html Audio Player', isLocalPlayer: true, _mediaElement: null,
+            timeupdates: 0, volumechanges: 0, reports: [],
+            play(options) {
+                self._started = false;
+                self._currentTime = null;
+                const elem = createMediaElement();
+                elem.src = options.url;
+                elem.currentTime = 0;
+                self._currentSrc = options.url;
+                return Promise.resolve();
+            },
+            stop(destroyPlayer) {
+                if (opts.fixed && fadeTimeout) { self._isFadingOut = false; self._mediaElement.volume = fadeFrom; }
+                cancelFadeTimeout();
+                const elem = self._mediaElement, src = self._currentSrc;
+                if (elem && src) {
+                    if (!destroyPlayer || opts.tv) {
+                        onEndedInternal(elem);
+                        return Promise.resolve();
+                    }
+                    const originalVolume = fadeFrom = elem.volume;
+                    return fade(self, elem, elem.volume).then(() => {
+                        elem.volume = originalVolume;
+                        onEndedInternal(elem);
+                    });
+                }
+                return Promise.resolve();
+            },
+            currentTime() {
+                if (self._currentTime) { return self._currentTime * 1000; }
+                return (self._mediaElement.currentTime || 0) * 1000;
+            }
+        };
+        const createMediaElement = () => {
+            if (self._mediaElement) { return self._mediaElement; }
+            let volume = 1;
+            const elem = self._mediaElement = { src: '', currentTime: 0, sets: [] };
+            Object.defineProperty(elem, 'volume', {
+                get: () => volume,
+                set: v => { volume = v; elem.sets.push(v); setTimeout(onVolumeChange, 0); } // volumechange, a task later
+            });
+            elem.volume = saved;
+            return elem;
+        };
+        const onEndedInternal = elem => {
+            elem.src = '';
+            elem.currentTime = 0;
+            self.reports.push(self.currentTime() / 1000); // playbackManager's stop report, from 'stopped'
+            Events.trigger(self, 'stopped', [{}]);
+            self._currentTime = null;
+            self._currentSrc = null;
+        };
+        const onVolumeChange = () => {
+            if (!self._isFadingOut) { saved = self._mediaElement.volume; self.volumechanges++; }
+        };
+        const pm = fakePm();
+        s.w.Events.on(pm, 'playerchange', () => {});
+        const ownStop = self.stop, ownPlay = self.play;
+        // plays(url): playbackManager plays an item (playbackstart once it does); ticks(s): the element plays to s seconds.
+        const plays = async url => { self.play({ url }); Events.trigger(pm, 'playbackstart', [self, {}]); await wait(0); };
+        const ticks = t => {
+            self._mediaElement.currentTime = t;
+            if (!self._isFadingOut) { self._currentTime = t; self.timeupdates++; }
+        };
+        // A stop, then something played after `after` steps of its fade (onPlaybackChanging's stop(false), then play).
+        const quickChange = async (after = 2) => {
+            self.stop(true, true);
+            await wait(STEP * after + STEP / 2);
+            self.stop(false);
+            await plays('song2');
+        };
+        return { s, pm, player: self, ownStop, ownPlay, plays, ticks, quickChange, saved: () => saved, STEP };
+    }
+    test('audio-fade', async check => {
+        const t = await audioFades(['audio-fade']);
+        await t.plays('song1');
+        t.ticks(30);
+        await t.quickChange();
+        const elem = t.player._mediaElement;
+        check('audio-fade: a stop cut short by another, then a play: the flag cleared, the volume back at 1', t.player._isFadingOut === false && elem.volume === 1 && elem.sets.slice(-1)[0] === 1, elem.sets.join());
+        check('audio-fade: counted', appliedCount(t.s.w, 'audio-fade') === 1 && appliedDetails(t.s.w, 'audio-fade')[0] === 'let the audio player report its time again after a stop cut its fade-out short, and put its volume back', appliedDetails(t.s.w, 'audio-fade').join());
+        check('audio-fade: song 1 reported at 30 s (onPlaybackChanging\'s stop)', t.player.reports.join() === '30', t.player.reports.join());
+        const before = t.player.timeupdates;
+        t.ticks(5);
+        await wait(10);
+        check('audio-fade: song 2 reports its time (timeupdate), and the volume put back is saved', t.player.timeupdates === before + 1 && t.player._currentTime === 5 && t.saved() === 1 && t.player.volumechanges > 0, t.player.timeupdates);
+        t.player.stop(true, true);
+        await wait(t.STEP * 20);
+        check('audio-fade: song 2\'s stop, a full fade: reported at 5 s, the volume back at 1, nothing more done', t.player.reports.slice(-1)[0] === 5 && elem.volume === 1 && t.player._isFadingOut === false && appliedCount(t.s.w, 'audio-fade') === 1, t.player.reports.join());
+        check('audio-fade: the player wrapped (its own stop and play run inside)', t.player.stop !== t.ownStop && t.player.play !== t.ownPlay);
+        t.s.w.close();
+    });
+    test('audio-fade', async check => {
+        const t = await audioFades([]);
+        await t.plays('song1');
+        t.ticks(30);
+        await t.quickChange();
+        const elem = t.player._mediaElement, before = t.player.timeupdates;
+        t.ticks(5);
+        await wait(10);
+        check('audio-fade: off: stuck (12.4): the flag still set, the volume where the fade was cut, no timeupdate', t.player._isFadingOut === true && elem.volume > 0 && elem.volume < 1 && t.player.timeupdates === before && t.player.stop === t.ownStop && t.player.play === t.ownPlay, elem.volume);
+        t.player.stop(true, true);
+        await wait(t.STEP * 20);
+        check('audio-fade: off: song 2\'s stop is reported at 0 s', t.player.reports.slice(-1)[0] === 0, t.player.reports.join());
+        t.s.w.close();
+    });
+    test('audio-fade', async check => {
+        // Checking: 12.4, and a Jellyfin that ends a fade its stop cuts.
+        const runs = await Promise.all([audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade', { fixed: true })]);
+        const [buggy, fixed] = runs;
+        await Promise.all(runs.map(async t => { await t.plays('song1'); t.ticks(30); await t.quickChange(); t.ticks(5); }));
+        check('audio-fade check: 12.4: the bug, and repaired (flag cleared, volume back, time reported)', checks(buggy.s.posts).join() === 'audio-fade:bug' && buggy.player._isFadingOut === false && buggy.player._mediaElement.volume === 1 && buggy.player._currentTime === 5 && appliedCount(buggy.s.w, 'audio-fade') === 1, checks(buggy.s.posts).join());
+        check('audio-fade check: a Jellyfin that ends the cut fade itself: a clean pass, nothing done', checks(fixed.s.posts).join() === 'audio-fade:clean' && fixed.player._isFadingOut === false && fixed.player._mediaElement.volume === 1 && !appliedCount(fixed.s.w, 'audio-fade'), checks(fixed.s.posts).join());
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        const runs = await Promise.all([audioFades('f=&w=audio-fade'), audioFades('f=&w=audio-fade', { fixed: true })]);
+        const [buggy, fixed] = runs;
+        await Promise.all(runs.map(async t => { await t.plays('song1'); await t.quickChange(); t.ticks(5); }));
+        check('audio-fade watch: 12.4: the bug reported, the fix back on, that stop repaired', checks(buggy.s.posts).join() === 'audio-fade:bug' && buggy.s.w.__webClientFixes.modes['audio-fade'] === 'fix' && buggy.player._isFadingOut === false && buggy.player._mediaElement.volume === 1, checks(buggy.s.posts).join());
+        check('audio-fade watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['audio-fade'] === 'watch' && !appliedCount(fixed.s.w, 'audio-fade'));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        // A full fade (the stop left alone), and a stop without one (onPlaybackChanging's, from one item to the next),
+        // checking: neither is the situation, so nothing is done or reported.
+        const runs = await Promise.all([audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade')]);
+        const [full, plain] = runs;
+        await full.plays('song1');
+        full.ticks(30);
+        full.player._mediaElement.volume = 0.5;
+        await wait(5);
+        full.player.stop(true, true);
+        await wait(full.STEP * 20);
+        check('audio-fade: a full fade: Jellyfin puts the volume back (0.5) and reports 30 s, untouched', full.player._mediaElement.volume === 0.5 && full.player._isFadingOut === false && full.player.reports.join() === '30' && full.saved() === 0.5, full.player._mediaElement.sets.join());
+        await plain.plays('song1');
+        plain.ticks(12);
+        plain.player.stop(false);
+        await plain.plays('song2');
+        plain.ticks(1);
+        check('audio-fade: a stop without a fade: reported at 12 s, the next item\'s time reported, untouched', plain.player.reports.join() === '12' && plain.player._currentTime === 1 && plain.player._mediaElement.sets.join() === '1');
+        check('audio-fade: neither stepped in nor checked', runs.every(t => !appliedCount(t.s.w, 'audio-fade') && !checks(t.s.posts).length));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        // A second stop(true) cutting the fade (Stop twice; something played on another player): Jellyfin fades out
+        // again from the cut level and puts that back. On, off, checking 12.4 and checking a Jellyfin that ends the cut fade.
+        const runs = await Promise.all([audioFades(['audio-fade']), audioFades([]), audioFades('f=&c=audio-fade'), audioFades('f=&c=audio-fade', { fixed: true })]);
+        const [on, off, buggy, fixed] = runs;
+        await Promise.all(runs.map(async t => {
+            await t.plays('song1');
+            t.player.stop(true, true);
+            await wait(t.STEP * 2 + t.STEP / 2);
+            t.player.stop(true, true);
+            await wait(t.STEP * 20);
+        }));
+        const v = t => t.player._mediaElement.volume;
+        check('audio-fade: off: the volume left at the cut level, and saved', v(off) > 0 && v(off) < 1 && off.saved() === v(off) && off.player._isFadingOut === false, v(off));
+        check('audio-fade: on: the first fade\'s volume put back once the second ends, and saved', v(on) === 1 && on.saved() === 1 && on.player._isFadingOut === false && appliedDetails(on.s.w, 'audio-fade').join() === 'put the audio player\'s volume back after a stop cut its fade-out short', appliedDetails(on.s.w, 'audio-fade').join());
+        check('audio-fade check: 12.4: the bug, the volume put back; a Jellyfin that ends the cut fade: a clean pass', checks(buggy.s.posts).join() === 'audio-fade:bug' && v(buggy) === 1 && checks(fixed.s.posts).join() === 'audio-fade:clean' && v(fixed) === 1 && !appliedCount(fixed.s.w, 'audio-fade'), checks(buggy.s.posts).join() + ' ' + checks(fixed.s.posts).join());
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        // The flag found set with no fade the fix saw (one cut before the page hooked the player): the next play clears it,
+        // leaving the volume, which isn't known; checking, that is the bug.
+        const runs = await Promise.all([audioFades(['audio-fade']), audioFades('f=&c=audio-fade')]);
+        await Promise.all(runs.map(async t => {
+            await t.plays('song1');
+            t.player._isFadingOut = true;
+            t.player._mediaElement.volume = 0.4;
+            await t.plays('song2');
+            t.ticks(3);
+        }));
+        check('audio-fade: a flag left set: cleared as the next item plays, its time reported, the volume left', runs.every(t => t.player._isFadingOut === false && t.player._currentTime === 3 && t.player._mediaElement.volume === 0.4 && appliedDetails(t.s.w, 'audio-fade').join() === 'let the audio player report its time again as a new item played'), runs.map(t => appliedDetails(t.s.w, 'audio-fade').join()).join(' | '));
+        check('audio-fade check: that is the bug', checks(runs[1].s.posts).join() === 'audio-fade:bug' && !checks(runs[0].s.posts).length);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('audio-fade', async check => {
+        // Other players (the video player, a remote one), a TV (no fade), and jellyfin-web's internals differing (a
+        // player without stop, playbackstart without a player): Jellyfin's own run as they are.
+        const runs = await Promise.all([audioFades(['audio-fade'], { id: 'htmlvideoplayer' }), audioFades(['audio-fade'], { id: 'chromecast' }), audioFades(['audio-fade'], { tv: true })]);
+        const [video, remote, tv] = runs;
+        await Promise.all(runs.map(async t => { await t.plays('song1'); t.ticks(8); await t.quickChange(); t.ticks(2); }));
+        check('audio-fade: other players: their stop and play untouched, stuck as Jellyfin leaves them', [video, remote].every(t => t.player.stop === t.ownStop && t.player.play === t.ownPlay && t.player._isFadingOut === true && !appliedCount(t.s.w, 'audio-fade')));
+        check('audio-fade: a TV (no fade): wrapped, nothing to do', tv.player.stop !== tv.ownStop && !tv.player._isFadingOut && tv.player._currentTime === 2 && tv.player.reports.join() === '8' && !appliedCount(tv.s.w, 'audio-fade'), tv.player.reports.join());
+        const odd = await audioFades(['audio-fade']);
+        let heard = 0;
+        odd.s.w.Events.on(odd.pm, 'playbackstart', () => { heard++; });
+        odd.s.w.Events.trigger(odd.pm, 'playbackstart', []);
+        const noStop = { id: 'htmlaudioplayer', play() {} };
+        odd.s.w.Events.trigger(odd.pm, 'playbackstart', [noStop, {}]);
+        check('audio-fade: playbackstart without a player, or a player without stop: left alone', heard === 2 && !noStop.__wcfFade && Object.keys(noStop).join() === 'id,play');
+        runs.concat(odd).forEach(t => t.s.w.close());
+    });
+
     // ================================================================ playing-favorite (jellyfin #14981)
     // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.
     test('playing-favorite', async check => {
