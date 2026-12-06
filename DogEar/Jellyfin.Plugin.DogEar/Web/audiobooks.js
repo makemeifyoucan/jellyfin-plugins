@@ -839,7 +839,7 @@
 
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. At the end credits, with no next book, playback
-    // stops there. (The server counts Jellyfin's stop report there as the end too, see BookService.AtSkippedCredits.)
+    // stops there. (The server doesn't let Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
     function bookEnded(atCredits) {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
@@ -1415,9 +1415,16 @@
 
     function nextChapter() {
         syncNow();
-        var c = currentChapter();
-        if (c && c.Index + 1 < chapters().length) {
-            goChapter(c.Index + 1);
+        var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = state.detail ? skippedCreditsStart(state.detail) : -1;
+        if (next && credits >= 0 && next.BookStartTicks >= credits) {
+            // The end credits, skipped: the book ends there (on the device playing it, at the seek).
+            if (remoteDogEar()) {
+                seekBook(credits);
+            } else {
+                bookEnded(true);
+            }
+        } else if (next) {
+            goChapter(next.Index);
         }
     }
 

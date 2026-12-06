@@ -78,7 +78,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var runtime = e.Item.RunTimeTicks ?? 0;
-        Book? book = null; // looked up only when needed (listening counted, a file finished, skipped end credits)
+        Book? book = null; // looked up only when a file starts being listened to
         foreach (var user in e.Users)
         {
             // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
@@ -92,9 +92,9 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             var finished = runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks;
-            if (FinishedAtSkippedCredits(user, ref book, e.Item.Id, finished ? runtime : pos))
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
-                continue;
+                continue; // a report from before the book was marked finished
             }
 
             SetProgress(user, e.Item.Id, ref book, pos, finished);
@@ -127,9 +127,9 @@ public sealed class PlaybackMonitor : IHostedService
             var finished = e.PlaybackPositionTicks is null
                 ? e.PlayedToCompletion
                 : runtime > 0 && (pos >= runtime - StopAtEndTicks || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
-            if (FinishedAtSkippedCredits(user, ref book, e.Item.Id, finished ? runtime : pos))
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
-                continue;
+                continue; // the stop that follows the player's finish (at skipped end credits, or Start now in Up next)
             }
 
             if (!finished && e.PlayedToCompletion)
@@ -216,27 +216,6 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
-
-    // While credits are skipped, the book ends where its end credits start: the player marks it finished there, then
-    // stops or starts the next book, and Jellyfin's stop report for the file (or a last progress report) follows. A
-    // report there is the book's end (BookService.AtSkippedCredits), so it finishes the book instead of reopening it.
-    private bool FinishedAtSkippedCredits(Jellyfin.Database.Implementations.Entities.User user, ref Book? book, Guid itemId, long ticks)
-    {
-        if (!Plugin.Config.SkipCredits)
-        {
-            return false; // no book lookup for every report
-        }
-
-        book ??= _books.Index.FindByAnyId(itemId);
-        var at = book?.IndexOf(itemId) ?? -1;
-        if (book is null || at < 0 || !_books.AtSkippedCredits(book, book.StartOf(at) + ticks))
-        {
-            return false;
-        }
-
-        _books.FinishFrom(book, user, at);
-        return true;
-    }
 
     private static string SessionOf(PlaybackProgressEventArgs e) => e.PlaySessionId ?? e.Session?.Id ?? e.DeviceId ?? string.Empty;
 

@@ -240,6 +240,7 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
+            _justFinished.Set((user.Id, f.Id), true);
             _store.Set(user.Id, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
             SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
@@ -256,24 +257,28 @@ public sealed partial class BookService
 
     /// <summary>
     /// Whether a position in the book (book ticks) is its end because its end credits are skipped: at their start or
-    /// later, or up to <see cref="ResumeCalculator.EndToleranceTicks"/> before it (the player ends the book half a
-    /// second short).
+    /// later, or up to <see cref="ResumeCalculator.EndToleranceTicks"/> before it.
     /// </summary>
     public bool AtSkippedCredits(Book book, long bookTicks) =>
         SkippedCreditsStart(book) is long start && bookTicks >= start - ResumeCalculator.EndToleranceTicks;
 
-    /// <summary>
-    /// Playback reached the book's end in the file at <paramref name="fileIndex"/> (where its skipped end credits start,
-    /// see <see cref="AtSkippedCredits"/>): that file and the files after it, all end credits, are finished.
-    /// </summary>
-    public void FinishFrom(Book book, User user, int fileIndex)
+    // Files marked finished moments ago, for a moment (see JustFinished).
+    private readonly Storage.ExpiringCache<(Guid User, Guid File), bool> _justFinished = new(TimeSpan.FromSeconds(30), 1000);
+
+    /// <summary>Gets or sets how long after Mark played Jellyfin's reports can't reopen the book (see <see cref="JustFinished"/>).</summary>
+    public TimeSpan JustFinishedLifetime
     {
-        for (var i = fileIndex; i < book.Files.Count; i++)
-        {
-            var f = book.Files[i];
-            SetFileProgress(book, user, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
-        }
+        get => _justFinished.Lifetime;
+        set => _justFinished.Lifetime = value;
     }
+
+    /// <summary>
+    /// Whether the file was marked finished moments ago: Mark played, or the player ending the book (at its skipped end
+    /// credits, or Start now in Up next) and then stopping it or starting the next book. Jellyfin's reports for the file
+    /// that follow (its stop, a last progress report) carry the position from before the finish, short of the end, and
+    /// are not a new listen: they mustn't reopen the book.
+    /// </summary>
+    public bool JustFinished(Guid userId, Guid fileId) => _justFinished.TryGet((userId, fileId), out _);
 
     /// <summary>How soon after Mark played a Mark unplayed undoes it, finish and all (see <see cref="MarkUnplayed"/>).</summary>
     public static readonly TimeSpan MarkUndoWindow = TimeSpan.FromMinutes(10);
@@ -293,6 +298,7 @@ public sealed partial class BookService
         _store.Remove(user.Id, book.Files.Select(f => f.Id));
         foreach (var f in book.Files)
         {
+            _justFinished.TryTake((user.Id, f.Id)); // its reports count again at once
             ClearWatched(user, f);
         }
     }

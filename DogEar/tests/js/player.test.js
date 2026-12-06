@@ -1026,6 +1026,24 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- next chapter on the last chapter: the book ends (the end credits are skipped, not picked)
+    {
+        const { w, calls, doc, a } = await credBook(20 * 60, { AutoPlayNextInSeries: false });
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        check('next chapter into skipped end credits: finished and stopped, the credits not played', finished(calls) === 1 && stopSent(calls) && a.currentTime === 20 * 60, a.currentTime);
+        w.close();
+    }
+    {
+        const { w, calls, doc } = await credBook(20 * 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        check('next chapter into skipped end credits: finished, then the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls));
+        w.close();
+    }
+
     // ---------------- skip off: the end credits play; up next in the book's last seconds; the next book starts at its end
     const PLAY_CREDITS = { SkipCredits: false };
     {
