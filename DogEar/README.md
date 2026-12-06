@@ -189,6 +189,7 @@ Tests (build the plugin in Release first; the .NET tests take the same `-p:Jelly
 - `tests/Harness`: parsing, resume maths, chapter files, matching, and a live HTTP test of the page injection (run it from its own folder: `cd tests/Harness && dotnet run -c Release`)
 - `tests/Integration`: the book index, resume and auto-resume, credits, next book, smart rewind, health report, series listing, metadata fallbacks, and a real ffmpeg combine (including putting everything back when it fails), against Jellyfin entities (`cd tests/Integration && dotnet run -c Release`)
 - `tests/js`: the web player in a simulated jellyfin-web page (`npm ci` at the repository root, then `node tests/js/player.test.js`)
+- `tools/live-player.js`: the player in a real Jellyfin, through the scripts the server injects (`JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh` at the repository root, then `node DogEar/tools/live-player.js`): direct play across files, speed, smart rewind, the sleep fade, voice boost, stop, a transcode, Jellyfin Desktop's device profile and the book's end
 
 From the repository root, `./build.sh` builds and tests every plugin and writes the release zips to `artifacts/`.
 
