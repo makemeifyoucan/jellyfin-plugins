@@ -11,6 +11,20 @@ yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to
 in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
 Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`.
 
+## Each plugin alone; all together only for the final check before a release
+
+Build, test and run your plugin on its own, with none of the other plugins built, tested or installed beside it:
+`./build.sh --plugin <Folder>` (builds, tests and packages only that plugin; tests that would load a sibling plugin
+leave it out) and `JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh` (only that plugin installed;
+`tools/live-pages.js` follows the same setting). The one exception is the final check before a release: README
+*Releasing* step 2's `./build.sh --manifest` builds and tests every plugin together, the side-by-side tests included (it
+refuses `--plugin`), and the live checks after it run with every plugin installed (`./tools/live-server.sh` with no
+setting).
+
+When your plugin conflicts with Web Client Fixes (in a test, a live check or on a device), Web Client Fixes is the one
+that changes: add a `wcf-` item to *Plugin TODOs* naming the conflict and the change it needs, and tell the user. Don't
+work around it in your plugin.
+
 ## The cloud environment
 
 Start conversations for this repository in the **jellyfin-plugins** cloud environment (chosen when the conversation
@@ -24,9 +38,10 @@ to run jellyfin-web's own tests or build, drop that one package (Node 24 and npm
 --engine-strict=false` works on Node 22). A conversation in the Default
 environment lacks these: say so to the user rather than working around it.
 
-Before a release that changes a settings page or a device script, run the plugins in a real Jellyfin
-(`./tools/live-server.sh`, then `node tools/live-pages.js <dir>`; README *Checking the plugins in a real Jellyfin*), and
-say in the pull request what was checked live and what still needs a device.
+Check a settings page or a device script you change in a real Jellyfin, with your plugin alone
+(`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`; README *Checking the
+plugins in a real Jellyfin*). Before a release that changes one, check it again with every plugin installed (the final
+check, above), and say in the pull request what was checked live, alone and together, and what still needs a device.
 
 ## Releasing a plugin version: the usual process
 
