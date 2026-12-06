@@ -1,6 +1,6 @@
 name: "DogEar"
 guid: "ef06ba72-e80c-4f01-b8f2-1394c9d9b014"
-version: "0.8.1.0"
+version: "0.8.2.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DogEar"
@@ -15,6 +15,7 @@ description: >
 artifacts:
   - "Jellyfin.Plugin.DogEar.dll"
 changelog: >
+  0.8.2.0: end credits play: a book ends with its last chapter. Before, the start of a book's end credits counted as its end: playback stopped there and the book was marked finished, or the next book of the series started. Now the end credits play to the end. The book is marked finished when its last chapter ends, the Up next countdown runs in its last seconds, and the next book of the series starts after the credits. Opening credits are still skipped: the setting is now called Skip opening credits chapters, and the chapter list marks only them as skipped. A book whose last file ends up to 2 minutes before the length Jellyfin measured for it (common with MP3 files) now ends there too, so the next book of the series starts; a stream cut off earlier (a transcode stopped, the server restarting) doesn't finish the book. Played directly, such a file's Up next counts down to where it really ends.
   0.8.1.0: removes the code that carried settings and data over from older versions: from the plugin's earlier name (Audiobooks), the 1.7 card and text size defaults, the Recently Added exclusions kept before 0.5.4, and the speed and voice boost a browser kept before 0.5.2.0. Every install has already been through these, so nothing changes in use; one less job runs at start-up. Settings files from older versions still load.
   0.8.0.0: the lock screen and media notification show the chapter, as the now-playing bar does. In a book with chapters inside its files, a browser's media controls (the lock screen, Chrome's media hub, desktop media widgets) and the Android app's notification show the chapter's title, with the book as album, and its length and position, and a seek there moves within the chapter. In the Android app the length and position are in listening time at the book's speed, so the notification's bar keeps up and ends with the chapter. The now-playing bar's chapter switch (on by default) covers them too and is now called Chapter progress in the now-playing bar and lock screen. Where a seek there couldn't be read as the chapter's (Safari before iOS 15, the Plasma Browser Integration on KDE, a browser that doesn't hand Jellyfin's player to DogEar), they show the file as before.
   0.7.3.0: Play from beginning clears your place only when the book starts on the device it was sent to. Before, when that device never started it, starting the book anywhere else within 2 minutes (Jellyfin's own Resume, another device) wiped your place. The chapter editor no longer makes chapters under 2 seconds long: Add chapter here and Move start here say which chapter, or the end of the file, is too close. A file's own short chapters don't stop other edits.

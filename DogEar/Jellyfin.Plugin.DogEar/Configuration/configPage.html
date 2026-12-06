@@ -104,8 +104,8 @@
                         <div class="fieldDescription">Used when smart rewind is off: steps back this much when you resume a book or unpause after more than 5 minutes.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label><input is="emby-checkbox" type="checkbox" id="SkipCredits"><span>Skip opening and end credits chapters</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">They still play if you pick them.</div>
+                        <label><input is="emby-checkbox" type="checkbox" id="SkipCredits"><span>Skip opening credits chapters</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">They still play if you pick them. End credits always play: a book ends with its last chapter.</div>
                     </div>
                     <div class="inputContainer">
                         <input is="emby-input" type="text" id="CreditsPattern" label="Credits chapter names (regular expression, case-insensitive)" placeholder="built-in">
@@ -113,7 +113,7 @@
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="AutoPlayNextInSeries"><span>Play the next book of the series</span></label>
-                        <div class="fieldDescription checkboxFieldDescription">When a book's last chapter ends, before any end credits.</div>
+                        <div class="fieldDescription checkboxFieldDescription">When a book ends, after its end credits.</div>
                     </div>
                     <div class="inputContainer">
                         <input is="emby-input" type="number" id="AutoPlayCountdownSeconds" min="0" max="60" label="Countdown before the next book (seconds)">

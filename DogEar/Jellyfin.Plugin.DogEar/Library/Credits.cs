@@ -7,7 +7,9 @@ namespace Jellyfin.Plugin.DogEar.Library;
 
 /// <summary>
 /// Finds opening and end credits chapters by name. Only the run of matching chapters at the very start and the very
-/// end of a book counts, so a "Credits" chapter in the middle of a story is never skipped.
+/// end of a book counts, so a "Credits" chapter in the middle of a story is never marked. The player skips opening
+/// credits (<see cref="Configuration.PluginConfiguration.SkipCredits"/>); end credits are marked in the chapter list and
+/// play, as a book ends with its last chapter.
 /// </summary>
 public static class Credits
 {
