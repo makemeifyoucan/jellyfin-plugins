@@ -628,9 +628,14 @@
 
     // How long until the next moment that matters, in ms (-1: none): those the checks named (notYet), the sleep timer
     // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter,
-    // the book's end and the up-next countdown (positions, at the element's speed).
+    // the book's end and the up-next countdown (positions, at the element's speed). A moment a check named can have come
+    // by now (its timer fired a little early, as a busy machine's do, and the clock passed it while the player was looked
+    // at): it is due, and still woken for.
     function nextMoment() {
-        var now = Date.now(), at = wakeTimes;
+        var now = Date.now();
+        var at = wakeTimes.map(function (t) {
+            return Math.max(t, now + 1);
+        });
         wakeTimes = [];
         if (sleep && sleep.mode === 'time' && sleep.pausedAt) {
             at.push(sleep.pausedAt + SLEEP_BREAK_MS);

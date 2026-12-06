@@ -1145,6 +1145,31 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a moment a check waits for comes while the player is being looked at: still woken for
+    // (a busy machine's timer fires a little early, and the clock has passed the moment by the time the next wake is
+    // set): the settle after a seek into the book's last seconds still shows up next, not 5 s later at the book's end.
+    {
+        const { w, doc, a } = await credBook(28 * 60 + 1, PLAY_CREDITS);
+        const realNow = w.Date.now.bind(w.Date), setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w);
+        let skew = 0, early = false, bump = false;
+        w.Date.now = () => realNow() + skew;
+        w.setTimeout = (fn, ms, ...args) => {
+            if (!early && ms > 2000 && ms <= 2500) { // the settle's wake: fired 5 ms early, the clock 10 ms on just after
+                early = true;
+                return setT(() => { bump = true; fn(...args); }, ms - 5);
+            }
+            return setT(fn, ms, ...args);
+        };
+        w.clearTimeout = id => {
+            if (bump) { bump = false; skew += 10; } // scheduleWake clears the old timer just before it reads the clock
+            return clearT(id);
+        };
+        a.currentTime = 30 * 60 - 6;
+        await wait(2900);
+        check('a moment come while looking: up next in the book\'s last seconds after the settle', early && !!upNextShown(doc), { early, shown: !!upNextShown(doc) });
+        w.close();
+    }
+
     // ---------------- a last file shorter than Jellyfin measured (VBR): its end is the book's end; a stop there isn't
     {
         const { w, calls, doc, a } = await credBook(29 * 60, PLAY_CREDITS, 29 * 60 + 30); // the file ends 30 s before the measured length
