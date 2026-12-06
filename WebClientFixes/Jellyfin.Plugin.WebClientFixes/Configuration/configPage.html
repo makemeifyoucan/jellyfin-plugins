@@ -684,6 +684,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="stream-stop">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamStop"><span>Stop ignored right after a quality or audio change, or a seek</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pressing Stop while the video reloads for a quality, audio or subtitle change, or for a seek in a converted video, doesn't stop it: it plays on, or the player stays as if it were still playing.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Each of these changes makes the player load the video again. Until the new stream has started, Jellyfin sets a Stop aside: it doesn't tell the server, doesn't close the player, and then starts the new stream anyway. The fix keeps a Stop pressed then and carries it out as soon as the reload lets it: the new stream doesn't start, and the video stops as with any Stop, the server keeping where you were. A Stop pressed just before the reload begins is caught too. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

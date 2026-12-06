@@ -66,6 +66,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the web player keeps the playback speed when a quality, audio or subtitle change (or the retry after a playback error) reloads the video, instead of dropping back to 1x (not reported for the web player; jellyfin-android #1023 reports it in the app's own player).</summary>
     public bool FixStreamSpeed { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Stop pressed while a quality, audio or subtitle change (or a seek in a transcode) reloads the stream stops playback, instead of being set aside while the new stream plays anyway (not reported).</summary>
+    public bool FixStreamStop { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the Android app, a video the app's web view refused to start without a tap (SyncPlay, "Play on") starts at the next tap (jellyfin-android #2259).</summary>
     public bool FixAppAutoplay { get; set; } = true;
 
