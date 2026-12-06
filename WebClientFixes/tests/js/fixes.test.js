@@ -393,6 +393,28 @@ function fakePm(extra = {}) {
         w.close();
     });
     test('stale-player', async check => {
+        // jellyfin-web empties the audio player's element at every stop (resetSrc: src = '', then the attribute removed),
+        // and Chromium keeps the old address in currentSrc, with nothing loaded (networkState empty, or no source). That
+        // element has nothing loaded, so the leftover is still cleared once idle; one that picked a <source> and holds it
+        // (networkState idle or loading) has media loaded.
+        for (const [networkState, loaded] of [[0, false], [3, false], [1, true], [2, true]]) {
+            const pm = buggyPm();
+            const { w } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
+            const el = addMedia(w, 'audio', { paused: true });
+            el.className = 'mediaPlayerAudio';
+            el.src = '';
+            el.removeAttribute('src');
+            Object.defineProperty(el, 'currentSrc', { get: () => 'http://srv/Audio/x/universal', configurable: true });
+            Object.defineProperty(el, 'networkState', { get: () => networkState, configurable: true });
+            await wait(4600);
+            check(loaded ? 'stale: a <source> the element holds (networkState ' + networkState + ') is media loaded: not cleared'
+                : 'stale: an element Jellyfin emptied, its old currentSrc kept (networkState ' + networkState + '): cleared once idle',
+            loaded ? pm._currentPlayer !== null && !appliedCount(w, 'stale-player')
+                : pm._currentPlayer === null && /idle/.test((w.__webClientFixes.log[0] || {}).detail || ''), JSON.stringify(w.__webClientFixes.log));
+            w.close();
+        }
+    });
+    test('stale-player', async check => {
         const pm = buggyPm();
         const play = pm.play;
         const { w } = await setup(['wake-audio'], { before: win => { win.NavigationHelper = { playbackManager: pm }; } });

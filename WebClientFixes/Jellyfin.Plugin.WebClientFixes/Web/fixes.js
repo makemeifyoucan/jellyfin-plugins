@@ -260,9 +260,18 @@
 
     // ================================================================== shared: the page
 
-    // Whether a media element has media loaded (its source, set as an attribute or as it plays).
+    // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
+    // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
+    // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
+    // fails before a new one is chosen), with nothing loaded (networkState empty or no source).
     function hasSource(el) {
-        return !!(el && (el.currentSrc || (el.getAttribute && el.getAttribute('src'))));
+        if (!el) {
+            return false;
+        }
+        if (el.getAttribute && el.getAttribute('src')) {
+            return true;
+        }
+        return !!el.currentSrc && (el.networkState === 1 || el.networkState === 2); // NETWORK_IDLE, NETWORK_LOADING
     }
 
     // Whether it plays: media loaded, neither paused nor ended.
