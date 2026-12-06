@@ -141,38 +141,6 @@ public sealed class PlaybackController : AudiobooksControllerBase
         return NoContent();
     }
 
-    /// <summary>What the calling device is playing, mapped to a book when it is one.</summary>
-    [HttpGet("NowPlaying")]
-    public ActionResult<NowPlayingDto> NowPlaying()
-    {
-        var user = CurrentUser();
-        if (user is null)
-        {
-            return Unauthorized();
-        }
-
-        var dto = new NowPlayingDto();
-        var session = Books.FindSession(user.Id, DeviceId);
-        var item = session?.FullNowPlayingItem;
-        if (session is null || item is null)
-        {
-            return Ok(dto);
-        }
-
-        dto.IsPlaying = true;
-        dto.ItemId = item.Id;
-        dto.PositionTicks = session.PlayState?.PositionTicks ?? 0;
-        dto.IsPaused = session.PlayState?.IsPaused ?? false;
-        var book = Books.Index.FindByAnyId(item.Id);
-        if (book is not null)
-        {
-            dto.BookId = book.Id;
-            dto.FileIndex = book.IndexOf(item.Id);
-        }
-
-        return Ok(dto);
-    }
-
     /// <summary>
     /// A device's recent playback events, written to Jellyfin's log so intermittent problems can be traced.
     /// Sent by the player when a book fails to start or the audio element reports an error. At most one report per

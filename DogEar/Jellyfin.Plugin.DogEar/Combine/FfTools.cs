@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>What ffprobe says about one audio file.</summary>
 public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount);
 
-/// <summary>One chapter of the combined file, in milliseconds from its start.</summary>
+/// <summary>One chapter of a new file, in milliseconds from its start.</summary>
 public sealed record OutChapter(string Title, long StartMs, long EndMs);
 
 /// <summary>

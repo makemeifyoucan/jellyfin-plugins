@@ -57,6 +57,24 @@ public sealed class Book
     /// <summary>Where the file at <paramref name="index"/> starts in the book, in ticks.</summary>
     public long StartOf(int index) => Files.Take(index).Sum(f => f.RunTimeTicks ?? 0);
 
+    /// <summary>The file a place in the book falls in, and where in that file (within its length); past the end, the last file.</summary>
+    public (int Index, long Position) Locate(long bookTicks)
+    {
+        long start = 0;
+        for (var i = 0; i < Files.Count; i++)
+        {
+            var length = Files[i].RunTimeTicks ?? 0;
+            if (bookTicks < start + length || i == Files.Count - 1)
+            {
+                return (i, Math.Clamp(bookTicks - start, 0, length));
+            }
+
+            start += length;
+        }
+
+        return (0, 0);
+    }
+
     /// <summary>Orders books in reading order: by series number (unnumbered last), then by title.</summary>
     public static IOrderedEnumerable<T> InSeriesOrder<T>(IEnumerable<T> items, Func<T, Book> book) =>
         items.OrderBy(x => book(x).SeriesIndex ?? decimal.MaxValue).ThenBy(x => book(x).Title, NaturalStringComparer.Instance);

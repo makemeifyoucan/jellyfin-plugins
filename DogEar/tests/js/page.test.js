@@ -31,20 +31,18 @@ const FOLDERS = [
     { Name: 'Kids <books>', CollectionType: 'books', ItemId: 'bbbb2222', LibraryOptions: { EnableRealtimeMonitor: false } },
     { Name: 'Movies', CollectionType: 'movies', ItemId: 'cccc3333' }
 ];
-const FIXES_ID = '5c06f9a1-db75-4a1f-9e8a-be7e667c082d';
-
-// opts: plugins (installed list), load ('ok'|'fail'), save ('ok'|'fail'), health (array or 'fail')
+// opts: load ('ok'|'fail'), save ('ok'|'fail'), health (array or 'fail')
 async function open(opts = {}) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
-    const s = { w, alerts: [], saved: [], loading: 0 };
+    const s = { w, alerts: [], saved: [], loading: 0, pluginLists: 0 };
     w.Dashboard = {
         showLoadingMsg() { s.loading++; }, hideLoadingMsg() { s.loading--; }, alert(m) { s.alerts.push(m); },
         processPluginConfigurationUpdateResult() { s.loading--; }
     };
     w.ApiClient = {
         getUrl: p => p,
-        getInstalledPlugins: () => Promise.resolve(opts.plugins || []),
+        getInstalledPlugins: () => { s.pluginLists++; return Promise.resolve([]); },
         getJSON: url => {
             if (/VirtualFolders/.test(url)) {
                 return opts.load === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(FOLDERS);
@@ -91,7 +89,8 @@ async function open(opts = {}) {
             BOOLS.filter(k => !(s.q(k) && s.q(k).closest('.abGroup'))).join());
         check('0.5.3 page: colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(HTML) &&
             (HTML.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (HTML.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
-        check('page: Web Client Fixes not installed: the notice shows', !s.q('abpFixesNotice').classList.contains('hide'));
+        check('page: DogEar runs without Web Client Fixes: no notice for it, and the installed plugins aren\'t asked for',
+            !/Web Client Fixes/.test(HTML) && !s.w.document.querySelector('.infoBanner') && s.pluginLists === 0);
         check('page: loaded, spinner gone', s.loading === 0, s.loading);
         const again = s.q('ShowListenAgainShelf').closest('.checkboxContainer-withDescription');
         check('page: the Listen Again switch, with its sentence, under the home rows', again && /Listen Again/.test(again.textContent) &&
@@ -112,16 +111,6 @@ async function open(opts = {}) {
         check('save: an emptied number keeps its stored value; 0 is saved as 0', c.ResumeRewindSeconds === CONFIG.ResumeRewindSeconds && c.PreviousChapterThresholdSeconds === 0,
             c.ResumeRewindSeconds + ' ' + c.PreviousChapterThresholdSeconds);
         check('save: spinner gone', s.loading === 0, s.loading);
-        s.w.close();
-    }
-    {
-        const s = await open({ plugins: [{ Id: FIXES_ID, Status: 'Active' }] });
-        check('page: Web Client Fixes active: no notice', s.q('abpFixesNotice').classList.contains('hide'));
-        s.w.close();
-    }
-    {
-        const s = await open({ plugins: [{ Id: FIXES_ID.replace(/-/g, ''), Status: 'Disabled' }] });
-        check('page: Web Client Fixes disabled: the notice shows', !s.q('abpFixesNotice').classList.contains('hide'));
         s.w.close();
     }
     {

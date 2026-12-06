@@ -235,11 +235,22 @@ public sealed class ListeningLog : IDisposable
         }
     }
 
-    /// <summary>Moves everyone's history of a book to its new id (renamed, or combined into one file).</summary>
+    /// <summary>
+    /// Moves everyone's history of a book to its new id (renamed, or combined into one file). A book that keeps its id
+    /// with new files (each converted to another format) only takes its new first file, so the history follows it.
+    /// </summary>
     public void MoveBook(Guid fromBook, Guid toBook, Library.FileKey? firstFile = null)
     {
         if (fromBook == toBook)
         {
+            lock (_lock)
+            {
+                if (_data.Books.ContainsKey(toBook))
+                {
+                    Remember(toBook, firstFile);
+                }
+            }
+
             return;
         }
 
