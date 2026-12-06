@@ -4985,6 +4985,353 @@ function fakePm(extra = {}) {
         runs.forEach(p => p.w.close());
     });
 
+    // ================================================================ dashboard-live (jellyfin-web #7561)
+    // The dashboard home as jellyfin-web 12.4 has it, as far as its live lists go. The SDK's Api (@jellyfin/sdk 1.0.2):
+    // subscribe(types, fn) keeps each type's handlers in order, sending <type>Start to the server for a type's first
+    // (Sessions, ActivityLogEntry) and <type>Stop when its last goes; jellyfin-web's ApiClient.subscribe is that method
+    // bound as the ApiClient is made (ServerConnections' apiclientcreated), before window.ApiClient is set, which
+    // happens after this script starts. The query cache (TanStack Query 5): a query tells the cache's listeners of each
+    // change ('added', 'observerAdded', 'observerRemoved', 'updated' with the action: 'fetch' as a fetch starts,
+    // 'success', manual for setQueryData, 'error', 'invalidate'); a watched query without data is fetched;
+    // invalidateQueries marks what its filters pick stale and fetches the watched ones, starting each as it is called.
+    // The Devices widget (useLiveSessions): ['Sessions', { activeWithinSeconds: 960 }] fetched (the server's sessions
+    // active within 960 s), then each Sessions message's sessions that filterSessions keeps merged in by DeviceId
+    // (opts.fixed: a jellyfin-web taking the card list from them, cards in their order, as jellyfin-web #8893 would).
+    // The Activity and Alerts widgets (useLogEntries): fetched as they mount (opts.fixedActivity: a jellyfin-web that
+    // subscribes to ActivityLogEntry and marks them stale). The server: server.sessions, every session it has (each
+    // message has them all; push() sends one), and newEntry(), an activity entry and the message to those subscribed.
+    const SESSIONS_KEY = ['Sessions', { activeWithinSeconds: 960 }];
+    // An ISO date s seconds ago, with the server's seven-digit fraction.
+    const secondsAgo = s => new Date(Date.now() - s * 1000).toISOString().replace('Z', '4567Z');
+    const liveSession = (id, device, o = {}) => Object.assign({ Id: id, DeviceId: device, DeviceName: device, Client: 'Jellyfin Web', UserId: o.user || 'u1', LastActivityDate: secondsAgo(o.ago || 2) },
+        o.playing ? { NowPlayingItem: { Id: 'i' + id, Name: 'Movie ' + id } } : {});
+    function liveCache() {
+        const queries = new Map(), listeners = [], invalidations = [];
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const dispatch = (q, action) => {
+            const next = {
+                fetch: { fetchStatus: 'fetching' },
+                success: Object.assign({ data: action.data, dataUpdatedAt: Date.now(), status: 'success', isInvalidated: false }, action.manual ? {} : { fetchStatus: 'idle' }),
+                error: { status: 'error', fetchStatus: 'idle', error: action.error },
+                invalidate: { isInvalidated: true }
+            }[action.type];
+            q.state = Object.assign({}, q.state, next);
+            notify({ type: 'updated', query: q, action });
+        };
+        const build = key => {
+            const hash = hashKey(key);
+            let q = queries.get(hash);
+            if (!q) {
+                q = { queryKey: key, queryHash: hash, observers: [], fetches: 0, state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
+                q.getObserversCount = () => q.observers.length;
+                queries.set(hash, q);
+                notify({ type: 'added', query: q });
+            }
+            return q;
+        };
+        const fetch = q => {
+            if (q.state.fetchStatus === 'fetching') { return q.promise; }
+            q.fetches++;
+            dispatch(q, { type: 'fetch' });
+            q.promise = Promise.resolve().then(() => q.queryFn()).then(data => dispatch(q, { type: 'success', data }), error => dispatch(q, { type: 'error', error }));
+            return q.promise;
+        };
+        const cache = {
+            listeners,
+            get: hash => queries.get(hash),
+            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
+        };
+        return {
+            invalidations,
+            getQueryCache: () => cache,
+            fetchQuery: () => Promise.resolve(), // (findQueryClient knows the client by it)
+            getQueryData: key => { const q = queries.get(hashKey(key)); return q && q.state.data; },
+            setQueryData(key, data) {
+                if (data === undefined) { return undefined; }
+                dispatch(build(key), { type: 'success', data, manual: true });
+                return data;
+            },
+            invalidateQueries(filters = {}) {
+                invalidations.push(filters);
+                const picked = cache.findAll(filters);
+                picked.forEach(q => dispatch(q, { type: 'invalidate' }));
+                return Promise.all(picked.filter(q => q.observers.length && q.queryFn).map(fetch)).then(() => {});
+            },
+            // A useQuery mounting: its query watched, and fetched if it has no data. Returns the unmount.
+            observe(key, queryFn) {
+                const q = build(key), ob = {};
+                q.queryFn = queryFn;
+                q.observers.push(ob);
+                notify({ type: 'observerAdded', query: q, observer: ob });
+                if (q.state.data === undefined) { fetch(q); }
+                return () => { q.observers.splice(q.observers.indexOf(ob), 1); notify({ type: 'observerRemoved', query: q, observer: ob }); };
+            },
+            cached: key => queries.get(hashKey(key))
+        };
+    }
+    function sdkApi() {
+        const handlers = new Map(), sent = [], STARTS = ['Sessions', 'ActivityLogEntry'];
+        class Api {
+            subscribe(types, onMessage) {
+                for (const t of types) {
+                    const isNew = !handlers.has(t);
+                    if (isNew) { handlers.set(t, []); }
+                    handlers.get(t).push(onMessage);
+                    if (isNew && STARTS.includes(t)) { sent.push(t + 'Start'); }
+                }
+                return () => {
+                    for (const t of types) {
+                        const h = handlers.get(t);
+                        if (!h) { continue; }
+                        if (h.indexOf(onMessage) !== -1) { h.splice(h.indexOf(onMessage), 1); }
+                        if (!h.length) { handlers.delete(t); if (STARTS.includes(t)) { sent.push(t + 'Stop'); } }
+                    }
+                };
+            }
+        }
+        return { Api, api: new Api(), handlers, sent, deliver: msg => (handlers.get(msg.MessageType) || []).forEach(h => h(msg)) };
+    }
+    async function dashboardHome(fixes, opts = {}) {
+        const server = {
+            sessions: opts.sessions || [liveSession('s1', 'tv', { playing: true }), liveSession('s2', 'phone', { playing: true }), liveSession('s3', 'laptop')],
+            entries: [{ Id: 1, Name: 'bob signed in', UserId: 'u1' }, { Id: 2, Name: 'a task failed' }], refuse: false
+        };
+        let entryId = 2;
+        const s = await setup(fixes, { hash: opts.hash || '#/dashboard', apiClient: false, before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; } });
+        const socket = sdkApi();
+        const original = socket.Api.prototype.subscribe;
+        const apiClient = {
+            accessToken: () => 'token', getUrl: p => 'http://srv/' + p,
+            ajax(req) { s.posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
+        };
+        const sdkLater = () => { apiClient._sdk = socket.api; apiClient.subscribe = socket.api.subscribe.bind(socket.api); };
+        if (!opts.sdkLater) { sdkLater(); }
+        s.w.ApiClient = apiClient;
+        if (opts.sdkLater) { sdkLater(); }
+        const client = liveCache();
+        renderReact(s.w, client);
+        await wait(20);
+        const copy = list => list.map(x => Object.assign({}, x));
+        const kept = list => list.filter(x => x.LastActivityDate && Date.parse(x.LastActivityDate) >= Date.now() - 95000 && (x.NowPlayingItem || x.UserId));
+        const updateSessions = list => {
+            const sessions = kept(list), data = client.getQueryData(SESSIONS_KEY);
+            if (opts.fixed) {
+                const ids = (data || []).map(x => x.Id);
+                return sessions.filter(x => ids.includes(x.Id)).sort((a, b) => ids.indexOf(a.Id) - ids.indexOf(b.Id)).concat(sessions.filter(x => !ids.includes(x.Id)));
+            }
+            if (!data) { return sessions; }
+            const current = [...data];
+            for (const x of sessions) {
+                const i = current.findIndex(v => v.DeviceId === x.DeviceId);
+                if (i === -1) { current.push(x); } else { current[i] = x; }
+            }
+            return current;
+        };
+        const mounted = [];
+        const mountDevices = () => {
+            mounted.push(client.observe(SESSIONS_KEY, () => Promise.resolve(copy(server.sessions.filter(x => Date.now() - Date.parse(x.LastActivityDate) < 960000)))));
+            mounted.push(socket.api.subscribe(['Sessions'], ({ Data }) => { client.setQueryData(SESSIONS_KEY, updateSessions(Data ?? [])); }));
+        };
+        const ACTIVITY = ['ActivityLogEntries', { startIndex: 0, limit: 7, minDate: secondsAgo(86400), hasUserId: true }];
+        const ALERTS = ['ActivityLogEntries', { startIndex: 0, limit: 4, minDate: secondsAgo(604800), hasUserId: false }];
+        const logEntries = withUser => () => (server.refuse ? Promise.reject({ response: { status: 403 } }) : Promise.resolve({ Items: copy(server.entries.filter(e => !!e.UserId === withUser)) }));
+        const mountActivity = () => {
+            mounted.push(client.observe(ACTIVITY, logEntries(true)), client.observe(ALERTS, logEntries(false)));
+            if (opts.fixedActivity) { mounted.push(socket.api.subscribe(['ActivityLogEntry'], () => client.invalidateQueries({ queryKey: ['ActivityLogEntries'] }))); }
+        };
+        if (opts.mount !== false) {
+            mountDevices();
+            mountActivity();
+            await wait(20);
+        }
+        const push = (list = server.sessions) => socket.deliver({ MessageType: 'Sessions', Data: copy(list) });
+        const newEntry = (withUser = true) => {
+            server.entries.unshift(Object.assign({ Id: ++entryId, Name: 'entry ' + entryId }, withUser ? { UserId: 'u2' } : {}));
+            socket.deliver({ MessageType: 'ActivityLogEntry', Data: [] });
+        };
+        const leave = (hash = '#/dashboard/users') => { s.w.location.hash = hash; mounted.splice(0).forEach(f => f()); };
+        const cards = () => (client.getQueryData(SESSIONS_KEY) || []).map(x => x.Id).join(',');
+        const shown = key => { const data = client.getQueryData(key); return data ? data.Items.map(e => e.Id).join(',') : ''; };
+        const ours = () => client.invalidations.filter(f => f.predicate).length; // the fix's own refetches
+        return Object.assign(s, {
+            server, socket, original, client, apiClient, mountDevices, mountActivity, push, newEntry, leave, cards, ours, ACTIVITY, ALERTS,
+            activity: () => shown(ACTIVITY), alerts: () => shown(ALERTS), count: () => appliedCount(s.w, 'dashboard-live'), details: () => appliedDetails(s.w, 'dashboard-live')
+        });
+    }
+    const without = (list, id) => list.filter(x => x.Id !== id);
+    const ACTIVITY_JUDGED = 1100; // a second after an ActivityLogEntry message
+    test('dashboard-live', async check => {
+        const d = await dashboardHome(['dashboard-live']);
+        check('dashboard-live: the SDK Api\'s subscribe wrapped once ApiClient is set; the cards as the page fetched them', d.socket.Api.prototype.subscribe !== d.original && d.w.__webClientFixes.found.sessionMessages === true && d.cards() === 's1,s2,s3', d.cards());
+        d.server.sessions = without(d.server.sessions, 's2'); // the phone's page closed: the server ends its session
+        d.push();
+        check('dashboard-live: a session the server ended: its card taken off, the others kept', d.cards() === 's1,s3' && d.count() === 1, d.cards());
+        check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Devices: took off 1 card of sessions that ended or went quiet', d.details().join());
+        d.server.sessions = [liveSession('s4', 'tablet', { playing: true }), liveSession('s3', 'laptop'), liveSession('s1', 'tv', { playing: true })];
+        d.push();
+        check('dashboard-live: a new session added after the cards there, which keep their order (by Id) whatever the server\'s', d.cards() === 's1,s3,s4' && d.count() === 1, d.cards());
+        d.server.sessions = [liveSession('s3', 'laptop')]; // the TV signed out, the tablet's app closed
+        d.push();
+        check('dashboard-live: a sign-out and a closed app: both cards taken off', d.cards() === 's3' && d.count() === 2, d.cards());
+        d.push([]);
+        check('dashboard-live: an empty list clears the cards', d.cards() === '' && d.count() === 3, d.cards());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        // A session last active 200 s ago: the page's fetch (960 s) lists it, jellyfin-web's filter (95 s) not; one with
+        // neither a user nor anything playing isn't kept either.
+        const quiet = [liveSession('s1', 'tv', { playing: true }), liveSession('s5', 'kodi', { ago: 200, playing: true })];
+        const d = await dashboardHome(['dashboard-live'], { sessions: quiet });
+        check('dashboard-live: the page\'s first list left as it is until a message comes', d.cards() === 's1,s5' && d.count() === 0, d.cards());
+        d.push();
+        check('dashboard-live: a session gone quiet (jellyfin-web\'s filter: 95 s) taken off at the first message', d.cards() === 's1' && d.count() === 1, d.cards());
+        d.push([liveSession('s1', 'tv', { playing: true }), Object.assign(liveSession('s6', 'anon'), { UserId: null })]);
+        check('dashboard-live: a session with no user and nothing playing gets no card', d.cards() === 's1' && d.count() === 1, d.cards());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        // Two sessions on one device id (two users of one browser, or two apps sharing an id): jellyfin-web's merge by
+        // DeviceId puts the second over the first, and the page's own copy of the second stays.
+        const shared = [liveSession('a', 'shared', { user: 'u1', playing: true }), liveSession('b', 'shared', { user: 'u2' }), liveSession('c', 'tv')];
+        const runs = await Promise.all([dashboardHome([], { sessions: shared }), dashboardHome(['dashboard-live'], { sessions: shared })]);
+        runs.forEach(d => d.push());
+        check('dashboard-live: off: two sessions sharing a device id end up as one, shown twice (the bug)', runs[0].cards() === 'b,b,c', runs[0].cards());
+        check('dashboard-live: on: each has its card, in their order', runs[1].cards() === 'a,b,c' && runs[1].count() === 1 && /^Devices: showed sessions sharing a device id apart$/.test(runs[1].details()[0]), runs[1].cards() + ' ' + runs[1].details());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        const d = await dashboardHome([]);
+        check('dashboard-live: off: the SDK left alone', d.socket.Api.prototype.subscribe === d.original && !d.w.__webClientFixes.found.sessionMessages);
+        d.server.sessions = without(d.server.sessions, 's2');
+        d.push();
+        check('dashboard-live: off: the ended session keeps its card (the bug the fix is for)', d.cards() === 's1,s2,s3', d.cards());
+        d.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live: off: no activity messages asked for, the Activity list stays as it was (the bug)', !d.socket.sent.includes('ActivityLogEntryStart') && d.activity() === '1', `${d.socket.sent} ${d.activity()}`);
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=&c=dashboard-live', { fixed: true })]);
+        const [buggy, fixed] = runs;
+        runs.forEach(d => d.push());
+        await wait(20);
+        check('dashboard-live check: a message with nothing to take off: nothing told', runs.every(d => !checks(d.posts).length && d.count() === 0), runs.map(d => checks(d.posts)).join(' | '));
+        runs.forEach(d => { d.server.sessions = without(d.server.sessions, 's2'); d.push(); });
+        await wait(20);
+        check('dashboard-live check: 12.4 keeping an ended session\'s card is the bug (and repaired)', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.cards() === 's1,s3' && buggy.count() === 1, checks(buggy.posts).join() + ' ' + buggy.cards());
+        check('dashboard-live check: jellyfin-web taking it off itself is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's1,s3' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // Another Sessions handler given to the SDK's Api ahead of the widget's (wrapped too): it writes no Devices list,
+        // so the list isn't looked at before jellyfin-web's own handler has run.
+        const d = await dashboardHome('f=&c=dashboard-live', { fixed: true, mount: false });
+        let heard = 0;
+        d.socket.api.subscribe(['Sessions'], () => { heard++; });
+        d.mountDevices();
+        await wait(20);
+        d.server.sessions = without(d.server.sessions, 's2');
+        d.push();
+        await wait(20);
+        check('dashboard-live check: a handler ahead of jellyfin-web\'s that writes no list: only jellyfin-web\'s update judged (a clean pass)', heard === 1 && checks(d.posts).join() === 'dashboard-live:clean' && d.cards() === 's1,s3', checks(d.posts).join());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&w=dashboard-live'), dashboardHome('f=&w=dashboard-live', { fixed: true })]);
+        const [buggy, fixed] = runs;
+        runs.forEach(d => d.push());
+        check('dashboard-live watch: a message with nothing to take off: the list as Jellyfin left it', buggy.cards() === 's1,s2,s3' && buggy.count() === 0 && buggy.w.__webClientFixes.modes['dashboard-live'] === 'watch');
+        runs.forEach(d => { d.server.sessions = without(d.server.sessions, 's2'); d.push(); });
+        await wait(20);
+        check('dashboard-live watch: jellyfin-web without the bug: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['dashboard-live'] === 'watch' && fixed.cards() === 's1,s3' && fixed.count() === 0);
+        check('dashboard-live watch: 12.4: the bug reported, the fix back on, the card taken off', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.w.__webClientFixes.modes['dashboard-live'] === 'fix' && buggy.cards() === 's1,s3' && buggy.count() === 1, checks(buggy.posts).join());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        const d = await dashboardHome(['dashboard-live']);
+        check('dashboard-live: the home\'s Activity lists answered: the server\'s activity messages asked for, once', d.socket.sent.filter(m => m === 'ActivityLogEntryStart').length === 1 && d.activity() === '1' && d.alerts() === '2', d.socket.sent.join());
+        d.newEntry();
+        await wait(300);
+        check('dashboard-live: a new entry: not fetched at once (the entries of a second go together)', d.activity() === '1' && d.ours() === 0);
+        d.newEntry();
+        d.newEntry(false);
+        await wait(ACTIVITY_JUDGED);
+        const q = d.client.cached(d.ACTIVITY);
+        check('dashboard-live: ...a second on, the Activity and Alerts lists fetched again, once, those queries only', d.activity() === '4,3,1' && d.alerts() === '5,2' && q.fetches === 2 && d.ours() === 1 && d.count() === 1, `${d.activity()} ${d.alerts()} ${q.fetches} ${d.ours()}`);
+        check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Activity: fetched again after a new entry', d.details().join());
+        d.leave();
+        await wait(20);
+        check('dashboard-live: leaving the home stops the activity messages (and the Devices widget\'s own subscription ends as it did)', d.socket.sent.join() === 'SessionsStart,ActivityLogEntryStart,SessionsStop,ActivityLogEntryStop' && !d.socket.handlers.size, d.socket.sent.join());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=&c=dashboard-live', { fixedActivity: true })]);
+        const [buggy, fixed] = runs;
+        runs.forEach(d => d.newEntry());
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live check: 12.4 leaving the Activity list after a new entry is the bug (and it is fetched)', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.activity() === '3,1' && buggy.ours() === 1, checks(buggy.posts).join() + ' ' + buggy.activity());
+        check('dashboard-live check: jellyfin-web fetching it itself is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.activity() === '3,1' && fixed.ours() === 0, checks(fixed.posts).join() + ' ' + fixed.activity());
+        buggy.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live check: the fix\'s own fetch, a second before, isn\'t mistaken for Jellyfin\'s', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.activity() === '4,3,1' && buggy.ours() === 2, checks(buggy.posts).join());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&w=dashboard-live'), dashboardHome('f=&w=dashboard-live', { fixedActivity: true })]);
+        const [buggy, fixed] = runs;
+        check('dashboard-live watch: the activity messages asked for, to hear them', runs.every(d => d.socket.sent.includes('ActivityLogEntryStart')));
+        runs.forEach(d => d.newEntry());
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live watch: jellyfin-web fetching the list itself: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['dashboard-live'] === 'watch' && fixed.ours() === 0 && fixed.activity() === '3,1');
+        check('dashboard-live watch: 12.4: the bug reported, the fix back on, the list fetched', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.w.__webClientFixes.modes['dashboard-live'] === 'fix' && buggy.activity() === '3,1' && buggy.count() === 1, checks(buggy.posts).join());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // The Activity page (its own list, paged) and a user the server doesn't give the activity log to: no messages.
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/dashboard/activity' }), dashboardHome(['dashboard-live'], { mount: false })]);
+        const [page, refused] = runs;
+        refused.server.refuse = true;
+        refused.mountActivity();
+        await wait(50);
+        check('dashboard-live: the Activity page\'s list: no activity messages asked for', !page.socket.sent.includes('ActivityLogEntryStart'), page.socket.sent.join());
+        check('dashboard-live: the activity log refused (not an admin): no activity messages asked for', !refused.socket.sent.length, refused.socket.sent.join());
+        page.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live: ...nor anything fetched', page.ours() === 0 && page.count() === 0);
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // Off the dashboard (a page with the same list somewhere else), and a date that doesn't read: left as it is.
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/home' }), dashboardHome(['dashboard-live'])]);
+        const [elsewhere, unreadable] = runs;
+        elsewhere.server.sessions = without(elsewhere.server.sessions, 's2');
+        elsewhere.push();
+        unreadable.push([Object.assign(liveSession('s1', 'tv'), { LastActivityDate: 'yesterday' })]);
+        check('dashboard-live: off the dashboard: nothing done', elsewhere.cards() === 's1,s2,s3' && elsewhere.count() === 0, elsewhere.cards());
+        check('dashboard-live: a date that doesn\'t read: nothing done', unreadable.cards() === 's1,s2,s3' && unreadable.count() === 0, unreadable.cards());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // jellyfin-web making the SDK's Api just after setting ApiClient: found a moment later. The handlers given to
+        // ApiClient.subscribe (the copy bound before: the remote control's, serverNotifications') aren't wrapped, and
+        // jellyfin-web's own unsubscribe still removes the widget's wrapped handler.
+        const d = await dashboardHome(['dashboard-live'], { sdkLater: true, mount: false });
+        const remote = () => {};
+        d.apiClient.subscribe(['Sessions'], remote);
+        d.mountDevices();
+        await wait(20);
+        const handlers = d.socket.handlers.get('Sessions');
+        check('dashboard-live: the SDK\'s Api made after ApiClient: found a moment later', d.socket.Api.prototype.subscribe !== d.original && handlers.length === 2 && handlers[0] === remote && handlers[1] !== remote);
+        d.server.sessions = without(d.server.sessions, 's2');
+        d.push();
+        check('dashboard-live: ...and the card taken off', d.cards() === 's1,s3' && d.count() === 1, d.cards());
+        d.leave();
+        check('dashboard-live: the widget leaving removes its wrapped handler, the remote control\'s stays', d.socket.handlers.get('Sessions').length === 1 && d.socket.handlers.get('Sessions')[0] === remote);
+        d.w.close();
+    });
+
     // ================================================================ 0.15: home-rows (#8498, #8543)
     // jellyfin-web 12.x's query cache (TanStack Query 5's query-core) as far as the home rows go. A query keeps its
     // options as last fetched or watched (the client's defaults, jellyfin-web's staleTime of a minute, under its own)

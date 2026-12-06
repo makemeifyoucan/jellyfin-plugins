@@ -572,6 +572,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="dashboard-live">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixDashboardLive"><span>Dashboard's Activity and Devices not updating</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With the dashboard left open, its Activity list never changes, and under Devices someone who closed the page or the app, or signed out, stays on as if still playing, until the page is reloaded.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Since Jellyfin 10.11 the dashboard adds and updates devices as the server reports them, but never takes one away, and doesn't listen for new activity at all. The fix takes a device off once the server stops listing it, or once it has been idle for a minute and a half (Jellyfin's own rule for that list), and fetches the Activity list again when the server reports a new entry, as Jellyfin did up to 10.10. Every browser and app the dashboard is used from. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/7561" target="_blank" rel="noopener">jellyfin-web #7561</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-rows">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
