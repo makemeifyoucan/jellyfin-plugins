@@ -872,6 +872,49 @@
         }).join(' ') || 'a query';
     }
 
+    // The modern library page's items (12.x): LibraryProvider (apps/modern/features/libraries/hooks/useLibrary.tsx),
+    // mounted once for the whole modern app, loads the view shown through one useQuery (useGetItemsViewByType), keyed
+    // ['User', <user id>, 'Items', <library id>, 'ViewByType', <view type>, { itemType, libraryViewSettings }], the view's
+    // settings (sort, filters, page, view mode) being kept in localStorage under '<view type> - <library id>'
+    // (getSettingsKey). Off the library pages the view type is undefined and the query disabled. libraryView(key):
+    // { view: that localStorage name, type: the view type, settings } for such a key, else null.
+    function libraryView(key) {
+        var last = Array.isArray(key) && key.length === 7 && key[0] === 'User' && key[2] === 'Items' && key[4] === 'ViewByType' ? key[6] : null;
+        var settings = last && typeof last === 'object' ? last.libraryViewSettings : null;
+        return settings && typeof settings === 'object' ? { view: key[5] + ' - ' + key[3], type: key[5], settings: settings } : null;
+    }
+
+    // Whether a library view is sorted by Random (its SortBy, as useGetItems tests it).
+    function randomView(view) {
+        var by = view && view.settings.SortBy;
+        return !!view && Array.isArray(by) && by.indexOf('Random') >= 0;
+    }
+
+    // fn(query, view, before, beforeView, observer) each time a library view's query gets an observer: LibraryProvider's
+    // one observer moving to it as the provider's key changes (before: the library view's query it was on), or a new
+    // observer's first query (before: null; the provider mounting reads the view's saved settings at once). Heard on the
+    // query cache's observerAdded, through one listener for every fix.
+    var viewMoveFns = null;
+
+    function onLibraryViewMove(client, fn) {
+        if (!viewMoveFns) {
+            viewMoveFns = [];
+            client.getQueryCache().subscribe(function (event) {
+                try {
+                    var observer = event && event.type === 'observerAdded' ? event.observer : null;
+                    var view = observer && event.query ? libraryView(event.query.queryKey) : null;
+                    var before = view ? observer.__wcfLibraryQuery || null : null;
+                    if (!view || before === event.query) {
+                        return; // another query's, or the same observer subscribing again
+                    }
+                    observer.__wcfLibraryQuery = event.query;
+                    callEach(viewMoveFns, [event.query, view, before, before && libraryView(before.queryKey), observer]);
+                } catch (e) { /* jellyfin-web's own handling goes on */ }
+            });
+        }
+        viewMoveFns.push(fn);
+    }
+
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
     // the Android app). Not a global: it announces each CastPlayer it makes (one for each sign-in) with a
     // 'chromecastloaded' event on document, whose detail.player is the ChromecastPlayer that playbackManager knows and
@@ -4081,6 +4124,339 @@
 
     FIXES['shuffle-order'] = function () {
         withPlaybackManager(hookShuffle);
+    };
+
+    // ================================================================== fix: library-flash: jellyfin-web #8489
+    //
+    // Entering a library (or another of its tabs), its items show for a moment in Name order with the default filters,
+    // view mode and page (or with the settings of the library before), then jump to the sort and filters saved for it.
+    // LibraryProvider keeps the view's settings with usehooks-ts' useLocalStorage, keyed by the view ('<view type> -
+    // <library id>'), which reads localStorage once in useState and again only in an effect when the key changes: the
+    // provider stays mounted from page to page, so its first render after the key changed still has the settings of the
+    // page before (from the home screen, 'movies - null': the defaults, by Name). That render asks the query cache for
+    // the view's items with those settings (getOptimisticResult builds the query), and where they are cached (the library
+    // was shown that way within the day: kept 24 h, across reloads) they show at once; the effect then reads the saved
+    // settings and the page renders again with them. Here, when the cache is asked for a library view's query as the page
+    // moves to another view, with the settings of the view asked for before and not the ones saved for the new view
+    // (only where some are saved: with none, Jellyfin's defaults apply), and that query has an answer, no observer and no
+    // fetch under way, it is removed first (QueryCache.build, wrapped on jellyfin-web's cache, builds it again empty):
+    // that render finds nothing and shows Jellyfin's spinner, as on a first visit, and its fetch is cancelled as the next
+    // render moves on (the query function takes the abort signal). Nothing else is dropped: an earlier sort or page of a
+    // view, asked for as you choose it (saved first), is found cached as before.
+    // Checking: the view's observer moving into another view with those settings and, within a second, to the saved ones
+    // is the bug (the cached answer is removed as when on: it would show before the judgement); its first query in the
+    // new view having the saved settings already, where the view before had others, a clean pass. A new observer (a
+    // reload, the provider mounting again after the dashboard) reads the saved settings at once and tells nothing.
+    // Watching (off): the cache is left as it is until that bug is seen.
+    var FLASH_FOLLOWS = 1000; // the saved settings follow the first render's within a render or two
+
+    // The settings saved for a view (its localStorage name), as useLocalStorage reads them; null for none, or unreadable
+    // (Jellyfin's defaults apply then).
+    function savedSettings(view) {
+        try {
+            var saved = JSON.parse(window.localStorage.getItem(view) || 'null');
+            return saved && typeof saved === 'object' ? saved : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // Whether two views' settings are alike: as JSON with their properties sorted (as the query cache hashes keys).
+    function sameSettings(a, b) {
+        var json = function (s) {
+            return JSON.stringify(s, function (k, v) {
+                return v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce(function (o, p) {
+                    o[p] = v[p];
+                    return o;
+                }, {}) : v;
+            });
+        };
+        return json(a) === json(b);
+    }
+
+    // LibraryProvider's first render after its key changed: a view's query asked for with the settings of the view asked
+    // for before (beforeView), not those saved for it.
+    function staleFirstRender(view, beforeView) {
+        var saved = view.type && beforeView && beforeView.view !== view.view ? savedSettings(view.view) : null;
+        return !!saved && !sameSettings(view.settings, saved) && sameSettings(view.settings, beforeView.settings);
+    }
+
+    // Checking or watching: LibraryProvider's observer moved to a library view's query (onLibraryViewMove). Into another
+    // view with the settings of the one before, noted; then within FLASH_FOLLOWS to that view's saved settings: the bug.
+    // Into another view with its saved settings at once, where the view before had others: a clean pass.
+    function judgeLibraryFlash(query, view, before, beforeView, observer) {
+        var noted = observer.__wcfFlash;
+        observer.__wcfFlash = null;
+        var saved = view.type && beforeView ? savedSettings(view.view) : null;
+        if (!saved) {
+            return; // a new observer (it reads the saved settings at once), off the library pages, or nothing saved
+        }
+        if (beforeView.view !== view.view) {
+            if (sameSettings(view.settings, saved)) {
+                if (!sameSettings(beforeView.settings, saved)) {
+                    evidence('library-flash', 'clean', view.type + ': entered with its saved settings at once');
+                }
+            } else if (staleFirstRender(view, beforeView)) {
+                observer.__wcfFlash = { view: view.view, at: Date.now() };
+            }
+        } else if (noted && noted.view === view.view && Date.now() - noted.at <= FLASH_FOLLOWS && sameSettings(view.settings, saved)) {
+            bug('library-flash', view.type + ': entered with the settings of the page before, then with its saved ones');
+        }
+    }
+
+    function hookLibraryFlash(client) {
+        var cache = client.getQueryCache(), build = cache && cache.build, lastBuilt = null; // the library view last asked for
+        if (typeof build !== 'function' || typeof cache.remove !== 'function') {
+            return;
+        }
+        cache.build = function (c, options, state) {
+            var query = build.apply(this, arguments);
+            if (state !== undefined) {
+                return query; // a saved query being restored (hydrate), not a render's
+            }
+            try {
+                var view = libraryView(options && options.queryKey), before = lastBuilt;
+                if (view) {
+                    lastBuilt = view;
+                }
+                if (view && repairing('library-flash') && staleFirstRender(view, before) && query.state.data !== undefined &&
+                    query.state.fetchStatus === 'idle' && typeof query.getObserversCount === 'function' && query.getObserversCount() === 0) {
+                    cache.remove(query);
+                    query = build.apply(this, arguments);
+                    applied('library-flash', view.type + ': dropped the items cached with the settings of the page before, which would have shown first');
+                }
+            } catch (e) { /* as Jellyfin built it */ }
+            return query;
+        };
+        if (!fixing('library-flash')) {
+            onLibraryViewMove(client, judgeLibraryFlash);
+        }
+    }
+
+    FIXES['library-flash'] = function () {
+        withQueryClient(hookLibraryFlash);
+    };
+
+    // ================================================================== fix: random-sort: jellyfin-web #8892
+    //
+    // A library sorted by Random reshuffles while you look at it: at every track change, after marking an item played or
+    // a favourite, and on coming back to it a minute or more later (Back from an item). The library page loads its items
+    // through the query cache (useGetItemsViewByType, as in libraryView's notes) with no options of its own for Random
+    // (useGetItems has some: kept, not fetched again on mount), so the view is fetched again whenever Jellyfin marks
+    // ['User', id, 'Items'] stale (QueryClientEventHandler and ItemsContainer at every UserDataChanged message, which the
+    // server sends as each item starts and stops playing and at every played or favourite change; the cards' Played and
+    // Favourite buttons) and whenever it is shown again over a minute after it came (staleTime), and the server answers in
+    // a new order (ORDER BY RANDOM(), no seed). Here, a Random view's answer fetched on this page is kept: its staleTime is
+    // TanStack Query's 'static' (never stale: Jellyfin's invalidations still mark it, but neither they nor coming back to
+    // it fetch it again), set as jellyfin-web's options for it are made (QueryClient.defaultQueryOptions, wrapped), where
+    // Jellyfin sets no staleTime of its own. The items it shows are kept up to date in place: each UserDataChanged
+    // message's user data (played, position, favourite) goes into the items it names (Query.setData, as setQueryData
+    // does), so played marks and the cards' buttons still change (not a series' unplayed count: the message names the
+    // season). Fetched anew as Jellyfin fetches it: after a reload (an answer saved before the page loaded isn't kept),
+    // when Jellyfin asks for a refresh after you change items (REFRESH_NEEDED: deleting, editing, adding to a collection
+    // or playlist; answers from before it aren't kept), on Jellyfin's own refetch (the library changed), and when you
+    // change the sort away from Random (the view's Random answers nothing shows are dropped, so choosing Random again
+    // shuffles anew, as on a first visit). Another page, filter or view mode keeps its own answer, as in Jellyfin.
+    // Checking: Jellyfin marking a shown Random view stale (its invalidateQueries reaching it, outside a refresh), or the
+    // page coming back to one marked stale or older than a minute, while Jellyfin's own options don't keep it (no
+    // staleTime 'static' of its own) is the bug: that fetches it again. A UserDataChanged message after which Jellyfin
+    // leaves a shown Random view alone for 1.5 s, or either with a staleTime 'static' of Jellyfin's own, is a clean pass.
+    // Watching (off): Jellyfin's code runs as it is until that bug is seen.
+    var RANDOM_JUDGE = 1500; // Jellyfin's time to mark a shown Random view stale after a UserDataChanged message
+    var randomKeptFrom = Date.now(); // answers fetched since are kept: since the page loaded (this script runs first), or the last refresh asked for
+    var randomStaleTime = 60000; // the client's staleTime (jellyfin-web's minute), read as the query cache is found
+    var randomRefreshing = false; // Jellyfin is handling a REFRESH_NEEDED
+    var randomMarkedAt = 0; // when Jellyfin last marked a shown Random view stale
+
+    // A Random view's answer this fix keeps: fetched on this page since the last refresh asked for.
+    function keptRandom(q) {
+        var st = q && q.state;
+        return !!st && st.data !== undefined && st.dataUpdatedAt >= randomKeptFrom && randomView(libraryView(q.queryKey));
+    }
+
+    // A Random view's staleTime, where Jellyfin sets none of its own: 'static' while its answer is kept, else the client's.
+    function keepRandom(q) {
+        return keptRandom(q) ? 'static' : randomStaleTime;
+    }
+
+    // A Random view a page shows, with an answer.
+    function shownRandom(q) {
+        return randomView(libraryView(q.queryKey)) && q.state.data !== undefined && typeof q.getObserversCount === 'function' && q.getObserversCount() > 0;
+    }
+
+    // Whether Jellyfin's own options keep a query's answer: a staleTime 'static' of its own (under keepRandom, Jellyfin
+    // left it the client's).
+    function jellyfinKeeps(q) {
+        var t = q.options ? q.options.staleTime : undefined;
+        return t !== keepRandom && (typeof t === 'function' ? t(q) : t) === 'static';
+    }
+
+    // Jellyfin marked a shown Random view stale (its invalidateQueries): judged, and where this fix keeps it, counted as
+    // stepping in (once a second: two handlers mark it at each message).
+    function randomMarked(q, now) {
+        if (jellyfinKeeps(q)) {
+            evidence('random-sort', 'clean', 'Jellyfin keeps a library sorted by Random as it marks it stale');
+            return;
+        }
+        randomMarkedAt = now;
+        if (bug('random-sort', 'Jellyfin marked a library sorted by Random stale, which fetches it again in a new order') &&
+            q.options.staleTime === keepRandom && keptRandom(q) && !(now - (q.__wcfKeptAt || 0) < 1000)) {
+            q.__wcfKeptAt = now;
+            applied('random-sort', libraryView(q.queryKey).type + ': kept the random order Jellyfin would have fetched again');
+        }
+    }
+
+    // Puts a UserDataChanged message's user data (as the server now has it: played, position, favourite) into the items
+    // of the kept Random answers that it names.
+    function keepUserData(views, list) {
+        var byId = {};
+        list.forEach(function (u) {
+            if (u && u.ItemId) {
+                byId[idOf(u.ItemId)] = u;
+            }
+        });
+        views.forEach(function (q) {
+            var answer = q.state.data, items = answer && answer.Items, changed = false;
+            if (!keptRandom(q) || !Array.isArray(items) || typeof q.setData !== 'function') {
+                return;
+            }
+            var updated = items.map(function (item) {
+                var u = item && item.UserData ? byId[idOf(item.Id)] : null;
+                if (!u) {
+                    return item;
+                }
+                changed = true;
+                return copyOf(item, { UserData: copyOf(u) });
+            });
+            if (changed) {
+                q.setData(copyOf(answer, { Items: updated }), { manual: true });
+            }
+        });
+    }
+
+    // A UserDataChanged message: its user data put into the kept answers (repairing); checking, a shown Random view that
+    // Jellyfin leaves alone for RANDOM_JUDGE is a clean pass.
+    function randomUserData(client, msg) {
+        var data = msg && msg.Data, list = data && data.UserDataList;
+        if (!data || !Array.isArray(list) || !data.UserId) {
+            return;
+        }
+        var views = userQueries(client, data.UserId, function (key) {
+            return randomView(libraryView(key));
+        });
+        if (repairing('random-sort')) {
+            keepUserData(views, list);
+        }
+        var shown = checking('random-sort') ? views.filter(shownRandom) : [], at = Date.now();
+        if (shown.length) {
+            setTimeout(function () {
+                if (randomMarkedAt < at && shown.some(shownRandom)) {
+                    evidence('random-sort', 'clean', 'Jellyfin left a library sorted by Random as it was after a watch-status change');
+                }
+            }, RANDOM_JUDGE);
+        }
+    }
+
+    // LibraryProvider's observer moved (onLibraryViewMove). From a Random answer to another sort of the same view, you
+    // changed the sort: the view's Random answers nothing shows are dropped (repairing), so choosing Random again
+    // shuffles anew. To a Random answer that Jellyfin's options fetch again on mount (marked stale, or older than their
+    // staleTime): the bug, which keepRandom repairs (counted as stepping in); kept by a staleTime 'static' of
+    // Jellyfin's own: a clean pass.
+    function randomMoved(client, query, view, beforeView, observer) {
+        var options = observer.options || {};
+        if (beforeView && beforeView.view === view.view && randomView(beforeView) && !randomView(view)) {
+            if (repairing('random-sort')) {
+                var cache = client.getQueryCache();
+                cache.findAll({ queryKey: query.queryKey.slice(0, 6) }).forEach(function (q) {
+                    if (randomView(libraryView(q.queryKey)) && q.getObserversCount() === 0) {
+                        cache.remove(q);
+                    }
+                });
+            }
+            return;
+        }
+        if (!keptRandom(query) || options.enabled === false || options.refetchOnMount === false) {
+            return;
+        }
+        var kept = options.staleTime === keepRandom, t = kept ? randomStaleTime : options.staleTime;
+        t = typeof t === 'function' ? t(query) : t;
+        if (t === 'static') {
+            evidence('random-sort', 'clean', view.type + ': Jellyfin keeps a library sorted by Random on coming back to it');
+        } else if ((query.state.isInvalidated || !(Date.now() - query.state.dataUpdatedAt < t)) &&
+            bug('random-sort', view.type + ': coming back to a library sorted by Random fetches it again in a new order') && kept) {
+            applied('random-sort', view.type + ': kept the random order on coming back to it');
+        }
+    }
+
+    // Jellyfin asked to refresh the items shown (REFRESH_NEEDED, after items were deleted, edited, or added to a
+    // collection or playlist): the answers kept so far are Jellyfin's again, so its own handler fetches the shown ones
+    // anew, and isn't judged.
+    function onRefreshNeeded(obj, args, dispatch) {
+        if (obj !== document) {
+            return dispatch();
+        }
+        randomKeptFrom = Date.now() + 1;
+        randomRefreshing = true;
+        try {
+            return dispatch();
+        } finally {
+            randomRefreshing = false;
+        }
+    }
+
+    function hookRandomSort(client) {
+        var defaults = client.defaultQueryOptions, invalidate = client.invalidateQueries;
+        if (typeof defaults !== 'function' || typeof invalidate !== 'function') {
+            return;
+        }
+        try {
+            randomStaleTime = client.getDefaultOptions().queries.staleTime;
+        } catch (e) { /* jellyfin-web's minute */ }
+        client.defaultQueryOptions = function () {
+            var options = defaults.apply(this, arguments);
+            try {
+                if (repairing('random-sort') && options && options.staleTime === randomStaleTime && typeof randomStaleTime !== 'function' &&
+                    randomView(libraryView(options.queryKey))) {
+                    options.staleTime = keepRandom;
+                }
+            } catch (e) { /* Jellyfin's options */ }
+            return options;
+        };
+        client.invalidateQueries = function (filters) {
+            var shown = [];
+            try {
+                shown = randomRefreshing || (filters && filters.refetchType === 'none') ? [] : client.getQueryCache().findAll(filters).filter(shownRandom);
+            } catch (e) { /* nothing judged */ }
+            var result = invalidate.apply(this, arguments), now = Date.now();
+            shown.forEach(function (q) {
+                try {
+                    randomMarked(q, now);
+                } catch (e) { /* as Jellyfin marked it */ }
+            });
+            return result;
+        };
+        onLibraryViewMove(client, function (query, view, before, beforeView, observer) {
+            randomMoved(client, query, view, beforeView, observer);
+        });
+        whenSet('ApiClient', function (apiClient) {
+            if (typeof apiClient.subscribe !== 'function') {
+                return; // played marks in a kept answer wait for its next fetch
+            }
+            try {
+                apiClient.subscribe(['UserDataChanged'], function (msg) {
+                    try {
+                        randomUserData(client, msg);
+                    } catch (e) { /* jellyfin-web's own handlers still run */ }
+                });
+            } catch (e) { /* as above */ }
+        });
+    }
+
+    FIXES['random-sort'] = function () {
+        withQueryClient(hookRandomSort);
+        whenSet('Events', function (ev) {
+            onTrigger(ev, 'REFRESH_NEEDED', onRefreshNeeded);
+        });
     };
 
     // ================================================================== fix: stream-position: jellyfin-web #8725

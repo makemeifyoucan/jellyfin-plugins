@@ -51,6 +51,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Shuffle in a filtered view really shuffles: jellyfin-web plays the items shown in order (jellyfin-web #8617).</summary>
     public bool FixShuffleOrder { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a library opens straight in its saved sort and filters, which jellyfin-web 12.x shows for a moment in Name order with the default settings first (jellyfin-web #8489).</summary>
+    public bool FixLibraryFlash { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether a library sorted by Random keeps its order until the sort is changed, which jellyfin-web 12.x reshuffles at every track change and on coming back to it (jellyfin-web #8892).</summary>
+    public bool FixRandomSort { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the Android app, a link to another site opens in the phone's browser instead of inside the app with no way back (jellyfin-web #8394).</summary>
     public bool FixAppLinks { get; set; } = true;
 

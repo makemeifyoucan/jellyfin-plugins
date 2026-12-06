@@ -5604,6 +5604,424 @@ function fakePm(extra = {}) {
         w.close();
     });
 
+    // ================================================================ 0.19: library-flash (#8489), random-sort (#8892)
+    // jellyfin-web 12.x's query cache (TanStack Query 5's query-core) as the modern library page uses it.
+    // defaultQueryOptions makes a new options object (the client's defaults under the query's own, with its hash, marked
+    // made), or hands back one made already. QueryCache.build(client, options, state) finds the query by its hash or
+    // makes it (with state: hydrate's saved state), telling the cache's listeners 'added'; remove(query) cancels its fetch
+    // and tells 'removed'. A query's observers come with 'observerAdded' and go with 'observerRemoved'; the last leaving
+    // while it fetches cancels the fetch (the query function took the abort signal), the query going back to its state
+    // from before. A query is stale with no data, or marked stale or older than its staleTime, unless that is 'static' (a
+    // function: called with the query). setData puts an answer in (setQueryData: now, valid). invalidateQueries marks
+    // what its filters pick stale and fetches again those an enabled observer watches, unless an observer's staleTime is
+    // 'static' (isStatic). hydrate(saved): the persister's restore, building each query not cached with its saved state.
+    // observe(render): useQuery's observer: setOptions makes the options, builds the query, moves onto it if it is another
+    // (observerRemoved from the one before, observerAdded; the first: mounting) and fetches it there if stale and enabled;
+    // each change of its query renders again (render). shape 'other': a cache whose methods the script doesn't know (build
+    // and defaultQueryOptions under other names). invalidations: what invalidateQueries was called with; cancelled: the
+    // queries whose fetch was cancelled.
+    function libraryQueries(now, shape) {
+        const queries = new Map(), listeners = [], invalidations = [], cancelled = [];
+        const defaults = { queries: { staleTime: 60000, gcTime: 86400000 } };
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const resolve = (t, q) => (typeof t === 'function' ? t(q) : t);
+        const isStale = (q, staleTime) => q.state.data === undefined || (resolve(staleTime, q) !== 'static' &&
+            (q.state.isInvalidated || !(now() - q.state.dataUpdatedAt < resolve(staleTime, q))));
+        const defaulted = o => (o._defaulted ? o : Object.assign({}, defaults.queries, o, { queryHash: hashKey(o.queryKey), _defaulted: true }));
+        const dispatch = (q, changes, action) => {
+            q.state = Object.assign({}, q.state, changes);
+            if (action.type !== 'fetch') { q.observers.slice().forEach(ob => ob.updated(q)); } // a fetch starting: React renders it with the render in progress
+            notify({ type: 'updated', query: q, action });
+        };
+        const makeQuery = (options, state) => {
+            const q = {
+                queryKey: options.queryKey, queryHash: options.queryHash, options, observers: [], run: null,
+                state: state || { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false },
+                getObserversCount: () => q.observers.length,
+                isDisabled: () => !q.observers.some(ob => ob.options.enabled !== false),
+                isStatic: () => q.observers.some(ob => resolve(ob.options.staleTime, q) === 'static'),
+                addObserver(ob) {
+                    if (!q.observers.includes(ob)) { q.observers.push(ob); notify({ type: 'observerAdded', query: q, observer: ob }); }
+                },
+                removeObserver(ob) {
+                    if (!q.observers.includes(ob)) { return; }
+                    q.observers = q.observers.filter(o => o !== ob);
+                    if (!q.observers.length) { q.cancel(); }
+                    notify({ type: 'observerRemoved', query: q, observer: ob });
+                },
+                invalidate() { if (!q.state.isInvalidated) { dispatch(q, { isInvalidated: true }, { type: 'invalidate' }); } },
+                setData(data, o = {}) {
+                    dispatch(q, Object.assign({ data, dataUpdatedAt: now(), status: 'success', isInvalidated: false }, o.manual ? {} : { fetchStatus: 'idle' }), { type: 'success', manual: o.manual });
+                    return data;
+                },
+                fetch() {
+                    if (q.run) { return; }
+                    const run = q.run = { revert: q.state };
+                    dispatch(q, { fetchStatus: 'fetching' }, { type: 'fetch' });
+                    Promise.resolve(q.options.queryFn({ signal: {} })).then(data => {
+                        if (q.run === run) {
+                            q.run = null;
+                            dispatch(q, { data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle', isInvalidated: false }, { type: 'success' });
+                        }
+                    });
+                },
+                cancel() {
+                    if (!q.run) { return; }
+                    const revert = q.run.revert;
+                    q.run = null;
+                    cancelled.push(q);
+                    dispatch(q, Object.assign({}, revert, { fetchStatus: 'idle' }), { type: 'setState' });
+                }
+            };
+            return q;
+        };
+        const cache = {
+            listeners, cancelled,
+            get: hash => queries.get(hash),
+            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; },
+            build(c, options, state) {
+                let q = queries.get(options.queryHash || hashKey(options.queryKey));
+                if (!q) {
+                    q = makeQuery(defaulted(options), state);
+                    queries.set(q.queryHash, q);
+                    notify({ type: 'added', query: q });
+                }
+                return q;
+            },
+            remove(q) {
+                if (queries.get(q.queryHash) === q) { q.cancel(); queries.delete(q.queryHash); notify({ type: 'removed', query: q }); }
+            }
+        };
+        const client = {
+            invalidations,
+            getQueryCache: () => cache,
+            getDefaultOptions: () => defaults,
+            defaultQueryOptions: defaulted,
+            fetchQuery: () => Promise.reject(new Error('not used by the library page')),
+            invalidateQueries(filters = {}) {
+                invalidations.push(filters);
+                const picked = cache.findAll(filters);
+                picked.forEach(q => q.invalidate());
+                picked.filter(q => q.observers.length && !q.isDisabled() && !q.isStatic()).forEach(q => q.fetch());
+                return Promise.resolve();
+            }
+        };
+        if (shape === 'other') {
+            cache.make = cache.build;
+            delete cache.build;
+            client.optionsOf = client.defaultQueryOptions;
+            delete client.defaultQueryOptions;
+        }
+        const make = o => (client.defaultQueryOptions || client.optionsOf).call(client, o);
+        const build = (o, state) => (cache.build || cache.make).call(cache, client, o, state);
+        client.hydrate = saved => saved.forEach(d => {
+            if (!queries.get(hashKey(d.queryKey))) { build({ queryKey: d.queryKey, queryHash: hashKey(d.queryKey) }, d.state); }
+        });
+        client.optimistic = o => build(make(o)); // useQuery's render: getOptimisticResult builds the query
+        client.observe = render => {
+            const ob = { options: {}, query: null };
+            ob.setOptions = o => {
+                ob.options = make(o);
+                const q = build(ob.options), prev = ob.query;
+                if (q !== prev) {
+                    ob.query = q;
+                    if (prev) { prev.removeObserver(ob); }
+                    q.addObserver(ob);
+                }
+                q.options = ob.options;
+                if (q !== prev && ob.options.enabled !== false && isStale(q, ob.options.staleTime)) { q.fetch(); }
+            };
+            ob.updated = q => { if (q === ob.query) { render(); } };
+            return ob;
+        };
+        return client;
+    }
+    // The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
+    // observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
+    // id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages). The page loads on the home screen (the
+    // view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
+    // there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
+    // has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
+    // that reads them in that render): it asks the cache for that query (getOptimisticResult) and useQuery's effect moves
+    // the observer onto it; then the saved settings (or the defaults) come and it renders again. sort(changes): the
+    // view's settings changed (the sort menu, the pager), saved and rendered. step(fn): fn, then a moment. Each step
+    // starts shows (what each render of a library view showed: the item ids, played ones marked *, or 'spinner') and
+    // fetches ('X SortName', 'X Random page 2', as asked) afresh. The server: the items a..f by name, f..a by date added,
+    // a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
+    // (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
+    // which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
+    // it does at REFRESH_NEEDED (refresh). opts.jellyfinStatic: a Jellyfin whose library query has a staleTime 'static'
+    // of its own when sorted by Random. opts.saved: view settings saved before the page loaded. restore(id, type,
+    // settings, ids, ago): an answer saved before the page loaded (ago ms before now), restored by the persister.
+    const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
+    const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
+    const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
+    const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
+    const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
+    async function libraryPage(fixes, opts = {}) {
+        let clock = 5000000, shuffles = 0;
+        const handlers = [], shows = [], fetches = [], played = {};
+        const s = await setup(fixes, {
+            before: win => {
+                win.document.body.innerHTML = '<div id="reactRoot"></div>';
+                win.Date.now = () => clock;
+                win.Events = jellyfinEvents();
+                win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
+                Object.keys(opts.saved || {}).forEach(k => win.localStorage.setItem(k, JSON.stringify(opts.saved[k])));
+            }
+        });
+        const w = s.w, client = libraryQueries(() => clock, opts.shape);
+        const items = ids => ({ Items: ids.map(i => ({ Id: i, UserData: { ItemId: i, Played: !!played[i], IsFavorite: false } })), TotalRecordCount: 6 });
+        const ask = (id, settings) => {
+            const by = settings.SortBy.join(',');
+            let ids = by === 'DateCreated' ? LIBRARY_ITEMS.slice().reverse() : LIBRARY_ITEMS.slice();
+            if (by === 'Random') {
+                const n = (shuffles++ % 5) + 1;
+                ids = ids.slice(n).concat(ids.slice(0, n));
+            }
+            fetches.push(id + ' ' + by + (settings.StartIndex ? ' page ' + (settings.StartIndex / 100 + 1) : ''));
+            const answer = items(ids);
+            return new Promise(r => setTimeout(() => r(answer), 1));
+        };
+        const storeKey = (id, type) => (type || 'movies') + ' - ' + id;
+        const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
+        const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
+        let settings = read(page.id, page.type), observer = null;
+        const show = q => (q.state.data === undefined ? 'spinner' : q.state.data.Items.map(i => i.Id + (i.UserData && i.UserData.Played ? '*' : '')).join(''));
+        const render = next => {
+            settings = next || settings;
+            const id = page.id, type = page.type, these = settings;
+            const o = { queryKey: viewKey(id, type, these), queryFn: () => ask(id, these), refetchOnWindowFocus: false, enabled: !!type };
+            if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
+            const q = client.optimistic(o);
+            if (type) { shows.push(show(q)); }
+            observer.setOptions(o);
+        };
+        renderReact(w, client);
+        await wait(20);
+        const jellyfin = () => client.invalidateQueries(opts.skipRandom
+            ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
+        handlers.push(jellyfin);
+        w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
+        observer = client.observe(() => render());
+        render(settings);
+        await wait(20);
+        const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
+        const label = q => q.queryKey[3] + ' ' + q.queryKey[6].libraryViewSettings.SortBy.join(',');
+        return {
+            s, w, client, shows, fetches, step, page,
+            go: (id = null, type = undefined) => step(() => {
+                const changed = storeKey(id, type) !== storeKey(page.id, page.type);
+                page.id = id;
+                page.type = type;
+                if (changed && !opts.readsAtOnce) { render(settings); }
+                render(read(id, type));
+            }),
+            sort: changes => step(() => {
+                const next = Object.assign({}, settings, changes);
+                w.localStorage.setItem(storeKey(page.id, page.type), JSON.stringify(next));
+                render(next);
+            }),
+            userData: list => {
+                list.forEach(u => { played[u.ItemId] = u.Played; });
+                const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
+                handlers.slice().forEach(h => h(msg));
+            },
+            refresh: () => w.Events.trigger(w.document, 'REFRESH_NEEDED'),
+            restore: (id, type, these, ids, ago) => client.hydrate([{ queryKey: viewKey(id, type, these), state: { data: items(ids), dataUpdatedAt: clock - ago, status: 'success', fetchStatus: 'idle', isInvalidated: false } }]),
+            cached: (id, type, these) => client.getQueryCache().find({ queryKey: viewKey(id, type, these) }),
+            randomQueries: id => client.getQueryCache().findAll({ queryKey: ['User', 'u1', 'Items', id] }).filter(q => q.queryKey[6] && q.queryKey[6].libraryViewSettings.SortBy.includes('Random')),
+            cancelled: () => client.getQueryCache().cancelled.map(label),
+            last: () => shows[shows.length - 1],
+            tick: ms => { clock += ms; }
+        };
+    }
+    // A library sorted by date added, left for the home screen and entered again: the first render asks for its items
+    // by name (the home screen's settings), which it showed when first entered.
+    const backToSorted = async p => {
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['DateCreated'] });
+        await p.go();
+        await p.go('X', 'movies');
+    };
+    test('library-flash', async check => {
+        const p = await libraryPage(['library-flash']);
+        check('0.19 library-flash: the query cache found from the React root, its build wrapped', p.w.__webClientFixes.found.queryClient === true && p.client.getQueryCache().hasOwnProperty('build'));
+        await p.go('X', 'movies');
+        check('0.19 library-flash: a library entered with nothing saved: the spinner, then its items by name, nothing dropped', p.shows.join() === 'spinner,spinner,abcdef' && p.fetches.join() === 'X SortName' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
+        await p.sort({ SortBy: ['DateCreated'] });
+        check('0.19 library-flash: sorted by date added: fetched', p.shows.join() === 'spinner,fedcba' && p.fetches.join() === 'X DateCreated', p.shows.join());
+        await p.go();
+        await p.go('X', 'movies');
+        check('0.19 library-flash: back from the home screen: the spinner, not its items by name, then by date added', p.shows.join() === 'spinner,fedcba', p.shows.join());
+        check('0.19 library-flash: ...the answer by name dropped (counted once), its new fetch cancelled as the page moved on; the one by date added shown from the cache', appliedCount(p.w, 'library-flash') === 1 &&
+            /^movies: dropped the items cached with the settings of the page before/.test(appliedDetails(p.w, 'library-flash')[0]) && p.fetches.join() === 'X SortName' && p.cancelled().join() === 'X SortName', `${p.fetches} ${p.cancelled()}`);
+        await p.sort({ StartIndex: 100 });
+        await p.sort({ StartIndex: 0 });
+        check('0.19 library-flash: another page and back: the first page shown from the cache, nothing dropped', p.shows.join() === 'fedcba' && !p.fetches.length && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        await p.go('Y', 'movies');
+        check('0.19 library-flash: a library with nothing saved: Jellyfin\'s defaults, left to Jellyfin', p.shows.join() === 'spinner,spinner,abcdef' && appliedCount(p.w, 'library-flash') === 1 && p.cancelled().join() === 'X SortName,Y DateCreated', `${p.shows} ${p.cancelled()}`);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: from it to the library sorted by date added (by name cached no more): its spinner, then by date added', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        check('0.19 library-flash: on: nothing reported', !checks(p.s.posts).length);
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        const p = await libraryPage([]);
+        await backToSorted(p);
+        check('0.19 library-flash: off: back to the library: its items by name first, then by date added (the bug the fix is for)', p.shows.join() === 'abcdef,fedcba' && !p.fetches.length, p.shows.join());
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // Checking: 12.4, and a Jellyfin that reads a view's saved settings in its first render.
+        const [buggy, fixed] = await Promise.all([libraryPage('f=&c=library-flash'), libraryPage('f=&c=library-flash', { readsAtOnce: true })]);
+        await Promise.all([backToSorted(buggy), backToSorted(fixed)]);
+        check('0.19 library-flash check: 12.4: the bug, reported once, repaired as when on (the spinner first)', checks(buggy.s.posts).join() === 'library-flash:bug' && buggy.shows.join() === 'spinner,fedcba' && appliedCount(buggy.w, 'library-flash') === 1, `${checks(buggy.s.posts)} ${buggy.shows}`);
+        check('0.19 library-flash check: a Jellyfin that reads the saved settings at once: a clean pass, nothing dropped', checks(fixed.s.posts).join() === 'library-flash:clean' && fixed.shows.join() === 'fedcba' && appliedCount(fixed.w, 'library-flash') === 0, `${checks(fixed.s.posts)} ${fixed.shows}`);
+        [buggy, fixed].forEach(p => p.w.close());
+    });
+    test('library-flash', async check => {
+        const [buggy, fixed] = await Promise.all([libraryPage('f=&w=library-flash'), libraryPage('f=&w=library-flash', { readsAtOnce: true })]);
+        await Promise.all([backToSorted(buggy), backToSorted(fixed)]);
+        check('0.19 library-flash watch: 12.4: the flash left as Jellyfin shows it, the bug reported, the fix back on', buggy.shows.join() === 'abcdef,fedcba' && checks(buggy.s.posts).join() === 'library-flash:bug' && buggy.w.__webClientFixes.modes['library-flash'] === 'fix' && appliedCount(buggy.w, 'library-flash') === 0, `${buggy.shows} ${checks(buggy.s.posts)}`);
+        await buggy.go();
+        await buggy.go('X', 'movies');
+        check('0.19 library-flash watch: ...and the next time repaired', buggy.shows.join() === 'spinner,fedcba' && appliedCount(buggy.w, 'library-flash') === 1, buggy.shows.join());
+        check('0.19 library-flash watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && fixed.w.__webClientFixes.modes['library-flash'] === 'watch' && fixed.shows.join() === 'fedcba');
+        [buggy, fixed].forEach(p => p.w.close());
+    });
+    test('library-flash', async check => {
+        // A reload on the library (a new observer reads the saved settings at once), then an answer the persister
+        // restores, then the library entered again from the home screen.
+        const p = await libraryPage('f=&c=library-flash', { saved: { 'movies - X': byDate }, start: ['X', 'movies'] });
+        check('0.19 library-flash check: a reload on the library: its saved settings at once, nothing told or dropped', p.last() === 'fedcba' && !checks(p.s.posts).length && appliedCount(p.w, 'library-flash') === 0, `${p.shows} ${checks(p.s.posts)}`);
+        await p.go();
+        p.restore('X', 'movies', viewDefaults(), LIBRARY_ITEMS, 30000);
+        check('0.19 library-flash: an answer by name restored as the page loads (hydrate) is not dropped as it is restored', p.cached('X', 'movies', viewDefaults()) && p.cached('X', 'movies', viewDefaults()).state.data && appliedCount(p.w, 'library-flash') === 0);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: ...but as the library is entered with the home screen\'s settings', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1 && checks(p.s.posts).join() === 'library-flash:bug', `${p.shows} ${checks(p.s.posts)}`);
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // A query cache whose methods the script doesn't know: both fixes stand aside, the page works as Jellyfin's.
+        const p = await libraryPage(['library-flash', 'random-sort'], { shape: 'other' });
+        await backToSorted(p);
+        check('0.19 library-flash: a query cache of another shape: nothing done, the page as Jellyfin shows it', p.w.__webClientFixes.found.queryClient === true && p.shows.join() === 'abcdef,fedcba' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
+        await p.sort({ SortBy: ['Random'] });
+        const first = p.last();
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: ...and a library sorted by Random fetched again as Jellyfin does', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*') && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        const p = await libraryPage(['random-sort']);
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['Random'] });
+        const first = p.last(), firstC = first.replace('c', 'c*');
+        check('0.19 random-sort: sorted by Random: fetched, a shuffle', p.fetches.join() === 'X Random' && p.shows.join() === 'spinner,' + first && first !== 'abcdef', p.shows.join());
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: a track change (UserDataChanged): Jellyfin marks it stale, but it is not fetched again: the same order, c marked played in it', !p.fetches.length && p.last() === firstC && p.client.invalidations.length === 1, `${p.fetches} ${p.shows}`);
+        check('0.19 random-sort: ...counted once', appliedCount(p.w, 'random-sort') === 1 && appliedDetails(p.w, 'random-sort')[0] === 'movies: kept the random order Jellyfin would have fetched again', appliedDetails(p.w, 'random-sort').join());
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: a second mark within the second (Jellyfin\'s two handlers): kept, not counted again', !p.fetches.length && p.last() === firstC && appliedCount(p.w, 'random-sort') === 1);
+        p.tick(2000);
+        await p.step(() => p.client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }));
+        check('0.19 random-sort: the card\'s Favourite button marking it stale (again): kept', !p.fetches.length && appliedCount(p.w, 'random-sort') === 2, `${p.fetches} ${appliedCount(p.w, 'random-sort')}`);
+        await p.go();
+        p.tick(61000);
+        await p.go('X', 'movies');
+        check('0.19 random-sort: back to it over a minute later (Back from an item): the same order, not fetched', p.last() === firstC && !p.fetches.includes('X Random') && appliedCount(p.w, 'random-sort') === 3 &&
+            appliedDetails(p.w, 'random-sort')[2] === 'movies: kept the random order on coming back to it', `${p.fetches} ${p.shows}`);
+        await p.step(() => { p.refresh(); p.tick(100); });
+        const second = p.last();
+        check('0.19 random-sort: REFRESH_NEEDED (an item deleted or edited): fetched anew, a new shuffle, not counted', p.fetches.join() === 'X Random' && second !== firstC && second.includes('c*') && appliedCount(p.w, 'random-sort') === 3, `${p.fetches} ${p.shows}`);
+        p.tick(2000);
+        await p.step(() => p.userData([{ ItemId: 'a', Played: true, PlaybackPositionTicks: 0, Key: 'a' }]));
+        check('0.19 random-sort: ...and that shuffle kept in turn', !p.fetches.length && p.last() === second.replace('a', 'a*') && appliedCount(p.w, 'random-sort') === 4, `${p.fetches} ${p.shows}`);
+        await p.sort({ StartIndex: 100 });
+        check('0.19 random-sort: page 2: fetched', p.fetches.join() === 'X Random page 2');
+        await p.sort({ StartIndex: 0 });
+        check('0.19 random-sort: back to page 1: its order, from the cache', !p.fetches.length && p.last() === second.replace('a', 'a*'), p.shows.join());
+        await p.sort({ SortBy: ['SortName'] });
+        check('0.19 random-sort: sorted by name: fetched; the view\'s Random answers dropped', p.fetches.join() === 'X SortName' && p.last() === 'a*bc*def' && !p.randomQueries('X').length, `${p.fetches} ${p.shows} ${p.randomQueries('X').length}`);
+        await p.sort({ SortBy: ['Random'] });
+        check('0.19 random-sort: Random again: a new shuffle, as on a first visit', p.fetches.join() === 'X Random' && p.shows[0] === 'spinner' && p.last() !== second.replace('a', 'a*'), `${p.fetches} ${p.shows}`);
+        check('0.19 random-sort: on: nothing reported', !checks(p.s.posts).length);
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        const p = await libraryPage([]);
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['Random'] });
+        const first = p.last();
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: off: a track change: fetched again, in a new order (the bug the fix is for)', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*'), `${p.fetches} ${p.shows}`);
+        await p.go();
+        p.tick(61000);
+        await p.go('X', 'movies');
+        check('0.19 random-sort: off: back to it over a minute later: fetched again', p.fetches.includes('X Random') && !checks(p.s.posts).length && appliedCount(p.w, 'random-sort') === 0, p.fetches.join());
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        // Checking 12.4: a track change, and (another page) coming back to it with no track change.
+        const [marked, back] = await Promise.all([libraryPage('f=&c=random-sort'), libraryPage('f=&c=random-sort')]);
+        await Promise.all([marked, back].map(async p => { await p.go('X', 'movies'); await p.sort({ SortBy: ['Random'] }); }));
+        const first = marked.last();
+        await marked.step(() => marked.userData(playedC));
+        check('0.19 random-sort check: a track change: the bug, reported once, and kept as when on', checks(marked.s.posts).join() === 'random-sort:bug' && !marked.fetches.length && marked.last() === first.replace('c', 'c*') && appliedCount(marked.w, 'random-sort') === 1, `${checks(marked.s.posts)} ${marked.fetches}`);
+        const order = back.last();
+        await back.go();
+        back.tick(61000);
+        await back.go('X', 'movies');
+        check('0.19 random-sort check: coming back over a minute later: the bug, and kept', checks(back.s.posts).join() === 'random-sort:bug' && !back.fetches.includes('X Random') && back.last() === order && appliedCount(back.w, 'random-sort') === 1, `${checks(back.s.posts)} ${back.fetches}`);
+        [marked, back].forEach(p => p.w.close());
+    });
+    test('random-sort', async check => {
+        // Checking a Jellyfin that keeps Random views itself (a staleTime 'static' of its own), and one whose handler
+        // leaves them alone: clean passes, nothing counted.
+        const [own, alone] = await Promise.all([libraryPage('f=&c=random-sort', { jellyfinStatic: true }), libraryPage('f=&c=random-sort', { skipRandom: true })]);
+        await Promise.all([own, alone].map(async p => { await p.go('X', 'movies'); await p.sort({ SortBy: ['Random'] }); }));
+        await Promise.all([own, alone].map(p => p.step(() => p.userData(playedC))));
+        check('0.19 random-sort check: a Jellyfin that keeps it with a staleTime \'static\' of its own: a clean pass', checks(own.s.posts).join() === 'random-sort:clean' && !own.fetches.length && appliedCount(own.w, 'random-sort') === 0, checks(own.s.posts).join());
+        check('0.19 random-sort check: one whose handler leaves it alone: nothing yet (1.5 s to mark it)', !checks(alone.s.posts).length);
+        await wait(1600);
+        check('0.19 random-sort check: ...then a clean pass', checks(alone.s.posts).join() === 'random-sort:clean' && !alone.fetches.length && appliedCount(alone.w, 'random-sort') === 0, checks(alone.s.posts).join());
+        [own, alone].forEach(p => p.w.close());
+    });
+    test('random-sort', async check => {
+        const [buggy, fixed] = await Promise.all([libraryPage('f=&w=random-sort'), libraryPage('f=&w=random-sort', { jellyfinStatic: true })]);
+        await Promise.all([buggy, fixed].map(async p => { await p.go('X', 'movies'); await p.sort({ SortBy: ['Random'] }); }));
+        await Promise.all([buggy, fixed].map(p => p.step(() => p.userData(playedC))));
+        check('0.19 random-sort watch: 12.4: fetched again as Jellyfin does, the bug reported, the fix back on', buggy.fetches.join() === 'X Random' && checks(buggy.s.posts).join() === 'random-sort:bug' && buggy.w.__webClientFixes.modes['random-sort'] === 'fix', `${buggy.fetches} ${checks(buggy.s.posts)}`);
+        const order = buggy.last();
+        buggy.tick(2000);
+        await buggy.step(() => buggy.userData([{ ItemId: 'a', Played: true, Key: 'a' }]));
+        check('0.19 random-sort watch: ...and that order kept from then on', !buggy.fetches.length && buggy.last() === order.replace('a', 'a*') && appliedCount(buggy.w, 'random-sort') === 1, `${buggy.fetches} ${buggy.shows}`);
+        check('0.19 random-sort watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && !fixed.fetches.length && fixed.w.__webClientFixes.modes['random-sort'] === 'watch');
+        [buggy, fixed].forEach(p => p.w.close());
+    });
+    test('random-sort', async check => {
+        // A Random answer saved before the page loaded (restored by the persister) is Jellyfin's: fetched again at the
+        // next track change, as without the fix; the new one is kept. With home-rows on too (both wrap invalidateQueries).
+        const p = await libraryPage(['home-rows', 'random-sort'], { saved: { 'movies - X': byRandom } });
+        p.restore('X', 'movies', byRandom, ['f', 'e', 'd', 'c', 'b', 'a'], 10000);
+        await p.go('X', 'movies');
+        check('0.19 random-sort: a restored Random answer younger than a minute: shown, not fetched (as Jellyfin does)', p.last() === 'fedcba' && !p.fetches.includes('X Random'), `${p.fetches} ${p.shows}`);
+        await p.step(() => p.userData(playedC));
+        const order = p.last();
+        check('0.19 random-sort: ...a track change fetches it again, not counted', p.fetches.join() === 'X Random' && order !== 'fedc*ba' && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
+        p.tick(2000);
+        await p.step(() => p.userData([{ ItemId: 'a', Played: true, Key: 'a' }]));
+        check('0.19 random-sort: ...and the answer fetched on this page kept, with home-rows wrapping invalidateQueries too', !p.fetches.length && p.last() === order.replace('a', 'a*') && appliedCount(p.w, 'random-sort') === 1, `${p.fetches} ${p.shows}`);
+        const options = key => p.client.defaultQueryOptions({ queryKey: key }).staleTime;
+        check('0.19 random-sort: other queries keep Jellyfin\'s staleTime (useGetItems\' Random, a library by name)', options(['Items', { SortBy: 'Random' }]) === 60000 && options(viewKey('X', 'movies', viewDefaults())) === 60000 &&
+            typeof options(viewKey('X', 'movies', byRandom)) === 'function');
+        p.w.close();
+    });
+
     // ================================================================ 0.15: stream-position (#8725)
     // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
     // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS).
