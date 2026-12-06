@@ -69,7 +69,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
         };
     }
 
-    private Task Watch(HttpContext context, Func<Task> next)
+    private Task Watch(HttpContext context, RequestDelegate next)
     {
         if (Plugin.Config.FixParentalRefusal)
         {
@@ -77,7 +77,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
             context.Response.OnStarting(_onStarting, context);
         }
 
-        return next();
+        return next(context);
     }
 
     private Task OnStarting(object state)
@@ -108,7 +108,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
             return; // another code, someone else's to give; or an endpoint whose authorization doesn't look at the schedule
         }
 
-        var mode = FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current);
+        var mode = FixRetirement.ModeNow(FixId);
         if (mode is null)
         {
             return; // retired
