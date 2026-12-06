@@ -940,35 +940,58 @@
         return clientInvalidate;
     }
 
+    // A fix marking queries stale itself: through the client's own invalidateQueries, which no fix's onInvalidate hears.
+    function ownInvalidate(client, filters) {
+        return (clientInvalidate || client.invalidateQueries).call(client, filters);
+    }
+
     // fn(userId, list, byId) at each UserDataChanged message (the server's word that a user's played, position or
     // favourite changed), heard on jellyfin-web's own websocket subscription (apiClient.subscribe) through one
-    // subscription for every fix: list, the message's user data; byId, item id (idOf) -> the user data naming it.
-    var userDataFns = null;
+    // subscription for every fix: list, the message's user data; byId, item id (idOf) -> the user data naming it. The
+    // subscription is window.ApiClient's, made as it is set; switching server sets another (ServerConnections'
+    // setLocalApiClient, whose messages jellyfin-web's own handlers follow as useApi changes): followUserData() moves it
+    // to the one set now.
+    var userDataFns = null, userDataClient = null, userDataStop = null;
 
     function onUserDataChanged(fn) {
         if (!userDataFns) {
             userDataFns = [];
-            whenSet('ApiClient', function (apiClient) {
-                if (typeof apiClient.subscribe !== 'function') {
-                    return; // no messages heard
-                }
-                try {
-                    apiClient.subscribe(['UserDataChanged'], function (msg) {
-                        var data = msg && msg.Data, list = data && data.UserDataList, byId = {};
-                        if (!data || !Array.isArray(list) || !data.UserId) {
-                            return;
-                        }
-                        list.forEach(function (u) {
-                            if (u && u.ItemId) {
-                                byId[idOf(u.ItemId)] = u;
-                            }
-                        });
-                        callEach(userDataFns, [data.UserId, list, byId]);
-                    });
-                } catch (e) { /* no messages heard */ }
-            });
+            whenSet('ApiClient', hearUserData);
         }
         userDataFns.push(fn);
+    }
+
+    function followUserData() {
+        hearUserData(window.ApiClient);
+    }
+
+    function hearUserData(apiClient) {
+        if (!userDataFns || !apiClient || apiClient === userDataClient || typeof apiClient.subscribe !== 'function') {
+            return; // no fix listening, heard already, or no messages to hear
+        }
+        var stop = userDataStop;
+        userDataClient = apiClient;
+        userDataStop = null;
+        try {
+            if (stop) {
+                stop(); // the server before's: its user's messages are another user's
+            }
+        } catch (e) { /* its socket gone already */ }
+        try {
+            var unsubscribe = apiClient.subscribe(['UserDataChanged'], function (msg) {
+                var data = msg && msg.Data, list = data && data.UserDataList, byId = {};
+                if (!data || !Array.isArray(list) || !data.UserId) {
+                    return;
+                }
+                list.forEach(function (u) {
+                    if (u && u.ItemId) {
+                        byId[idOf(u.ItemId)] = u;
+                    }
+                });
+                callEach(userDataFns, [data.UserId, list, byId]);
+            });
+            userDataStop = typeof unsubscribe === 'function' ? unsubscribe : null;
+        } catch (e) { /* no messages heard */ }
     }
 
     // A query in the cache: by its hash where the cache looks that up (queryCache.get), else by its key.
@@ -3911,7 +3934,7 @@
     // log to admins only), the server's ActivityLogEntry messages are asked for (apiClient.subscribe, which sends
     // ActivityLogEntryStart, as 10.10 did; leaving the lists stops them, unless something of jellyfin-web's wants them
     // too), and a second after a message (the entries of that second together) the lists on screen are fetched again
-    // (Jellyfin's own invalidateQueries, those queries only).
+    // (the client's own invalidateQueries, those queries only).
     // Checking: a Sessions message is the situation when the list jellyfin-web had held a card the message's kept
     // sessions don't include, or two of those sessions share a device id: jellyfin-web leaving exactly those sessions is
     // a clean pass, anything else the bug (and the list is set, as the fix always does). An ActivityLogEntry message:
@@ -3922,6 +3945,7 @@
     var liveClient = null; // jellyfin-web's query cache, once found
     var activityStop = null, activityLook = null, activityJudge = null; // the messages' unsubscribe; a look due; a judgement due
     var fetchesNow = null; // the Activity lists whose fetch started in this task, once a fetch (null: none yet)
+    var pageShows = 0; // the page shown again (visibilitychange), when TanStack fetches the lists shown again itself
 
     // The dashboard's pages (#/dashboard...), or its home alone.
     function dashboardShown(home) {
@@ -4115,7 +4139,8 @@
     }
 
     // An ActivityLogEntry message: the Activity lists on screen, and the fetches Jellyfin had started of each before
-    // the message, judged ACTIVITY_JUDGE_AFTER on (a message during that wait is judged with it).
+    // the message, judged ACTIVITY_JUDGE_AFTER on (a message during that wait is judged with it); not where the page
+    // was shown again meanwhile (refetchOnWindowFocus fetches them, whatever the message).
     function activityHeard(client) {
         var shown = activityJudge ? [] : shownActivity(client);
         if (!shown.length) {
@@ -4124,9 +4149,12 @@
         var fetches = shown.map(function (q) {
             return (q.__wcfFetches || 0) - (fetchesNow ? fetchesNow.filter(function (f) { return f === q; }).length : 0);
         });
+        var shows = pageShows;
         activityJudge = setTimeout(function () {
             activityJudge = null;
-            judgeActivity(client, shown, fetches);
+            if (shows === pageShows) {
+                judgeActivity(client, shown, fetches);
+            }
         }, ACTIVITY_JUDGE_AFTER);
     }
 
@@ -4145,7 +4173,7 @@
             return;
         }
         try {
-            ignoreFailure(client.invalidateQueries({ queryKey: ['ActivityLogEntries'], predicate: function (q) { return still.indexOf(q) >= 0; } }));
+            ignoreFailure(ownInvalidate(client, { queryKey: ['ActivityLogEntries'], predicate: function (q) { return still.indexOf(q) >= 0; } }));
         } catch (e) {
             return;
         }
@@ -4174,6 +4202,11 @@
                     lookAtActivity(client);
                 }
             } catch (e) { /* jellyfin-web's own handling goes on */ }
+        });
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState !== 'hidden') {
+                pageShows++;
+            }
         });
         lookAtActivity(client); // lists shown before the cache was found
     }
@@ -4709,7 +4742,7 @@
     var randomStaleTime = JELLYFIN_STALE_TIME; // the client's default staleTime, read as the query cache is found
     var randomSeen = false; // a Random view's options were made: before, no query is one this fix keeps or judges
     var randomRefreshing = false; // Jellyfin is handling a REFRESH_NEEDED
-    var randomMarkedAt = 0; // when Jellyfin last marked a shown Random view stale
+    var randomMarks = 0, randomMarksNow = 0; // Jellyfin's marks of a shown Random view: all of them; those of this task
 
     // A Random view's answer this fix keeps: fetched on this page since the last refresh asked for.
     function keptRandom(q) {
@@ -4740,6 +4773,7 @@
             return;
         }
         randomSeen = true;
+        followUserData(); // a kept answer takes its played marks from the messages of the server shown
         if (repairing('random-sort') && options.staleTime === randomStaleTime && typeof randomStaleTime !== 'function') {
             options.staleTime = keepRandom;
         }
@@ -4761,13 +4795,19 @@
     }
 
     // Jellyfin marked a shown Random view stale (its invalidateQueries): judged, and where this fix keeps it, counted as
-    // stepping in (once a second: two handlers mark it at each message).
+    // stepping in (once a second: two handlers mark it at each message). Counted for randomUserData's judgement, with
+    // the marks of this task (a handler of Jellyfin's for the same message, ahead of this fix's, marks it before the fix
+    // hears the message).
     function randomMarked(q, now) {
         if (jellyfinStaleTime(q.options, q) === 'static') {
             evidence('random-sort', 'clean', 'Jellyfin keeps a library sorted by Random as it marks it stale');
             return;
         }
-        randomMarkedAt = now;
+        randomMarks++;
+        if (!randomMarksNow) {
+            Promise.resolve().then(function () { randomMarksNow = 0; });
+        }
+        randomMarksNow++;
         if (bug('random-sort', 'Jellyfin marked a library sorted by Random stale, which fetches it again in a new order') &&
             q.options.staleTime === keepRandom && keptRandom(q) && !(now - (q.__wcfKeptAt || 0) < 1000)) {
             q.__wcfKeptAt = now;
@@ -4790,7 +4830,7 @@
                 var u = item && item.UserData ? byId[idOf(item.Id)] : null;
                 if (u) {
                     updated = updated || items.slice();
-                    updated[i] = copyOf(item, { UserData: copyOf(u) });
+                    updated[i] = copyOf(item, { UserData: copyOf(item.UserData, u) });
                 }
             });
             if (updated) {
@@ -4810,10 +4850,10 @@
             return randomView(libraryView(key));
         });
         keepUserData(views, byId);
-        var shown = checking('random-sort') ? views.filter(shownRandom) : [], at = Date.now();
+        var shown = checking('random-sort') ? views.filter(shownRandom) : [], marks = randomMarks - randomMarksNow;
         if (shown.length) {
             setTimeout(function () {
-                if (randomMarkedAt < at && shown.some(shownRandom)) {
+                if (randomMarks === marks && shown.some(shownRandom)) {
                     evidence('random-sort', 'clean', 'Jellyfin left a library sorted by Random as it was after a watch-status change');
                 }
             }, USER_DATA_JUDGE_AFTER);
@@ -5544,7 +5584,7 @@
         if (!document.documentElement.classList.contains(MOVIES_TAB)) {
             return;
         }
-        var squares = document.querySelectorAll('.card.squareCard[data-type="Movie"]').length;
+        var squares = shownMovieCards('squareCard').length;
         if (squares) {
             var what = squares + (squares === 1 ? ' movie' : ' movies');
             if (bug('movie-posters', 'the Movies tab drew ' + what + ' as squares, not posters') && ruleOn('movie-posters')) {
@@ -5552,11 +5592,19 @@
             }
             return;
         }
-        var posters = checking('movie-posters') && moviesObserver ? document.querySelectorAll('.card.portraitCard[data-type="Movie"]') : [];
+        var posters = checking('movie-posters') && moviesObserver ? shownMovieCards('portraitCard') : [];
         var items = posters.length ? shownItems(posters) : null;
         if (items && autoSquare(items)) {
             evidence('movie-posters', 'clean', 'Jellyfin drew ' + posters.length + ' movies on the Movies tab as posters, where its Auto shape makes squares');
         }
+    }
+
+    // The Movie cards of a shape (squareCard, portraitCard) on the page shown: not a page viewContainer keeps hidden
+    // (a legacy page's, class hide).
+    function shownMovieCards(shape) {
+        return Array.prototype.filter.call(document.querySelectorAll('.card.' + shape + '[data-type="Movie"]'), function (c) {
+            return !(typeof c.closest === 'function' && c.closest('.hide'));
+        });
     }
 
     // The items LibraryProvider's last render gave ItemsView (its observer's result, which getOptimisticResult keeps),

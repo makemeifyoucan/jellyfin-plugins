@@ -5284,6 +5284,22 @@ function fakePm(extra = {}) {
         runs.forEach(d => d.w.close());
     });
     test('dashboard-live', async check => {
+        // Checking: the page shown again within the second after a new entry, when TanStack fetches the lists shown
+        // again whatever the message (refetchOnWindowFocus): nothing judged (code review). And the fix's own fetch made
+        // through the client's own invalidateQueries, which the other fixes' hooks of it (home-rows' here) don't hear.
+        const [shown, own] = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=home-rows&c=dashboard-live')]);
+        shown.newEntry();
+        shown.w.document.dispatchEvent(new shown.w.Event('visibilitychange'));
+        const hooked = own.client.invalidateQueries;
+        let heard = 0;
+        own.client.invalidateQueries = function () { heard++; return hooked.apply(this, arguments); };
+        own.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live check: the page shown again within the second: nothing judged, nothing fetched', !checks(shown.posts).length && shown.ours() === 0, checks(shown.posts).join());
+        check('dashboard-live check: its own fetch through the client\'s own invalidateQueries, which other fixes don\'t hear', checks(own.posts).join() === 'dashboard-live:bug' && own.ours() === 1 && heard === 0, `${checks(own.posts)} ${own.ours()} ${heard}`);
+        [shown, own].forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
         const runs = await Promise.all([dashboardHome('f=&w=dashboard-live'), dashboardHome('f=&w=dashboard-live', { fixedActivity: true })]);
         const [buggy, fixed] = runs;
         check('dashboard-live watch: the activity messages asked for, to hear them', runs.every(d => d.socket.sent.includes('ActivityLogEntryStart')));
@@ -6460,6 +6476,39 @@ function fakePm(extra = {}) {
         const both = await libraryPage('f=random-sort&c=home-rows');
         check('0.19 random-sort: with home-rows (checking) hearing UserDataChanged too, one subscription for both', both.handlers.length === 2, String(both.handlers.length));
         [p, both].forEach(page => page.w.close());
+    });
+    test('random-sort', async check => {
+        // Checking: Jellyfin's handlers for a message running ahead of the fix's, the clock moving on between them: its
+        // mark of the view still counts as after the message, so no clean pass (code review).
+        const p = await libraryPage('f=&c=random-sort');
+        await toRandom(p);
+        const [fix, jellyfin] = p.handlers;
+        p.handlers.splice(0, 2, jellyfin, () => p.tick(1), fix);
+        await p.step(() => p.userData(playedC));
+        await wait(1600);
+        check('0.19 random-sort check: Jellyfin\'s handler ahead of the fix\'s, a millisecond between: the bug, no clean pass', checks(p.s.posts).join() === 'random-sort:bug', checks(p.s.posts).join());
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        // A message naming part of an item's user data: the rest of the item's kept (code review). Then a switch to
+        // another server (a new window.ApiClient, ServerConnections.setLocalApiClient): the Random view shown again moves
+        // the subscription to its socket, whose messages still reach the kept answer.
+        const p = await libraryPage(['random-sort']);
+        await toRandom(p);
+        p.tick(2000);
+        await p.step(() => p.userData([{ ItemId: 'c', Played: true }]));
+        const c = () => p.randomQueries('X')[0].state.data.Items.find(i => i.Id === 'c').UserData;
+        check('0.19 random-sort: a message naming Played only: merged into the item\'s user data, IsFavorite kept', c().Played === true && c().IsFavorite === false && !p.fetches.length, JSON.stringify(c()));
+        const other = [];
+        p.w.ApiClient = Object.assign({}, p.w.ApiClient, { subscribe: (types, fn) => { if (types.includes('UserDataChanged')) { other.push(fn); } return () => {}; } });
+        await p.go();
+        await p.go('X', 'movies');
+        const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: [{ ItemId: 'a', Played: true, PlaybackPositionTicks: 0, IsFavorite: true, Key: 'a' }] } };
+        p.tick(2000);
+        await p.step(() => { other.forEach(h => h(msg)); p.client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }); });
+        const a = p.randomQueries('X')[0].state.data.Items.find(i => i.Id === 'a').UserData;
+        check('0.19 random-sort: another server\'s ApiClient: subscribed to as the Random view shows again, its messages kept in the answer', other.length === 1 && a.Played === true && a.IsFavorite === true && !p.fetches.length, `${other.length} ${JSON.stringify(a)} ${p.fetches}`);
+        p.w.close();
     });
 
     // ================================================================ 0.15: stream-position (#8725)
@@ -7697,6 +7746,15 @@ function fakePm(extra = {}) {
         await other.draw('portrait', [1, 1], { noAnswer: true });
         check('movie-posters check: poster cards that aren\'t the items LibraryProvider rendered: nothing told', !checks(other.posts).length);
         runs.concat(other).forEach(m => m.w.close());
+    });
+    test('movie-posters', async check => {
+        // Checking, with a legacy page viewContainer keeps hidden (a collection's movies) in the document: its Movie
+        // cards tell nothing (code review).
+        const m = await moviesPage('f=&c=movie-posters');
+        m.doc.body.insertAdjacentHTML('beforeend', '<div class="page hide"><div class="card portraitCard" data-id="x9" data-type="Movie"></div><div class="card squareCard" data-id="x8" data-type="Movie"></div></div>');
+        await m.draw('portrait', [1, 1]);
+        check('movie-posters check: a hidden page\'s Movie cards left out: Jellyfin\'s posters a clean pass, its squares no bug', checks(m.posts).join() === 'movie-posters:clean' && m.count() === 0, checks(m.posts).join());
+        m.w.close();
     });
     test('movie-posters', async check => {
         const m = await moviesPage('f=&w=movie-posters');
