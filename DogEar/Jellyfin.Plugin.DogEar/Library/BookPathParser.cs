@@ -203,13 +203,15 @@ public static partial class BookPathParser
             return new List<string>();
         }
 
+        // Outside the root, the first part is ".." itself (a folder named "...Author" is inside it).
         var rel = Path.GetRelativePath(libraryRoot, dir);
-        if (rel == "." || rel.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(rel))
+        var parts = rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        if (Path.IsPathRooted(rel) || parts.Length == 0 || parts[0] == "." || parts[0] == "..")
         {
             return new List<string>();
         }
 
-        return new List<string>(rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries));
+        return new List<string>(parts);
     }
 
     private static string Combine(string root, List<string> parts, int count)

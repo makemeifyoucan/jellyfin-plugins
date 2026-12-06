@@ -461,7 +461,8 @@ var authorFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/Brandon San
 var seriesFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/Brandon Sanderson/Mistborn", Name = "Mistborn" };
 var rootFolder = new Folder { Id = Guid.NewGuid(), Path = Root, Name = "Audiobooks" };
 var outside = new Folder { Id = Guid.NewGuid(), Path = "/media/Movies/Alien", Name = "Alien" };
-folders.AddRange(new[] { authorFolder, seriesFolder, rootFolder, outside });
+var dottedFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/...And Others", Name = "...And Others" };
+folders.AddRange(new[] { authorFolder, seriesFolder, rootFolder, outside, dottedFolder });
 // the user's Jellyfin home section order, as jellyfin-web stores it ("usersettings", client "emby")
 var displayPrefs = new DisplayPreferences(user.Id, Guid.Empty, "emby");
 displayPrefs.HomeSections.Add(new HomeSection { Order = 0, Type = Jellyfin.Database.Implementations.Enums.HomeSectionType.LatestMedia });
@@ -503,6 +504,7 @@ Check("locate series folder", L(seriesFolder.Id) is { Series: "Mistborn", Author
 Check("locate book folder", L(newFolder.Id)?.BookId == newFolder.Id);
 Check("locate chapter file", L(moved[1].Id)?.BookId == newFolder.Id);
 Check("locate outside library = 404", controller.Locate(outside.Id).Result is Microsoft.AspNetCore.Mvc.NotFoundResult);
+Check("locate a folder named with leading dots", L(dottedFolder.Id) is { Author: "...And Others", BookId: null });
 
 // 1.7.1: the Favorites tab's row asks for favourite books only
 List<BookSummaryDto> Favs() => ((controller.GetBooks(null, null, null, null, "favorites").Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as IEnumerable<BookSummaryDto>)?.ToList() ?? new List<BookSummaryDto>();

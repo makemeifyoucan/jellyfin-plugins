@@ -28,6 +28,16 @@
     // of delay, or lost, whenever that connection is down or reconnecting); its toast, confirm, loading, globalize and
     // appRouter are Jellyfin's own. The hooks set here (hookPlayerEvents) are how the player asks DogEar.
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
+    if (typeof hub.item !== 'function') {
+        // player.js didn't run (its request failed): DogEar works as when jellyfin-web never made the player, with its
+        // rows and pages, and books sent to Jellyfin's own player. These are player.js's answers for no player.
+        hub.item = hub.element = hub.position = function () { return null; };
+        hub.fileLength = function () { return 0; };
+        hub.rate = function () { return 1; };
+        hub.seek = hub.setRate = hub.setGain = function () {};
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = function () { return false; };
+        hub.contextState = function () { return 'none'; };
+    }
 
     function jellyfin(part) {
         return (hub.deps && hub.deps[part]) || null;
@@ -1018,7 +1028,7 @@
     // ---- how long the player takes to respond: logged, and reported when it's slow
 
     var SLOW_MS = 3000;
-    var RESPONSE_EVENTS = { Stop: ['emptied', 'pause'], Unpause: ['playing'] };
+    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'], Unpause: ['playing'] };
     var awaiting = null; // {command, at}
 
     function expectResponse(command) {
@@ -1260,6 +1270,9 @@
         state.lastSeekAt = Date.now();
         state.seekTarget = fileStart(state.fileIndex) + ticks;
         if (audioEl()) {
+            if (hub.player.seekable()) {
+                expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
+            }
             hub.seek(ticks); // instant in direct play; in a transcode the player asks Jellyfin for a new stream from there
         } else {
             control('Seek', ticks);
@@ -5616,7 +5629,8 @@
         };
         var ask = function () {
             api.get('Books/' + book.Id + '/Combine').then(show, function () {
-                if (!d.closed) {
+                if (!d.closed && watching) {
+                    clearTimeout(poll);
                     poll = setTimeout(ask, 2000);
                 }
             });

@@ -138,7 +138,9 @@ async function setup(hash, overrides) {
     delete extra.__api;
     const beforeScript = extra.__before; // (document) => changes to the page before the plugin's script runs
     delete extra.__before;
-    const noPlayer = extra.__noPlayer; // jellyfin-web never made DogEar's player (a config.json without its plugin list)
+    const noPlayerScript = extra.__noPlayerScript; // player.js's request failed: only audiobooks.js ran
+    delete extra.__noPlayerScript;
+    const noPlayer = extra.__noPlayer || noPlayerScript; // jellyfin-web never made DogEar's player (a config.json without its plugin list)
     delete extra.__noPlayer;
     const durationOf = extra.__durations; // (url, item id) => the element's duration in s for a stream; null: not known yet
     delete extra.__durations;
@@ -228,7 +230,9 @@ async function setup(hash, overrides) {
         beforeScript(w.document);
     }
     // The server injects player.js, then audiobooks.js, ahead of jellyfin-web's own scripts.
-    w.eval(playerScript);
+    if (!noPlayerScript) {
+        w.eval(playerScript);
+    }
     w.eval(script);
     // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
     const pmOptions = { errorDelay: 0, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) };
@@ -1444,6 +1448,36 @@ function jellyfinBar(w, pm, player) {
         check('convert: the server\'s reason when it says no', /The book is playing\. Stop it first\./.test(toasts) && !combineButton(box).disabled, toasts);
         w.close();
     }
+    {
+        // During a job, Delete original files asks for the status while a poll is out, and the poll fails: still one poll.
+        const running = { State: 'running', Message: 'Converting', Percent: 10, FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 3, OriginalBytes: 1 << 30 };
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': running,
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        const asks = () => calls.filter(c => c.path === 'Audiobooks/Books/book2/Combine' && c.type === 'GET').length;
+        check('combine status: a running job is shown', box && /Converting/.test(box.textContent) && !!box.querySelector('[data-act="delete-originals"]'));
+        const getJSON = w.ApiClient.getJSON, held = [];
+        w.ApiClient.getJSON = url => (/\/Combine$/.test(url) ? (calls.push({ type: 'GET', path: 'Audiobooks/Books/book2/Combine' }), new Promise((ok, no) => held.push({ ok, no }))) : getJSON(url));
+        await wait(2100); // the poll asks, and its answer is held
+        box.querySelector('[data-act="delete-originals"]').click();
+        await wait(50);
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(100); // the delete asks too
+        check('combine status: the poll and the delete both asked', held.length === 2, String(held.length));
+        held[1].ok(JSON.parse(JSON.stringify(running))); // the delete's answer: still running, the next poll in 2 s
+        await wait(20);
+        held[0].no(new Error('busy')); // the poll's answer fails
+        await wait(20);
+        w.ApiClient.getJSON = getJSON;
+        const before = asks();
+        await wait(4500);
+        check('combine status: one poll every 2 s after a failed one', asks() - before === 2, String(asks() - before));
+        w.close();
+    }
 
     // ================================================================ 1.6.1: reaching the player reliably
     // Opens the library and presses a book's play button.
@@ -1504,6 +1538,7 @@ function jellyfinBar(w, pm, player) {
         const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
         check('browser: stopped', pm.stopCalls === 1 && !hub.item());
         check('browser: slow stop reported with its time', report && /^slow stop: 3\.\d s$/.test(report.body.Reason) && report.body.Events.some(e => e.includes('responded')), report && report.body.Reason);
+        check('browser: the skip\'s seek was timed too (direct play)', report && report.body.Events.some(e => e.includes('responded {"c":"Seek"')), report && report.body.Events.join('\n'));
         w.close();
     }
 
@@ -1523,6 +1558,18 @@ function jellyfinBar(w, pm, player) {
         await wait(8200);
         check('no player: not sent again (it plays in Jellyfin\'s own player, which DogEar can\'t follow)', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 1);
         check('no player: the lock screen is jellyfin-web\'s', meta.length === 1 && positions.length === 0, meta.length + ' ' + positions.length);
+        w.close();
+    }
+
+    // ---------------- player.js didn't load (its request failed): the rows and pages work, the server delivers books
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayerScript: true });
+        await wait(900);
+        check('no player.js: the home rows are up', !!doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]'));
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
+        check('no player.js: the library opens and the server delivers the book', !!doc.querySelector('.abp-browser') && play && play.query.deliver === undefined);
         w.close();
     }
 
@@ -3188,6 +3235,67 @@ function jellyfinBar(w, pm, player) {
         const bedLabel = bed.doc.querySelector('.abp-player .abp-sleep-label').textContent;
         check('bedtime: starting a book starts the last timer', /^(30:00|29:5\d)$/.test(bedLabel), bedLabel);
         bed.w.close();
+    }
+
+    // ================================================================ pages and rows redraw only what changed
+
+    // ---------------- a page underneath is fetched again when Back shows it, not while it's hidden
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(1200);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        const card = doc.querySelector('.abp-browser [data-book]'), id = card.getAttribute('data-book');
+        const libraryLoads = () => calls.filter(c => c.path === 'Audiobooks/Books' && !c.query.series && c.query.filter !== 'favorites').length;
+        const bookLoads = () => calls.filter(c => c.path === 'Audiobooks/Books/' + id).length;
+        card.querySelector('[data-card-act="info"]').click();
+        await wait(300);
+        const library = libraryLoads(), book = bookLoads();
+        doc.querySelector('.abp-book:not(.hide) [data-act="played"]').click();
+        await wait(300);
+        check('a change on a book page: the page is fetched again, the library under it not yet', bookLoads() > book && libraryLoads() === library,
+            (bookLoads() - book) + ' ' + (libraryLoads() - library));
+        w.history.back();
+        await wait(300);
+        check('...the library is fetched again when Back shows it', !!doc.querySelector('.abp-browser:not(.hide)') && libraryLoads() === library + 1, String(libraryLoads() - library));
+        w.close();
+    }
+
+    // ---------------- a home row whose books didn't change keeps its cards (their focus and scroll stay)
+    {
+        const { w, doc, calls, routes } = await setup('#/home');
+        await wait(1200);
+        const card = () => doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]');
+        const homes = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
+        const first = card(), before = homes();
+        first.querySelector('[data-card-act="played"]').click();
+        await wait(300);
+        check('home rows asked for again after a change', homes() > before, String(homes() - before));
+        check('a row with the same books keeps its cards', card() === first);
+        routes['Audiobooks/Home'].ContinueListening[0] = Object.assign({}, single.Book, { Title: 'Project Hail Mary (abridged)' });
+        card().querySelector('[data-card-act="played"]').click();
+        await wait(300);
+        check('a row whose books changed is drawn again', !!card() && card() !== first && /abridged/.test(card().textContent));
+        w.close();
+    }
+
+    // ---------------- a pause changes only the playing chapter's indicator
+    {
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const list = doc.querySelector('.abp-player .abp-chapter-list');
+        const row = list && list.querySelector('[data-chapter]'), eq = () => list.querySelector('.abp-eq');
+        const pausedLook = () => eq().classList.contains('playlistIndexIndicatorPausedImage');
+        check('playing: the chapter shows the playing indicator', !!row && !!eq() && !pausedLook());
+        a.pause();
+        await wait(1300);
+        check('paused: the indicator shows the pause, the rows stay', list.querySelector('[data-chapter]') === row && pausedLook());
+        a.play();
+        await wait(1300);
+        check('playing again: the same rows, the indicator plays', list.querySelector('[data-chapter]') === row && !pausedLook());
+        w.close();
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);
