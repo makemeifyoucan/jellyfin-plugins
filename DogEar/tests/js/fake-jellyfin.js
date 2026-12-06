@@ -1,0 +1,1009 @@
+'use strict';
+/*
+ * fake-jellyfin.js: what DogEar's player (Web/player.js) sees of a browser and of jellyfin-web, for jsdom suites.
+ * Not a suite itself (the build runs *.test.js only).
+ *
+ *   const media = installFakeMedia(window);             // every <audio> behaves like a browser's (and window.AudioContext)
+ *   window.eval(playerSource);                          // player.js
+ *   const deps = makeDeps(window, null, { profile, settings, features });   // what pluginManager passes a plugin
+ *   const player = new (await window.DogEarPlayer())(deps);
+ *   const pm = makePlaybackManager(window, player, { errorDelay: 0 });     // jellyfin-web's playbackManager, one player
+ *   deps.playbackManager = pm;
+ *
+ * installFakeMedia(window) patches window.HTMLMediaElement.prototype (state per element in a WeakMap), following the
+ * HTML spec's media element where a player can tell the difference:
+ * - Setting src (the property or setAttribute) runs the load algorithm, as load() does: the element's queued events are
+ *   dropped (a queued 'pause' never fires), 'emptied' if it had a source, position 0, playbackRate back to
+ *   defaultPlaybackRate, then 'loadstart' and, once the duration is known, 'durationchange', 'loadedmetadata',
+ *   'loadeddata', 'canplay' ('playing' too if play() was called), 'canplaythrough'. removeAttribute('src') alone loads
+ *   nothing, as in browsers: load() after it does.
+ * - The duration comes from media.durations (an object or a function, by URL without its #fragment; NaN and Infinity
+ *   allowed), else media.defaultDuration; when neither knows, the load waits for media.metadata(el, seconds[, hold]);
+ *   with hold it stops there (HAVE_METADATA, no data, so play() stays pending) until media.data(el).
+ *   media.starts gives a stream's first timestamp (an "absolute clock": the element's time starts there).
+ * - currentTime: set before the metadata, it is where the element goes once it has it; set after, it seeks ('seeking',
+ *   then 'timeupdate' and 'seeked'), clamped to seekable; a seek where nothing is seekable is dropped. seekable is
+ *   [0, duration] for a finite duration, else empty, unless media.seekables or setSeekable says otherwise.
+ * - play() returns a promise: it resolves at 'playing' (after 'play'); 'waiting' while there is no data yet.
+ *   media.playRejects (a name, or a function of the URL) makes it reject: 'NotAllowedError' at once with nothing else
+ *   happening; 'NotSupportedError' as an unplayable source does, with 'play', then the element's 'error' (code 4), then
+ *   the rejection. media.fails (by URL) makes a load fail with that error code.
+ * - pause() fires 'timeupdate' and 'pause' (queued); volume/muted fire 'volumechange', the rates 'ratechange' (queued).
+ * - Events are queued as tasks (setTimeout 0, in order); a test lets them run with a few setTimeout(0) turns.
+ * Helpers to make time pass (they fire their events at once): advance(el, s) plays s seconds on; finish(el[, at]) plays
+ * to the end (to `at`, or for a stream of unknown length where it is, which becomes its duration): 'timeupdate',
+ * 'pause' (paused set, ended already true), 'ended'; fail(el, code) sets error and fires 'error'.
+ * media.log lists every event fired ({el, type}); media.onevent(el, type), if set, runs after each.
+ * installFakeAudioContext(window) (installFakeMedia does it, as media.audio): nodes record their connections (out),
+ * createMediaElementSource counts its calls and refuses an element twice, contexts start in audio.initialState.
+ * A context tells its 'statechange' listeners (addEventListener) of every change of state; resume() runs it (counted in
+ * audio.resumes) unless audio.resumeRefused (Android's answer while the system holds the audio: it resolves and the
+ * context stays as it was); suspend(), close() (counted in audio.closes); audio.sleep(ctx) is the system taking the
+ * audio: the context suspended, and saying so.
+ *
+ * makePlaybackManager(window, player, options) follows jellyfin-web's playbackmanager.js for one local player: Events
+ * wiring as initMediaPlayer, player data kept on the player (getPlayerData returns the player: streamInfo,
+ * isChangingStream), _currentPlayer (made when a player first becomes current, as jellyfin-web makes it: a fresh page
+ * has none; then null or the player), play/playInternal/playAfterBitrateDetect/createStreamInfo,
+ * onPlaybackChanging (reading currentItem(activePlayer).ServerId first, which throws for a player left current with
+ * nothing loaded; playInternal's last catch swallows it, as jellyfin-web's does: nothing plays), onPlaybackStopped
+ * (state.NextMediaType and NextItem set before its 'playbackstop' events), onPlaybackError with
+ * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
+ * resetSubtitleOffset false), getCurrentTicks. options.videoPlayer stands for the Android app's own video player: it
+ * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
+ * playlist, never becomes current (records: videoPlays).
+ * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
+ * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
+ * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
+ * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
+ * always transcodes, unless the item says SupportsTranscoding: false. Items: {Id, Name, Type, MediaType, ServerId,
+ * RunTimeTicks, Container, AudioCodec, IsRemote, SupportsTranscoding}.
+ * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
+ * rejected play(); default 100), library (id → item, for play({ids})).
+ * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
+ * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
+ * failed inside playInternal, swallowed: {itemId, error}), streamInfos (every one given to
+ * player.play), changes (changeStream with params or a new stream: {ticks, params, streamInfo}), nativeSeeks, errors
+ * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
+ * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
+ * notification; each goes on to seek, unless it names another player or nothing plays).
+ *
+ * makeDeps(window, pm, extra): events, loading, appSettings (get/set over a Map of strings; extra.settings),
+ * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
+ * same object each time, or extra.profile(item, options)), and stubs for the rest.
+ */
+
+const EMPTY = 0, IDLE = 1, LOADING = 2, NO_SOURCE = 3;
+
+function lookup(table, key) {
+    if (typeof table === 'function') {
+        return table(key);
+    }
+    return table && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
+
+function timeRanges(window, list) {
+    list = list || [];
+    const at = (i, k) => {
+        if (!(i >= 0 && i < list.length)) {
+            throw new window.DOMException('Index ' + i + ' out of range', 'IndexSizeError');
+        }
+        return list[i][k];
+    };
+    return { length: list.length, start: i => at(i, 0), end: i => at(i, 1) };
+}
+
+function installFakeAudioContext(window) {
+    const routed = new WeakSet();
+    const audio = { contexts: [], sources: 0, sourceNodes: [], resumes: 0, closes: 0, initialState: 'running', resumeRefused: false };
+    class Param {
+        constructor(value) { this.value = value; }
+    }
+    class Node {
+        constructor(context, kind) { this.context = context; this.kind = kind; this.out = []; }
+        connect(node) { this.out.push(node); return node; }
+        disconnect() { this.out = []; }
+    }
+    class AudioContext {
+        constructor() {
+            this.state = audio.initialState;
+            this.destination = new Node(this, 'destination');
+            this.listeners = [];
+            audio.contexts.push(this);
+        }
+        addEventListener(type, fn) {
+            if (type === 'statechange') {
+                this.listeners.push(fn);
+            }
+        }
+        removeEventListener(type, fn) {
+            this.listeners = this.listeners.filter(f => f !== fn);
+        }
+        setState(state) {
+            if (this.state !== state) {
+                this.state = state;
+                this.listeners.slice(0).forEach(fn => fn.call(this, { type: 'statechange', target: this }));
+            }
+        }
+        createMediaElementSource(el) {
+            if (routed.has(el)) {
+                throw new window.DOMException('HTMLMediaElement already connected previously to a different MediaElementSourceNode.', 'InvalidStateError');
+            }
+            routed.add(el);
+            audio.sources++;
+            const node = new Node(this, 'source');
+            node.mediaElement = el;
+            audio.sourceNodes.push(node);
+            return node;
+        }
+        createGain() {
+            const node = new Node(this, 'gain');
+            node.gain = new Param(1);
+            return node;
+        }
+        createDynamicsCompressor() {
+            const node = new Node(this, 'compressor');
+            ['threshold', 'knee', 'ratio', 'attack', 'release'].forEach(k => { node[k] = new Param(0); });
+            return node;
+        }
+        resume() {
+            audio.resumes++;
+            if (this.state !== 'closed' && !audio.resumeRefused) {
+                this.setState('running');
+            }
+            return window.Promise.resolve();
+        }
+        suspend() {
+            if (this.state !== 'closed') {
+                this.setState('suspended');
+            }
+            return window.Promise.resolve();
+        }
+        close() {
+            audio.closes++;
+            this.setState('closed');
+            return window.Promise.resolve();
+        }
+    }
+    window.AudioContext = AudioContext;
+    // The system taking the audio (Android: a call, another app): the context is suspended, and says so.
+    audio.sleep = function (ctx) {
+        ctx.setState('suspended');
+    };
+    // The kinds of node the sound goes through from `node`, following each one's first connection.
+    audio.route = function (node) {
+        const kinds = [];
+        for (let n = node; n && kinds.length < 20; n = n.out[0]) {
+            kinds.push(n.kind);
+        }
+        return kinds;
+    };
+    return audio;
+}
+
+function installFakeMedia(window) {
+    const proto = window.HTMLMediaElement.prototype;
+    const states = new WeakMap();
+    const media = {
+        durations: {}, defaultDuration: undefined, starts: {}, seekables: {}, fails: {}, playRejects: null,
+        honorFragment: false, log: [], loads: [], onevent: null
+    };
+
+    function st(el) {
+        let s = states.get(el);
+        if (!s) {
+            s = { gen: 0, networkState: EMPTY, readyState: 0, paused: true, seeking: false, time: 0, defaultStart: 0,
+                duration: NaN, error: null, url: '', playbackRate: 1, defaultPlaybackRate: 1, volume: 1, muted: false,
+                preservesPitch: true, pending: [], buffered: null, seekable: null };
+            states.set(el, s);
+        }
+        return s;
+    }
+    const key = s => s.url.replace(/#.*$/, '');
+    const domError = (name, message) => new window.DOMException(message || name, name);
+
+    function fire(el, type) {
+        media.log.push({ el, type });
+        el.dispatchEvent(new window.Event(type));
+        if (media.onevent) {
+            media.onevent(el, type);
+        }
+    }
+    // A task on the media element's task source: dropped if the element loads again before it runs.
+    function queue(el, fn) {
+        const gen = st(el).gen;
+        window.setTimeout(() => {
+            if (st(el).gen === gen) {
+                fn();
+            }
+        }, 0);
+    }
+    const queueFire = (el, type) => queue(el, () => fire(el, type));
+    function settle(s, error) {
+        const pending = s.pending;
+        s.pending = [];
+        pending.forEach(p => (error ? p.reject(error) : p.resolve()));
+    }
+
+    function load(el) {
+        const s = st(el);
+        s.gen++;
+        if (s.networkState !== EMPTY) {
+            queueFire(el, 'emptied');
+            s.readyState = 0;
+            s.paused = true;
+            settle(s, domError('AbortError', 'The play() request was interrupted by a new load request.'));
+            s.seeking = false;
+            if (s.time !== 0) {
+                s.time = 0;
+                queueFire(el, 'timeupdate');
+            }
+            s.duration = NaN;
+        }
+        s.defaultStart = 0;
+        if (s.playbackRate !== s.defaultPlaybackRate) {
+            s.playbackRate = s.defaultPlaybackRate;
+            queueFire(el, 'ratechange');
+        }
+        s.error = null;
+        s.buffered = s.seekable = null;
+        s.url = '';
+        const attr = el.getAttribute('src');
+        if (attr === null) {
+            s.networkState = EMPTY;
+            return;
+        }
+        s.url = new window.URL(attr, el.ownerDocument.baseURI).href;
+        s.networkState = LOADING;
+        media.loads.push({ el, url: s.url });
+        queueFire(el, 'loadstart');
+        const failCode = lookup(media.fails, key(s));
+        if (failCode) {
+            queue(el, () => failSource(el, failCode));
+            return;
+        }
+        const d = lookup(media.durations, key(s));
+        const duration = d !== undefined ? d : media.defaultDuration;
+        if (duration !== undefined) {
+            queue(el, () => gotMetadata(el, duration));
+        }
+    }
+
+    function gotMetadata(el, duration, hold) {
+        const s = st(el);
+        s.time = lookup(media.starts, key(s)) || 0;
+        s.duration = duration;
+        s.readyState = 1;
+        queueFire(el, 'durationchange');
+        queueFire(el, 'loadedmetadata');
+        let jumped = false;
+        if (s.defaultStart > 0) {
+            seek(el, s.defaultStart);
+            jumped = true;
+        }
+        s.defaultStart = 0;
+        const fragment = media.honorFragment && /#t=([\d.]+)/.exec(s.url);
+        if (fragment && !jumped) {
+            seek(el, parseFloat(fragment[1]));
+        }
+        if (!hold) {
+            queue(el, () => gotData(el));
+        }
+    }
+
+    function gotData(el) {
+        const s = st(el);
+        s.readyState = 4;
+        s.networkState = IDLE;
+        queueFire(el, 'loadeddata');
+        queueFire(el, 'canplay');
+        if (!s.paused) {
+            queue(el, () => { fire(el, 'playing'); settle(s); });
+        }
+        queueFire(el, 'canplaythrough');
+    }
+
+    function failSource(el, code) {
+        const s = st(el);
+        s.error = { code, message: 'fake media error ' + code, MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+        if (code === 4) {
+            s.networkState = NO_SOURCE;
+        }
+        fire(el, 'error');
+        if (code === 4) {
+            settle(s, domError('NotSupportedError', 'Failed to load because no supported source was found.'));
+        }
+    }
+
+    function seekableList(el) {
+        const s = st(el);
+        if (s.seekable) {
+            return s.seekable;
+        }
+        const fromTable = s.url ? lookup(media.seekables, key(s)) : undefined;
+        if (fromTable) {
+            return fromTable;
+        }
+        return s.readyState > 0 && isFinite(s.duration) && s.duration > 0 ? [[0, s.duration]] : [];
+    }
+
+    function seek(el, t) {
+        const s = st(el);
+        const ranges = seekableList(el);
+        if (s.readyState === 0 || !ranges.length) {
+            return;
+        }
+        t = Math.max(0, Number(t) || 0);
+        if (!ranges.some(r => t >= r[0] && t <= r[1])) {
+            let best = ranges[0][0];
+            ranges.forEach(r => [r[0], r[1]].forEach(edge => { if (Math.abs(edge - t) < Math.abs(best - t)) { best = edge; } }));
+            t = best;
+        }
+        s.seeking = true;
+        s.time = t;
+        queueFire(el, 'seeking');
+        queue(el, () => { s.seeking = false; fire(el, 'timeupdate'); fire(el, 'seeked'); });
+    }
+
+    const ended = s => s.readyState > 0 && isFinite(s.duration) && s.time >= s.duration;
+
+    function def(name, get, set) {
+        Object.defineProperty(proto, name, { configurable: true, enumerable: true, get, set });
+    }
+    const srcGetter = Object.getOwnPropertyDescriptor(proto, 'src').get;
+    def('src', srcGetter, function (v) { this.setAttribute('src', v); });
+    const setAttribute = window.Element.prototype.setAttribute;
+    proto.setAttribute = function (name, value) {
+        setAttribute.call(this, name, value);
+        if (String(name).toLowerCase() === 'src') {
+            load(this);
+        }
+    };
+    proto.load = function () { load(this); };
+    def('currentSrc', function () { return st(this).url; });
+    def('networkState', function () { return st(this).networkState; });
+    def('readyState', function () { return st(this).readyState; });
+    def('duration', function () { return st(this).duration; });
+    def('paused', function () { return st(this).paused; });
+    def('seeking', function () { return st(this).seeking; });
+    def('ended', function () { return ended(st(this)); });
+    def('error', function () { return st(this).error; });
+    def('seekable', function () { return timeRanges(window, seekableList(this)); });
+    def('buffered', function () { return timeRanges(window, st(this).buffered); });
+    def('currentTime', function () {
+        const s = st(this);
+        return s.readyState === 0 && s.defaultStart ? s.defaultStart : s.time;
+    }, function (v) {
+        const s = st(this);
+        if (s.readyState === 0) {
+            s.defaultStart = Number(v) || 0;
+        } else {
+            seek(this, v);
+        }
+    });
+    function rateProp(name) {
+        def(name, function () { return st(this)[name]; }, function (v) {
+            const s = st(this);
+            v = Number(v);
+            if (s[name] !== v) {
+                s[name] = v;
+                queueFire(this, 'ratechange');
+            }
+        });
+    }
+    rateProp('playbackRate');
+    rateProp('defaultPlaybackRate');
+    def('volume', function () { return st(this).volume; }, function (v) {
+        const s = st(this);
+        v = Number(v);
+        if (!(v >= 0 && v <= 1)) {
+            throw new window.DOMException('The volume provided (' + v + ') is outside the range [0, 1].', 'IndexSizeError');
+        }
+        if (s.volume !== v) {
+            s.volume = v;
+            queueFire(this, 'volumechange');
+        }
+    });
+    def('muted', function () { return st(this).muted; }, function (v) {
+        const s = st(this);
+        if (s.muted !== !!v) {
+            s.muted = !!v;
+            queueFire(this, 'volumechange');
+        }
+    });
+    def('preservesPitch', function () { return st(this).preservesPitch; }, function (v) { st(this).preservesPitch = !!v; });
+
+    proto.play = function () {
+        const el = this, s = st(el);
+        if (s.error && s.error.code === 4) {
+            return window.Promise.reject(domError('NotSupportedError', 'The element has no supported sources.'));
+        }
+        const name = typeof media.playRejects === 'function' ? media.playRejects(key(s)) : media.playRejects;
+        if (name && name !== 'NotSupportedError') {
+            return window.Promise.reject(domError(name, 'play() refused: ' + name));
+        }
+        const promise = new window.Promise((resolve, reject) => s.pending.push({ resolve, reject }));
+        if (name === 'NotSupportedError') {
+            s.gen++; // the source never loads
+            s.readyState = 0;
+        }
+        if (ended(s)) {
+            seek(el, 0);
+        }
+        if (s.paused) {
+            s.paused = false;
+            queueFire(el, 'play');
+            if (s.readyState <= 2) {
+                queueFire(el, 'waiting');
+            } else {
+                queue(el, () => { fire(el, 'playing'); settle(s); });
+            }
+        } else if (s.readyState >= 3) {
+            queue(el, () => settle(s));
+        }
+        if (name === 'NotSupportedError') {
+            queue(el, () => failSource(el, 4));
+        }
+        return promise;
+    };
+
+    proto.pause = function () {
+        const s = st(this);
+        if (!s.paused) {
+            s.paused = true;
+            settle(s, domError('AbortError', 'The play() request was interrupted by a call to pause().'));
+            queueFire(this, 'timeupdate');
+            queueFire(this, 'pause');
+        }
+    };
+
+    media.state = st;
+    media.metadata = (el, seconds, hold) => queue(el, () => gotMetadata(el, seconds, hold));
+    media.data = el => queue(el, () => gotData(el));
+    media.setBuffered = (el, list) => { st(el).buffered = list; };
+    media.setSeekable = (el, list) => { st(el).seekable = list; };
+    media.advance = function (el, seconds) {
+        const s = st(el);
+        s.time += seconds;
+        if (isFinite(s.duration)) {
+            s.time = Math.min(s.time, s.duration);
+        }
+        fire(el, 'timeupdate');
+    };
+    media.finish = function (el, at) {
+        const s = st(el);
+        if (at != null) {
+            s.time = at;
+        }
+        if (at != null || !isFinite(s.duration)) {
+            if (s.duration !== s.time) {
+                s.duration = s.time;
+                fire(el, 'durationchange');
+            }
+        } else {
+            s.time = s.duration;
+        }
+        fire(el, 'timeupdate');
+        if (!s.paused) {
+            s.paused = true;
+            fire(el, 'pause');
+        }
+        fire(el, 'ended');
+    };
+    media.fail = (el, code) => failSource(el, code);
+    media.audio = installFakeAudioContext(window);
+    return media;
+}
+
+// jellyfin-web's utils/events.ts: listeners live on the object (_callbacks) and get ({type}, ...args), `this` the object.
+function makeEvents() {
+    function callbacks(obj, type) {
+        if (!obj) {
+            throw new Error('obj cannot be null!');
+        }
+        obj._callbacks = obj._callbacks || {};
+        obj._callbacks[type] = obj._callbacks[type] || [];
+        return obj._callbacks[type];
+    }
+    return {
+        on(obj, type, fn) { callbacks(obj, type).push(fn); },
+        off(obj, type, fn) {
+            const list = callbacks(obj, type);
+            const i = list.indexOf(fn);
+            if (i !== -1) {
+                list.splice(i, 1);
+            }
+        },
+        trigger(obj, type, args) {
+            const eventArgs = [{ type }].concat(args || []);
+            callbacks(obj, type).slice(0).forEach(fn => fn.apply(obj, eventArgs));
+        }
+    };
+}
+
+function eventsOf(window) {
+    if (!window.Events) {
+        window.Events = makeEvents();
+    }
+    return window.Events;
+}
+
+function makeDeps(window, pm, extra) {
+    extra = extra || {};
+    const settings = new Map(Object.entries(extra.settings || {}).map(([k, v]) => [k, String(v)]));
+    const features = new Set(extra.features || []);
+    const noop = () => {};
+    const deps = {
+        events: eventsOf(window),
+        loading: { show: noop, hide: noop },
+        appSettings: {
+            map: settings,
+            get: k => (settings.has(k) ? settings.get(k) : null),
+            set: (k, v) => { settings.set(k, v == null ? v : String(v)); }
+        },
+        playbackManager: pm,
+        globalize: { translate: k => k, loadStrings: () => Promise.resolve() },
+        appHost: {
+            profileCalls: [],
+            supports: f => features.has(f),
+            getDeviceProfile(item, options) {
+                deps.appHost.profileCalls.push({ item, options });
+                return window.Promise.resolve(typeof extra.profile === 'function' ? extra.profile(item, options) : extra.profile);
+            }
+        },
+        appRouter: { show: noop, back: noop },
+        inputManager: { on: noop, off: noop },
+        toast: noop,
+        confirm: () => Promise.resolve(),
+        dashboard: {},
+        ServerConnections: { getApiClient: () => null, currentApiClient: () => null }
+    };
+    return deps;
+}
+
+function getMediaError(e) {
+    return e && e.name === 'NotSupportedError' ? 'MEDIA_NOT_SUPPORTED' : 'PLAYER_ERROR';
+}
+
+function makePlaybackManager(window, player, options) {
+    options = options || {};
+    const Events = eventsOf(window);
+    const base = 'http://srv/';
+    const later = v => new window.Promise(resolve => window.setTimeout(() => resolve(v), options.delay || 0));
+    const errorDelay = options.errorDelay != null ? options.errorDelay : 100;
+    let current = null;          // _currentPlayer
+    let playNextAfterEnded = true;
+    let sessions = 0;
+    const pm = {
+        player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
+        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], failedPlays: []
+    };
+    // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
+    // a fresh page has no such property until then.
+    function setCurrent(p) {
+        if (!('_currentPlayer' in pm)) {
+            Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: v => { current = v; } });
+        }
+        current = p;
+    }
+
+    // ---- the server's PlaybackInfo, and createStreamInfo
+    const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);
+    function directPlayable(profile, container, codec) {
+        return ((profile && profile.DirectPlayProfiles) || []).some(d => d.Type === 'Audio'
+            && (!d.Container || list(d.Container).includes(container)) && (!d.AudioCodec || list(d.AudioCodec).includes(codec)));
+    }
+    function transcodingProfile(profile) {
+        const audio = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === 'Audio');
+        return audio.find(t => t.Context === 'Streaming') || audio[0] || { Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' };
+    }
+    function playbackInfo(item, profile, q) {
+        const id = item.Id, container = (item.Container || 'm4b').toLowerCase(), codec = (item.AudioCodec || 'aac').toLowerCase();
+        let answer = options.answer ? options.answer(item, { profile, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method: q.method }) : null;
+        answer = typeof answer === 'string' ? { method: answer } : (answer || {});
+        const canTranscode = item.SupportsTranscoding !== false;
+        let method = answer.method || q.method || (directPlayable(profile, container, codec) ? 'DirectPlay' : 'Transcode');
+        if (q.enableDirectPlay === false && canTranscode) {
+            method = 'Transcode';
+        }
+        const source = {
+            Id: id, Path: '/books/' + id + '.' + container, Container: container, RunTimeTicks: item.RunTimeTicks,
+            IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
+            MediaStreams: [{ Type: 'Audio', Codec: codec, Index: 0 }], DefaultAudioStreamIndex: 0,
+            SupportsDirectPlay: method === 'DirectPlay', SupportsDirectStream: false, SupportsTranscoding: canTranscode
+        };
+        if (method === 'Transcode' && canTranscode) {
+            const tp = transcodingProfile(profile), tc = tp.Container, protocol = tp.Protocol || 'http';
+            const query = 'DeviceId=dev1&MediaSourceId=' + id + '&PlaySessionId=ps' + (++sessions) + '&api_key=token&AudioCodec='
+                + (tp.AudioCodec || tc) + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
+                + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
+                + '&TranscodeReasons=ContainerNotSupported';
+            source.TranscodingUrl = '/Audio/' + id + (protocol === 'hls' ? '/main.m3u8?' : '/stream.' + tc + '?') + query;
+            source.TranscodingSubProtocol = protocol;
+            source.TranscodingContainer = tc;
+        }
+        pm.playbackInfos.push({ itemId: id, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method, source });
+        return source;
+    }
+    function createStreamInfo(item, source, startPosition) {
+        let url, playMethod = 'Transcode', offset = 0, mimeType = 'audio/' + source.Container;
+        if (source.SupportsDirectPlay || source.SupportsDirectStream) {
+            url = base + 'Audio/' + item.Id + '/stream.' + source.Container + '?Static=true&mediaSourceId=' + source.Id
+                + '&deviceId=dev1&ApiKey=token' + (source.ETag ? '&Tag=' + source.ETag : '');
+            playMethod = source.SupportsDirectPlay ? 'DirectPlay' : 'DirectStream';
+        } else if (source.SupportsTranscoding) {
+            url = base + source.TranscodingUrl.replace(/^\//, '');
+            if (source.TranscodingSubProtocol === 'hls') {
+                mimeType = 'application/x-mpegURL';
+            } else {
+                mimeType = 'audio/' + source.TranscodingContainer;
+                if (url.toLowerCase().indexOf('copytimestamps=true') === -1) {
+                    offset = startPosition || 0;
+                }
+            }
+        }
+        const session = /[?&]playSessionId=([^&#]*)/i.exec(url || '');
+        return {
+            url, mimeType, transcodingOffsetTicks: offset, playMethod, playerStartPositionTicks: startPosition, item,
+            mediaSource: source, textTracks: [], tracks: [], mediaType: item.MediaType, liveStreamId: source.LiveStreamId,
+            playSessionId: session ? session[1] : '', title: item.Name
+        };
+    }
+
+    // ---- state and reports
+    function getCurrentTicks() {
+        let t = Math.floor(10000 * player.currentTime());
+        if (player.streamInfo) {
+            t += player.streamInfo.transcodingOffsetTicks || 0;
+        }
+        return t;
+    }
+    function canPlayerSeek() {
+        if ((player.streamInfo.url || '').toLowerCase().indexOf('.m3u8') !== -1) {
+            return true;
+        }
+        if (player.seekable) {
+            return player.seekable();
+        }
+        return player.streamInfo.playMethod === 'Transcode' ? false : player.duration();
+    }
+    function getPlayerState() {
+        const si = player.streamInfo, item = si ? si.item : null, source = si ? si.mediaSource : null;
+        const ps = {
+            VolumeLevel: player.getVolume(), IsMuted: player.isMuted(), IsPaused: player.paused(), PositionTicks: getCurrentTicks(),
+            PlaybackRate: player.getPlaybackRate ? player.getPlaybackRate() : null,
+            BufferedRanges: player.getBufferedRanges ? player.getBufferedRanges() : [],
+            PlayMethod: si ? si.playMethod : null, PlaySessionId: si ? si.playSessionId : null
+        };
+        const state = { PlayState: ps };
+        if (source) {
+            ps.MediaSourceId = source.Id;
+            state.NowPlayingItem = { RunTimeTicks: source.RunTimeTicks };
+            ps.CanSeek = (source.RunTimeTicks || 0) > 0 || canPlayerSeek();
+        }
+        if (item) {
+            const now = Object.assign({}, item, source ? { RunTimeTicks: source.RunTimeTicks } : {});
+            now.RunTimeTicks = now.RunTimeTicks || player.duration() * 10000;
+            state.NowPlayingItem = now;
+        }
+        state.MediaSource = source;
+        return state;
+    }
+    function report(kind, state, eventName, via) {
+        if (state.NowPlayingItem && state.NowPlayingItem.ServerId) {
+            pm.reports.push(Object.assign({ kind, event: eventName || null, via: via || null, ItemId: state.NowPlayingItem.Id }, state.PlayState));
+        }
+    }
+    function sendProgressUpdate(eventName) {
+        const state = getPlayerState();
+        const si = player.streamInfo;
+        if (state.NowPlayingItem && si && si.started && !si.ended) {
+            report('progress', state, eventName);
+        }
+    }
+
+    // ---- starting, stopping, errors
+    function onPlaybackStarted(streamInfo, source) {
+        setCurrent(player);
+        player.streamInfo = streamInfo;
+        streamInfo.playbackStartTimeTicks = Date.now() * 10000;
+        player.audioStreamIndex = source ? source.DefaultAudioStreamIndex : null;
+        playNextAfterEnded = true;
+        const state = getPlayerState();
+        report('start', state);
+        Events.trigger(player, 'playbackstart', [state]);
+        Events.trigger(pm, 'playbackstart', [player, state]);
+        streamInfo.started = true;
+    }
+    function onPlaybackRejection(e) {
+        pm.messages.push('ErrorDefault');
+        if (current) {
+            player.destroy();
+            setCurrent(null);
+        }
+        Events.trigger(pm, 'playbackcancelled');
+        return window.Promise.reject(e);
+    }
+    function playAfterBitrateDetect(item, playOptions, onStarted) {
+        const startPosition = playOptions.startPositionTicks;
+        // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
+        const mine = player.canPlayMediaType(item.MediaType) && (!player.canPlayItem || player.canPlayItem(item, playOptions));
+        let promise = window.Promise.resolve();
+        if (current) {
+            playNextAfterEnded = false;
+            promise = onPlaybackChanging(item, mine);
+        }
+        if (!mine && options.videoPlayer && item.MediaType === 'Video') {
+            // the Android app's own video player: it manages its own playlist, so it never becomes current
+            return promise.then(() => {
+                onStarted();
+                pm.videoPlays.push(item.Id);
+            });
+        }
+        if (!mine) {
+            return promise.then(() => {
+                if (current) {
+                    setCurrent(null);
+                }
+                pm.messages.push('ErrorPlayerNotFound');
+            });
+        }
+        return window.Promise.all([promise, player.getDeviceProfile(item), later()]).then(r => {
+            const profile = r[1];
+            pm.profiles.push(profile);
+            const source = playbackInfo(item, profile, { startTicks: startPosition, method: playOptions.method });
+            const streamInfo = createStreamInfo(item, source, startPosition);
+            streamInfo.fullscreen = playOptions.fullscreen;
+            player.isChangingStream = false;
+            player.streamInfo = streamInfo;
+            pm.streamInfos.push(streamInfo);
+            return player.play(streamInfo).then(() => {
+                onStarted();
+                onPlaybackStarted(streamInfo, source);
+            }, err => {
+                onStarted();
+                onPlaybackStarted(streamInfo, source);
+                window.setTimeout(() => onPlaybackError(err, { type: getMediaError(err), streamInfo }), errorDelay);
+            });
+        });
+    }
+    function playInternal(item, playOptions, onStarted) {
+        playOptions.fullscreen = playOptions.fullscreen !== false;
+        return later().then(() => playAfterBitrateDetect(item, playOptions, onStarted).catch(onPlaybackRejection))
+            .catch(e => { pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) }); });
+    }
+    function onPlaybackChanging(newItem, samePlayer) {
+        const state = getPlayerState();
+        const serverId = pm.currentItem(current).ServerId; // throws for a player left current with nothing loaded
+        Events.off(player, 'stopped', onPlaybackStopped);
+        return player.stop(!samePlayer).then(() => {
+            player.streamInfo = null;
+            Events.off(player, 'stopped', onPlaybackStopped);
+            Events.on(player, 'stopped', onPlaybackStopped);
+            report('stopped', state, null, 'changing');
+            const info = { player, state, nextItem: newItem, nextMediaType: newItem.MediaType };
+            pm.stops.push(info);
+            Events.trigger(pm, 'playbackstop', [info]);
+        });
+    }
+    function onPlaybackStopped(e, displayErrorCode) {
+        if (player.isChangingStream) {
+            return;
+        }
+        const state = getPlayerState();
+        const streamInfo = player.streamInfo;
+        const errorOccurred = displayErrorCode && typeof displayErrorCode === 'string';
+        const nextItem = playNextAfterEnded && !errorOccurred ? nextItemInfo() : null;
+        const info = { player, state, nextItem: nextItem ? nextItem.item : null, nextMediaType: nextItem ? nextItem.item.MediaType : null };
+        state.NextMediaType = info.nextMediaType;
+        state.NextItem = info.nextItem;
+        if (streamInfo && streamInfo.item.ServerId) {
+            streamInfo.ended = true;
+            report('stopped', state, null, 'stopped');
+        }
+        if (!nextItem) {
+            pm.playlist = [];
+            pm.index = -1;
+        }
+        Events.trigger(player, 'playbackstop', [state]);
+        pm.stops.push(info);
+        Events.trigger(pm, 'playbackstop', [info]);
+        if (!nextItem) {
+            player.streamInfo = null;
+            player.destroy();
+            setCurrent(null);
+        }
+        if (errorOccurred) {
+            pm.messages.push('PlaybackError' + displayErrorCode);
+        } else if (nextItem) {
+            later().then(() => pm.nextTrack()); // apiClient.getCurrentUser() first
+        }
+    }
+    function onPlaybackError(e, error) {
+        error = error || {};
+        const errorType = error.type;
+        const streamInfo = error.streamInfo || player.streamInfo;
+        const entry = { type: errorType, retried: false, ticks: null };
+        pm.errors.push(entry);
+        if (streamInfo && streamInfo.url) {
+            const url = streamInfo.url.toLowerCase();
+            const fallbacking = url.includes('transcodereasons');
+            const noVideoCopy = url.includes('allowvideostreamcopy=false'), noAudioCopy = url.includes('allowaudiostreamcopy=false');
+            if (streamInfo.mediaSource.SupportsTranscoding && (!noVideoCopy || !noAudioCopy)) {
+                const startTime = getCurrentTicks() || streamInfo.playerStartPositionTicks;
+                const copy = streamInfo.item.LocationType === 'Remote' && !fallbacking;
+                entry.retried = true;
+                entry.ticks = startTime;
+                changeStream(startTime, { EnableDirectPlay: false, EnableDirectStream: copy, AllowVideoStreamCopy: copy, AllowAudioStreamCopy: noAudioCopy || noVideoCopy ? false : null });
+                return;
+            }
+        }
+        Events.trigger(pm, 'playbackerror', [errorType]);
+        onPlaybackStopped(e, '.' + errorType);
+    }
+
+    // ---- changing streams (a seek where the player can't, a retry)
+    function changeStream(ticks, params) {
+        if (canPlayerSeek() && params == null) {
+            pm.nativeSeeks.push(ticks);
+            player.currentTime(parseInt(ticks / 10000, 10));
+            return;
+        }
+        params = params || {};
+        const record = { ticks, params, streamInfo: null };
+        pm.changes.push(record);
+        const item = player.streamInfo.item;
+        const playSessionId = player.streamInfo.playSessionId;
+        player.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(later).then(profile => {
+            if (ticks) {
+                ticks = parseInt(ticks, 10);
+            }
+            const source = playbackInfo(item, profile, { startTicks: ticks, enableDirectPlay: params.EnableDirectPlay });
+            const streamInfo = createStreamInfo(item, source, ticks);
+            streamInfo.resetSubtitleOffset = false;
+            record.streamInfo = streamInfo;
+            player.isChangingStream = true;
+            const set = () => setSrcIntoPlayer(streamInfo);
+            if (player.streamInfo && playSessionId) {
+                later().then(() => set().then(later, later)); // stopActiveEncodings before and after
+            } else {
+                set();
+            }
+        });
+    }
+    function setSrcIntoPlayer(streamInfo) {
+        player.streamInfo = streamInfo;
+        pm.streamInfos.push(streamInfo);
+        return player.play(streamInfo).then(() => {
+            player.isChangingStream = false;
+            streamInfo.started = true;
+            streamInfo.ended = false;
+            sendProgressUpdate('timeupdate');
+        }, e => {
+            player.isChangingStream = false;
+            onPlaybackError(e, { type: getMediaError(e), streamInfo });
+        });
+    }
+
+    // ---- the queue (repeat off)
+    function nextItemInfo() {
+        const i = pm.index + 1;
+        return pm.playlist[i] ? { item: pm.playlist[i], index: i } : null;
+    }
+
+    // ---- what the rest of jellyfin-web calls
+    pm.attach = function (p) { // initMediaPlayer
+        player = p;
+        pm.player = p;
+        if (player.isLocalPlayer !== false) {
+            player.isLocalPlayer = true;
+        }
+        player.currentState = {};
+        Events.on(player, 'error', onPlaybackError);
+        Events.on(player, 'timeupdate', () => sendProgressUpdate('timeupdate'));
+        Events.on(player, 'pause', () => sendProgressUpdate('pause'));
+        Events.on(player, 'unpause', () => sendProgressUpdate('unpause'));
+        Events.on(player, 'volumechange', () => sendProgressUpdate('volumechange'));
+        Events.on(player, 'stopped', onPlaybackStopped);
+        return pm;
+    };
+    pm.play = function (o) {
+        const items = (o.items || o.ids.map(id => (options.library || {})[id])).slice();
+        let index = o.startIndex || 0;
+        if (!items[index]) {
+            index = 0;
+        }
+        const first = items[index];
+        if (!first) {
+            return Promise.reject(new Error('nothing to play'));
+        }
+        first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
+        return later().then(() => playInternal(first, first.playOptions, () => { pm.playlist = items; pm.index = index; }));
+    };
+    pm.nextTrack = function () {
+        const next = nextItemInfo();
+        if (next) {
+            const playOptions = next.item.playOptions || { fullscreen: true };
+            return playInternal(next.item, playOptions, () => { pm.index = next.index; });
+        }
+        return Promise.resolve();
+    };
+    pm.previousTrack = function () {
+        const i = pm.index - 1;
+        const item = pm.playlist[i];
+        if (i >= 0 && item) {
+            const playOptions = item.playOptions || { fullscreen: true };
+            playOptions.startPositionTicks = 0;
+            return playInternal(item, playOptions, () => { pm.index = i; });
+        }
+        return Promise.resolve();
+    };
+    pm.stop = function () {
+        pm.stopCalls++;
+        if (current) {
+            playNextAfterEnded = false;
+            return current.stop(true, true);
+        }
+        return Promise.resolve();
+    };
+    pm.seek = function (ticks) { changeStream(Math.max(0, ticks)); };
+    pm.seekRelative = function (offsetTicks) { pm.seek(getCurrentTicks() + offsetTicks); };
+    // jellyfin-web's seekPercent and seekMs, on to seek. One for another player (a device this page controls, not
+    // modelled) or with nothing playing goes no further here (jellyfin-web would throw, with no player).
+    const ours = p => !!player && (!p || p === player) && !!player.streamInfo;
+    pm.seekPercent = function (percent, p) {
+        pm.percentSeeks.push(percent);
+        if (ours(p)) {
+            pm.seek(parseInt((pm.duration() || 0) * percent / 100, 10));
+        }
+    };
+    pm.seekMs = function (ms, p) {
+        pm.msSeeks.push(ms);
+        if (ours(p)) {
+            pm.seek(ms * 10000);
+        }
+    };
+    pm.getCurrentTicks = () => getCurrentTicks();
+    pm.currentTime = () => getCurrentTicks() / 10000;
+    pm.duration = function () {
+        const source = player.streamInfo && player.streamInfo.mediaSource;
+        return source && source.RunTimeTicks ? source.RunTimeTicks : (player.duration() || 0) * 10000;
+    };
+    pm.getPlayerState = () => getPlayerState();
+    pm.currentItem = () => (player.streamInfo ? player.streamInfo.item : null);
+    pm.currentMediaSource = () => (player.streamInfo ? player.streamInfo.mediaSource : null);
+    pm.playMethod = () => (player.streamInfo ? player.streamInfo.playMethod : null);
+    pm.getCurrentPlayer = () => current;
+    pm.isPlaying = () => !!current && current.currentSrc() != null;
+    pm.paused = () => (current ? current.paused() : undefined);
+    pm.pause = () => { if (current) { current.pause(); } };
+    pm.unpause = () => { if (current) { current.unpause(); } };
+    pm.playPause = () => (current ? (current.paused() ? pm.unpause() : pm.pause()) : undefined);
+    pm.setPlaybackRate = function (value) {
+        if (current && current.setPlaybackRate) {
+            current.setPlaybackRate(value);
+            window.sessionStorage.setItem('playbackRateSpeed', value);
+        }
+    };
+    pm.getPlaybackRate = () => (current && current.getPlaybackRate ? current.getPlaybackRate() : null);
+    function stepRate(step) {
+        const rates = current.getSupportedPlaybackRates();
+        const i = rates.findIndex(r => r.id === current.getPlaybackRate());
+        pm.setPlaybackRate(rates[Math.min(Math.max(i + step, 0), rates.length - 1)].id);
+    }
+    pm.increasePlaybackRate = () => stepRate(1);
+    pm.decreasePlaybackRate = () => stepRate(-1);
+    pm.setVolume = v => { if (current) { current.setVolume(v); } };
+    pm.getVolume = () => (current ? current.getVolume() : undefined);
+    pm.setMute = m => { if (current) { current.setMute(m); } };
+    pm.isMuted = () => (current ? current.isMuted() : false);
+    pm.getBufferedRanges = () => (current && current.getBufferedRanges ? current.getBufferedRanges() : []);
+    pm.progress = () => sendProgressUpdate('timeupdate'); // the 10 s progress timer's tick
+
+    if (player) {
+        pm.attach(player);
+    }
+    return pm;
+}
+
+module.exports = { installFakeMedia, installFakeAudioContext, makePlaybackManager, makeDeps, makeEvents, eventsOf, getMediaError };

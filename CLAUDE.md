@@ -11,6 +11,15 @@ yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to
 in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
 Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`.
 
+The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
+bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
+Ledger first, and note there that DogEar covers its own player. The two plugins split by player, not by detecting each
+other:
+- Web Client Fixes' fixes act only on Jellyfin's own players and elements, and leave other plugins' players alone.
+- DogEar's fixes act only on its own player.
+- Neither plugin looks for the other, and hooks both of them wrap stay idempotent.
+So both can run at the same time without either needing the other.
+
 ## Each plugin alone; all together only for the final check before a release
 
 Build, test and run your plugin on its own, with none of the other plugins built, tested or installed beside it:

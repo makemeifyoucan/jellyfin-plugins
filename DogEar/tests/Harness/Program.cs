@@ -232,13 +232,14 @@ Eq("inject idempotent", injected, WebClientInjectionStartupFilter.Inject(injecte
 var withBundles = "<html><head><title>J</title><script defer=\"defer\" src=\"main.jellyfin.bundle.js\"></script></head><body></body></html>";
 var beforeBundles = WebClientInjectionStartupFilter.Inject(withBundles, "2");
 Check("inject before jellyfin-web's own scripts", beforeBundles.IndexOf("audiobooks.js?v=2", StringComparison.Ordinal) < beforeBundles.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
+Check("inject the player first", injected.IndexOf("Client/player.js?v=1.0.0.0", StringComparison.Ordinal) is var playerAt && playerAt > 0 && playerAt < injected.IndexOf("Client/audiobooks.js", StringComparison.Ordinal));
 Check("inject ignores scripts in body", WebClientInjectionStartupFilter.Inject("<html><head></head><body><script src=x></script></body></html>", "3").Contains("</script></head>"));
 
 // ---------------- InjectConfig()
 var cfgJson = "{\"themes\":[],\"plugins\":[\"htmlAudioPlayer/plugin\",\"syncPlay/plugin\"]}";
 var cfgOut = WebClientInjectionStartupFilter.InjectConfig(cfgJson);
 var cfgPlugins = System.Text.Json.JsonDocument.Parse(cfgOut).RootElement.GetProperty("plugins").EnumerateArray().Select(e => e.GetString()).ToList();
-Check("config: bridge added after jellyfin's plugins", cfgPlugins.SequenceEqual(new[] { "htmlAudioPlayer/plugin", "syncPlay/plugin", "AudiobooksBridge" }), string.Join(",", cfgPlugins));
+Check("config: the player added after jellyfin's plugins", cfgPlugins.SequenceEqual(new[] { "htmlAudioPlayer/plugin", "syncPlay/plugin", "DogEarPlayer" }), string.Join(",", cfgPlugins));
 Check("config: other settings kept", System.Text.Json.JsonDocument.Parse(cfgOut).RootElement.TryGetProperty("themes", out _));
 Eq("config: added once", cfgOut, WebClientInjectionStartupFilter.InjectConfig(cfgOut));
 Eq("config: unreadable left alone", "{not json", WebClientInjectionStartupFilter.InjectConfig("{not json"));
@@ -274,7 +275,7 @@ using (var pe = new PEReader(fs))
     Check("refs 12.0", refs.Where(r => r.StartsWith("MediaBrowser") || r.StartsWith("Jellyfin")).All(r => r.EndsWith(" 12.0.0.0")));
     var resources = md.ManifestResources.Select(h => md.GetString(md.GetManifestResource(h).Name)).ToList();
     Console.WriteLine("Resources: " + string.Join(", ", resources));
-    Check("resources", resources.Count == 4 && resources.Any(r => r.EndsWith("jellyfin-fallback.css", StringComparison.Ordinal)));
+    Check("resources", resources.Count == 5 && resources.Any(r => r.EndsWith("jellyfin-fallback.css", StringComparison.Ordinal)) && resources.Any(r => r.EndsWith("Web.player.js", StringComparison.Ordinal)));
 }
 
 // ---------------- Live middleware test with Kestrel, gzip and a BaseUrl
@@ -357,7 +358,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     Check("If-None-Match read as a list, weakly, and \"*\"", listed.Resp.StatusCode == HttpStatusCode.NotModified && any.Resp.StatusCode == HttpStatusCode.NotModified, $"{listed.Resp.StatusCode} {any.Resp.StatusCode}");
 
     var cfgFile = await Load("/jf/web/config.json", "gzip, br");
-    Check("config.json served with the bridge", cfgFile.Resp.StatusCode == HttpStatusCode.OK && cfgFile.Body.Contains("\"AudiobooksBridge\"") && cfgFile.Body.Contains("htmlAudioPlayer/plugin"), cfgFile.Body.Length.ToString());
+    Check("config.json served with the player", cfgFile.Resp.StatusCode == HttpStatusCode.OK && cfgFile.Body.Contains("\"DogEarPlayer\"") && cfgFile.Body.Contains("htmlAudioPlayer/plugin"), cfgFile.Body.Length.ToString());
     Check("config.json length right where one is given", Sized(cfgFile.Resp, cfgFile.Raw));
     var cfgTag = TagOf(cfgFile.Resp);
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);

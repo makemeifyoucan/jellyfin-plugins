@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -11,15 +12,16 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
-/// Carrying everyone's position, finished state and bookmarks from a combined book's old files to the new one. They
-/// are recorded before the files move (combine-pending.json, so a restart in between loses nothing) and applied when
-/// the index first holds the new file with its length known.
+/// Carrying everyone's position, finished state and bookmarks from a book's old files to its new ones (one combined
+/// file, or each file converted). They are recorded as places in the book before the files move (combine-pending.json,
+/// so a restart in between loses nothing) and applied when the index first holds a book of exactly the new files, each
+/// with its length known: a place goes to the new file it falls in, as a book is as long in any format.
 /// </summary>
 public sealed partial class M4bCombiner
 {
-    private void RecordMigration(Book book, string newPath, IReadOnlyList<ProbeInfo> probes)
+    private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
-        var m = new PendingMigration { NewPath = newPath, OldBookId = book.Id, OldFileIds = book.Files.Select(f => f.Id).ToList() };
+        var m = new PendingMigration { NewPath = newPaths[0], NewPaths = newPaths.ToList(), OldBookId = book.Id, OldFileIds = book.Files.Select(f => f.Id).ToList() };
         foreach (var user in _users.GetUsers())
         {
             var rp = _books.GetResume(book, user);
@@ -36,7 +38,7 @@ public sealed partial class M4bCombiner
 
         lock (_pendingLock)
         {
-            _pending.RemoveAll(p => p.NewPath == newPath);
+            _pending.RemoveAll(p => p.Paths.Any(newPaths.Contains));
             _pending.Add(m);
             SavePending();
         }
@@ -44,7 +46,7 @@ public sealed partial class M4bCombiner
 
     private void OnRebuilt(object? sender, EventArgs e) => _ = ApplyPendingAsync(_index.GetBooks());
 
-    /// <summary>Moves progress and bookmarks to combined files that are now in the library.</summary>
+    /// <summary>Moves progress and bookmarks to new files that are now in the library.</summary>
     public async Task<int> ApplyPendingAsync(IEnumerable<Book> books)
     {
         List<PendingMigration> todo;
@@ -59,16 +61,22 @@ public sealed partial class M4bCombiner
             return 0;
         }
 
+        var wanted = todo.SelectMany(m => m.Paths).ToHashSet(StringComparer.Ordinal);
         var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
-        foreach (var b in books.Where(b => b.Files.Count == 1 && !string.IsNullOrEmpty(b.Files[0].Path)))
+        foreach (var b in books)
         {
-            byPath.TryAdd(b.Files[0].Path, b);
+            foreach (var f in b.Files.Where(f => !string.IsNullOrEmpty(f.Path) && wanted.Contains(f.Path)))
+            {
+                byPath.TryAdd(f.Path, b);
+            }
         }
 
         var applied = 0;
         foreach (var m in todo)
         {
-            if (byPath.TryGetValue(m.NewPath, out var book) && (book.Files[0].RunTimeTicks ?? 0) > 0)
+            var paths = m.Paths;
+            if (byPath.TryGetValue(paths[0], out var book) && book.Files.Count == paths.Count
+                && paths.All(p => byPath.TryGetValue(p, out var other) && other == book) && book.Files.All(f => (f.RunTimeTicks ?? 0) > 0))
             {
                 await ApplyAsync(m, book).ConfigureAwait(false);
                 applied++;
@@ -90,13 +98,16 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
-        var file = book.Files[0];
-        var key = book.KeyAt(0);
+        // A file kept as it was (already in the format) is in both lists: its entries stay, and the place set here is
+        // the latest, so the book resumes there.
+        var kept = book.Files.Select(f => f.Id).ToHashSet();
+        var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
         foreach (var p in m.Positions)
         {
-            var pos = Math.Clamp(p.BookPositionTicks, 0, file.RunTimeTicks ?? long.MaxValue);
-            _store.Set(p.UserId, file.Id, p.Finished ? file.RunTimeTicks ?? pos : pos, p.Finished, key);
-            _store.Remove(p.UserId, m.OldFileIds);
+            var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
+            var file = book.Files[index];
+            _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index));
+            _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = p.LastActivityUtc });
         }
 
@@ -104,12 +115,14 @@ public sealed partial class M4bCombiner
         {
             _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(b =>
             {
-                var moved = new Bookmark { Id = b.Id, FileIndex = 0, PositionTicks = b.BookPositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc };
-                moved.Follow(key);
+                var (index, pos) = book.Locate(b.BookPositionTicks);
+                var moved = new Bookmark { Id = b.Id, FileIndex = index, PositionTicks = pos, Note = b.Note, CreatedUtc = b.CreatedUtc };
+                moved.Follow(book.KeyAt(index));
                 return moved;
             }));
         }
 
+        var key = book.KeyAt(0);
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
         _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
 
@@ -126,7 +139,7 @@ public sealed partial class M4bCombiner
         }
 
         _store.Flush();
-        _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to the combined file", book.Title);
+        _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
     }
 
     // Called under _pendingLock.
@@ -142,12 +155,12 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // A combine that failed after recording its migration: there will be no new file to move anything to.
-    private void ForgetMigration(string newPath)
+    // A change that failed after recording its migration: there will be no new files to move anything to.
+    private void ForgetMigration(IReadOnlyList<string> newPaths)
     {
         lock (_pendingLock)
         {
-            if (_pending.RemoveAll(p => p.NewPath == newPath) > 0)
+            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
             {
                 SavePending();
             }
@@ -156,7 +169,14 @@ public sealed partial class M4bCombiner
 
     public sealed class PendingMigration
     {
+        /// <summary>Gets or sets the first of the new files (the only one, in entries written before there could be several).</summary>
         public string NewPath { get; set; } = string.Empty;
+
+        /// <summary>Gets or sets the book's files once changed, in its order.</summary>
+        public List<string> NewPaths { get; set; } = new();
+
+        [JsonIgnore]
+        public IReadOnlyList<string> Paths => NewPaths.Count > 0 ? NewPaths : new[] { NewPath };
 
         public Guid OldBookId { get; set; }
 
