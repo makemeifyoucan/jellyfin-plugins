@@ -944,14 +944,16 @@ function addAudio(w, itemId, seconds, opts = {}) {
     }
 
     // The end of the book's last file: the element's end there (at its last moment, unless the file is shorter than
-    // measured), then Jellyfin's stop at the end of its queue.
+    // measured), then Jellyfin's stop at the end of its queue. As jellyfin-web does, its own handler of the end (on the
+    // element, after the document's capture) empties the element and stops at once, before any look at the position.
     const playToEnd = async (w, pm, a, at = 30 * 60 - 0.4) => {
         a.currentTime = at;
+        a.addEventListener('ended', () => {
+            a.setAttribute('src', '');
+            w.Events.trigger(pm, 'playbackstop', [{ nextItem: null }]);
+        }, { once: true });
         a.dispatchEvent(new w.Event('ended'));
-        await wait(300);
-        a.setAttribute('src', '');
-        w.Events.trigger(pm, 'playbackstop', [{ nextItem: null }]);
-        await wait(400);
+        await wait(700);
     };
     // A seek, as the element reports it (a time update alone is read only while the player is open or a moment is due).
     const seekTo = (w, a, seconds) => { a.currentTime = seconds; a.dispatchEvent(new w.Event('seeked')); };
@@ -960,11 +962,15 @@ function addAudio(w, itemId, seconds, opts = {}) {
     const nextStarted = calls => posted(calls, 'Audiobooks/Books/book6/Play').length;
     const upNextShown = doc => doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)');
     // The credits book playing at <seconds>, with Jellyfin's playbackManager (for its stop events).
-    const credBook = async (seconds, cfg) => {
+    // duration: the file's length as the element knows it (a VBR file can be shorter than Jellyfin measured).
+    const credBook = async (seconds, cfg, duration) => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {}));
         const pm = { play() {}, nextTrack() {}, previousTrack() {} };
         t.w.NavigationHelper = { playbackManager: pm };
         const a = addAudio(t.w, CRED, seconds);
+        if (duration) {
+            Object.defineProperty(a, 'duration', { get: () => duration });
+        }
         await wait(1300);
         return Object.assign(t, { pm, a });
     };
@@ -1013,9 +1019,18 @@ function addAudio(w, itemId, seconds, opts = {}) {
 
     // ---------------- a last file shorter than Jellyfin measured (VBR): its end is the book's end; a stop there isn't
     {
-        const { w, calls, pm, a } = await credBook(29 * 60);
-        await playToEnd(w, pm, a, 29 * 60 + 30); // the element ends 30 s before the measured length
+        const { w, calls, doc, pm, a } = await credBook(29 * 60, null, 29 * 60 + 30); // the file ends 30 s before the measured length
+        seekTo(w, a, 29 * 60 + 24);
+        await wait(300);
+        check('last file shorter than measured: Up next counts down to its real end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
+        await playToEnd(w, pm, a, 29 * 60 + 30);
         check('last file shorter than measured: its end finishes the book and starts the next', finished(calls) === 1 && nextStarted(calls) === 1);
+        w.close();
+    }
+    {
+        const { w, calls, pm, a } = await credBook(14 * 60);
+        await playToEnd(w, pm, a, 15 * 60); // the stream cut short half way (a transcode stopped, the server restarting)
+        check('an end far short of the measured length (the stream cut short): not finished, nothing next', !finished(calls) && !nextStarted(calls));
         w.close();
     }
     {

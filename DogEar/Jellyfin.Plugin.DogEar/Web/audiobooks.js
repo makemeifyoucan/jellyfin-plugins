@@ -704,7 +704,7 @@
                 marks.push(sleep.end - TICKS / 2);
             }
             if (autoNext(d)) {
-                var countdown = countdownSeconds(), end = d.Book.DurationTicks;
+                var countdown = countdownSeconds(), end = bookEnd(d);
                 marks.push(end - countdown * r * TICKS, end - (countdown + 15) * TICKS);
                 if (upNextShown()) {
                     at.push(now + 1000);
@@ -752,6 +752,17 @@
         }
     }
 
+    // Where the book ends: its measured length, or, on its last file played directly, where the element ends that file: a
+    // VBR file's real length can fall short of the one Jellyfin measured (see the 'ended' handler), and Up next counts
+    // down to the real end. A transcoded stream doesn't know its file's length.
+    function bookEnd(d) {
+        var a = audioEl(), last = d.Files.length - 1, len = a ? a.duration : NaN;
+        if (state.fileIndex === last && len > 0 && isFinite(len) && a.src === state.src && isDirect(a.src)) {
+            return fileStart(last) + Math.floor(len * TICKS);
+        }
+        return d.Book.DurationTicks;
+    }
+
     // Where skipping credits goes: the first chapter after the opening credits, which are the chapters before it (0 when
     // there are none, or credits aren't skipped). Only opening credits are skipped: end credits play, as the book ends
     // with its last chapter.
@@ -771,7 +782,7 @@
         if (!d || state.paused || notYet((state.lastSeekAt || 0) + SEEK_SETTLE_MS)) {
             return; // right after a seek the position can still be the old one
         }
-        var c = currentChapter(), pos = bookPos(), end = d.Book.DurationTicks;
+        var c = currentChapter(), pos = bookPos(), end = bookEnd(d);
         var allowed = state.creditsAllowed;
         if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !notYet(allowed.at + 3000)))) {
             state.creditsAllowed = allowed = null;
@@ -884,13 +895,28 @@
         }, function () { /* ignore */ });
     }
 
-    // The element played the book's last file to its end: the book's end, wherever the position was. A VBR file's real
-    // length can fall a minute or more short of the one Jellyfin measured (the server allows for that as well:
-    // PlaybackMonitor.LastFileEndTicks), so the position alone can miss it. Heard before jellyfin-web's own handler
-    // (capture), which goes on to stop or to the next item.
+    // The element played a file to its end. Heard before jellyfin-web's own handler (capture), which empties the element
+    // and goes on to stop or to the next item before look can read the position there: so it is read here, and the file
+    // counts as heard to its end (the chapter ticks, the player's time). The book's last file ends the book (onStopped),
+    // even short of the length Jellyfin measured: a VBR file's real length can fall a minute or more short of it. As on
+    // the server (PlaybackMonitor.LastFileEndTicks), only within 2 minutes of it: an end further off is the stream cut
+    // short (a transcode stopped, the server restarting), not the end of the file.
+    var FILE_END_SLACK_TICKS = 2 * 60 * TICKS;
     onPlayer('ended', function (a) {
-        var d = state.detail;
-        state.endedBook = d && fileIndexOf(playingItemId(a)) === d.Files.length - 1 ? d.Book.Id : null;
+        var d = state.detail, i = fileIndexOf(playingItemId(a)), f = d && d.Files[i];
+        state.endedBook = null;
+        if (!f) {
+            return;
+        }
+        if (i === state.fileIndex && a.src === state.src && state.offsetKnown && f.RuntimeTicks > 0) {
+            if (livePos(a) < f.RuntimeTicks - FILE_END_SLACK_TICKS) {
+                return; // cut short
+            }
+            state.pos = f.RuntimeTicks;
+        }
+        if (i === d.Files.length - 1) {
+            state.endedBook = d.Book.Id;
+        }
     });
     onPlayer('playing', function () {
         state.endedBook = null; // playing again
@@ -5386,7 +5412,11 @@
                     return;
                 }
                 if (act.getAttribute('data-act') === 'now') {
-                    bookEnded();
+                    if (autoNext(state.detail)) {
+                        bookEnded();
+                    } else {
+                        hideUpNext(); // no next book any more: the book plays on, not finished yet
+                    }
                 } else {
                     state.upNextCancelled = state.detail.Book.Id;
                     hideUpNext();
