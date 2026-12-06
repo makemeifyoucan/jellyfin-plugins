@@ -14,6 +14,11 @@
  * afterwards), when a file ends, its speed (kept from file to file), the volume, smart rewind after a pause, and the voice
  * boost's sound path.
  *
+ * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
+ * for this player and its element only: Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two
+ * never look for each other. Where both hook the same shared object (playbackManager.play, Events.trigger), each hook
+ * goes on to the one it found, and acts only for its own player.
+ *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar" at the end); audiobooks.js sets the hooks
  * marked there.
  */
@@ -43,6 +48,14 @@
     function audioContextClass() {
         return window.AudioContext || window.webkitAudioContext || null;
     }
+
+    // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which has a
+    // NativeShell too, has none).
+    function androidApp() {
+        return !!window.NativeInterface;
+    }
+
+    function noop() {}
 
     function DogEarPlayer(deps) {
         var self = this;
@@ -143,6 +156,7 @@
             el.addEventListener('durationchange', goToStart);
             el.addEventListener('playing', function () {
                 goToStart();
+                routeForApp();
                 fire('playing');
             });
             el.addEventListener('timeupdate', function () {
@@ -157,6 +171,8 @@
                 fire('pause');
             });
             el.addEventListener('play', function () {
+                wake('play');
+                announceToPlasma();
                 rewindAfterPause();
                 fire('unpause');
             });
@@ -199,6 +215,10 @@
             if (!opts || stopping) {
                 return;
             }
+            if (self.isChangingStream) {
+                log('end during a stream change'); // the new stream follows (see "a stop during a stream change")
+                return;
+            }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured.
             var full = direct() && el.duration > 0 && isFinite(el.duration)
@@ -233,9 +253,13 @@
             pausedAt = 0;
             el.pause();
             clearElement();
-            fire('stopped', [{ src: src }]);
-            opts = null;
-            stopping = false;
+            try {
+                fire('stopped', [{ src: src }]);
+            } finally {
+                // a listener failing in there (it goes on to the console) mustn't leave this player half stopped
+                opts = null;
+                stopping = false;
+            }
         }
 
         function clearElement() {
@@ -318,7 +342,14 @@
         };
 
         self.play = function (streamInfo) {
+            if (streamInfo.resetSubtitleOffset === false && staleChange(streamInfo)) {
+                // jellyfin-web made it the player's stream before play(): given back, so it reports nothing for it
+                log('stream change after a stop: not played', { item: streamInfo.item && streamInfo.item.Id });
+                self.streamInfo = opts;
+                return Promise.resolve();
+            }
             var a = element();
+            watchPlaybackManager();
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
@@ -333,11 +364,15 @@
                 cutShort = null;
             }
             log('play', { item: streamInfo.item && streamInfo.item.Id, method: streamInfo.playMethod, startS: Math.round(startTicks / TICKS) });
+            // As Jellyfin's own player: CORS for the server's files, so Web Audio can read them (the sound path), and none
+            // for a remote source, whose site may not allow it. Once routed, though, the element stays routed, and media
+            // fetched without CORS would reach the path as silence: a remote source then asks for CORS too, and where its
+            // site refuses, it fails to load and jellyfin-web plays it through the server instead.
             var remote = streamInfo.mediaSource && streamInfo.mediaSource.IsRemote;
-            if (remote) {
+            if (remote && !graph) {
                 a.removeAttribute('crossorigin');
             } else {
-                a.crossOrigin = 'anonymous'; // as Jellyfin's own player: Web Audio can read it (the voice boost)
+                a.crossOrigin = 'anonymous';
             }
             if ('audioSession' in navigator) {
                 try {
@@ -365,6 +400,9 @@
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
                     started();
+                    if (name === 'notallowederror' && opts === streamInfo) {
+                        startAtTap(streamInfo);
+                    }
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
                 }
                 if (opts === streamInfo) {
@@ -376,6 +414,11 @@
 
         self.stop = function (destroyPlayer) {
             if (el && opts) {
+                if (self.isChangingStream) {
+                    // jellyfin-web would let this stop go unheard (see "a stop during a stream change")
+                    log('stop during a stream change');
+                    self.isChangingStream = false;
+                }
                 stopped();
             }
             if (destroyPlayer) {
@@ -555,11 +598,12 @@
         // A compressor plus make-up gain that lifts quiet narration and tames loud passages. An element can be routed
         // into Web Audio only once and stays routed, so the path is built once, from a tap (a context created without
         // one would start silent), and the boost is switched in and out of it. Never on iOS: Web Audio breaks speed
-        // and pitch there. Built through AudioContext's own createMediaElementSource, so the Web Client Fixes plugin
-        // (which keeps Android's audio output awake) sees the context.
-        function buildGraph() {
+        // and pitch there. In the Android app it is built (boost off) as soon as the element plays, in a context that
+        // already runs (see "the Android app's audio output"). Android puts its context to sleep: see "the sound path's
+        // sleep".
+        function buildGraph(running) {
             var AC = audioContextClass();
-            var ctx = new AC();
+            var ctx = running || new AC();
             var source = ctx.createMediaElementSource(el);
             var input = ctx.createGain(), output = ctx.createGain(), volume = ctx.createGain();
             var comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
@@ -575,6 +619,9 @@
             graph = { ctx: ctx, input: input, output: output, volume: volume, comp: comp, makeup: makeup, on: false };
             route(false);
             applyVolume();
+            if (typeof ctx.addEventListener === 'function') {
+                ctx.addEventListener('statechange', fellAsleep); // Android putting it to sleep says so
+            }
             log('sound path built', { state: ctx.state });
         }
 
@@ -591,6 +638,483 @@
             }
             graph.on = on;
         }
+
+        // ================================================================ Jellyfin's bugs
+        //
+        // Bugs of jellyfin-web's and the apps' that reach books in this player, each worked around here for this player
+        // and its element alone. Elsewhere in this file: a remote source keeps CORS once the element is routed (play),
+        // and the speed and the position survive every new stream (applyRate, fileMs and addedMs), where jellyfin-web
+        // would lose them.
+
+        function elementPlays() {
+            return !!el && !!opts && !el.paused && !el.ended;
+        }
+
+        // A tap on a control (a button, link or field), or a key that goes back or types: the page's to handle.
+        function leftToPage(e) {
+            if (e.type === 'keydown') {
+                return /^(Escape|Backspace|GoBack|BrowserBack)$/.test(e.key || '') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '');
+            }
+            return !!(e.target && e.target.closest && e.target.closest('button, a[href], input, select, textarea, [role="button"]'));
+        }
+
+        // ---- the sound path's sleep (Android)
+
+        // Android suspends a Web Audio context whenever something else takes the audio (a call, a video in the app's own
+        // player, another app) and never wakes it, and the page isn't told: the element then plays into a sleeping
+        // context, silent and stuck. The sound path is woken whenever the element plays, when its context goes to sleep
+        // while the element plays (at most every 3 s, so a context the system keeps taking can't make a loop of it),
+        // when the page comes back to the front, when DogEar asks (hub.wake: Play pressed, a start that looks frozen),
+        // and at the next tap or key press where Android wants one.
+        var lastWake = 0, sleepTimer = null, wakeOnTap = null;
+
+        function asleep() {
+            return !!graph && graph.ctx.state !== 'running' && graph.ctx.state !== 'closed';
+        }
+
+        function wake(reason) {
+            if (!asleep() || typeof graph.ctx.resume !== 'function') {
+                return false;
+            }
+            var ctx = graph.ctx, was = ctx.state;
+            // The next tap tries again, should this one not take (Android may refuse, or answer only after a tap).
+            wakeAtTap();
+            try {
+                Promise.resolve(ctx.resume()).then(function () {
+                    if (ctx.state === 'running') {
+                        log('sound path woken', { reason: reason, was: was });
+                    }
+                }, noop);
+            } catch (e) { /* the tap tries again */ }
+            return true;
+        }
+
+        function wakeAtTap() {
+            if (wakeOnTap) {
+                return;
+            }
+            wakeOnTap = function () {
+                document.removeEventListener('click', wakeOnTap, true);
+                document.removeEventListener('keydown', wakeOnTap, true);
+                wakeOnTap = null;
+                wake('tap'); // nothing when it woke meanwhile
+            };
+            document.addEventListener('click', wakeOnTap, true);
+            document.addEventListener('keydown', wakeOnTap, true);
+        }
+
+        function fellAsleep() {
+            if (!asleep() || sleepTimer || !elementPlays()) {
+                return;
+            }
+            var wait = lastWake + 3000 - Date.now();
+            if (wait > 0) {
+                sleepTimer = setTimeout(function () {
+                    sleepTimer = null;
+                    fellAsleep();
+                }, wait);
+                return;
+            }
+            lastWake = Date.now();
+            wake('asleep while playing');
+        }
+
+        // ---- the Android app's audio output
+
+        // The Android app plays a plain media element through a power-saving output with deep buffers: pause, seek, stop
+        // and play take effect about half a second late, on the speaker and on Bluetooth. Played through Web Audio, the
+        // element goes to the low-latency output and answers at once (jellyfin-web's own audio player does so with audio
+        // normalization on). So there the element gets its sound path (the voice boost's, boost off) once it plays, in a
+        // context that runs (the app's web view lets one start without a tap; otherwise at the next tap), and only while
+        // it asks for CORS (Web Audio would get silence from media fetched without it). The context keeps the
+        // low-latency output open while the app runs: some battery, as normalization's does.
+        var routing = null; // the context waiting to run
+
+        function routeForApp() {
+            if (graph || routing || !androidApp() || !hub.boostAvailable() || !el.crossOrigin) {
+                return;
+            }
+            var AC = audioContextClass(), ctx;
+            try {
+                ctx = new AC();
+            } catch (e) {
+                log('no sound path', String(e));
+                return;
+            }
+            routing = ctx;
+            whenRunning(ctx, function () {
+                routing = null;
+                if (graph || !el.crossOrigin) {
+                    closeContext(ctx); // the voice boost built one meanwhile, or the element plays a remote source now
+                    return;
+                }
+                try {
+                    buildGraph(ctx);
+                    log('routed for the low-latency output');
+                } catch (e) {
+                    log('sound path failed', String(e));
+                    closeContext(ctx);
+                }
+            });
+        }
+
+        // fn() once ctx runs: at once if it does, else once resume() takes, tried again at each tap or key press.
+        function whenRunning(ctx, fn) {
+            var done = false;
+            var stop = function () {
+                done = true;
+                document.removeEventListener('click', resume, true);
+                document.removeEventListener('keydown', resume, true);
+            };
+            var settle = function () {
+                if (!done && ctx.state === 'running') {
+                    stop();
+                    fn();
+                }
+            };
+            var resume = function () {
+                if (ctx.state === 'closed') {
+                    stop();
+                    return;
+                }
+                try {
+                    Promise.resolve(ctx.resume()).then(settle, noop);
+                } catch (e) { /* the next tap tries again */ }
+            };
+            if (ctx.state === 'running') {
+                settle();
+                return;
+            }
+            document.addEventListener('click', resume, true);
+            document.addEventListener('keydown', resume, true);
+            resume();
+        }
+
+        function closeContext(ctx) {
+            try {
+                if (typeof ctx.close === 'function') {
+                    Promise.resolve(ctx.close()).then(noop, noop);
+                }
+            } catch (e) { /* already closed */ }
+        }
+
+        // ---- a book started without a tap (the Android app, jellyfin-android #2259)
+
+        // The app's web view lets an element's first play() through only within a few seconds of a tap: a book started
+        // from another device ("Play on" this phone), or whose start took a while, is refused, and waits paused. The next
+        // tap that isn't on a control (those do their own thing, Jellyfin's play button among them), or the next key
+        // press, starts it, once the page's own handlers have had that tap, if the same stream still waits paused.
+        var tapStarts = null; // the stream the next tap starts
+
+        function startAtTap(streamInfo) {
+            if (!androidApp()) {
+                return; // browsers let a page play once it has had any tap, and their users press play
+            }
+            if (!tapStarts) {
+                document.addEventListener('click', tapToStart, true);
+                document.addEventListener('keydown', tapToStart, true);
+            }
+            tapStarts = streamInfo;
+        }
+
+        function tapToStart(e) {
+            var waiting = tapStarts;
+            if (!waiting || leftToPage(e)) {
+                return;
+            }
+            tapStarts = null;
+            document.removeEventListener('click', tapToStart, true);
+            document.removeEventListener('keydown', tapToStart, true);
+            setTimeout(function () {
+                if (opts !== waiting || !el.paused) {
+                    return; // stopped or replaced since, or started by that tap's own handler
+                }
+                var p = el.play();
+                if (p && typeof p.then === 'function') {
+                    p.then(function () {
+                        log('started at a tap');
+                    }, function (err) {
+                        if (err && err.name === 'NotAllowedError' && opts === waiting) {
+                            startAtTap(waiting);
+                        }
+                    });
+                }
+            }, 0);
+        }
+
+        // ---- a leftover player after a video (the Android app, jellyfin-web #8900)
+
+        // Starting a video while a book plays makes playbackManager stop this player with its 'stopped' event unbound;
+        // the video goes to the app's own player, which never becomes current, so this player stays current with nothing
+        // loaded. The next play throws inside jellyfin-web (onPlaybackChanging reads currentItem(...).ServerId), which
+        // swallows it: nothing plays until the app restarts. This player, current with nothing loaded, is let go: before
+        // each play, 3 s after playbackManager announced a stop or a play landed, and 3 s after the page comes back to the
+        // front. Every change of item looks the same for a moment (the old item stopped, the new one set only once the
+        // server has answered), so nothing is judged while a play is under way: from playbackManager.play until its
+        // promise settles, and from a stop that names a next item until playbackstart, playbackcancelled or
+        // playbackerror; 15 s at most either way.
+        var PLAY_SETTLES = 15000;
+        var watchedPm = null, playsUnderWay = [], changeAt = 0, leftoverLook = null;
+
+        function playUnderWay() {
+            var now = Date.now();
+            playsUnderWay = playsUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
+            if (changeAt && now - changeAt >= PLAY_SETTLES) {
+                changeAt = 0;
+            }
+            return playsUnderWay.length > 0 || changeAt > 0;
+        }
+
+        function leftover(pm) {
+            try {
+                return !opts && pm._currentPlayer === self && !pm.currentItem(self);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function letGo(pm, why) {
+            if (!leftover(pm) || playUnderWay()) {
+                return false;
+            }
+            pm._currentPlayer = null;
+            log('let go of the leftover player', why);
+            return true;
+        }
+
+        function lookForLeftover(pm, why) {
+            clearTimeout(leftoverLook);
+            leftoverLook = setTimeout(function () {
+                leftoverLook = null;
+                if (leftover(pm) && playUnderWay()) {
+                    lookForLeftover(pm, why); // again once the play has landed (or no longer holds it back)
+                    return;
+                }
+                letGo(pm, why);
+            }, 3000);
+        }
+
+        // Hooked at this player's first play, the earliest it can be left over. Its play() runs and answers as it is.
+        function watchPlaybackManager() {
+            var pm = deps.playbackManager;
+            if (watchedPm || !pm || typeof pm.play !== 'function' || !('_currentPlayer' in pm)) {
+                return;
+            }
+            watchedPm = pm;
+            var play = pm.play;
+            pm.play = function () {
+                letGo(pm, 'before play');
+                var at = Date.now(), result;
+                playsUnderWay.push(at);
+                var settled = function () {
+                    var i = playsUnderWay.indexOf(at);
+                    if (i >= 0) {
+                        playsUnderWay.splice(i, 1);
+                    }
+                    if (changeAt >= at) {
+                        changeAt = 0; // the change of item this play announced has landed with it
+                    }
+                    lookForLeftover(pm, 'after a play');
+                };
+                try {
+                    result = play.apply(this, arguments);
+                } catch (e) {
+                    settled();
+                    throw e;
+                }
+                if (result && typeof result.then === 'function') {
+                    result.then(settled, settled);
+                } else {
+                    settled();
+                }
+                return result;
+            };
+            events.on(pm, 'playbackstop', function (e, info) {
+                if (info && info.nextItem) {
+                    changeAt = Date.now();
+                }
+                lookForLeftover(pm, 'idle');
+            });
+            ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
+                events.on(pm, type, function () {
+                    changeAt = 0;
+                });
+            });
+        }
+
+        // ---- a stop during a stream change
+
+        // A seek in a transcode, or the retry after an error, has jellyfin-web change the stream (changeStream): it asks
+        // the server for the new stream, sets isChangingStream on the player (its getPlayerData is the player), waits for
+        // the old transcode to stop, plays the new stream and clears the flag when that play settles. A Stop in that time
+        // goes unheard: onPlaybackStopped returns at once while the flag is set (no stop report, no 'playbackstop', the
+        // session stays), and then the new stream plays anyway, after the listener stopped it. A Stop pressed before the
+        // flag is set is heard, and then the new stream plays all the same. So a stop here clears the flag first
+        // (jellyfin-web hears it), and a stream change that lands when this player holds nothing, or another file, isn't
+        // played (play), whatever jellyfin-web set it as.
+        function staleChange(streamInfo) {
+            var item = streamInfo.item;
+            return !opts || !!(item && opts.item && item.Id !== opts.item.Id);
+        }
+
+        // ---- a failing 'playbackstop' listener (Now Playing on phones)
+
+        // Phone layout: when playback stops while Now Playing is open, its 'playbackstop' listener on the player throws
+        // (remotecontrol.js updatePlayerState tests item !== null, true for undefined, then reads item.Type). Events.trigger
+        // calls listeners in a plain loop, so the throw escapes into playbackManager's stop handling, which fired it:
+        // playbackManager's own 'playbackstop' never goes out, this player stays current, and the now-playing bar comes
+        // back with the old book and a play button that does nothing; Now Playing's own step back is skipped too. Here the
+        // 'playbackstop' events of this player (its own, and playbackManager's naming it) call each listener on its own
+        // (a failure is still thrown, on its own, for the console), and when one failed and none went back, with nothing
+        // to play next and Now Playing open, the step back is taken. Events.trigger is shared by everything: wrapped once,
+        // every other event goes on to the trigger it had.
+        function guardStopEvents() {
+            if (!events || typeof events.trigger !== 'function' || events.trigger.__dogearStop) {
+                return;
+            }
+            var trigger = events.trigger;
+            var guarded = function (obj, type, args) {
+                var info = args && args[0];
+                var list = obj && obj._callbacks && obj._callbacks[type];
+                if (type !== 'playbackstop' || !(obj === self || (info && info.player === self)) || !Array.isArray(list)) {
+                    return trigger.apply(this, arguments);
+                }
+                runStopListeners(obj, list.slice(0), [{ type: type }].concat(args || []), info);
+            };
+            guarded.__dogearStop = true;
+            events.trigger = guarded;
+        }
+
+        function runStopListeners(obj, list, eventArgs, info) {
+            var router = deps.appRouter, back = router && typeof router.back === 'function' ? router.back : null;
+            var own = router && Object.prototype.hasOwnProperty.call(router, 'back'), wentBack = false, failed = null;
+            if (back) {
+                router.back = function () {
+                    wentBack = true;
+                    return back.apply(this, arguments);
+                };
+            }
+            try {
+                list.forEach(function (fn) {
+                    try {
+                        fn.apply(obj, eventArgs);
+                    } catch (e) {
+                        failed = e;
+                        setTimeout(function () { throw e; }, 0);
+                    }
+                });
+            } finally {
+                if (back) {
+                    if (own) {
+                        router.back = back;
+                    } else {
+                        delete router.back;
+                    }
+                }
+            }
+            if (!failed) {
+                return;
+            }
+            var next = info && (info.NextMediaType || info.nextMediaType || info.nextItem);
+            var leave = !wentBack && !next && !!back && /^#!?\/(queue|nowplaying)\b/i.test(location.hash || '');
+            log('a playbackstop listener failed', { error: String(failed && failed.message), back: leave });
+            if (leave) {
+                try {
+                    back.call(router);
+                } catch (e) { /* stays */ }
+            }
+        }
+
+        // ---- the TV remote's Pause key (LG webOS, jellyfin-web #8484)
+
+        // LG's remote sends Pause as keyCode 19 with an empty code, which jellyfin-web 12 no longer names: it does nothing
+        // (Play, 415, still works). jellyfin-web marks every key it acts on, so a press it left unmarked pauses this
+        // player while it plays a book; once jellyfin-web handles the key again, it marks it, and this stands down.
+        function onPauseKey(e) {
+            if (e.keyCode !== 19 || e.code === 'Pause' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.defaultPrevented) {
+                return;
+            }
+            setTimeout(function () { // after every listener had the press (jellyfin-web's is on window, bubbling)
+                if (!e.defaultPrevented && elementPlays()) {
+                    log('pause key');
+                    self.pause();
+                }
+            }, 0);
+        }
+
+        // ---- KDE Plasma's media controls (the Plasma Browser Integration, jellyfin-web #5208, #5087)
+
+        // The extension takes a 'pagehide' reaching window for the page going away: it tells Plasma the player is gone,
+        // and forgets the page's media session actions, which its page script sends again only when the set of actions
+        // changes. jellyfin-web sets its actions once, at start-up, and sends a bubbling 'pagehide' from the old view at
+        // every change of page: after the first one Plasma's Next and Previous (a book's chapters) are greyed out, and
+        // one while a book plays drops Plasma's player until it plays again. Only where the extension's shim is on the
+        // page (its own setActionHandler and playbackState accessor on navigator.mediaSession; this player never adds a
+        // playbackState of its own): while this player has a book, a change of page's 'pagehide' stops at the document
+        // (jellyfin-web listens for its page events there and on the views, never on window); and when a book plays here
+        // after one reached window, the shim sends its actions again (one added and taken back changes the set, and it
+        // sends the set as it is then), and the session's metadata (its title) too.
+        var plasmaLost = false;
+
+        function plasmaShim() {
+            var s = navigator.mediaSession;
+            if (!s || !Object.prototype.hasOwnProperty.call(s, 'setActionHandler')) {
+                return false;
+            }
+            var state = Object.getOwnPropertyDescriptor(s, 'playbackState');
+            return !!state && typeof state.get === 'function';
+        }
+
+        // jellyfin-web's change of page (a CustomEvent from a view); the browser's own pagehide goes to window alone.
+        function pageChange(e) {
+            return !!window.CustomEvent && e instanceof window.CustomEvent && !!e.target && e.target.nodeType === 1;
+        }
+
+        function announceToPlasma() {
+            if (!plasmaLost || !plasmaShim()) {
+                return;
+            }
+            plasmaLost = false;
+            var s = navigator.mediaSession;
+            try {
+                s.setActionHandler('skipad', noop);
+            } catch (e) { /* a browser without the action: the shim took it first */ }
+            try {
+                s.setActionHandler('skipad', null);
+            } catch (e) { /* as above */ }
+            try {
+                var m = s.metadata;
+                if (m) {
+                    s.metadata = null;
+                    s.metadata = m;
+                }
+            } catch (e) { /* left as it is */ }
+            log('Plasma told the actions again');
+        }
+
+        guardStopEvents();
+        window.addEventListener('keydown', onPauseKey, true);
+        document.addEventListener('pagehide', function (e) {
+            if (opts && pageChange(e) && plasmaShim()) {
+                e.stopPropagation(); // the document's other listeners still hear it, window's don't
+            }
+        });
+        window.addEventListener('pagehide', function (e) {
+            if (pageChange(e)) {
+                plasmaLost = true;
+            }
+        });
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) {
+                return;
+            }
+            if (elementPlays()) {
+                wake('back in front');
+            }
+            if (watchedPm) {
+                lookForLeftover(watchedPm, 'back in front');
+            }
+        });
 
         // ---- for DogEar (audiobooks.js)
 
@@ -675,6 +1199,11 @@
         // The sound path's context state, for diagnostics ('none' without one).
         hub.contextState = function () {
             return graph ? graph.ctx.state : 'none';
+        };
+
+        // Wakes the sound path where Android put it to sleep (see "the sound path's sleep"); false when it isn't asleep.
+        hub.wake = function (reason) {
+            return wake(reason || 'asked');
         };
 
         if (typeof hub.ready === 'function') {
