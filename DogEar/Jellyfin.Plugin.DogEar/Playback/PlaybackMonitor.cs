@@ -92,6 +92,11 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             var finished = runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks;
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
+            {
+                continue; // a report from before the book was marked finished
+            }
+
             SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
     }
@@ -122,6 +127,11 @@ public sealed class PlaybackMonitor : IHostedService
             var finished = e.PlaybackPositionTicks is null
                 ? e.PlayedToCompletion
                 : runtime > 0 && (pos >= runtime - StopAtEndTicks || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
+            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
+            {
+                continue; // the stop that follows the player's finish (at skipped end credits, or Start now in Up next)
+            }
+
             if (!finished && e.PlayedToCompletion)
             {
                 _completeStops.Set((user.Id, e.Item.Id), true);

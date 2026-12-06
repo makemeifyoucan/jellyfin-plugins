@@ -20,7 +20,6 @@ public sealed partial class M4bCombiner
     private void RecordMigration(Book book, string newPath, IReadOnlyList<ProbeInfo> probes)
     {
         var m = new PendingMigration { NewPath = newPath, OldBookId = book.Id, OldFileIds = book.Files.Select(f => f.Id).ToList() };
-        long Start(int fileIndex) => book.Files.Take(fileIndex).Sum(f => f.RunTimeTicks ?? 0);
         foreach (var user in _users.GetUsers())
         {
             var rp = _books.GetResume(book, user);
@@ -31,7 +30,7 @@ public sealed partial class M4bCombiner
 
             foreach (var b in _store.GetBookmarks(user.Id, book.Id))
             {
-                m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = Start(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
+                m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = book.StartOf(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
             }
         }
 
