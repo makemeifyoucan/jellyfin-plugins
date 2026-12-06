@@ -787,6 +787,42 @@
         }
     }
 
+    // A play that reloads the item playing: playbackManager's changeStream (a quality, audio or burned-in subtitle change,
+    // a seek the stream can't make, the retry after an error) hands the same item's new stream to player.play through
+    // setSrcIntoPlayer, the one play whose streamInfo has resetSubtitleOffset false.
+    function isReload(streamInfo) {
+        return !!streamInfo && streamInfo.resetSubtitleOffset === false;
+    }
+
+    // A player's play(streamInfo), as playbackManager hands it each stream: each fix that steps into it wraps it once per
+    // player (mark: set on the player). handler(streamInfo, play, player) runs for each play, play() being the play before
+    // it (Jellyfin's own, or an earlier fix's wrapper) for that very call; the handler's answer is the play's. A later
+    // fix's handler runs first. A handler failing before it calls play() lets the play go on as if that fix weren't there.
+    // Whether it wrapped (false: no play to wrap, or that fix's wrapper already there).
+    function onPlay(player, mark, handler) {
+        if (!player || typeof player.play !== 'function' || player[mark]) {
+            return false;
+        }
+        player[mark] = true;
+        var before = player.play;
+        player.play = function () {
+            var self = this, args = arguments, called = false;
+            var play = function () {
+                called = true;
+                return before.apply(self, args);
+            };
+            try {
+                return handler(args[0], play, player);
+            } catch (e) {
+                if (called) {
+                    throw e;
+                }
+                return play();
+            }
+        };
+        return true;
+    }
+
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
     // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
     // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
@@ -5147,31 +5183,32 @@
         applied('stream-speed', 'set ' + p.rate + 'x again ' + after);
     }
 
-    // jellyfin-web's video player (htmlVideoPlayer): its play wrapped, once. Jellyfin's play runs and answers as it is.
+    // The video player's play (onPlay): Jellyfin's play runs and answers as it is.
+    function speedPlay(streamInfo, play, player) {
+        var kept = null;
+        try {
+            kept = isReload(streamInfo) ? speedToKeep(player) : null;
+        } catch (e) { /* kept nothing */ }
+        speedKept = kept;
+        var result = play();
+        if (kept && result && typeof result.then === 'function') {
+            result.then(function () {
+                setTimeout(function () {
+                    try {
+                        judgeSpeed(kept);
+                    } catch (e) { /* as Jellyfin left it */ }
+                }, fixing('stream-speed') ? 0 : SPEED_LOOK);
+            }, function () { /* failed: playbackManager retries it (a reload, which takes the kept speed) or stops */ });
+        }
+        return result;
+    }
+
+    // jellyfin-web's video player (htmlVideoPlayer): its play wrapped, once.
     function hookReloads(player) {
-        if (!player || player.id !== 'htmlvideoplayer' || player.__wcfSpeed || typeof player.play !== 'function' || typeof player.getPlaybackRate !== 'function' || typeof player.setPlaybackRate !== 'function') {
+        if (!player || player.id !== 'htmlvideoplayer' || typeof player.getPlaybackRate !== 'function' || typeof player.setPlaybackRate !== 'function') {
             return;
         }
-        var play = player.play;
-        player.__wcfSpeed = true;
-        player.play = function (streamInfo) {
-            var kept = null;
-            try {
-                kept = streamInfo && streamInfo.resetSubtitleOffset === false ? speedToKeep(player) : null;
-            } catch (e) { /* kept nothing */ }
-            speedKept = kept;
-            var result = play.apply(this, arguments);
-            if (kept && result && typeof result.then === 'function') {
-                result.then(function () {
-                    setTimeout(function () {
-                        try {
-                            judgeSpeed(kept);
-                        } catch (e) { /* as Jellyfin left it */ }
-                    }, fixing('stream-speed') ? 0 : SPEED_LOOK);
-                }, function () { /* failed: playbackManager retries it (a reload, which takes the kept speed) or stops */ });
-            }
-            return result;
-        };
+        onPlay(player, '__wcfSpeed', speedPlay);
     }
 
     FIXES['stream-speed'] = function () {
@@ -5179,6 +5216,285 @@
             onPlaybackEvent(pm, 'playbackstart', function (e, player) {
                 try {
                     hookReloads(player);
+                } catch (x) { /* the item plays all the same */ }
+            });
+        });
+    };
+
+    // ================================================================== fix: stream-stop: not reported
+    //
+    // Every web player: Stop pressed while the video (or music) reloads its stream (a quality, audio or burned-in subtitle
+    // change, a seek in a transcode that can't seek, the retry after an error) doesn't stop it. playbackManager's
+    // changeStreamToUrl sets the player's isChangingStream, waits for apiClient.stopActiveEncodings, then setSrcIntoPlayer
+    // hands the new stream to player.play and clears the flag only once that play settles. Stop (playbackManager.stop,
+    // player.stop) makes the player fire 'stopped', and onPlaybackStopped returns at once while the flag is set: no stop
+    // report, no playbackstop, the queue kept. Stopped during the stopActiveEncodings wait, the new stream then plays
+    // anyway (the video player makes itself a new <video>); stopped while that play loads, the player was torn down under
+    // it, so nothing plays (and with hls.js destroyed the play never settles), yet playbackManager has it playing, and the
+    // server the session. A stop during the change's PlaybackInfo request, before the flag is set, is handled, but the
+    // change goes on, and its new stream plays on a player playbackManager no longer has.
+    // Here a 'stopped' fired during a playbackManager.stop (never the player's own: a reload fires none) is looked at once
+    // Jellyfin's handlers are done with it: no playbackstop, and the flag still set (playbackManager keeps it on the
+    // player itself: getPlayerData returns the player), it was set aside. The flag is cleared and that 'stopped' handed to
+    // Jellyfin again, still within its dispatch: the player isn't torn down yet (its stop destroys it after), so
+    // onPlaybackStopped reads it as at any stop, and stops it: the stop report, playbackstop, the cleared queue. While the
+    // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
+    // the server would keep as the resume point), that play's answer is withheld from Jellyfin, and the player's own
+    // destroy tears it down if it plays after all.
+    // Once a player is stopped, a reload reaching it before its next item's play is a change left over (stopped during
+    // the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream the stop cleared), and isn't
+    // started: its play never answers (an answer would have Jellyfin report the item playing again).
+    // Checking: a stop set aside is the bug, and so is a change left over after a stop (both repaired); a stop Jellyfin
+    // handled with the flag set is a clean pass. Watching: the bug reported, and repaired from then on.
+    var stopAsked = null; // the player a playbackManager.stop is stopping, until its 'stopped' (or that stop settling)
+    var stopsHeard = 0; // playbackManager's playbackstop events (onPlaybackStopped fires one for each stop it handles)
+
+    // jellyfin-web's 'stopped' from a player: one fired while playbackManager.stop stops that player is the user's.
+    function onStopped(player, args, dispatch) {
+        if (!player || player !== stopAsked || !player.isLocalPlayer) {
+            return dispatch();
+        }
+        stopAsked = null; // one stop, one 'stopped'
+        var heard = player._callbacks && player._callbacks.stopped;
+        if (!heard || !heard.length) {
+            return dispatch(); // Jellyfin isn't listening (onPlaybackChanging unbinds it for its own stop): nothing set aside
+        }
+        var changing = player.isChangingStream === true, before = stopsHeard;
+        var result = dispatch();
+        try {
+            userStopped(player, changing, before, dispatch);
+        } catch (e) { /* stopped as Jellyfin left it */ }
+        return result;
+    }
+
+    // The user's 'stopped', Jellyfin's handlers having run (changing: the flag as it came; before: playbackstop events
+    // heard until then). Set aside, it goes to Jellyfin again (dispatch), the flag cleared.
+    function userStopped(player, changing, before, dispatch) {
+        var reload = player.__wcfReload || null;
+        if (stopsHeard > before) {
+            stoppedNow(player);
+            if (changing) {
+                evidence('stream-stop', 'clean', 'Jellyfin stopped during a stream change');
+            }
+            return;
+        }
+        if (player.isChangingStream !== true || !bug('stream-stop', 'Stop during a stream change: Jellyfin set it aside' + (reload ? ' while the new stream loaded' : ''))) {
+            return;
+        }
+        player.isChangingStream = false;
+        var start = reload && reload.streamInfo.playerStartPositionTicks;
+        try {
+            if (typeof start === 'number') {
+                whileSwapped(foundPm, 'getPlayerState', function (own) {
+                    return function (p) {
+                        var state = own.apply(this, arguments);
+                        if (p === player && state && state.PlayState) {
+                            state.PlayState.PositionTicks = start;
+                        }
+                        return state;
+                    };
+                }, dispatch);
+            } else {
+                dispatch();
+            }
+        } finally { // a listener of Jellyfin's failing after the stop was carried out: still carried out
+            if (stopsHeard > before) { // else something besides the flag held it back: the bug told, nothing counted
+                stoppedNow(player);
+                if (reload) {
+                    reload.abandoned = true;
+                    player.__wcfReload = null;
+                }
+                applied('stream-stop', 'carried out a Stop Jellyfin set aside ' + (reload ? 'while a stream change loaded' : 'during a stream change'));
+            }
+        }
+    }
+
+    // A player Jellyfin has stopped: a reload reaching it before its next item's play is left over. Only once its play is
+    // wrapped (its first playbackstart): the wrapper is what an item's first stream clears it at.
+    function stoppedNow(player) {
+        if (player.__wcfStop) {
+            player.__wcfStopped = true;
+        }
+    }
+
+    // A local player's play (onPlay): an item's first stream ends what a stop left; a reload after a stop isn't started.
+    function stopPlay(streamInfo, play, player) {
+        var reloading = isReload(streamInfo);
+        if (!reloading) {
+            player.__wcfStopped = false;
+            player.__wcfReload = null;
+        } else if (player.__wcfStopped && bug('stream-stop', 'a stream change went on after Stop: its new stream was about to play')) {
+            applied('stream-stop', 'kept a stream change from playing after Stop');
+            return new Promise(noop);
+        }
+        var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
+        var result = play();
+        if (!reloading || !result || typeof result.then !== 'function') {
+            return result;
+        }
+        // Ended by a stop while it loads (abandoned): its answer withheld from Jellyfin, which has stopped, and if it plays
+        // after all, torn down as Jellyfin's stop does (unless the player has begun another play since).
+        var reload = player.__wcfReload = { streamInfo: streamInfo, abandoned: false };
+        var ended = function () {
+            if (player.__wcfReload === reload) {
+                player.__wcfReload = null;
+            }
+            return reload.abandoned;
+        };
+        return result.then(function (v) {
+            if (!ended()) {
+                return v;
+            }
+            if (player.__wcfPlays === n && typeof player.destroy === 'function') {
+                player.destroy();
+            }
+            return new Promise(noop);
+        }, function (e) {
+            if (!ended()) {
+                throw e;
+            }
+            return new Promise(noop);
+        });
+    }
+
+    function hookStops(pm) {
+        var stop = pm.stop;
+        if (typeof stop !== 'function') {
+            return;
+        }
+        pm.stop = function (player) {
+            var p = null;
+            try {
+                p = player || pm.getCurrentPlayer();
+            } catch (e) { /* none known */ }
+            stopAsked = p;
+            var done = function () {
+                if (stopAsked === p) {
+                    stopAsked = null;
+                }
+            };
+            var result;
+            try {
+                result = stop.apply(this, arguments);
+            } catch (e) {
+                done();
+                throw e;
+            }
+            if (result && typeof result.then === 'function') {
+                result.then(done, done); // the audio player fades out first: its 'stopped' comes as its stop settles
+            } else {
+                done();
+            }
+            return result;
+        };
+        onPlaybackEvent(pm, 'playbackstop', function () {
+            stopsHeard++;
+        });
+        onPlaybackEvent(pm, 'playbackstart', function (e, player) {
+            if (player && player.isLocalPlayer) {
+                try {
+                    onPlay(player, '__wcfStop', stopPlay);
+                } catch (x) { /* the item plays all the same */ }
+            }
+        });
+        whenSet('Events', function (ev) {
+            onTrigger(ev, 'stopped', onStopped);
+        });
+    }
+
+    FIXES['stream-stop'] = function () {
+        withPlaybackManager(hookStops);
+    };
+
+    // ================================================================== fix: audio-fade: not reported
+    //
+    // Every web client (jellyfin-web's audio player, the Android app's Web player among them): something played within
+    // about 0.7 s of a stop (the user picking another song or chapter just after stopping; code playing right after
+    // playbackManager.stop) leaves the audio player's time frozen until the page is reloaded: the now-playing time and
+    // slider stand still, no progress is reported between playbackManager's 10 s timer reports, a file played to its end
+    // is reported stopped at 0 s, volume changes aren't saved, and the volume stays where the fade-out was cut (seen live
+    // in 12.4: 0.55 on the next song). htmlAudioPlayer (plugins/htmlAudioPlayer/plugin.js) fades out on stop(true):
+    // fade() sets _isFadingOut and lowers elem.volume by 0.15 every 100 ms, and clears the flag only at its last step;
+    // the stop puts back the volume it began at once the fade ends. A stop during the fade (playbackManager's
+    // onPlaybackChanging: stop(false) for the same player) begins with cancelFadeTimeout(), so the last step never runs,
+    // the first stop's promise never settles, and nothing clears the flag or puts the volume back: onTimeUpdate and
+    // onVolumeChange do nothing while it is set, currentTime() falls back to the element, emptied by then at a stop, and
+    // createMediaElement sets the saved volume only on the element it first makes (it returns the one it has after that).
+    // A second stop(true) cutting the fade fades out again from the cut volume, and puts that one back.
+    // Here the audio player (found as playbackManager announces playbackstart with it) has its stop wrapped: the volume a
+    // stop's fade began at is kept until the fade ends. A stop that cuts it and begins no fade of its own finds the flag
+    // still set (the bug): it is cleared and the volume put back, after Jellyfin's stop has paused the element. The cut
+    // stop's promise is left unsettled, as Jellyfin leaves it: that is what drops whatever the new play superseded (a
+    // player switch's play, chained on it in playAfterBitrateDetect; remotecontrolautoplay's transfer to a remote player,
+    // on playbackManager.stop's). One that fades out again carries the first fade's volume, put back once its own fade
+    // ends where Jellyfin put back the cut volume instead. A stop finding the flag set with no fade the fix saw clears it, leaving the volume, which
+    // isn't known. A full fade, a stop without one, other players and a TV (no fade there) are left alone.
+    // Checking: a stop cutting a fade, then the flag still set or the volume not put back (after a second fade, once that
+    // ends), is the bug (and repaired); both as they were, a clean pass. Watching (off): the bug reported, and repaired
+    // from then on.
+    // After a stop that began no fade of its own (cut: the fade it cut short, if the fix saw it), or once a fade begun by
+    // a stop that cut another has ended (cut: that fade, carrying the cut one's volume): the flag still set, or the volume
+    // not back where the cut fade began, is the bug.
+    function settleFade(player, cut) {
+        var elem = player._mediaElement, stuck = player._isFadingOut === true;
+        var lowered = !!(cut && elem) && Math.abs(elem.volume - cut.volume) >= 0.001; // within what browsers round off
+        if (!stuck && !lowered) {
+            if (cut) {
+                evidence('audio-fade', 'clean', 'Jellyfin ended the fade-out a stop cut short');
+            }
+            return;
+        }
+        if (bug('audio-fade', (stuck ? 'time stuck' : 'volume left lowered') + ' after a stop cut its fade-out short')) {
+            player._isFadingOut = false;
+            if (lowered) {
+                elem.volume = cut.volume;
+            }
+            applied('audio-fade', stuck ? 'let the audio player report its time again after a stop cut its fade-out short' + (lowered ? ', and put its volume back' : '') : 'put the audio player\'s volume back after a stop cut its fade-out short');
+        }
+    }
+
+    // jellyfin-web's audio player (htmlAudioPlayer): its stop wrapped, once.
+    function hookFades(player) {
+        if (!player || player.id !== 'htmlaudioplayer' || player.__wcfFade || typeof player.stop !== 'function') {
+            return;
+        }
+        var stop = player.stop;
+        var fading = null; // the fade a stop began, { volume: what it began at, cut }, until it ends or is cut
+        player.__wcfFade = true;
+        player.stop = function (destroyPlayer) {
+            var cut = fading;
+            fading = null;
+            // Whether Jellyfin's stop fades out (but on a TV), and the volume that fade should end at: the one Jellyfin's
+            // stop reads, or, fading out again, the cut fade's.
+            var elem = player._mediaElement, fades = !!(destroyPlayer && elem && player._currentSrc);
+            var volume = cut ? cut.volume : fades ? elem.volume : null;
+            var result = stop.apply(this, arguments);
+            try {
+                if (!fades) {
+                    if (cut || player._isFadingOut === true) {
+                        settleFade(player, cut);
+                    }
+                } else if ((cut || player._isFadingOut === true) && result && typeof result.then === 'function') {
+                    var f = fading = { volume: volume, cut: !!cut }; // (one cut at 0.15 or less fades in a single step)
+                    result.then(function () {
+                        if (fading === f) {
+                            fading = null;
+                        }
+                        if (f.cut) {
+                            settleFade(player, f); // Jellyfin put back the volume this fade began at, the cut one
+                        }
+                    }).catch(noop);
+                }
+            } catch (e) { /* as Jellyfin left it */ }
+            return result;
+        };
+    }
+
+    FIXES['audio-fade'] = function () {
+        withPlaybackManager(function (pm) {
+            onPlaybackEvent(pm, 'playbackstart', function (e, player) {
+                try {
+                    hookFades(player);
                 } catch (x) { /* the item plays all the same */ }
             });
         });

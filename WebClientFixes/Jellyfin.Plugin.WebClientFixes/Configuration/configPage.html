@@ -684,6 +684,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="stream-stop">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamStop"><span>Stop ignored right after a quality or audio change, or a seek</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pressing Stop while the video reloads for a quality, audio or subtitle change, or for a seek in a converted video, doesn't stop it: it plays on, or the player stays as if it were still playing.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Each of these changes makes the player load the video again. Until the new stream has started, Jellyfin sets a Stop aside: it doesn't tell the server, doesn't close the player, and then starts the new stream anyway. The fix carries out a Stop pressed then at once: the new stream doesn't start, and the video stops as with any Stop, the server keeping where you were. A Stop pressed just before the reload begins is caught too. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -694,6 +709,21 @@
                                                 <div>Each time a player reports its progress, and when it stops, the server writes back the favourite mark the item had when it started playing. The fix, on the server, puts your choice back as soon as a report undoes it, so it sticks and every app shows it. Every app: the web client, the Android and Android TV apps, Swiftfin, Kodi and the others. Jellyfin issues:
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin/issues/14981" target="_blank" rel="noopener">jellyfin #14981</a>,
                                                     <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">jellyfin-web #8595</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="audio-fade">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixAudioFade"><span>Music or book time stops moving after picking another track quickly</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">After stopping a song or book and playing something else within a second, the time stops moving, stopping later saves your place as the very start, and the volume may stay lower, until the page is reloaded.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>When music or a book stops, Jellyfin's player turns the volume down gently for under a second. If something else starts playing before that ends, the player is left thinking it is still stopping: it stops showing the time, saves your place as 0:00 whenever playback stops (a book loses its place), doesn't keep volume changes, and leaves the volume where it was cut. The fix finishes the stop for it and puts the volume back. Every browser, and the Android app with its Web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>

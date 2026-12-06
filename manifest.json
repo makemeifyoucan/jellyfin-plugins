@@ -169,6 +169,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.19.1.0",
+        "changelog": "two new fixes, each with its own switch, on by default and checked after each Jellyfin upgrade. Music and audiobooks in every web client: a song or book played within a moment of Stop (another track picked just after it) no longer has its time and slider stuck at 0:00 until a reload, every later stop reported at 0:00 (a book losing its place), and its volume left at where the fade-out was cut; a second Stop during the fade-out no longer leaves the volume lowered either. Every web player: Stop pressed while a video (or music) reloads its stream, after a quality, audio track or burned-in subtitle change or a seek a transcode can't make, now stops it, where it played on in a new video, or showed nothing while Jellyfin and the server still had it playing; a change still on its way when Stop is pressed no longer starts playing afterwards. Neither bug had been reported to Jellyfin. The script devices get is about 34 KB with Brotli for its 43 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.19.1.0/webclientfixes_0.19.1.0.zip",
+        "checksum": "d95a034e2f358fccbfa150bdfe9f5e7d",
+        "timestamp": "2026-12-06T10:12:10Z"
+      },
+      {
         "version": "0.19.0.0",
         "changelog": "seven new fixes, each with its own switch, on by default and checked after each Jellyfin upgrade. Every web player: a video at another playback speed keeps it after a quality, audio track or burned-in subtitle change, where it dropped back to 1x while the speed menu still showed 1x (jellyfin-android #1023); with the Still Watching Prompt on, an episode you chose yourself with Next or Previous starts its count over instead of asking \"Are you still watching?\" right away (jellyfin-web #8492). Libraries: a library opens in the sort and filters you chose, without showing its items in Name order for a moment first (jellyfin-web #8489); a library sorted by Random keeps its order when the track changes, when you mark something played and when you go back to it (jellyfin-web #8892); a movies library's Movies tab shows posters again instead of squares (jellyfin-web #8485). Dashboard: the Activity list updates as things happen, and someone who closed the page or the app, or signed out, leaves the Devices cards (jellyfin-web #7561). Every device: opening or reloading Jellyfin while the server can't answer for a moment (an error from a proxy, a dropped connection) keeps your sign-in and asks again, instead of sending you to the sign-in page (jellyfin-web #8905). The script devices get is about 33 KB with Brotli for its 41 fixes.",
         "targetAbi": "12.0.0.0",

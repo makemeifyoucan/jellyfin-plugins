@@ -66,6 +66,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the web player keeps the playback speed when a quality, audio or subtitle change (or the retry after a playback error) reloads the video, instead of dropping back to 1x (not reported for the web player; jellyfin-android #1023 reports it in the app's own player).</summary>
     public bool FixStreamSpeed { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether Stop pressed while a quality, audio or subtitle change (or a seek in a transcode) reloads the stream stops playback, instead of being set aside while the new stream plays anyway (not reported).</summary>
+    public bool FixStreamStop { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the Android app, a video the app's web view refused to start without a tap (SyncPlay, "Play on") starts at the next tap (jellyfin-android #2259).</summary>
     public bool FixAppAutoplay { get; set; } = true;
 
@@ -104,6 +107,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether jellyfin-web's audio player, when a stop cuts its fade-out short (something played within about 0.7 s of a stop), has its fade-out flag cleared and its volume put back, instead of no longer reporting its time or saving volume changes until the page is reloaded (not reported to Jellyfin).</summary>
+    public bool FixAudioFade { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether an episode the user chose (Next, Previous, a media key, Up Next's Start Now) starts the Still Watching Prompt's count over, instead of being asked about as one that played on by itself (jellyfin-web #8492).</summary>
     public bool FixStillWatching { get; set; } = true;
