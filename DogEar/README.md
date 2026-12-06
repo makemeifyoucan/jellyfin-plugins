@@ -21,8 +21,8 @@ Turns a Jellyfin **Books** library into a proper audiobook player:
   - bookmarks with notes
   - **Voice boost**, per book and on every device: evens out quiet or uneven narration (not on iPhone or iPad, where it would break speed control)
   - **Stop**
-- **Opening credits are skipped.** Opening credits chapters are found by name and skipped, unless you pick one from the chapter list. End credits play: a book ends with its last chapter, and is marked finished there. Credits chapters are marked in the chapter list. Only chapters at the very start or end of a book count, and the name pattern can be changed in the settings.
-- **Next book in the series plays automatically.** In the last seconds of a book, end credits included, an "Up next" banner counts down (10 s by default), with **Start now** and **Hide**. The next book starts when the book ends. If you hide the banner, the book plays to its end, is marked finished, and nothing plays next.
+- **Credits are skipped.** Opening and end credits chapters are found by name and skipped, unless you pick one from the chapter list. A book ends where its end credits start, and is marked finished there. Only chapters at the very start or end of a book count, and the name pattern can be changed in the settings. With skipping turned off, the credits play and a book ends after them.
+- **Next book in the series plays automatically.** In the last seconds of a book (before its end credits, when they are skipped), an "Up next" banner counts down (10 s by default), with **Start now** and **Hide**. The next book starts when the book ends. If you hide the banner, playback stops where the book ends and the book is marked finished.
 - **Smart rewind.** When you resume, the player steps back further the longer you were away: nothing after a few seconds, 2 s after a short pause, up to 30 s after a day. It works however you resume, including from the lock screen or a headset.
 - **Navigation:**
   - a "Continue Listening" shelf on Home, where Jellyfin's own Continue Listening is set in Settings › Home › Home screen sections

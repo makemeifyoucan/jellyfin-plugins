@@ -135,6 +135,7 @@ var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchS
 var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
 var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var monitor = new PlaybackMonitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
+svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : Common(m, a));
 var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
 await monitor.StartAsync(default);
@@ -1021,6 +1022,71 @@ Raise("PlaybackStopped", Stop(parts[2], 27, completed: true));
 Check("last file: a complete stop 3 minutes before its end is not the end", store.Get(user.Id, parts[2].Id) is { F: false });
 Raise("PlaybackStopped", Stop(parts[2], 28.5, completed: true));
 Check("last file: a complete stop in its last 2 minutes is the end", store.Get(user.Id, parts[2].Id) is { F: true } && svc.GetResume(spaceborn, user).IsFinished);
+
+// ---------- end credits skipped: the player ends the book where they start; Jellyfin's reports after that don't reopen it
+var ecFile = Ab($"{Root}/Mary Doria Russell/The Sparrow/The Sparrow.m4b", 60, mixed: false, name: "The Sparrow");
+ecFile.Size = 66_000_001;
+chapters[ecFile.Id] = new[] { (0, "Opening Credits"), (1, "Chapter 1"), (30, "Chapter 2"), (57, "End Credits") }
+    .Select(c => new ChapterInfo { StartPositionTicks = TimeSpan.FromMinutes(c.Item1).Ticks, Name = c.Item2 }).ToList();
+allItems.Add(ecFile);
+index.Invalidate();
+var ecBook = index.FindByAnyId(ecFile.Id)!;
+double SecMin(double seconds) => seconds / 60; // seconds, in minutes
+var finishWindow = svc.JustFinishedLifetime;
+svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+Check("end credits: the book ends where they start while credits are skipped", svc.SkippedCreditsStart(ecBook) == TimeSpan.FromMinutes(57).Ticks, svc.SkippedCreditsStart(ecBook)?.ToString());
+Raise("PlaybackProgress", Prog(ecFile, 40));
+await Task.Delay(20);
+// The player at the end credits' start (half a second short): Finished, then Jellyfin's last progress report and its stop.
+svc.MarkFinished(ecBook, user);
+Raise("PlaybackProgress", Prog(ecFile, 57 - SecMin(0.4)));
+Raise("PlaybackStopped", Stop(ecFile, 57 + SecMin(0.2)));
+rp = svc.GetResume(ecBook, user);
+Check("end credits skipped: Jellyfin's reports after the player's finish leave the book finished", rp.IsFinished && store.Get(user.Id, ecFile.Id) is { F: true }, $"{rp.IsFinished} {rp.PositionTicks}");
+Check("end credits skipped: ...off Continue Listening, finished once", !svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);
+// Start now in Up next, 8 s before the end credits: Finished, then the next book replaces it (Jellyfin's stop there).
+svc.ResetProgress(ecBook, user);
+Raise("PlaybackProgress", Prog(ecFile, 50));
+svc.MarkFinished(ecBook, user);
+Raise("PlaybackStopped", Stop(ecFile, 57 - SecMin(8)));
+Check("Start now in Up next: the stop that follows the finish leaves the book finished", svc.GetResume(ecBook, user).IsFinished);
+// A moment later, playing it again is a new listen.
+svc.JustFinishedLifetime = TimeSpan.FromMilliseconds(50);
+svc.MarkFinished(ecBook, user);
+await Task.Delay(120);
+Raise("PlaybackProgress", Prog(ecFile, 20));
+rp = svc.GetResume(ecBook, user);
+Check("after the finish: a later report is a new listen", !rp.IsFinished && rp.PositionTicks == TimeSpan.FromMinutes(20).Ticks, $"{rp.IsFinished} {rp.PositionTicks}");
+svc.JustFinishedLifetime = TimeSpan.FromSeconds(30);
+// Mark unplayed right after the finish: playing it again counts at once.
+svc.MarkFinished(ecBook, user);
+svc.ResetProgress(ecBook, user);
+Raise("PlaybackProgress", Prog(ecFile, 21));
+Check("Mark unplayed right after a finish: the next report counts", svc.GetResume(ecBook, user).PositionTicks == TimeSpan.FromMinutes(21).Ticks);
+// Without the player's finish (end credits picked in the chapter list, another app): an ordinary position.
+svc.ResetProgress(ecBook, user);
+Raise("PlaybackProgress", Prog(ecFile, 58));
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(ecFile, 58.5));
+rp = svc.GetResume(ecBook, user);
+Check("end credits picked: playing and stopping in them keeps the place, not finished", !rp.IsFinished && rp.PositionTicks == TimeSpan.FromMinutes(58.5).Ticks, $"{rp.IsFinished} {rp.PositionTicks}");
+svc.SetPosition(ecBook, user, TimeSpan.FromMinutes(57).Ticks); // "Mark listened up to here" on the last chapter
+Check("end credits skipped: listened up to them finishes the book", svc.GetResume(ecBook, user).IsFinished);
+svc.SetPosition(ecBook, user, TimeSpan.FromMinutes(56).Ticks);
+Check("end credits skipped: listened up to a minute before them doesn't", !svc.GetResume(ecBook, user).IsFinished);
+cfg16.SkipCredits = false;
+svc.SetPosition(ecBook, user, TimeSpan.FromMinutes(57).Ticks);
+Check("credits played (skip off): listened up to the end credits is not the end", !svc.GetResume(ecBook, user).IsFinished && svc.SkippedCreditsStart(ecBook) is null);
+cfg16.SkipCredits = true;
+
+// end credits in a file of their own (Guards! Guards!, above): the player's finish holds over Jellyfin's stop at the end
+// of the last chapter, credits file included
+Raise("PlaybackProgress", Prog(credFiles[2], 39));
+svc.MarkFinished(credBook, user);
+Raise("PlaybackStopped", Stop(credFiles[2], 40 - SecMin(0.4)));
+rp = svc.GetResume(credBook, user);
+Check("end credits file: the player's finish holds, credits file included", rp.IsFinished && store.Get(user.Id, credFiles[3].Id) is { F: true }, $"{rp.IsFinished} {rp.FileIndex}");
+svc.JustFinishedLifetime = finishWindow;
 
 // ---------- a book split across two folders: each bookmark goes to the book its file is in now
 var duoPath = $"{Root}/Iain M. Banks/Culture Omnibus";

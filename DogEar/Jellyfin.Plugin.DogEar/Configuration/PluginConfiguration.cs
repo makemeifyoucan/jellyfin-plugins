@@ -22,13 +22,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the rewind on resume grows with the time away (2 s after a short pause, up to 30 s after a day) instead of using <see cref="ResumeRewindSeconds"/>.</summary>
     public bool SmartRewind { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether opening credits chapters are skipped (unless picked directly). End credits always play: a book ends with its last chapter.</summary>
+    /// <summary>Gets or sets a value indicating whether opening and end credits chapters are skipped (unless picked directly): a book then ends where its end credits start, and is marked finished there.</summary>
     public bool SkipCredits { get; set; } = true;
 
     /// <summary>Gets or sets the pattern (case-insensitive regular expression) for credits chapter names; empty uses the built-in one, which can improve with updates. Only leading and trailing chapters are checked.</summary>
     public string CreditsPattern { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets a value indicating whether the next book of a series starts when a book ends (its last chapter, end credits included).</summary>
+    /// <summary>Gets or sets a value indicating whether the next book of a series starts when a book ends: where its end credits start while they are skipped, otherwise after them.</summary>
     public bool AutoPlayNextInSeries { get; set; } = true;
 
     /// <summary>Gets or sets the countdown, in seconds, shown before the next book starts.</summary>
