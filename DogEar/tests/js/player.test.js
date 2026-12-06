@@ -864,6 +864,40 @@ function done(t, name) {
         done(t, 'hub');
     }
     {
+        // hub.changing: until when jellyfin-web may still be changing items (0: it isn't), which DogEar asks when its book's
+        // player is empty (between two items, or stopped): from playbackManager.play until it settles, and from a stop
+        // that names a next item until playbackstart, playbackcancelled or playbackerror; 15 s at most. Watched from this
+        // player's first play on.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20);
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { answer: item => { if (item.Id === 'c3') { throw new Error('PlaybackInfo failed'); } } } });
+        check('changing: nothing before the first play', t.hub.changing() === 0);
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        check('changing: not once the item plays', t.hub.item() === A && t.hub.changing() === 0);
+        t.media.finish(t.el());
+        check('changing: from a stop that names the next file, 15 s at most', t.hub.item() === null && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B
+            && t.hub.changing() === t.w.Date.now() + 15000, t.hub.changing() - t.w.Date.now());
+        await turns();
+        check('changing: until the next file starts', t.hub.item() === B && t.hub.changing() === 0);
+        const replacing = t.pm.play({ items: [A, C] });
+        check('changing: while a play is under way, the old item still loaded', t.hub.item() === B && t.hub.changing() > t.w.Date.now());
+        await replacing;
+        await turns();
+        check('changing: not once it has started', t.hub.item() === A && t.hub.changing() === 0);
+        let cancelled = 0;
+        t.deps.events.on(t.pm, 'playbackcancelled', () => { cancelled++; });
+        t.media.finish(t.el());
+        check('changing: a stop that names a next file that will fail', t.hub.item() === null && t.hub.changing() > t.w.Date.now());
+        await turns();
+        check('changing: not once it failed (playbackcancelled)', cancelled === 1 && t.hub.item() === null && t.hub.changing() === 0);
+        t.deps.events.trigger(t.pm, 'playbackstop', [{ player: t.player, nextItem: B }]);
+        t.clock(14000);
+        check('changing: a stop that names a next item that never comes', t.hub.changing() === t.w.Date.now() + 1000, t.hub.changing() - t.w.Date.now());
+        t.clock(1000);
+        check('changing: given up 15 s after that stop', t.hub.changing() === 0);
+        done(t, 'changing');
+    }
+    {
         const A = book('a1', 30), B = book('b2', 30);
         const t = await setup({ items: { a1: A, b2: B } });
         t.audio.initialState = 'suspended';

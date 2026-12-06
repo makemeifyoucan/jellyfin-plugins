@@ -53,7 +53,7 @@
         return 1;
     };
     hub.seek = hub.setRate = hub.setGain = noop;
-    hub.boost = hub.boostOn = hub.wake = function () {
+    hub.boost = hub.boostOn = hub.wake = hub.changing = function () {
         return false;
     };
     hub.contextState = function () {
@@ -894,17 +894,20 @@
         // front. Every change of item looks the same for a moment (the old item stopped, the new one set only once the
         // server has answered), so nothing is judged while a play is under way: from playbackManager.play until its
         // promise settles, and from a stop that names a next item until playbackstart, playbackcancelled or
-        // playbackerror; 15 s at most either way.
+        // playbackerror; 15 s at most either way. DogEar asks the same (hub.changing): its book's player, empty then,
+        // is between two items, not stopped.
         var PLAY_SETTLES = 15000;
         var watchedPm = null, playsUnderWay = [], changeAt = 0, leftoverLook = null;
 
+        // Until when a play is under way at the latest (Date.now's ms), 0 when none is.
         function playUnderWay() {
             var now = Date.now();
             playsUnderWay = playsUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
             if (changeAt && now - changeAt >= PLAY_SETTLES) {
                 changeAt = 0;
             }
-            return playsUnderWay.length > 0 || changeAt > 0;
+            var latest = Math.max.apply(Math, playsUnderWay.concat(changeAt));
+            return latest > 0 ? latest + PLAY_SETTLES : 0;
         }
 
         function leftover(pm) {
@@ -1247,6 +1250,10 @@
         hub.wake = function (reason) {
             return wake(reason || 'asked');
         };
+
+        // Until when jellyfin-web may still be changing items (see "a leftover player after a video"), 0 when it isn't:
+        // this player holds nothing, or the old item, until the new one starts.
+        hub.changing = playUnderWay;
 
         if (typeof hub.ready === 'function') {
             hub.ready(self);

@@ -1080,6 +1080,8 @@ function jellyfinBar(w, pm, player) {
         await seekTo(w, a, 28 * 60 - 0.3); // the end credits' start, the moment the player looks
         check('cancelled: no next book', !nextStarted(calls));
         check('cancelled: finished and stopped at the end credits', finished(calls) === 1 && stopSent(calls, pm) && !w.__dogearPlayer.item());
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('cancelled: says it\'s finished', /Finished: Saga Book One/.test(toasts), toasts);
         w.close();
     }
 
@@ -2792,6 +2794,92 @@ function jellyfinBar(w, pm, player) {
         pm.stop(); // Jellyfin's Stop: nothing next
         await wait(300);
         check('events: a stop with nothing next is a stop at once', !bar(), bar());
+        w.close();
+    }
+
+    // ---------------- the stop is decided in Jellyfin's stop itself: the book's end (its last file played to its end) is
+    // handled there, with the player's word on that end, not at a later look; nothing is stopped twice
+    {
+        const { w, doc, calls, pm, media } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[2].ItemId, 60); // the book's last file (no next book in the series)
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        let seen = null;
+        w.Events.on(pm, 'playbackstop', () => { seen = { bar: bar(), finished: posted(calls, 'Audiobooks/Books/book2/Finished').length }; });
+        media.finish(a);
+        check('stop decided in Jellyfin\'s stop: the book\'s end handled there (finished, no longer shown)', !!seen && !seen.bar && seen.finished === 1, seen);
+        await wait(300);
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('...and the player, already stopped, isn\'t told to stop again (no "Finished" stop)', pm.stopCalls === 0 && !/Finished:/.test(toasts)
+            && posted(calls, 'Audiobooks/Books/book2/Finished').length === 1, pm.stopCalls + ' ' + toasts);
+        w.close();
+    }
+
+    // ---------------- a switch that fails is a stop as soon as Jellyfin gives up (playbackcancelled), not 20 s later
+    {
+        const { w, doc, pm, pmOptions, media } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        let cancelled = 0;
+        w.Events.on(pm, 'playbackcancelled', () => { cancelled++; });
+        pmOptions.answer = item => { if (item.Id === multiFiles[1].ItemId) { throw new Error('PlaybackInfo failed'); } };
+        media.finish(a); // Jellyfin goes on to the next file, whose stream it can't get
+        await wait(300);
+        check('a failed switch to the next file: a stop at once', cancelled === 1 && !bar(), cancelled + ' ' + bar());
+        w.close();
+    }
+    {
+        // DogEar's own switch: Play on another book while one plays, the new book's stream can't be had.
+        const { w, doc, pm, pmOptions } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        let cancelled = 0;
+        w.Events.on(pm, 'playbackcancelled', () => { cancelled++; });
+        pmOptions.answer = item => { if (multiFiles.some(f => f.ItemId === item.Id)) { throw new Error('PlaybackInfo failed'); } };
+        await playFromLibrary(doc, 'book2');
+        await waitFor(() => cancelled > 0);
+        await wait(300);
+        check('a failed switch to another book: a stop at once', cancelled === 1 && !bar() && pm.stops.length === 1 && !!pm.stops[0].nextItem, cancelled + ' ' + bar());
+        w.close();
+    }
+
+    // ---------------- a change of item that never ends (Jellyfin names the next file, then neither starts it nor gives up):
+    // over when player.js gives it up (15 s), looked at then, not at a later check
+    {
+        const { w, doc, pm, hub, media } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        pm.nextTrack = () => Promise.resolve();
+        const realNow = w.Date.now.bind(w.Date);
+        let skew = 0;
+        w.Date.now = () => realNow() + skew;
+        media.finish(a);
+        await wait(300);
+        check('a change that never ends: waited for', bar() === 'Open the audiobook player' && !!pm.stops[0].nextItem, bar());
+        skew = 14000;
+        hub.element().dispatchEvent(new w.Event('emptied')); // a look, 14 s on
+        await wait(1500);
+        check('a change that never ends: a stop once player.js gives it up', !bar(), bar());
+        w.close();
+    }
+
+    // ---------------- a stop Jellyfin never announces (its playbackstop lost) is still found: the player is empty, and no
+    // change of item is under way
+    {
+        const { w, doc, pm } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        const trigger = w.Events.trigger;
+        w.Events.trigger = function (obj, type) {
+            return obj === pm && type === 'playbackstop' ? undefined : trigger.apply(this, arguments);
+        };
+        pm.stop();
+        await wait(300);
+        check('an unannounced stop: found by the next look (the safety net)', !bar() && pm.stops.length === 1, bar());
         w.close();
     }
 
