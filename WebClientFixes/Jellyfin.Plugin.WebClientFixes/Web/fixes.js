@@ -120,7 +120,7 @@
     // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
     var CLEAN_EVERY = 3600000; // the server counts one clean pass an hour per device and fix (CleanSpacing)
-    var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {};
+    var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {}, sending = {};
 
     // A fix stepped in. The server hears of it at most once a minute per fix, with how many times it stepped in since
     // the last report (the latest detail), so its count is every time without a request each time.
@@ -136,7 +136,11 @@
         report(fix);
     }
 
+    // One report on its way per fix: what steps in meanwhile, or a count the server didn't take, goes in the next.
     function report(fix) {
+        if (!unreported[fix] || sending[fix]) {
+            return;
+        }
         var wait = lastReport[fix] ? lastReport[fix] + REPORT_EVERY - Date.now() : 0;
         if (wait > 0) {
             if (!reportTimer[fix]) {
@@ -147,12 +151,17 @@
             }
             return;
         }
-        if (!unreported[fix]) {
-            return;
-        }
+        var count = unreported[fix];
         lastReport[fix] = Date.now();
-        post('WebClientFixes/Applied', { Fix: fix, Detail: lastDetail[fix], Count: unreported[fix] }, 0);
         unreported[fix] = 0;
+        sending[fix] = true;
+        post('WebClientFixes/Applied', { Fix: fix, Detail: lastDetail[fix], Count: count }, function (again) {
+            sending[fix] = false;
+            if (again) {
+                unreported[fix] += count;
+            }
+            report(fix);
+        });
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
@@ -168,7 +177,7 @@
                 W.checks.shift();
             }
             say('check ' + fix + ': ' + result + (detail ? ' (' + detail + ')' : ''));
-            post('WebClientFixes/Checked', { Fix: fix, Result: result, Detail: detail || null }, 0);
+            postChecked({ Fix: fix, Result: result, Detail: detail || null }, 0);
         }
         if (result === 'bug') {
             comeBack(fix);
@@ -198,17 +207,42 @@
         }
     }
 
-    function post(path, body, attempt) {
-        var c = window.ApiClient;
+    // A check's result the server didn't take: sent again a minute later, ten times at most.
+    function postChecked(body, tries) {
+        post('WebClientFixes/Checked', body, function (again) {
+            if (again && tries < 10) {
+                setTimeout(function () { postChecked(body, tries + 1); }, REPORT_EVERY);
+            }
+        });
+    }
+
+    // Sends a report once jellyfin-web's API client is signed in, however long that takes (a fix may step in on the
+    // sign-in page), then done(again): again, the server didn't take it (restarting, or out of reach) and it can be sent
+    // again; an answer of 4xx is final (a fix this server doesn't know, a sign-in it refused).
+    var unsent = [];
+
+    function post(path, body, done) {
+        var c = window.ApiClient, sent = null;
         if (!c || typeof c.ajax !== 'function' || !c.accessToken || !c.accessToken()) {
-            if (attempt < 30) {
-                setTimeout(function () { post(path, body, attempt + 1); }, 2000);
+            if (unsent.push([path, body, done]) === 1) {
+                setTimeout(postUnsent, 2000);
             }
             return;
         }
         try {
-            ignoreFailure(c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' }));
-        } catch (e) { /* the fix worked either way */ }
+            sent = c.ajax({ type: 'POST', url: c.getUrl(path), data: JSON.stringify(body), contentType: 'application/json' });
+        } catch (e) { /* not sent */ }
+        if (sent && typeof sent.then === 'function') {
+            sent.then(function () { done(false); }, function (failed) { done(!(failed && failed.status >= 400 && failed.status < 500)); });
+        } else {
+            done(!sent);
+        }
+    }
+
+    function postUnsent() {
+        var waiting = unsent;
+        unsent = [];
+        waiting.forEach(function (u) { post(u[0], u[1], u[2]); });
     }
 
     // A promise whose failure is Jellyfin's to show, or doesn't matter: not left unhandled.
@@ -657,7 +691,8 @@
 
     // ================================================================== shared: waiting for jellyfin-web's objects
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
-    // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
+    // setter that turns back into a plain property at the first value that isn't empty: null or undefined first is kept
+    // as it is, and waited past). Saves polling for globals jellyfin-web and the app set as they start.
     var waiting = {}; // name -> callbacks waiting for it (several fixes may wait for the same global)
 
     function whenSet(name, fn) {
@@ -674,11 +709,16 @@
             return;
         }
         waiting[name] = [fn];
+        var empty = desc ? desc.value : undefined;
         Object.defineProperty(window, name, {
             configurable: true,
             enumerable: true,
-            get: function () { return undefined; },
+            get: function () { return empty; },
             set: function (value) {
+                if (!value) {
+                    empty = value;
+                    return;
+                }
                 Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
                 var fns = waiting[name];
                 delete waiting[name];
@@ -1053,7 +1093,7 @@
     // subscription for every fix: list, the message's user data; byId, item id (idOf) -> the user data naming it. The
     // subscription is window.ApiClient's, made as it is set; switching server sets another (ServerConnections'
     // setLocalApiClient, whose messages jellyfin-web's own handlers follow as useApi changes): hearUserData(window.ApiClient)
-    // moves it to the one set now.
+    // moves it to the one set now, from each fix listening (as a home row or a Random view loads).
     var userDataFns = null, userDataClient = null, userDataStop = null;
 
     function onUserDataChanged(fn) {
@@ -3982,7 +4022,7 @@
             return;
         }
         try {
-            ignoreFailure(client.invalidateQueries({ queryKey: q.queryKey, exact: true }));
+            ignoreFailure(ownInvalidate(client, { queryKey: q.queryKey, exact: true }));
         } catch (e) {
             return;
         }
@@ -4470,6 +4510,7 @@
                 staleRestored(q);
             }
         } else if (action && action.type === 'fetch') {
+            hearUserData(window.ApiClient); // checking or watching: the messages of the server whose home this is
             rowFetching(client, q);
         } else if (action && (action.type === 'error' || (action.type === 'success' && !action.manual))) {
             rowFetched(q, action.type === 'success');
@@ -5041,9 +5082,15 @@
     function endReload() {
         var p = reloadPending;
         reloadPending = null;
-        if (p && p.player && p.player.__wcfCurrentTime) {
-            p.player.currentTime = p.player.__wcfCurrentTime;
-            delete p.player.__wcfCurrentTime;
+        var player = p && p.player, kept = player && player.__wcfCurrentTime;
+        if (kept && player.currentTime === kept.wrapper) {
+            // As it was; unless something wrapped it since, whose wrapper stays (this one under it passing straight through).
+            if (kept.own) {
+                player.currentTime = kept.orig;
+            } else {
+                delete player.currentTime; // the player's class's again
+            }
+            delete player.__wcfCurrentTime;
         }
     }
 
@@ -5059,22 +5106,23 @@
     }
 
     function answerPosition(player, p, own) {
-        var orig = player.__wcfCurrentTime || player.currentTime;
+        var kept = player.__wcfCurrentTime, orig = kept ? kept.orig : player.currentTime;
         if (typeof orig !== 'function') {
             return false;
         }
         // own = floor(10000 * currentTime) + offset: the offset playbackManager adds is own less the player's own part.
         var offset = own - Math.floor(10000 * (Number(orig.call(player)) || 0));
         p.answerMs = Math.max(0, (p.ticks - offset) / 10000);
-        if (!player.__wcfCurrentTime) {
-            player.__wcfCurrentTime = orig;
-            player.currentTime = function () {
+        if (!kept) {
+            var wrapper = function () {
                 var r = reloadPending;
                 if (arguments.length === 0 && r && r.player === player && r.reloading && r.answerMs !== undefined) {
                     return r.answerMs;
                 }
                 return orig.apply(player, arguments);
             };
+            player.__wcfCurrentTime = { orig: orig, wrapper: wrapper, own: Object.prototype.hasOwnProperty.call(player, 'currentTime') };
+            player.currentTime = wrapper;
         }
         return true;
     }

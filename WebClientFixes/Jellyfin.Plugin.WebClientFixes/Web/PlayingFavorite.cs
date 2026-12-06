@@ -206,7 +206,7 @@ public sealed class PlayingFavoriteService : IHostedService
             var copy = c.Copies.Find(x => ReferenceEquals(x.Item, item));
             favorite = c.Favorite;
             unheard = copy is { Unheard: true } && reason != UserDataSaveReason.PlaybackStart; // a playback starting again tells nothing
-            heard = copy ?? c.Copies.FirstOrDefault();
+            heard = copy;
             if (copy is not null)
             {
                 copy.Unheard = false;
@@ -255,6 +255,7 @@ public sealed class PlayingFavoriteService : IHostedService
             return;
         }
 
+        heard ??= PlayingOn(item);
         var report = reason switch
         {
             UserDataSaveReason.PlaybackStart => "start",
@@ -288,6 +289,14 @@ public sealed class PlayingFavoriteService : IHostedService
                 FixRetirement.Current?.Record(FixId, CheckResult.Clean, heard?.DeviceId, heard?.Device, $"the server kept {what} while the item played");
             }
         }
+    }
+
+    // The session playing this copy now, for a report through a copy the choice didn't see (a playback started since):
+    // none for a stop's save, whose session has let it go already.
+    private Copy? PlayingOn(BaseItem item)
+    {
+        var session = _sessions.Sessions.FirstOrDefault(s => ReferenceEquals(s.FullNowPlayingItem, item));
+        return session is null ? null : new Copy(item, session.DeviceId, session.DeviceName, session.Client);
     }
 
     private void Forget()

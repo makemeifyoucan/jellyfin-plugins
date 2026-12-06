@@ -180,7 +180,7 @@ public sealed class FixRetirement
         }
     }
 
-    /// <summary>A device's report.</summary>
+    /// <summary>A device's report; for a fix switched off, none is taken.</summary>
     /// <param name="fix">The fix id.</param>
     /// <param name="result">One of <see cref="CheckResult"/>'s results, or an older script's (<see cref="CheckResult.Read"/>).</param>
     /// <param name="deviceId">The device's id, from its sign-in: one device counts once an hour at most.</param>
@@ -198,6 +198,11 @@ public sealed class FixRetirement
 
         lock (_lock)
         {
+            if (_data.Switches.TryGetValue(info.Id, out var on) && !on)
+            {
+                return true; // switched off: a page loaded before still runs it, and still reports
+            }
+
             var now = _now();
             var s = State(fix);
             var version = Display(_jellyfin) ?? s.JellyfinVersion ?? "this version";

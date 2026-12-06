@@ -322,6 +322,13 @@ Check("retire: an older script's 'native' counts as the bug", S(r, "nowplaying-s
 Check("retire: Restore turns a retired fix back on", r.Restore("native-subtitles") && S(r, "native-subtitles").Mode == FixMode.Active && S(r, "native-subtitles").Reason == "turned back on by an admin" && !r.Restore("made-up"));
 r.Record("native-subtitles", "fixed", "d5", "Test Desktop", null);
 Check("retire: ...and isn't checked again until the next upgrade", S(r, "native-subtitles").Mode == FixMode.Active);
+conf.FixStalePlayer = false;
+r.SwitchesChanged(conf);
+r.Record("stale-player", "bug", "d1", "Test Phone", "before play (Html Audio Player)");
+r.Record("stale-player", "clean", "d2", "Test Tablet", null);
+Check("retire: a fix switched off takes no reports (from a page loaded before the switch)", S(r, "stale-player").Mode == FixMode.Checking && S(r, "stale-player").Clean == 0, $"{S(r, "stale-player").Mode} {S(r, "stale-player").Clean}");
+conf.FixStalePlayer = true;
+r.SwitchesChanged(conf);
 r = R();
 r.OnStartup(new Version(12, 9, 1), conf);
 r.Record("native-subtitles", "fixed", "d5", "Test Desktop", null);
@@ -546,6 +553,7 @@ string Unbrotli(byte[] b) => ReadAll(new System.IO.Compression.BrotliStream(new 
 
 Check("0.14 api: gzipped when the device takes gzip, and the same script inside", gzScript is not null && gz.Response.Headers.ContentEncoding == "gzip" && gz.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Gunzip(gzScript.FileContents) == text && gzScript.FileContents.Length * 2 < script!.FileContents.Length, $"{gzScript?.FileContents.Length} vs {script?.FileContents.Length}");
 Check("0.14 api: Accept-Encoding read properly", FixesController.AcceptsGzip("gzip, deflate, br") && FixesController.AcceptsGzip("*") && !FixesController.AcceptsGzip("br") && !FixesController.AcceptsGzip("gzip;q=0") && !FixesController.AcceptsGzip("") && FixesController.AcceptsGzip("GZIP;q=0.5"));
+Check("api: Accept-Encoding: a coding named wins over \"*\" wherever it is, and q is read as a number", FixesController.AcceptsGzip("*;q=0, gzip") && !FixesController.AcceptsGzip("gzip;q=0, *") && !FixesController.AcceptsGzip("gzip;Q=0") && !FixesController.AcceptsGzip("gzip; q=0.") && FixesController.AcceptsGzip("gzip;q=0.001") && !FixesController.AcceptsBrotli("*, br;q=0") && FixesController.AcceptsBrotli("*;q=0, br"));
 // 0.15: Brotli where the device takes it (every current browser and WebView says br), and the script without its
 // whole-line comments, which were 40% of what was sent.
 var br = Controller(log2);
@@ -1597,6 +1605,24 @@ var backOn = S(favRetire, "playing-favorite");
 Check("0.17.1 favorite watch: watched after clean passes; then undone by a report: back on, and put back", favWatched && backOn.Mode == FixMode.Active && backOn.Reason!.Contains("came back", StringComparison.Ordinal) && fav.IsFavorite(listener, song12) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 11, $"{favWatched} {backOn.Mode} {backOn.Reason}");
 play12.Stop();
 
+// A report through a copy the choice didn't see (its session showed nothing as the choice was made): put back, and
+// logged for its own device, not for the one the choice saw.
+var song17 = Guid.NewGuid();
+var favBedroom = FavSession(listener, "Bedroom TV");
+var onPhone17 = new Playback(fav, listener, phone, song17);
+var onTv17 = new Playback(fav, listener, favBedroom, song17);
+favBedroom.FullNowPlayingItem = null;
+fav.MarkFavorite(listener, song17, true);
+favBedroom.FullNowPlayingItem = onTv17.Copy;
+Saves();
+onTv17.Progress(10);
+Check("favorite: a report through a copy the choice didn't see: put back, logged for the device playing it",
+    fav.IsFavorite(listener, song17) && Saves() == "PlaybackProgress,UpdateUserRating" && FavStepped() == 12 && favLogger.Lines[^1].Contains("on Bedroom TV", StringComparison.Ordinal),
+    favLogger.Lines[^1]);
+onTv17.Stop();
+onPhone17.Stop(); // the phone's copy, loaded before the choice: its stop undoes it too, put back (13)
+favSessions.Remove(favBedroom);
+
 // Retired (a Jellyfin listed as having fixed it): left alone.
 var favFixedCatalog = FixCatalog.All.Select(f => f.Id == "playing-favorite" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
 var favRetired = new FixRetirement(Path.Combine(dir, "favorite-retired", "retirement.json"), rlog, () => favClock.Now.UtcDateTime, favFixedCatalog);
@@ -1606,7 +1632,7 @@ var play13 = new Playback(fav, listener, phone, song13);
 fav.MarkFavorite(listener, song13, true);
 Saves();
 play13.Progress(10);
-Check("0.17.1 favorite: retired: left alone", S(favRetired, "playing-favorite").Mode == FixMode.Retired && !fav.IsFavorite(listener, song13) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 11);
+Check("0.17.1 favorite: retired: left alone", S(favRetired, "playing-favorite").Mode == FixMode.Retired && !fav.IsFavorite(listener, song13) && Saves() == "PlaybackProgress" && favService.Remembered == 0 && FavStepped() == 13);
 play13.Stop();
 await favService.StopAsync(CancellationToken.None);
 

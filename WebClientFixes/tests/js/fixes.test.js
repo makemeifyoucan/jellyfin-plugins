@@ -350,6 +350,88 @@ function fakePm(extra = {}) {
         check('count: nothing left to report: no further timer', held.length === 1);
         w.close();
     });
+    test('reports', async check => {
+        // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page): the 2-second
+        // looks held, so the test runs them.
+        const looks = [];
+        const { w } = await setup(['wake-audio'], {
+            apiClient: false,
+            before: win => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (ms === 2000 ? looks.push(fn) : later(fn, ms)); }
+        });
+        const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
+        a.className = 'mediaPlayerAudio hide';
+        ctx.createMediaElementSource(a);
+        ctx.state = 'suspended';
+        a.dispatchEvent(new w.Event('play'));
+        await wait(50);
+        for (let i = 0; i < 45 && looks.length; i++) {
+            looks.shift()(); // a minute and a half without a sign-in
+        }
+        const waiting = looks.length;
+        const sent = [];
+        w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
+        looks.splice(0).forEach(f => f());
+        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].Fix === 'wake-audio' && sent[0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
+        w.close();
+    });
+    function failingServer(fixes) {
+        const pm = buggyPm(), held = [], sent = [];
+        const t = { pm, held, sent, offset: 0, answer: () => Promise.resolve() };
+        t.ready = setup(fixes, {
+            apiClient: false,
+            before: win => {
+                win.NativeInterface = {};
+                win.NavigationHelper = { playbackManager: pm };
+                win.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push({ url: r.url, body: JSON.parse(r.data) }); return t.answer(); } };
+                const later = win.setTimeout.bind(win);
+                win.setTimeout = (fn, ms) => (ms > 30000 ? held.push({ fn, ms }) : later(fn, ms));
+                const clock = win.Date.now.bind(win.Date);
+                win.Date.now = () => clock() + t.offset;
+            }
+        });
+        t.step = async id => { pm._loaded = false; await pm.play({ ids: [id] }); await wait(50); };
+        t.applied = () => sent.filter(x => /Applied$/.test(x.url)).map(x => x.body.Count);
+        return t;
+    }
+    test('reports', async check => {
+        // The server not taking a report (restarting: 503): its count goes with the next report, a minute later.
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        t.answer = () => Promise.reject({ status: 503 });
+        await t.step('a');
+        const resent = t.applied().join() === '1' && t.held.length === 1;
+        await t.step('b');
+        t.answer = () => Promise.resolve();
+        t.offset = 61000;
+        t.held.shift().fn();
+        await wait(50);
+        check('report: not taken (503): sent again a minute later, with what stepped in since', resent && t.applied().join() === '1,2' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        // Refused (400: a fix this server doesn't know): final.
+        t.answer = () => Promise.reject({ status: 400 });
+        await t.step('c');
+        t.offset = 122000;
+        t.held.shift().fn();
+        await wait(50);
+        check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        w.close();
+    });
+    test('reports', async check => {
+        // Checking, the server out of reach (a network error): the check's result is sent again a minute later.
+        const t = failingServer('f=&c=stale-player');
+        const { w } = await t.ready;
+        await wait(300);
+        t.answer = () => Promise.reject(new TypeError('Failed to fetch'));
+        await t.step('a');
+        const checked = () => t.sent.filter(x => /Checked$/.test(x.url)).map(x => x.body.Result);
+        const first = checked().join() === 'bug' && t.held.some(h => h.ms === 60000);
+        t.answer = () => Promise.resolve();
+        t.offset = 61000;
+        t.held.splice(0).forEach(h => h.fn());
+        await wait(50);
+        check('report: a check\'s result not taken: sent again a minute later, then no more', first && checked().join() === 'bug,bug' && t.applied().join() === '1,1' && !t.held.length, checked().join() + ' ' + t.applied().join() + ' ' + t.held.length);
+        w.close();
+    });
 
     // ================================================================ stale-player (#8900)
     test('stale-player', async check => {
@@ -1419,7 +1501,10 @@ function fakePm(extra = {}) {
                 if (!opts.shellLater) { win.NativeShell = shell(); }
             }
         });
-        if (opts.shellLater) { s.w.NativeShell = shell(); }
+        if (opts.shellLater) {
+            if (opts.emptyFirst) { s.w.NativeShell = null; } // an empty value first, the shell after it
+            s.w.NativeShell = shell();
+        }
         const { w, doc } = s;
         const newPages = () => {
             const el = doc.createElement('div');
@@ -1519,6 +1604,15 @@ function fakePm(extra = {}) {
         await s.go('#/details?id=1', 'back');
         await wait(1100);
         check('fullscreen: ...and given back once that page is left', s.calls.join() === 'on,off');
+        s.w.close();
+    });
+    test('app-fullscreen', async check => {
+        const s = await shellSetup(['app-fullscreen'], { shellLater: true, emptyFirst: true });
+        await s.openVideo();
+        await wait(1100);
+        await s.go('#/details?id=1', 'back');
+        await wait(1100);
+        check('fullscreen: a shell set after an empty value (null) first is still hooked', s.w.NativeShell.__wcfFullscreen === true && s.calls.join() === 'on,off', s.calls.join());
         s.w.close();
     });
     test('app-fullscreen', async check => {
@@ -5147,6 +5241,17 @@ function fakePm(extra = {}) {
         p.w.close();
     });
     test('user-policy', async check => {
+        // The fix's own mark goes through the client's own invalidateQueries, under the other fixes' hooks on it
+        // (home-rows'), which hear Jellyfin's marks alone.
+        const p = await userPage(['user-policy', 'home-rows']);
+        const hooked = p.client.invalidateQueries, wrapped = !p.untouched(), heard = [];
+        p.client.invalidateQueries = function (f) { heard.push(f); return hooked.apply(this, arguments); };
+        await p.accessSave();
+        await wait(POLICY_JUDGED);
+        check('user-policy: its mark made under the other fixes\' invalidateQueries hooks, not through them', wrapped && p.marked() === 1 && !heard.length, JSON.stringify(heard));
+        p.w.close();
+    });
+    test('user-policy', async check => {
         const p = await userPage([]);
         check('user-policy: off: fetch and XMLHttpRequest left alone', p.w.fetch === p.fetchStub && p.w.XMLHttpRequest.prototype.open === p.openStub);
         await p.accessSave();
@@ -5829,6 +5934,19 @@ function fakePm(extra = {}) {
     const finished = [{ ItemId: 'e1', Played: true, PlaybackPositionTicks: 0 }];
     const favourite = [{ ItemId: 'e1', Played: false, PlaybackPositionTicks: 600000000, IsFavorite: true }];
     const JUDGED = 1600; // the judgement comes 1.5 s after the message
+    test('home-rows', async check => {
+        // Checking, then a switch to another server (a new window.ApiClient, ServerConnections.setLocalApiClient), with
+        // no Random view to move the subscription: its home rows loading move it to the new client's socket.
+        const h = await homeRows('f=&c=home-rows');
+        await h.row();
+        const first = h.handlers.length;
+        const other = [];
+        h.s.w.ApiClient = Object.assign({}, h.s.w.ApiClient, { subscribe: (types, fn) => { if (types.includes('UserDataChanged')) { other.push(fn); } return () => {}; } });
+        h.tick(70000); // the row stale by then: the new server's home fetches it
+        await h.row();
+        check('home-rows: checking, another server\'s ApiClient: its messages subscribed to as its home rows load', first === 1 && other.length === 1 && h.client.fetched.length === 2, first + ' ' + other.length + ' ' + h.client.fetched.join());
+        h.s.w.close();
+    });
     test('home-rows', async check => {
         const h = await homeRows(['home-rows']);
         check('0.15 home-rows: the query cache is found from the React root once React renders, and its events listened to', h.s.w.__webClientFixes.found.queryClient === true && h.client.getQueryCache().listeners.length === 1);
@@ -6846,6 +6964,38 @@ function fakePm(extra = {}) {
         t.pm.offset = 5060000000; // the new stream started at the kept position
         t.media('playing');
         check('0.15 stream-position: once the last reload plays, the player\'s own time again', t.player.currentTime() === 0 && !t.player.__wcfCurrentTime && t.pm.getPlayerState(t.player).PlayState.PositionTicks === 5060000000);
+        t.s.w.close();
+    });
+    test('stream-position', async check => {
+        // Another script wrapping the player's currentTime while a reload runs (after this fix's wrapper went on).
+        const t = await streamChanges(['stream-position']);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        const under = t.player.currentTime;
+        let heard = 0;
+        const theirs = function () { heard++; return under.apply(this, arguments); };
+        t.player.currentTime = theirs;
+        t.reload();
+        t.pm.offset = 5060000000;
+        t.media('playing');
+        check('stream-position: a wrapper put over the player\'s currentTime during a reload stays once it plays, reading the player\'s own time', t.pm.reads[1] === 5060000000 && t.player.currentTime === theirs && t.player.currentTime() === 0 && heard === 1, t.pm.reads.join() + ' ' + heard);
+        t.s.w.close();
+    });
+    test('stream-position', async check => {
+        // A player whose currentTime is its class's (htmlVideoPlayer's): the class's again once the reload plays.
+        class Player { currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } }
+        const t = await streamChanges(['stream-position']);
+        Object.setPrototypeOf(t.player, Player.prototype);
+        delete t.player.currentTime; // the helper gave it its own
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2);
+        const wrapped = Object.prototype.hasOwnProperty.call(t.player, 'currentTime');
+        t.reload();
+        t.pm.offset = 5060000000;
+        t.media('playing');
+        check('stream-position: a class\'s currentTime: wrapped on the player during the reload, the class\'s again after', t.pm.reads[1] === 5060000000 && wrapped && !Object.prototype.hasOwnProperty.call(t.player, 'currentTime') && t.player.currentTime === Player.prototype.currentTime, t.pm.reads.join());
         t.s.w.close();
     });
     test('stream-position', async check => {

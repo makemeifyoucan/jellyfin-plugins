@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -89,22 +90,42 @@ public sealed class FixesController : ControllerBase
         return string.Join('\n', lines.Skip(from).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
     }
 
+    // The coding's q, else (with star) "*"'s, wherever each is in the header: taken unless it is 0 or neither is there.
     private static bool Accepts(string acceptEncoding, string coding, bool star)
     {
+        double? named = null, any = null;
         foreach (var part in acceptEncoding.Split(','))
         {
             var bits = part.Split(';');
             var name = bits[0].Trim();
-            if (!name.Equals(coding, StringComparison.OrdinalIgnoreCase) && !(star && name == "*"))
+            var isNamed = name.Equals(coding, StringComparison.OrdinalIgnoreCase);
+            if (!isNamed && !(star && name == "*"))
             {
                 continue;
             }
 
-            var refused = bits.Skip(1).Any(b => b.Replace(" ", string.Empty, StringComparison.Ordinal) is "q=0" or "q=0.0" or "q=0.00" or "q=0.000");
-            return !refused;
+            var q = 1.0;
+            foreach (var bit in bits.Skip(1))
+            {
+                var pair = bit.Split('=', 2);
+                if (pair.Length == 2 && pair[0].Trim().Equals("q", StringComparison.OrdinalIgnoreCase)
+                    && double.TryParse(pair[1].Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value))
+                {
+                    q = value;
+                }
+            }
+
+            if (isNamed)
+            {
+                named ??= q;
+            }
+            else
+            {
+                any ??= q;
+            }
         }
 
-        return false;
+        return (named ?? any ?? 0) > 0;
     }
 
     /// <summary>Reads and compresses the script now, so the first device to ask for it doesn't wait (Brotli at its smallest takes a moment on a small server).</summary>
