@@ -786,7 +786,7 @@
 
     // Jellyfin's own local players, the only ones the fixes act on: jellyfin-web's (its audio and video players, and those
     // for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv) and the Android app's (ExoPlayer, an external
-    // app). Another plugin's player (DogEar's, for books) fixes Jellyfin's bugs for itself, and is left alone: the
+    // app). Another plugin's player (one for books, say) fixes Jellyfin's bugs for itself, and is left alone: the
     // plugins split by player, neither looking for the other.
     var JELLYFIN_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'photoplayer', 'bookplayer', 'pdfplayer', 'comicsplayer',
         'youtubeplayer', 'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer'];
@@ -3442,7 +3442,7 @@
     // alone, so this never sees it. Only where the extension's media session shim is on the page: its page script
     // replaces setActionHandler with its own and defines metadata and playbackState as accessors, all own properties of
     // navigator.mediaSession (a browser's own are on MediaSession's prototype). An own setActionHandler alone isn't
-    // the extension: DogEar wraps it too, for its chapter keys (0.16.0.0 took every browser with DogEar for Plasma's).
+    // the extension: another plugin may wrap it too, for chapter keys (0.16.0.0 took every browser with one for Plasma's).
     // The extension listens for none of jellyfin-web's other page events (pagebeforehide, pageshow), and they are left
     // as they are.
     // Checking: a page change (jellyfin-web's viewhide, sent just before its pagehide) with the shim on the page is the
@@ -3453,9 +3453,9 @@
     var pageChange = null;
 
     // The Plasma Browser Integration's shim of the media session, on this page: its own setActionHandler and its
-    // playbackState accessor. DogEar wraps setActionHandler too, and since 0.8.0.0 adds an own metadata accessor for
-    // its lock screen chapters (over a browser's own session only: the shim's metadata isn't configurable), but never
-    // a playbackState one, so playbackState still tells the shim apart.
+    // playbackState accessor. Another plugin may wrap setActionHandler too, and add an own metadata accessor (for lock
+    // screen chapters, over a browser's own session only: the shim's metadata isn't configurable), but the playback state
+    // is the browser's to keep, so an own playbackState still tells the shim apart.
     function mediaSessionShim() {
         var session = navigator.mediaSession;
         if (!session || !Object.prototype.hasOwnProperty.call(session, 'setActionHandler')) {
