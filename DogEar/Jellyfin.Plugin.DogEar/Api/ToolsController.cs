@@ -10,12 +10,13 @@ using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
 namespace Jellyfin.Plugin.DogEar.Api;
 
 /// <summary>
-/// Library tools: the health report, missing books of a series, and combining a book's files into one m4b.
+/// Library tools: the health report, missing books of a series, and combining or converting a book's files.
 /// Also under /Audiobooks.
 /// </summary>
 public sealed class ToolsController : AudiobooksControllerBase
@@ -60,10 +61,13 @@ public sealed class ToolsController : AudiobooksControllerBase
         return missing;
     }
 
-    /// <summary>Starts combining a multi-file book into one m4b (admins).</summary>
+    /// <summary>Starts combining a book's files into one, converting them to another format, or both (admins).</summary>
     [HttpPost("Books/{id}/Combine")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult<CombineStatusDto> StartCombine([FromRoute] Guid id)
+    public async Task<ActionResult<CombineStatusDto>> StartCombine(
+        [FromRoute] Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CombineRequest? request,
+        CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
         if (error is not null)
@@ -71,41 +75,56 @@ public sealed class ToolsController : AudiobooksControllerBase
             return error;
         }
 
-        if (_combiner.Start(book!) is { } why)
+        request ??= new CombineRequest();
+        if (AudioFormat.Find(request.Format ?? AudioFormat.Aac.Id) is not { } format)
+        {
+            return BadRequest(new CombineStatusDto { State = "failed", Message = "The format is aac, opus or mp3." });
+        }
+
+        if (await _combiner.StartAsync(book!, request.OneFile, format, ct).ConfigureAwait(false) is { } why)
         {
             return BadRequest(new CombineStatusDto { State = "failed", Message = why });
         }
 
-        return Info(book!);
+        return await InfoAsync(book!, ct).ConfigureAwait(false);
     }
 
-    /// <summary>Whether the book can be combined, the progress of a running job, and any originals kept aside.</summary>
+    /// <summary>Whether the book can be combined or converted, its files' codecs, the progress of a running job, and any originals kept aside.</summary>
     [HttpGet("Books/{id}/Combine")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult<CombineStatusDto> GetCombine([FromRoute] Guid id)
+    public async Task<ActionResult<CombineStatusDto>> GetCombine([FromRoute] Guid id, CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        return error is not null ? error : Info(book!);
+        return error is not null ? error : await InfoAsync(book!, ct).ConfigureAwait(false);
     }
 
-    private CombineStatusDto Info(Book book)
+    private async Task<CombineStatusDto> InfoAsync(Book book, CancellationToken ct)
     {
         var s = _combiner.Status(book.Id);
         var (files, bytes) = M4bCombiner.Originals(book);
-        return new CombineStatusDto
+        var dto = new CombineStatusDto
         {
             State = s.State,
             Percent = s.Percent,
             Message = s.Message,
             OutputPath = s.OutputPath,
             CannotCombine = M4bCombiner.CannotCombine(book),
+            CannotConvert = M4bCombiner.CannotConvert(book),
             FileCount = book.Files.Count,
             OriginalFiles = files,
             OriginalBytes = bytes
         };
+
+        // The format choice needs the codecs; during a job (or just after it) the files are on the move.
+        if (dto.CannotConvert is null && s.State is "none" or "failed")
+        {
+            dto.Codecs = await _combiner.CodecsAsync(book, ct).ConfigureAwait(false);
+        }
+
+        return dto;
     }
 
-    /// <summary>Deletes the original files kept after combining (admins).</summary>
+    /// <summary>Deletes the original files kept after combining or converting (admins).</summary>
     [HttpDelete("Books/{id}/Originals")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult DeleteOriginals([FromRoute] Guid id)

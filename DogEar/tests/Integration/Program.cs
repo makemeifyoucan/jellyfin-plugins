@@ -1,6 +1,7 @@
 using Jellyfin.Plugin.DogEar.Combine;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
 using System.Reflection;
+using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
@@ -742,7 +743,7 @@ var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportF
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
 Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
-Check("combine: starts", combiner.Start(combBook) is null);
+Check("combine: starts", await combiner.StartAsync(combBook, true, AudioFormat.Aac, default) is null);
 for (var w = 0; w < 120 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
 var cs = combiner.Status(combBook.Id);
 var outFile = Path.Combine(bookDir, "Combine Me.m4b");
@@ -786,7 +787,7 @@ Directory.CreateDirectory(Path.Combine(failDir, M4bCombiner.OriginalsFolder, "02
 var failItems = failFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
 var failRep = new Folder { Id = Guid.NewGuid(), Path = failDir, Name = "Fail Me" };
 var failBook = new Book { Key = failDir, Id = failRep.Id, LibraryId = libId, Representative = failRep, Files = failItems, Title = "Fail Me", FolderTitle = "Fail Me", Author = "Author", FolderPath = failDir, DateAdded = DateTime.UtcNow, Keys = failItems.Select(_ => (FileKey?)null).ToList() };
-Check("combine failure: starts", combiner.Start(failBook) is null);
+Check("combine failure: starts", await combiner.StartAsync(failBook, true, AudioFormat.Aac, default) is null);
 for (var w = 0; w < 120 && combiner.Status(failBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
 var failStatus = combiner.Status(failBook.Id);
 Check("combine failure: reported", failStatus.State == "failed", failStatus.State + " " + failStatus.Message);
@@ -794,6 +795,223 @@ Check("combine failure: every original back in place", failFiles.All(File.Exists
 Check("combine failure: no new file, no partial, no originals folder", !Directory.EnumerateFiles(failDir, "*.m4b").Any() && !Directory.EnumerateFiles(failDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(failDir, M4bCombiner.OriginalsFolder)));
 Check("combine failure: nothing left to carry over", await combiner.ApplyPendingAsync(new[] { new Book { Key = failDir, Id = Guid.NewGuid(), LibraryId = libId, Representative = failRep, Files = new[] { new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(failDir, "Fail Me.m4b"), RunTimeTicks = TimeSpan.FromSeconds(4).Ticks } }, Title = "Fail Me", FolderTitle = "Fail Me", DateAdded = DateTime.UtcNow } }) == 0);
 Directory.Delete(work + "-fail", true);
+
+// ================================================================ combine or convert: AAC, Opus or MP3, with real ffmpeg
+
+var cvWork = Directory.CreateTempSubdirectory("abp-convert-test").FullName;
+// DOGEAR_CONVERT_OUT=<folder> keeps a copy of each new file there, to try them in a browser.
+var cvKeep = Environment.GetEnvironmentVariable("DOGEAR_CONVERT_OUT");
+async Task Make(string file, string source, params string[] output)
+{
+    var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", source }.Concat(output).Append(file), null, default);
+    if (code != 0) { Console.WriteLine(err); }
+}
+async Task<CombineStatusDto> Done(Guid bookId)
+{
+    for (var w = 0; w < 160 && combiner.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    return combiner.Status(bookId);
+}
+async Task<JsonElement> ProbeAll(string file)
+{
+    var (_, json, _) = await FfTools.RunAsync("ffprobe", new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,sample_rate,channels:stream_disposition=attached_pic:format=duration:format_tags", "-show_chapters", "-of", "json", file }, null, default);
+    return JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json).RootElement.Clone();
+}
+string Tag(JsonElement p, string name) => p.TryGetProperty("format", out var f) && f.TryGetProperty("tags", out var t)
+    ? t.EnumerateObject().Where(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)).Select(x => x.Value.GetString()).FirstOrDefault() ?? "" : "";
+string Audio(JsonElement p) => p.TryGetProperty("streams", out var s)
+    ? string.Join(" ", s.EnumerateArray().Where(x => x.GetProperty("codec_type").GetString() == "audio").Select(x => $"{x.GetProperty("codec_name").GetString()} {x.GetProperty("sample_rate").GetString()} {x.GetProperty("channels").GetInt32()}")) : "";
+bool Cover(JsonElement p) => p.TryGetProperty("streams", out var s) && s.EnumerateArray().Any(x => x.GetProperty("codec_type").GetString() == "video" && x.GetProperty("disposition").GetProperty("attached_pic").GetInt32() == 1);
+string Chapters(JsonElement p) => p.TryGetProperty("chapters", out var c) ? string.Join("|", c.EnumerateArray().Select(x => x.TryGetProperty("tags", out var t) && t.TryGetProperty("title", out var n) ? n.GetString() : "")) : "";
+double Seconds(JsonElement p) => p.TryGetProperty("format", out var f) && double.TryParse(f.GetProperty("duration").GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+async Task<string> PacketHash(params string[] input)
+{
+    var (_, hash, _) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error" }.Concat(input).Concat(new[] { "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "-" }), null, default);
+    return hash.Trim();
+}
+void Keep(string file)
+{
+    if (!string.IsNullOrEmpty(cvKeep) && File.Exists(file)) { Directory.CreateDirectory(cvKeep); File.Copy(file, Path.Combine(cvKeep, Path.GetFileName(file)), true); }
+}
+Book OneFileBook(AudioBook item, string dir, string title) => new Book { Key = dir, Id = item.Id, LibraryId = libId, Representative = item, Files = new[] { item }, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = new[] { FileKey.From(new FileInfo(item.Path).Length, item.Path) } };
+AudioBook FileItem(string path, double seconds, string? name = null) => new AudioBook { Id = Guid.NewGuid(), Path = path, Name = name ?? Path.GetFileNameWithoutExtension(path), RunTimeTicks = TimeSpan.FromSeconds(seconds).Ticks, IsInMixedFolder = name is null };
+
+Check("formats: Opus at 48 kbps mono, 64 stereo, never above the source", AudioFormat.Opus.Kbps(64_000, 1) == 48 && AudioFormat.Opus.Kbps(128_000, 2) == 64 && AudioFormat.Opus.Kbps(24_000, 1) == 24 && AudioFormat.Opus.Kbps(0, 1) == 48);
+Check("formats: MP3 at 64 kbps mono, 96 stereo, never above the source, at a bitrate MP3 has", AudioFormat.Mp3.Kbps(128_000, 1) == 64 && AudioFormat.Mp3.Kbps(128_000, 2) == 96 && AudioFormat.Mp3.Kbps(74_000, 2) == 64 && AudioFormat.Mp3.Kbps(0, 2) == 96);
+Check("formats: AAC close to the source, as Combine always did", AudioFormat.Aac.Kbps(64_000, 1) == 64 && AudioFormat.Aac.Kbps(256_000, 2) == 128 && AudioFormat.Aac.Kbps(16_000, 1) == 32);
+Check("formats: by name", AudioFormat.Find(" OPUS ") == AudioFormat.Opus && AudioFormat.Find("flac") is null && AudioFormat.Find(null) is null);
+
+// ---------- one file converted to Opus: chapters, tags and cover kept, the original kept aside, everything moves along
+var sbDir = Path.Combine(cvWork, "Author", "Single Book");
+Directory.CreateDirectory(sbDir);
+var sbFile = Path.Combine(sbDir, "Single Book.m4b");
+await Make(sbFile, "sine=frequency=330:duration=10", "-ac", "2", "-c:a", "aac", "-b:a", "96k", "-f", "mp4");
+var cvCover = Path.Combine(cvWork, "cover.png");
+await Make(cvCover, "color=c=red:s=64x64", "-frames:v", "1");
+var sbItem = FileItem(sbFile, 10, "Single Book");
+sbItem.ImageInfos = new[] { new ItemImageInfo { Path = cvCover, Type = ImageType.Primary } };
+var twoChapters = new List<ChapterInfo> { new() { StartPositionTicks = 0, Name = "Opening" }, new() { StartPositionTicks = TimeSpan.FromSeconds(4).Ticks, Name = "The Rest" } };
+chapters[sbItem.Id] = twoChapters;
+var sbBook = OneFileBook(sbItem, sbDir, "Single Book");
+store.Set(user.Id, sbItem.Id, TimeSpan.FromSeconds(3).Ticks, false);
+store.AddBookmark(user.Id, sbBook.Id, 0, TimeSpan.FromSeconds(4).Ticks, "single");
+store.SaveSettings(user.Id, sbBook.Id, 1.5, null, null, null);
+Check("convert: a one-file book can be converted, not combined", M4bCombiner.CannotCombine(sbBook) is not null && M4bCombiner.CannotConvert(sbBook) is null);
+Check("convert: the files' codecs", string.Join(",", await combiner.CodecsAsync(sbBook, default)) == "aac");
+Check("convert: a one-file book isn't combined", await combiner.StartAsync(sbBook, true, AudioFormat.Opus, default) == "The book is already one file.");
+Check("convert: nothing to do in its own format", await combiner.StartAsync(sbBook, false, AudioFormat.Aac, default) == "The book is already AAC.");
+Check("convert: to Opus starts", await combiner.StartAsync(sbBook, false, AudioFormat.Opus, default) is null);
+var sbStatus = await Done(sbBook.Id);
+var sbOut = Path.Combine(sbDir, "Single Book (Opus).m4b"); // Single Book.m4b is the original's name: Jellyfin would take a new file there for the old item
+Check("convert: done, under a name of its own", sbStatus.State == "done" && File.Exists(sbOut) && !File.Exists(sbFile) && sbStatus.Message!.Contains("Single Book (Opus).m4b"), sbStatus.State + " " + sbStatus.Message);
+var sbProbe = await ProbeAll(sbOut);
+Check("convert: Opus at 48 kHz, the source's channels", Audio(sbProbe) == "opus 48000 2", Audio(sbProbe));
+Check("convert: length, chapters, tags and cover kept", Math.Abs(Seconds(sbProbe) - 10) < 0.3 && Chapters(sbProbe) == "Opening|The Rest" && Tag(sbProbe, "title") == "Single Book"
+    && Tag(sbProbe, "artist") == "Author" && Tag(sbProbe, "album") == "Single Book" && Tag(sbProbe, "media_type") == "2" && Cover(sbProbe), $"{Seconds(sbProbe)} {Chapters(sbProbe)} {Tag(sbProbe, "title")} {Cover(sbProbe)}");
+var sbOriginals = Path.Combine(sbDir, M4bCombiner.OriginalsFolder);
+Check("convert: the original kept aside", File.Exists(Path.Combine(sbOriginals, "Single Book.m4b")) && File.Exists(Path.Combine(sbOriginals, ".ignore")) && M4bCombiner.Originals(sbBook).Files == 1);
+Check("convert: no partial file left", !Directory.EnumerateFiles(sbDir, "*.abp-partial", SearchOption.AllDirectories).Any());
+Keep(sbOut);
+var sbNewItem = FileItem(sbOut, 10, "Single Book");
+sbNewItem.ImageInfos = sbItem.ImageInfos; // as Jellyfin reads them from the new file
+chapters[sbNewItem.Id] = twoChapters;
+var sbNew = OneFileBook(sbNewItem, sbDir, "Single Book");
+Check("convert: migration applied", await combiner.ApplyPendingAsync(new[] { sbNew }) == 1);
+Check("convert: position moved to the new file", store.Get(user.Id, sbNewItem.Id)?.P == TimeSpan.FromSeconds(3).Ticks && store.Get(user.Id, sbItem.Id) is null);
+var sbMarks = store.GetBookmarks(user.Id, sbNew.Id);
+Check("convert: bookmark, speed moved", sbMarks.Count == 1 && sbMarks[0].PositionTicks == TimeSpan.FromSeconds(4).Ticks && store.GetBookmarks(user.Id, sbBook.Id).Count == 0
+    && svc.ToDetail(sbNew, user).Settings is { Speed: 1.5 });
+Check("convert: a second change waits until the originals are deleted", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) == "The original files of an earlier change are still kept. Delete them first.");
+Check("convert: originals deleted", combiner.DeleteOriginals(sbNew) && !Directory.Exists(sbOriginals));
+
+// ---------- and on to MP3: chapters as ID3 chapters, the format's name dropped from the file name
+Check("convert: Opus to MP3 starts", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) is null);
+var mp3Status = await Done(sbNew.Id);
+var sbMp3 = Path.Combine(sbDir, "Single Book.mp3");
+Check("convert: MP3 done", mp3Status.State == "done" && File.Exists(sbMp3) && !File.Exists(sbOut), mp3Status.State + " " + mp3Status.Message);
+var mp3Probe = await ProbeAll(sbMp3);
+Check("convert: MP3 with chapters, tags and cover", Audio(mp3Probe).StartsWith("mp3 48000 2", StringComparison.Ordinal) && Chapters(mp3Probe) == "Opening|The Rest" && Tag(mp3Probe, "title") == "Single Book"
+    && Tag(mp3Probe, "artist") == "Author" && Cover(mp3Probe) && Math.Abs(Seconds(mp3Probe) - 10) < 0.3, $"{Audio(mp3Probe)} {Chapters(mp3Probe)} {Seconds(mp3Probe)} {Cover(mp3Probe)}");
+Check("convert: no m4b-only tags in an MP3", Tag(mp3Probe, "media_type") == "" && Tag(mp3Probe, "show") == "");
+Keep(sbMp3);
+var sbMp3Item = FileItem(sbMp3, 10, "Single Book");
+Check("convert: progress follows again", await combiner.ApplyPendingAsync(new[] { OneFileBook(sbMp3Item, sbDir, "Single Book") }) == 1 && store.Get(user.Id, sbMp3Item.Id)?.P == TimeSpan.FromSeconds(3).Ticks);
+
+// ---------- several MP3 files combined into one Opus m4b
+var mcDir = Path.Combine(cvWork, "Author", "Many Parts");
+Directory.CreateDirectory(mcDir);
+var mcFiles = new[] { Path.Combine(mcDir, "01 Start.mp3"), Path.Combine(mcDir, "02 End.mp3") };
+await Make(mcFiles[0], "sine=frequency=300:duration=6", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
+await Make(mcFiles[1], "sine=frequency=500:duration=8", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
+var mcItems = mcFiles.Select((f, i) => FileItem(f, 6 + 2 * i)).ToList();
+var mcRep = new Folder { Id = Guid.NewGuid(), Path = mcDir, Name = "Many Parts" };
+var mcBook = new Book { Key = mcDir, Id = mcRep.Id, LibraryId = libId, Representative = mcRep, Files = mcItems, Title = "Many Parts", FolderTitle = "Many Parts", Author = "Author", FolderPath = mcDir, DateAdded = DateTime.UtcNow, Keys = mcItems.Select(_ => (FileKey?)null).ToList() };
+store.Set(user.Id, mcItems[1].Id, TimeSpan.FromSeconds(1).Ticks, false);
+Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
+var mcStatus = await Done(mcBook.Id);
+var mcOut = Path.Combine(mcDir, "Many Parts.m4b");
+var mcProbe = await ProbeAll(mcOut);
+Check("combine to Opus: one Opus m4b with a chapter per file", mcStatus.State == "done" && Audio(mcProbe) == "opus 48000 1" && Chapters(mcProbe) == "01 Start|02 End" && Math.Abs(Seconds(mcProbe) - 14) < 0.5,
+    $"{mcStatus.State} {mcStatus.Message} {Audio(mcProbe)} {Chapters(mcProbe)} {Seconds(mcProbe)}");
+Check("combine to Opus: originals kept", mcFiles.All(f => File.Exists(Path.Combine(mcDir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)))) && !mcFiles.Any(File.Exists));
+Keep(mcOut);
+var mcNewItem = FileItem(mcOut, 14, "Many Parts");
+Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
+    && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
+
+// ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
+var mxDir = Path.Combine(cvWork, "Author", "Mixed Parts");
+Directory.CreateDirectory(Path.Combine(mxDir, "Disc 2"));
+var mxFiles = new[] { Path.Combine(mxDir, "01 One.m4a"), Path.Combine(mxDir, "Disc 2", "02 Two.m4a"), Path.Combine(mxDir, "Disc 2", "03 Three.mp3") };
+await Make(mxFiles[0], "sine=frequency=300:duration=6", "-ac", "2", "-c:a", "aac", "-b:a", "64k");
+await Make(mxFiles[1], "sine=frequency=400:duration=6", "-ac", "2", "-c:a", "aac", "-b:a", "64k");
+await Make(mxFiles[2], "sine=frequency=500:duration=6", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "96k");
+var mxThreeSize = new FileInfo(mxFiles[2]).Length;
+var mxItems = mxFiles.Select(f => FileItem(f, 6)).ToList();
+var mxRep = new Folder { Id = Guid.NewGuid(), Path = mxDir, Name = "Mixed Parts" };
+var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxFiles.Select(f => FileKey.From(new FileInfo(f).Length, f)).ToList() };
+store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
+store.AddBookmark(user.Id, mxBook.Id, 0, TimeSpan.FromSeconds(1).Ticks, "first file");
+store.SaveSettings(user.Id, mxBook.Id, null, null, true, mxBook.KeyAt(0));
+Check("convert each: the files' codecs", string.Join(",", await combiner.CodecsAsync(mxBook, default)) == "aac,mp3");
+Check("convert each: starts", await combiner.StartAsync(mxBook, false, AudioFormat.Mp3, default) is null);
+var mxStatus = await Done(mxBook.Id);
+var mxNewFiles = new[] { Path.Combine(mxDir, "01 One.mp3"), Path.Combine(mxDir, "Disc 2", "02 Two.mp3") };
+Check("convert each: a new file for each one converted, in its place", mxStatus.State == "done" && mxNewFiles.All(File.Exists) && !File.Exists(mxFiles[0]) && !File.Exists(mxFiles[1])
+    && mxStatus.Message!.StartsWith("Converted 2 files to MP3", StringComparison.Ordinal), mxStatus.State + " " + mxStatus.Message);
+Check("convert each: the file already MP3 is left alone", File.Exists(mxFiles[2]) && new FileInfo(mxFiles[2]).Length == mxThreeSize);
+Check("convert each: the originals kept, folders and all", File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "01 One.m4a")) && File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "02 Two.m4a"))
+    && !File.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder, "Disc 2", "03 Three.mp3")));
+var mxProbe = await ProbeAll(mxNewFiles[1]);
+Check("convert each: each file tagged as a part of the book", Audio(mxProbe).StartsWith("mp3 44100 2", StringComparison.Ordinal) && Tag(mxProbe, "title") == "02 Two" && Tag(mxProbe, "album") == "Mixed Parts"
+    && Tag(mxProbe, "track") == "2/3" && Chapters(mxProbe) == "02 Two" && Math.Abs(Seconds(mxProbe) - 6) < 0.3, $"{Audio(mxProbe)} {Tag(mxProbe, "title")} {Tag(mxProbe, "track")} {Chapters(mxProbe)} {Seconds(mxProbe)}");
+Keep(mxNewFiles[0]);
+var mxNewItems = new List<AudioBook> { FileItem(mxNewFiles[0], 6), FileItem(mxNewFiles[1], 6), mxItems[2] };
+var mxNew = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxNewItems.Select(i => FileKey.From(new FileInfo(i.Path).Length, i.Path)).ToList() };
+Check("convert each: not applied until the book is exactly the new files", await combiner.ApplyPendingAsync(new[] { new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems.Take(2).ToList(), Title = "Mixed Parts", FolderTitle = "Mixed Parts", FolderPath = mxDir, DateAdded = DateTime.UtcNow } }) == 0);
+Check("convert each: migration applied", await combiner.ApplyPendingAsync(new[] { mxNew }) == 1);
+Check("convert each: position moved to the same place in the new file", store.Get(user.Id, mxNewItems[1].Id)?.P == TimeSpan.FromSeconds(2).Ticks && store.Get(user.Id, mxItems[1].Id) is null
+    && svc.GetResume(mxNew, user) is { FileIndex: 1, BookPositionTicks: var mxAt } && mxAt == TimeSpan.FromSeconds(8).Ticks);
+var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
+Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
+    && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
+Check("convert each: originals of a book still in several files deleted", combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
+
+// ---------- files already Opus: combined without re-encoding; converting them to Opus has nothing to do
+var opDir = Path.Combine(cvWork, "Author", "Already Opus");
+Directory.CreateDirectory(opDir);
+var opFiles = new[] { Path.Combine(opDir, "01 A.opus"), Path.Combine(opDir, "02 B.opus") };
+await Make(opFiles[0], "sine=frequency=300:duration=3", "-ac", "1", "-c:a", "libopus", "-b:a", "24k");
+await Make(opFiles[1], "sine=frequency=600:duration=2", "-ac", "1", "-c:a", "libopus", "-b:a", "24k");
+var opList = Path.Combine(cvWork, "opus-list.txt");
+File.WriteAllText(opList, FfTools.ConcatList(opFiles));
+var opSourceHash = await PacketHash("-f", "concat", "-safe", "0", "-i", opList);
+var opItems = opFiles.Select((f, i) => FileItem(f, 3 - i)).ToList();
+var opRep = new Folder { Id = Guid.NewGuid(), Path = opDir, Name = "Already Opus" };
+var opBook = new Book { Key = opDir, Id = opRep.Id, LibraryId = libId, Representative = opRep, Files = opItems, Title = "Already Opus", FolderTitle = "Already Opus", Author = "Author", FolderPath = opDir, DateAdded = DateTime.UtcNow, Keys = opItems.Select(_ => (FileKey?)null).ToList() };
+Check("already Opus: nothing to convert", await combiner.StartAsync(opBook, false, AudioFormat.Opus, default) == "The book's files are already Opus.");
+Check("already Opus: combine starts", await combiner.StartAsync(opBook, true, AudioFormat.Opus, default) is null);
+var opStatus = await Done(opBook.Id);
+var opOut = Path.Combine(opDir, "Already Opus.m4b");
+var opProbe = await ProbeAll(opOut);
+Check("already Opus: one m4b with chapters", opStatus.State == "done" && Audio(opProbe) == "opus 48000 1" && Chapters(opProbe) == "01 A|02 B", $"{opStatus.State} {opStatus.Message} {Audio(opProbe)} {Chapters(opProbe)}");
+Check("already Opus: the audio copied, not encoded again", opSourceHash.Length > 0 && await PacketHash("-i", opOut) == opSourceHash);
+Keep(opOut);
+
+// ---------- a conversion that fails at the last step puts everything back
+var fsDir = Path.Combine(cvWork, "Author", "Fail Single");
+Directory.CreateDirectory(fsDir);
+var fsFile = Path.Combine(fsDir, "Fail Single.mp3");
+await Make(fsFile, "sine=frequency=440:duration=3", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
+var fsSize = new FileInfo(fsFile).Length;
+var fsItem = FileItem(fsFile, 3, "Fail Single");
+var fsBook = OneFileBook(fsItem, fsDir, "Fail Single");
+store.Set(user.Id, fsItem.Id, TimeSpan.FromSeconds(1).Ticks, false);
+Directory.CreateDirectory(Path.Combine(fsDir, M4bCombiner.OriginalsFolder, "Fail Single.mp3")); // where the original would go
+Check("convert failure: starts", await combiner.StartAsync(fsBook, false, AudioFormat.Opus, default) is null);
+var fsStatus = await Done(fsBook.Id);
+Check("convert failure: reported", fsStatus.State == "failed" && !string.IsNullOrEmpty(fsStatus.Message), fsStatus.State + " " + fsStatus.Message);
+Check("convert failure: the original back in place, nothing new left", File.Exists(fsFile) && new FileInfo(fsFile).Length == fsSize && !Directory.EnumerateFiles(fsDir, "*.m4b").Any()
+    && !Directory.EnumerateFiles(fsDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(fsDir, M4bCombiner.OriginalsFolder)), string.Join(",", Directory.EnumerateFileSystemEntries(fsDir, "*", SearchOption.AllDirectories)));
+Check("convert failure: progress stays, nothing to carry over", store.Get(user.Id, fsItem.Id)?.P == TimeSpan.FromSeconds(1).Ticks
+    && await combiner.ApplyPendingAsync(new[] { OneFileBook(FileItem(fsFile, 3, "Fail Single"), fsDir, "Fail Single") }) == 0);
+
+// ---------- an ffmpeg without the encoder: a clear message, nothing changed
+if (!OperatingSystem.IsWindows())
+{
+    var noOpus = Path.Combine(cvWork, "ffmpeg-without-opus");
+    File.WriteAllText(noOpus, "#!/bin/sh\nif [ \"$2\" = \"-encoders\" ]; then ffmpeg \"$@\" | grep -v opus; else exec ffmpeg \"$@\"; fi\n");
+    File.SetUnixFileMode(noOpus, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    var noOpusEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? noOpus : m.Name == "get_ProbePath" ? "ffprobe" : Common(m, a));
+    using var noOpusCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, noOpusEncoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
+    Check("no Opus encoder: starts", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Opus, default) is null);
+    for (var w = 0; w < 120 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
+    var noOpusStatus = noOpusCombiner.Status(fsBook.Id);
+    Check("no Opus encoder: says so", noOpusStatus.State == "failed" && noOpusStatus.Message!.StartsWith("This server's ffmpeg can't encode Opus", StringComparison.Ordinal), noOpusStatus.Message);
+    Check("no Opus encoder: nothing changed", File.Exists(fsFile) && !Directory.EnumerateFiles(fsDir, "*", SearchOption.AllDirectories).Any(f => f != fsFile));
+    Check("no Opus encoder: MP3 still possible", await FfTools.HasEncoderAsync(noOpus, "libmp3lame", default) && !await FfTools.HasEncoderAsync(noOpus, "libopus", default));
+}
+
+Directory.Delete(cvWork, true);
 
 // ---------- Audible: an ASIN Audnexus doesn't know (or Audnexus down) is looked up in the catalog, never in a loop
 var asinHttp = new RouteHandler(new Dictionary<string, string>
@@ -1633,6 +1851,17 @@ Jellyfin.Plugin.DogEar.Plugin.Config.ShowRecentlyAddedShelf = true;
 Check("home rows: only the rows that are on are built (New in Your Series alone)",
     homeNewsOnly is { ContinueListening.Count: 0, RecentlyAdded.Count: 0, NewInSeries.Count: 2 } && homeNews!.ContinueListening.Count + homeNews.RecentlyAdded.Count > 0);
 var tools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
+var oneFileInLibrary = index.GetBooks().First(b => b.Files.Count == 1 && b.FolderPath is not null);
+var combineInfo = (await tools.GetCombine(oneFileInLibrary.Id, default)).Value;
+Check("combine or convert API: a one-file book can be converted, not combined", combineInfo is { CannotCombine: not null, CannotConvert: null, FileCount: 1, State: "none" } && combineInfo.Codecs.Length == 0,
+    $"{combineInfo?.CannotCombine} {combineInfo?.CannotConvert} {combineInfo?.Codecs.Length}");
+var unknownFormat = (await tools.StartCombine(oneFileInLibrary.Id, new CombineRequest { OneFile = false, Format = "flac" }, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
+Check("combine or convert API: an unknown format is refused", unknownFormat?.Value is CombineStatusDto { State: "failed" });
+var unreadable = (await tools.StartCombine(oneFileInLibrary.Id, new CombineRequest { OneFile = false, Format = "opus" }, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
+Check("combine or convert API: a file that can't be read is named", (unreadable?.Value as CombineStatusDto)?.Message == "Could not read " + Path.GetFileName(oneFileInLibrary.Files[0].Path) + ".",
+    (unreadable?.Value as CombineStatusDto)?.Message);
+var noBody = (await tools.StartCombine(oneFileInLibrary.Id, null, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
+Check("combine or convert API: no body means one file in AAC, as before", (noBody?.Value as CombineStatusDto)?.Message == "The book is already one file.");
 var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));

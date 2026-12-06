@@ -1274,29 +1274,113 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
-    // ---------------- combine from the edit sheet (admins)
-    {
-        const { w, calls, doc } = await setup('#/home', {
-            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
-            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, OriginalFiles: 0, OriginalBytes: 0 },
-            'Audiobooks/Books': [multi.Book]
-        });
-        await wait(900);
+    // ---------------- combine or convert from the book's ⋮ menu (admins)
+    // Opens a book's Combine screen from its page; returns the screen and the menu entry's text.
+    const openCombineScreen = async (doc, id) => {
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="info"]').click();
+        doc.querySelector('.abp-browser [data-book="' + id + '"] [data-card-act="info"]').click();
         await wait(150);
         doc.querySelector('.abp-book [data-act="more"]').click();
         await wait(50);
+        const entry = [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="combine"]');
+        const label = entry ? entry.textContent : '';
         await pick(doc, 'combine');
         await wait(150);
-        const box = doc.querySelector('.abp-combine-dialog .abp-combine');
-        check('combine offered for multi-file books', box && box.textContent.includes('3 files') && !!box.querySelector('[data-act="combine"]'));
-        box.querySelector('[data-act="combine"]').click();
+        return { box: doc.querySelector('.abp-combine-dialog .abp-combine'), label };
+    };
+    const checkedOf = (box, attr) => [...box.querySelectorAll('[' + attr + '][aria-checked="true"]')].map(b => b.getAttribute(attr));
+    const choose = async (box, attr, value) => { box.querySelector('[' + attr + '="' + value + '"]').click(); await wait(30); };
+    const combineButton = box => box.querySelector('[data-act="combine"]');
+    {
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box, label } = await openCombineScreen(doc, 'book2');
+        check('combine: the menu entry of a multi-file book', /Combine or convert/.test(label), label);
+        check('combine offered for multi-file books', box && box.textContent.includes('3 files (MP3)') && !!combineButton(box));
+        check('combine: one file in AAC by default for MP3 files', checkedOf(box, 'data-one').join() === 'true' && checkedOf(box, 'data-format').join() === 'aac' &&
+            combineButton(box).textContent === 'Combine into one m4b' && !combineButton(box).disabled, combineButton(box).textContent);
+        const mp3 = () => box.querySelector('[data-format="mp3"]');
+        check('combine: the current format is marked, and can still be combined into', /Current/.test(mp3().textContent) && !mp3().disabled &&
+            !/Current/.test(box.querySelector('[data-format="aac"]').textContent));
+        check('combine: three formats with what they mean', box.querySelectorAll('[data-format]').length === 3 && /smallest files/.test(box.querySelector('[data-format="opus"]').textContent) &&
+            /chapter tags/.test(mp3().textContent));
+        await choose(box, 'data-one', 'false');
+        check('combine: keeping the files drops the default format', checkedOf(box, 'data-format').length === 0 && combineButton(box).disabled && combineButton(box).textContent === 'Pick a format');
+        check('combine: files already in a format can\'t be converted to it', mp3().disabled && !box.querySelector('[data-format="opus"]').disabled);
+        await choose(box, 'data-one', 'true');
+        check('combine: one file again brings the default back', checkedOf(box, 'data-format').join() === 'aac');
+        await choose(box, 'data-format', 'opus');
+        check('combine: a picked format names the result', checkedOf(box, 'data-format').join() === 'opus' && combineButton(box).textContent === 'Combine into one Opus m4b');
+        check('combine: the picked row keeps the focus', doc.activeElement === box.querySelector('[data-format="opus"]'));
+        await choose(box, 'data-one', 'false');
+        check('combine: a picked format stays when keeping the files', checkedOf(box, 'data-format').join() === 'opus' && combineButton(box).textContent === 'Convert to Opus');
+        combineButton(box).click();
         await wait(50);
+        const ask = doc.querySelector('.abp-confirm .text').textContent;
+        check('combine: asks first, saying it takes time', /Convert the files of "The Final Empire" to Opus\?/.test(ask) && /few minutes/.test(ask), ask);
         doc.querySelector('.abp-confirm [data-id="ok"]').click();
         await wait(150);
-        check('combine started', posted(calls, 'Audiobooks/Books/book2/Combine').length === 1);
+        const sent = posted(calls, 'Audiobooks/Books/book2/Combine');
+        check('combine started', sent.length === 1);
+        check('combine: sends the files and the format', sent.length === 1 && sent[0].body.OneFile === false && sent[0].body.Format === 'opus', JSON.stringify(sent[0] && sent[0].body));
+        w.close();
+    }
+    {
+        // a book of Opus files is combined in Opus (copied, so quickly)
+        const { w, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['opus'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        check('combine: Opus files are combined in Opus by default', checkedOf(box, 'data-format').join() === 'opus' && combineButton(box).textContent === 'Combine into one Opus m4b');
+        combineButton(box).click();
+        await wait(50);
+        const ask = doc.querySelector('.abp-confirm .text').textContent;
+        check('combine: joining without re-encoding isn\'t said to take long', /into one Opus m4b\?$/.test(ask), ask);
+        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
+        w.close();
+    }
+    {
+        // a one-file book is converted: no format until one is picked, and the server's reason is shown when it says no
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book1/Edit': { ItemId: 'book1', Title: 'Project Hail Mary', FolderTitle: 'Project Hail Mary', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book1/Combine': { State: 'none', FileCount: 1, CannotCombine: 'The book is already one file.', CannotConvert: null, Codecs: ['aac'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [single.Book]
+        });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            if (req.type === 'POST' && /\/Combine$/.test(req.url)) {
+                calls.push({ type: 'POST', path: 'Audiobooks/Books/book1/Combine', body: JSON.parse(req.data), dataType: req.dataType });
+                return Promise.reject({ status: 400, json: () => Promise.resolve({ State: 'failed', Message: 'The book is playing. Stop it first.' }) });
+            }
+            return ajax(req);
+        };
+        await wait(900);
+        const { box, label } = await openCombineScreen(doc, 'book1');
+        check('convert: the menu entry of a one-file book', /Convert format/.test(label) && !/Combine/.test(label), label);
+        check('convert: a one-file book has no choice of files', box && box.textContent.includes('one file (AAC)') && !box.querySelector('[data-one]'));
+        check('convert: no format until one is picked', checkedOf(box, 'data-format').length === 0 && combineButton(box).disabled && combineButton(box).textContent === 'Pick a format');
+        check('convert: not to the format it is in', box.querySelector('[data-format="aac"]').disabled && /Current/.test(box.querySelector('[data-format="aac"]').textContent));
+        await choose(box, 'data-format', 'mp3');
+        check('convert: a picked format', !combineButton(box).disabled && combineButton(box).textContent === 'Convert to MP3');
+        combineButton(box).click();
+        await wait(50);
+        const ask = doc.querySelector('.abp-confirm .text').textContent;
+        check('convert: asks first', /^Convert "Project Hail Mary" to MP3\?/.test(ask), ask);
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(150);
+        const sent = posted(calls, 'Audiobooks/Books/book1/Combine');
+        check('convert: sends one file kept, the format, and reads the answer as JSON', sent.length === 1 && sent[0].body.OneFile === false && sent[0].body.Format === 'mp3' && sent[0].dataType === 'json',
+            JSON.stringify(sent[0]));
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('convert: the server\'s reason when it says no', /The book is playing\. Stop it first\./.test(toasts) && !combineButton(box).disabled, toasts);
         w.close();
     }
 

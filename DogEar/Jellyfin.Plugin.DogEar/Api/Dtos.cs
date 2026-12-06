@@ -335,10 +335,16 @@ public sealed class CombineStatusDto
 
     public string? OutputPath { get; set; }
 
-    /// <summary>Gets or sets why the book can't be combined (null = it can).</summary>
+    /// <summary>Gets or sets why the book can't be combined into one file (null = it can).</summary>
     public string? CannotCombine { get; set; }
 
+    /// <summary>Gets or sets why the book's files can't be combined or converted at all (null = they can).</summary>
+    public string? CannotConvert { get; set; }
+
     public int FileCount { get; set; }
+
+    /// <summary>Gets or sets the codecs of the book's files (aac, mp3, opus, …), each once; empty while a job runs.</summary>
+    public string[] Codecs { get; set; } = Array.Empty<string>();
 
     /// <summary>Gets or sets the number of original files kept aside after an earlier combine (0 = none).</summary>
     public int OriginalFiles { get; set; }
@@ -570,6 +576,15 @@ public sealed class ImageUrlRequest
 public sealed class PositionRequest
 {
     public long BookPositionTicks { get; set; }
+}
+
+public sealed class CombineRequest
+{
+    /// <summary>Gets or sets a value indicating whether the files become one (the default), or each is converted on its own.</summary>
+    public bool OneFile { get; set; } = true;
+
+    /// <summary>Gets or sets the format: aac (the default), opus or mp3.</summary>
+    public string? Format { get; set; }
 }
 
 public sealed class LocateDto
