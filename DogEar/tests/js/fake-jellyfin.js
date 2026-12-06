@@ -43,7 +43,8 @@
  *
  * makePlaybackManager(window, player, options) follows jellyfin-web's playbackmanager.js for one local player: Events
  * wiring as initMediaPlayer, player data kept on the player (getPlayerData returns the player: streamInfo,
- * isChangingStream), _currentPlayer (null or the player), play/playInternal/playAfterBitrateDetect/createStreamInfo,
+ * isChangingStream), _currentPlayer (made when a player first becomes current, as jellyfin-web makes it: a fresh page
+ * has none; then null or the player), play/playInternal/playAfterBitrateDetect/createStreamInfo,
  * onPlaybackChanging (reading currentItem(activePlayer).ServerId first, which throws for a player left current with
  * nothing loaded; playInternal's last catch swallows it, as jellyfin-web's does: nothing plays), onPlaybackStopped
  * (state.NextMediaType and NextItem set before its 'playbackstop' events), onPlaybackError with
@@ -577,7 +578,14 @@ function makePlaybackManager(window, player, options) {
         player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
         playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], failedPlays: []
     };
-    Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: p => { current = p; } });
+    // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
+    // a fresh page has no such property until then.
+    function setCurrent(p) {
+        if (!('_currentPlayer' in pm)) {
+            Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: v => { current = v; } });
+        }
+        current = p;
+    }
 
     // ---- the server's PlaybackInfo, and createStreamInfo
     const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);
@@ -696,7 +704,7 @@ function makePlaybackManager(window, player, options) {
 
     // ---- starting, stopping, errors
     function onPlaybackStarted(streamInfo, source) {
-        current = player;
+        setCurrent(player);
         player.streamInfo = streamInfo;
         streamInfo.playbackStartTimeTicks = Date.now() * 10000;
         player.audioStreamIndex = source ? source.DefaultAudioStreamIndex : null;
@@ -711,7 +719,7 @@ function makePlaybackManager(window, player, options) {
         pm.messages.push('ErrorDefault');
         if (current) {
             player.destroy();
-            current = null;
+            setCurrent(null);
         }
         Events.trigger(pm, 'playbackcancelled');
         return window.Promise.reject(e);
@@ -735,7 +743,7 @@ function makePlaybackManager(window, player, options) {
         if (!mine) {
             return promise.then(() => {
                 if (current) {
-                    current = null;
+                    setCurrent(null);
                 }
                 pm.messages.push('ErrorPlayerNotFound');
             });
@@ -803,7 +811,7 @@ function makePlaybackManager(window, player, options) {
         if (!nextItem) {
             player.streamInfo = null;
             player.destroy();
-            current = null;
+            setCurrent(null);
         }
         if (errorOccurred) {
             pm.messages.push('PlaybackError' + displayErrorCode);

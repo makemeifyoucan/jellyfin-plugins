@@ -912,9 +912,11 @@
         }
 
         // Hooked at this player's first play, the earliest it can be left over. Its play() runs and answers as it is.
+        // A fresh page's playbackManager has no _currentPlayer yet (jellyfin-web makes it once this first play has
+        // landed), so it isn't asked for here: leftover reads it whenever it is there.
         function watchPlaybackManager() {
             var pm = deps.playbackManager;
-            if (watchedPm || !pm || typeof pm.play !== 'function' || !('_currentPlayer' in pm)) {
+            if (watchedPm || !pm || typeof pm.play !== 'function') {
                 return;
             }
             watchedPm = pm;

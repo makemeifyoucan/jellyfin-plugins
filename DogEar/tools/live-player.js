@@ -5,8 +5,8 @@
 // (Before a release, again with every plugin installed: ./tools/live-server.sh with no setting.)
 // Plays Long Book (two MP3 files of about 165 s) the way a listener does and checks what jellyfin-web, the server and
 // DogEar make of it: direct play across files, speed, smart rewind, the sleep fade and voice boost, a transcode, Jellyfin
-// Desktop's device profile and the book's end. (Its files are long enough that a stop lands clear of the server's rules
-// for a stop near a file's start or end.) Puts the book back as found.
+// Desktop's device profile, the book's end and a leftover player after a video. (Its files are long enough that a stop
+// lands clear of the server's rules for a stop near a file's start or end.) Puts the book back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -144,10 +144,17 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         check('registered as a player, ahead of Jellyfin\'s audio player', players.indexOf('dogearplayer:-0.5') >= 0 && players.indexOf('dogearplayer:-0.5') < players.indexOf('htmlaudioplayer:1'), players);
 
         // 2. Play from the home page: DogEar's player plays the first file directly; Jellyfin's own player stays idle.
-        await playBook();
+        // The page's first play: DogEar watches playbackManager from it on (for a leftover player, step 12), though a
+        // fresh page's playbackManager has no current player yet.
+        await playBook(() => {
+            const pm = window.__dogearPlayer.deps.playbackManager;
+            window.__fresh = { current: '_currentPlayer' in pm, play: pm.play };
+        });
         await playingItem(f1);
         let n = await look();
         check('Play: the first file plays directly on DogEar\'s player; Jellyfin\'s own player idle', n.player === 'dogearplayer' && n.item === f1 && n.method === 'DirectPlay' && !n.ownPlaying, n);
+        const fresh = await page.evaluate(() => ({ currentBefore: window.__fresh.current, watched: window.__dogearPlayer.deps.playbackManager.play !== window.__fresh.play }));
+        check('Play: the page\'s first play, and DogEar watches playbackManager from it on', fresh.watched, fresh);
         check('Play: the speed saved for the book (1x)', n.el.rate === 1, n.el);
 
         // 3. Speed through jellyfin-web (its speed menu, remote control): the player plays at it and DogEar saves it.
@@ -291,6 +298,20 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         b = await book();
         check('the book\'s end: nothing playing, and the book finished', !n.player && !n.server && b.finished, { n, b });
         check('the book\'s end: the last file\'s stop report says its end', stops(f2, desktopFrom).length >= 1 && stops(f2, desktopFrom).every(r => near(r.pos, files[1].rt, 0.3)), stops(f2, desktopFrom));
+
+        // 12. jellyfin-web #8900: a video the Android app plays in its own player leaves DogEar's player current with
+        // nothing loaded, and jellyfin-web's next play fails on it. Set up here by hand, on a page whose first play was
+        // the book: DogEar lets go of it, and the next play plays.
+        await page.evaluate(() => { const hub = window.__dogearPlayer; hub.deps.playbackManager._currentPlayer = hub.player; });
+        const leftoverFrom = playerLog.length;
+        await page.evaluate(async id => {
+            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
+            await window.__dogearPlayer.deps.playbackManager.play({ items: [item] });
+        }, f1);
+        await playingItem(f1);
+        check('a leftover player (jellyfin-web #8900): let go, and the next play plays', playerLog.slice(leftoverFrom).some(l => /let go of the leftover player "before play"/.test(l)), playerLog.slice(leftoverFrom));
+        await pm('stop');
+        await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
 
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);
         check('no script errors', errors.length === 0, errors);

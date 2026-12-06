@@ -1107,8 +1107,10 @@ function done(t, name) {
     // ---------------------------------------------------------------- Jellyfin's bugs: a leftover player after a video
     {
         // The Android app: a video started while a book plays goes to the app's own player, which never becomes current.
+        // The book is the first play since the page loaded, when playbackManager has no _currentPlayer yet.
         const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
         const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
+        check('leftover: a fresh page\'s playbackManager has no current player yet', !('_currentPlayer' in t.pm));
         await t.pm.play({ items: [A] });
         await turns();
         t.media.advance(t.el(), 5);
