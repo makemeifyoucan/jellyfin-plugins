@@ -621,6 +621,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="stream-speed">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamSpeed"><span>Playback speed back to 1x after a quality, audio or subtitle change</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Changing the quality, the audio track or a burned-in subtitle while a video plays faster or slower puts it back at normal speed, and the speed menu shows 1x, though the next video plays at your speed again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Each of these changes makes the player load the video again, and a video loaded again starts at normal speed. Jellyfin sets your speed again only when the next video starts, not after such a reload; the same happens when Jellyfin switches a video that failed to play to a converted one. The fix sets your speed again as soon as the reloaded video plays. A speed you pick while it loads is kept, and SyncPlay's own speed changes are left alone. Every browser, and the Android app with its Web player; the app's own player, which no plugin can reach, has a similar report (jellyfin-android #1023). Not reported to Jellyfin for the web player.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
