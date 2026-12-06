@@ -705,6 +705,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="keep-sign-in">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixKeepSignIn"><span>Signed out when the server can't answer for a moment as Jellyfin opens</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Opening or reloading Jellyfin while the server can't answer for a moment (an error from a proxy in front of it, a dropped connection, a page reloaded quickly in some browsers) forgets your sign-in, and you have to sign in again.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>As it opens, Jellyfin checks that your saved sign-in still works, and forgets it if the check fails for any reason, not only when the server refuses it. The fix asks the server again, for up to a minute and a half while Jellyfin shows its loading circle, and lets Jellyfin forget the sign-in only if the server refuses it or still can't answer. Every browser and the Android app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8905" target="_blank" rel="noopener">jellyfin-web #8905</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                             </tbody>
                         </table>
                     </div>
