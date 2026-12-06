@@ -600,7 +600,8 @@
     // The player is looked at when something happens to the element (a file loaded or emptied, play, pause, a seek, a
     // speed change, the end) or to Jellyfin's playback (a start, a stop), and at the next moment that matters: each check
     // that waits names its moment (notYet), and nextMoment adds the timer's and the book's (the next chapter, the sleep
-    // timer's end, the up-next countdown). The book's end is Jellyfin's stop at the end of its last file. While the player
+    // timer's end, the book's end, the up-next countdown). While credits are skipped the book ends where its end credits
+    // start (that moment); otherwise its end is Jellyfin's stop at the end of its last file. While the player
     // is open its time is shown each second of the stream (timeupdate). A slow check stays as a safety net, for an
     // element swapped without events.
     var SAFETY_MS = 10000;
@@ -675,8 +676,8 @@
     }
 
     // How long until the next moment that matters, in ms (-1: none): those the checks named (notYet), the sleep timer
-    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter
-    // and the up-next countdown (positions, at the element's speed).
+    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter,
+    // the book's end and the up-next countdown (positions, at the element's speed).
     function nextMoment() {
         var now = Date.now(), at = wakeTimes;
         wakeTimes = [];
@@ -703,10 +704,8 @@
             if (sleep && sleep.mode === 'chapter' && sleep.end) {
                 marks.push(sleep.end - TICKS / 2);
             }
-            var credits = skippedCreditsStart(d), end = credits >= 0 ? credits : bookEnd(d);
-            if (credits >= 0) {
-                marks.push(credits - TICKS / 2);
-            }
+            var end = bookEnd(d);
+            marks.push(end - TICKS / 2); // where skipped end credits start, the book ends (checkCreditsAndUpNext)
             if (autoNext(d)) {
                 var countdown = countdownSeconds();
                 marks.push(end - countdown * r * TICKS, end - (countdown + 15) * TICKS);
@@ -756,10 +755,15 @@
         }
     }
 
-    // Where the book ends: its measured length, or, on its last file played directly, where the element ends that file: a
-    // VBR file's real length can fall short of the one Jellyfin measured (see the 'ended' handler), and Up next counts
-    // down to the real end. A transcoded stream doesn't know its file's length.
+    // Where the book ends: where its end credits start while they are skipped (skippedCreditsStart). Otherwise its
+    // measured length, or, on its last file played directly, where the element ends that file: a VBR file's real length
+    // can fall short of the one Jellyfin measured (see the 'ended' handler), and Up next counts down to the real end. A
+    // transcoded stream doesn't know its file's length.
     function bookEnd(d) {
+        var credits = skippedCreditsStart(d);
+        if (credits >= 0) {
+            return credits;
+        }
         var a = audioEl(), last = d.Files.length - 1, len = a ? a.duration : NaN;
         if (state.fileIndex === last && len > 0 && isFinite(len) && a.src === state.src && isDirect(a.src)) {
             return fileStart(last) + Math.floor(len * TICKS);
@@ -801,7 +805,7 @@
         if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !notYet(allowed.at + 3000)))) {
             state.creditsAllowed = allowed = null;
         }
-        var credits = skippedCreditsStart(d), end = credits >= 0 ? credits : bookEnd(d);
+        var credits = skippedCreditsStart(d) >= 0, end = bookEnd(d);
         if (pos < end - (countdownSeconds() + 15) * TICKS) {
             state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
             if (state.upNextCancelled === d.Book.Id) {
@@ -819,7 +823,7 @@
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             goChapter(to, true); // opening credits: on to the first real chapter
-        } else if (credits >= 0 && pos >= credits - TICKS / 2) {
+        } else if (credits && pos >= end - TICKS / 2) {
             bookEnded(true); // the end credits: the book is over
         }
     }
@@ -835,7 +839,7 @@
 
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. At the end credits, with no next book, playback
-    // stops there. (The server counts Jellyfin's stop report there as the end too, see PlaybackMonitor.AtSkippedCredits.)
+    // stops there. (The server counts Jellyfin's stop report there as the end too, see BookService.AtSkippedCredits.)
     function bookEnded(atCredits) {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
@@ -845,7 +849,7 @@
         var next = autoNext(d);
         hideUpNext();
         if (atCredits && !next && audioEl()) {
-            control('Stop');
+            askStop();
             toast('Finished: ' + d.Book.Title);
         }
         api.post('Books/' + d.Book.Id + '/Finished').catch(function () {}).then(function () {

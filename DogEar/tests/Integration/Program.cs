@@ -1051,6 +1051,11 @@ svc.ResetProgress(ecBook, user);
 Raise("PlaybackStopped", Stop(ecFile, 57 - SecMin(10)));
 rp = svc.GetResume(ecBook, user);
 Check("end credits skipped: a stop 10 s before them is not the end", !rp.IsFinished && rp.PositionTicks == TimeSpan.FromMinutes(57 - SecMin(10)).Ticks, $"{rp.IsFinished} {rp.PositionTicks}");
+svc.SetPosition(ecBook, user, TimeSpan.FromMinutes(57).Ticks); // "Mark listened up to here" on the last chapter
+Check("end credits skipped: listened up to them finishes the book", svc.GetResume(ecBook, user).IsFinished);
+svc.SetPosition(ecBook, user, TimeSpan.FromMinutes(56).Ticks);
+Check("end credits skipped: listened up to a minute before them doesn't", !svc.GetResume(ecBook, user).IsFinished);
+svc.ResetProgress(ecBook, user);
 cfg16.SkipCredits = false;
 await Task.Delay(20);
 Raise("PlaybackStopped", Stop(ecFile, 58));

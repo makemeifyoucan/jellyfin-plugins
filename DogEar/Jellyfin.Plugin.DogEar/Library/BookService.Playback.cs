@@ -255,12 +255,20 @@ public sealed partial class BookService
         Plugin.Config.SkipCredits && Credits.FirstEndCredits(GetChapters(book, out _)) is { } credits ? credits.BookStartTicks : null;
 
     /// <summary>
+    /// Whether a position in the book (book ticks) is its end because its end credits are skipped: at their start or
+    /// later, or up to <see cref="ResumeCalculator.EndToleranceTicks"/> before it (the player ends the book half a
+    /// second short).
+    /// </summary>
+    public bool AtSkippedCredits(Book book, long bookTicks) =>
+        SkippedCreditsStart(book) is long start && bookTicks >= start - ResumeCalculator.EndToleranceTicks;
+
+    /// <summary>
     /// Playback reached the book's end in the file at <paramref name="fileIndex"/> (where its skipped end credits start,
-    /// see <see cref="SkippedCreditsStart"/>): that file and the files after it, all end credits, are finished.
+    /// see <see cref="AtSkippedCredits"/>): that file and the files after it, all end credits, are finished.
     /// </summary>
     public void FinishFrom(Book book, User user, int fileIndex)
     {
-        for (var i = Math.Max(0, fileIndex); i < book.Files.Count; i++)
+        for (var i = fileIndex; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
             SetFileProgress(book, user, f.Id, f.RunTimeTicks ?? 0, true, book.KeyAt(i));
@@ -327,6 +335,11 @@ public sealed partial class BookService
         var wasFinished = GetResume(book, user).IsFinished;
         var total = book.DurationTicks;
         bookPositionTicks = Math.Clamp(bookPositionTicks, 0, Math.Max(0, total));
+        if (AtSkippedCredits(book, bookPositionTicks))
+        {
+            bookPositionTicks = total; // listened up to the end credits, which are skipped: the whole book
+        }
+
         long acc = 0;
         var now = DateTime.UtcNow;
         for (var i = 0; i < book.Files.Count; i++)
