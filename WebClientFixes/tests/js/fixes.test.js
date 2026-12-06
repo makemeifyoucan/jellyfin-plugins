@@ -301,36 +301,34 @@ function fakePm(extra = {}) {
         // (__dogearStop, so it never wraps twice). The fixes' wrappers on top keep those marks, and still call it.
         const events = jellyfinEvents(), calls = [];
         const pm = fakePm({ seekMs() {}, seek() {}, stop() {} });
-        const mark = (obj, name) => {
-            const inner = obj[name];
-            obj[name] = function () { calls.push(name); return inner.apply(this, arguments); };
-            obj[name].__otherMark = true;
-            return obj[name];
-        };
-        let marked;
         const shell = { updateMediaSession() {}, hideMediaSession() {} };
+        let shared, marked;
         const { w } = await setup(['app-notification', 'nowplaying-stop', 'stream-stop', 'stream-position', 'wake-audio'], { before: win => {
             win.NativeInterface = {};
-            marked = { trigger: mark(events, 'trigger'), seekMs: mark(pm, 'seekMs'), seek: mark(pm, 'seek'), stop: mark(pm, 'stop'),
-                update: mark(shell, 'updateMediaSession'), hide: mark(shell, 'hideMediaSession'), source: mark(win.AudioContext.prototype, 'createMediaElementSource') };
+            shared = [[events, 'trigger'], [pm, 'seekMs'], [pm, 'seek'], [pm, 'stop'], [shell, 'updateMediaSession'], [shell, 'hideMediaSession'],
+                [win.AudioContext.prototype, 'createMediaElementSource']];
+            marked = shared.map(([obj, name]) => {
+                const inner = obj[name];
+                obj[name] = function () { calls.push(name); return inner.apply(this, arguments); };
+                obj[name].__otherMark = true;
+                return obj[name];
+            });
             win.Events = events;
             win.NativeShell = shell;
             win.NavigationHelper = { playbackManager: pm };
         } });
         await wait(50);
-        const now = { trigger: w.Events.trigger, seekMs: pm.seekMs, seek: pm.seek, stop: pm.stop, update: shell.updateMediaSession,
-            hide: shell.hideMediaSession, source: w.AudioContext.prototype.createMediaElementSource };
-        const names = Object.keys(marked);
-        check('wrappers: every one of those shared functions wrapped by a fix, on top of the other script\'s', names.every(n => now[n] !== marked[n]),
-            names.filter(n => now[n] === marked[n]).join());
-        check('wrappers: ...and each keeps the other script\'s mark', names.every(n => now[n].__otherMark === true), names.filter(n => now[n].__otherMark !== true).join());
-        w.Events.trigger({}, 'nothing', []);
+        const now = shared.map(([obj, name]) => obj[name]), names = shared.map(([, name]) => name);
+        check('wrappers: every one of those shared functions wrapped by a fix, on top of the other script\'s', now.every((f, i) => f !== marked[i]),
+            names.filter((n, i) => now[i] === marked[i]).join());
+        check('wrappers: ...and each keeps the other script\'s mark', now.every(f => f.__otherMark === true), names.filter((n, i) => now[i].__otherMark !== true).join());
+        events.trigger({}, 'nothing', []);
         pm.seekMs(1000);
         pm.seek(1000);
         pm.stop();
         shell.updateMediaSession({ action: 'timeupdate' });
         shell.hideMediaSession();
-        check('wrappers: ...and still calls it', ['trigger', 'seekMs', 'seek', 'stop', 'updateMediaSession', 'hideMediaSession'].every(n => calls.indexOf(n) >= 0), calls.join());
+        check('wrappers: ...and still calls it', names.slice(0, 6).every(n => calls.indexOf(n) >= 0), calls.join()); // (not an AudioContext's: no element)
         w.close();
     });
     test('set-up', async check => {
@@ -7858,7 +7856,8 @@ function fakePm(extra = {}) {
     // hands it to the player, which sets its source (_currentPlayOptions, currentSrc: the change's, or with opts.firstLast
     // the first's, its source set after); then the first play settles and onPlaybackStarted puts the first stream back
     // (unless opts.kept: a Jellyfin that keeps the change), stamps its start, and fires the player's playbackstart and
-    // playbackManager's. Jellyfin's own listener on the player's playbackstart notes the stream it sees.
+    // playbackManager's. Jellyfin's own listener on the player's playbackstart notes the stream it sees. opts.noChange: the
+    // first play settles with no change made.
     async function earlyChange(fixes, opts = {}) {
         const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); } });
         const ev = s.w.Events, pm = fakePm(), seen = [];
@@ -7872,8 +7871,10 @@ function fakePm(extra = {}) {
         player.streamInfo = first;
         setSource(first);
         // changeStream before it settles: setSrcIntoPlayer
-        player.streamInfo = change;
-        setSource(change);
+        if (!opts.noChange) {
+            player.streamInfo = change;
+            setSource(change);
+        }
         if (opts.firstLast) { setSource(first); }
         // the first play settles: onPlaybackStarted
         if (!opts.kept) { player.streamInfo = first; }
@@ -7900,18 +7901,13 @@ function fakePm(extra = {}) {
         // A Jellyfin that keeps the change: a clean pass. The first stream's source set last (its player waited longer for
         // it): the first stream plays, and Jellyfin's books are right. A reload of another item; another plugin's player;
         // an item's first play with no change: all left as Jellyfin has them, nothing counted or judged.
-        const runs = await Promise.all([{ kept: true }, { firstLast: true }, { otherItem: true }, { player: { id: 'otherplayer', name: 'Other Player' } }].map(o => earlyChange('f=&c=stream-early', o)));
-        const [kept, firstLast, otherItem, other] = runs;
+        const runs = await Promise.all([{ kept: true }, { firstLast: true }, { otherItem: true }, { player: otherPlayer() }, { noChange: true }].map(o => earlyChange('f=&c=stream-early', o)));
+        const [kept, firstLast, otherItem, other, noChange] = runs;
         check('stream-early check: Jellyfin keeping the change: a clean pass', kept.player.streamInfo === kept.change && checks(kept.posts).join() === 'stream-early:clean' && !appliedCount(kept.w, 'stream-early'), checks(kept.posts).join());
         check('stream-early: the first stream\'s source set last: the first stream left as the player\'s, nothing judged', firstLast.player.streamInfo === firstLast.first && !checks(firstLast.posts).length && !appliedCount(firstLast.w, 'stream-early'), checks(firstLast.posts).join());
-        check('stream-early: a reload of another item, or another plugin\'s player: left alone', [otherItem, other].every(t => t.player.streamInfo === t.first && !checks(t.posts).length && !appliedCount(t.w, 'stream-early')),
-            [otherItem, other].map(t => checks(t.posts).join()).join(' | '));
-        const s = await setup('f=stream-early', { before: win => { win.Events = jellyfinEvents(); } });
-        const first = { item: { Id: 'film1' }, url: 'http://srv/Videos/film1/stream.mkv?Static=true' };
-        const player = { id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, streamInfo: first, _currentPlayOptions: first, currentSrc: () => first.url };
-        s.w.Events.trigger(player, 'playbackstart', [{}]);
-        check('stream-early: an item\'s first play with no change: left alone', player.streamInfo === first && !appliedCount(s.w, 'stream-early'));
-        runs.concat([s]).forEach(t => t.w.close());
+        check('stream-early: a reload of another item, another plugin\'s player, or an item\'s first play with no change: left alone', [otherItem, other, noChange].every(t => t.player.streamInfo === t.first && !checks(t.posts).length && !appliedCount(t.w, 'stream-early')),
+            [otherItem, other, noChange].map(t => checks(t.posts).join()).join(' | '));
+        runs.forEach(t => t.w.close());
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)

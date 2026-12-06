@@ -391,10 +391,9 @@
         }
     }
 
-    // wrapper, a fix's function put in place of original, given original's own enumerable properties that it hasn't
-    // itself: the marks another script left on the function it put there (one wrapping a shared method before this
-    // one, marking its wrapper so it can find it on top, or so it won't wrap twice) stay where that script looks,
-    // whichever of the two wrapped first. Every wrapper a fix puts in place goes through here.
+    // wrapper, put in place of original, given original's own enumerable properties it hasn't itself: the marks another
+    // script left on its wrapper of a shared method (to find it on top, or not to wrap twice) stay where it looks,
+    // whichever of the two wrapped first. Every wrapper a fix puts in place goes through here, at its assignment.
     function keepMarks(wrapper, original) {
         if (typeof original === 'function') {
             try {
@@ -456,13 +455,12 @@
         if (typeof original !== 'function') {
             return false;
         }
-        obj[name] = function () {
+        obj[name] = keepMarks(function () {
             try {
                 before(this, arguments);
             } catch (e) { /* the original runs all the same */ }
             return original.apply(this, arguments);
-        };
-        keepMarks(obj[name], original);
+        }, original);
         return true;
     }
 
@@ -525,18 +523,12 @@
             return;
         }
         if (!xhrOpenFns) {
-            var fns = xhrOpenFns = [], open = proto.open;
-            proto.open = function (method, url) {
-                // open() itself turns them into strings, failing the same way
-                var m = String(method).toUpperCase(), u = String(url);
-                for (var i = 0; i < fns.length; i++) {
-                    try {
-                        fns[i](this, m, u);
-                    } catch (e) { /* the request goes on as it was */ }
-                }
-                return open.apply(this, arguments);
-            };
-            keepMarks(proto.open, open);
+            var fns = xhrOpenFns = [];
+            beforeMethod(proto, 'open', function (self, args) {
+                // as open() itself turns them into strings (one that can't be fails there the same way)
+                var m = String(args[0]).toUpperCase(), u = String(args[1]);
+                callEach(fns, [self, m, u]);
+            });
         }
         xhrOpenFns.push(fn);
     }
@@ -596,7 +588,7 @@
     }
 
     function fetchWrapper(f) {
-        window.fetch = function (input, init) {
+        window.fetch = keepMarks(function (input, init) {
             var args = arguments;
             for (var i = 0; i < fetchSendFns.length; i++) {
                 try {
@@ -629,8 +621,7 @@
                 } catch (e) { /* the caller gets it as it was */ }
             }
             return result;
-        };
-        keepMarks(window.fetch, f);
+        }, f);
     }
 
     function noteFetch(result, input, init) {
@@ -810,7 +801,7 @@
                 }
                 return on.apply(this, arguments);
             };
-            ev.on = watched;
+            ev.on = keepMarks(watched, on);
         });
     });
 
@@ -926,14 +917,14 @@
     // it plays itself): each fix that steps into it wraps it once per player (mark: set on the player).
     // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
     // earlier fix's wrapper) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
-    // handler failing before it calls play() lets the play go on as if that fix weren't there.
+    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it wrapped it now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
-            return;
+            return false;
         }
         player[mark] = true;
         var before = player.play;
-        player.play = function () {
+        player.play = keepMarks(function () {
             var self = this, args = arguments, called = false;
             var play = function () {
                 called = true;
@@ -947,8 +938,8 @@
                 }
                 return play();
             }
-        };
-        keepMarks(player.play, before);
+        }, before);
+        return true;
     }
 
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
@@ -976,7 +967,7 @@
         }
         if (!triggerWrapper) {
             var original = ev.trigger;
-            triggerWrapper = ev.trigger = function (obj, eventType, args) {
+            triggerWrapper = ev.trigger = keepMarks(function (obj, eventType, args) {
                 var handle = triggerHandlers[eventType];
                 if (!handle) {
                     return original.apply(this, arguments);
@@ -997,8 +988,7 @@
                     } catch (x) { /* no console */ }
                     return dispatch();
                 }
-            };
-            keepMarks(triggerWrapper, original);
+            }, original);
         }
         var before = triggerHandlers[type];
         triggerHandlers[type] = !before ? handler : function (obj, args, dispatch) {
@@ -1095,7 +1085,7 @@
         if (!invalidateFns) {
             invalidateFns = [];
             clientInvalidate = client.invalidateQueries;
-            client.invalidateQueries = function (filters) {
+            client.invalidateQueries = keepMarks(function (filters) {
                 var afters = [];
                 invalidateFns.forEach(function (f) {
                     try {
@@ -1105,8 +1095,7 @@
                 var result = clientInvalidate.apply(this, arguments);
                 callEach(afters.filter(function (after) { return typeof after === 'function'; }), []);
                 return result;
-            };
-            keepMarks(client.invalidateQueries, clientInvalidate);
+            }, clientInvalidate);
         }
         invalidateFns.push(fn);
     }
@@ -1277,22 +1266,17 @@
         if (!viewRenderFns) {
             viewRenderFns = [];
             var found = function (query, view, beforeView, observer) {
-                var optimistic = observer.getOptimisticResult;
-                if (observer.__wcfRenders || typeof optimistic !== 'function' || typeof observer.getCurrentQuery !== 'function') {
+                if (observer.__wcfRenders || typeof observer.getOptimisticResult !== 'function' || typeof observer.getCurrentQuery !== 'function') {
                     return; // heard at its renders already, or an observer of another shape
                 }
                 observer.__wcfRenders = true;
-                observer.getOptimisticResult = function (options) {
-                    try {
-                        var shown = this.getCurrentQuery();
-                        var next = shown && options && options.queryHash !== shown.queryHash ? libraryView(options.queryKey) : null;
-                        if (next) {
-                            callEach(viewRenderFns, [next, libraryView(shown.queryKey), this, options]);
-                        }
-                    } catch (e) { /* as jellyfin-web renders it */ }
-                    return optimistic.apply(this, arguments);
-                };
-                keepMarks(observer.getOptimisticResult, optimistic);
+                beforeMethod(observer, 'getOptimisticResult', function (self, args) {
+                    var options = args[0], shown = self.getCurrentQuery();
+                    var next = shown && options && options.queryHash !== shown.queryHash ? libraryView(options.queryKey) : null;
+                    if (next) {
+                        callEach(viewRenderFns, [next, libraryView(shown.queryKey), self, options]);
+                    }
+                });
                 libraryObserver = observer;
                 callEach(viewRenderFns, [view, null, observer, observer.options]);
             };
@@ -1360,25 +1344,22 @@
             if (!AC || !AC.prototype || AC.prototype.__wcfHooked || typeof AC.prototype.createMediaElementSource !== 'function') {
                 return;
             }
-            var orig = AC.prototype.createMediaElementSource;
             AC.prototype.__wcfHooked = true;
-            AC.prototype.createMediaElementSource = function (el) {
-                var source = orig.apply(this, arguments);
+            afterMethod(AC.prototype, 'createMediaElementSource', null, function (context, args) {
+                var el = args[0];
                 if (!jellyfinMedia(el)) {
-                    return source; // another plugin's element: its context isn't Jellyfin's
+                    return; // another plugin's element: its context isn't Jellyfin's
                 }
-                var i = contexts.indexOf(this), first = i < 0;
+                var i = contexts.indexOf(context), first = i < 0;
                 if (first) {
-                    i = contexts.push(this) - 1;
+                    i = contexts.push(context) - 1;
                     routes[i] = [];
                 }
                 if (routes[i].indexOf(el) < 0) {
                     routes[i].push(el);
                 }
-                callEach(routeFns, [this, el, first]);
-                return source;
-            };
-            keepMarks(AC.prototype.createMediaElementSource, orig);
+                callEach(routeFns, [context, el, first]);
+            });
         });
     }
 
@@ -1500,7 +1481,7 @@
 
     function hookStalePlayer(pm) {
         var play = pm.play;
-        pm.play = function (options) {
+        pm.play = keepMarks(function (options) {
             if (checking('stale-player')) {
                 noteInterruption(pm, options);
             }
@@ -1524,8 +1505,7 @@
             return afterSettling(function () {
                 return play.apply(self, args);
             }, settled);
-        };
-        keepMarks(pm.play, play);
+        }, play);
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
         // asynchronous bitrate detection), and it announces that stop: look then. Played by id, the item wasn't at hand
         // in play(): the stop also says what plays next. A stop that names a next item starts a change of item.
@@ -2462,12 +2442,11 @@
         if (!cast.__wcfRejoin && typeof cast.onSessionConnected === 'function') {
             cast.__wcfRejoin = true;
             var connect = cast.onSessionConnected, lastId = null;
-            cast.onSessionConnected = function (session) {
+            cast.onSessionConnected = keepMarks(function (session) {
                 var id = (session && session.sessionId) || null, again = !!id && id === lastId && this.deviceState === CAST_ACTIVE;
                 lastId = id;
                 return again ? rejoinSession(this, connect, arguments) : connect.apply(this, arguments);
-            };
-            keepMarks(cast.onSessionConnected, connect);
+            }, connect);
             // The receiver started playing, while checking: no reconnect 10 s later, still in the session the cast player
             // was last handed, is a clean pass (one clears this look; a cast stopped and a new one started meanwhile
             // says nothing).
@@ -2490,14 +2469,13 @@
             player.__wcfSeek = true;
             var seek = player.seek;
             // An unknown position goes out as JSON's null, which the receiver seeks to: 0:00.
-            player.seek = function (position) {
+            player.seek = keepMarks(function (position) {
                 if (repairing('cast-rejoin') && isNaN(parseInt(position, 10))) {
                     applied('cast-rejoin', 'dropped a seek to an unknown position, which the Chromecast would take as 0:00');
                     return undefined;
                 }
                 return seek.apply(this, arguments);
-            };
-            keepMarks(player.seek, seek);
+            }, seek);
         }
     }
 
@@ -2568,7 +2546,7 @@
         if (typeof send !== 'function') {
             return;
         }
-        shell.updateMediaSession = function (info) {
+        shell.updateMediaSession = keepMarks(function (info) {
             var ours = !!info && typeof info === 'object' && info.isLocalPlayer && /^[0-9a-f]{32}$/i.test(info.itemId) && audioPlayerCurrent();
             if (!ours) {
                 notifyShown = null; // another plugin's player, or a remote one
@@ -2577,8 +2555,7 @@
             var sent = atSpeed(info);
             notifyShown = info;
             return send.call(shell, sent);
-        };
-        keepMarks(shell.updateMediaSession, send);
+        }, send);
         afterMethod(shell, 'hideMediaSession', null, function () {
             notifyShown = null;
         });
@@ -2611,13 +2588,12 @@
         if (typeof seekMs !== 'function') {
             return;
         }
-        pm.seekMs = function (ms) {
+        pm.seekMs = keepMarks(function (ms) {
             if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1 && audioPlayerCurrent()) {
                 return seekMs.call(pm, Math.round(ms * notifyRate));
             }
             return seekMs.apply(pm, arguments);
-        };
-        keepMarks(pm.seekMs, seekMs);
+        }, seekMs);
     }
 
     FIXES['app-notification'] = function () {
@@ -2880,7 +2856,7 @@
             if (typeof original !== 'function') {
                 return;
             }
-            client[name] = function (options) {
+            client[name] = keepMarks(function (options) {
                 var self = this, args = arguments, tries = 0, hash;
                 try { // the hash the call files the query under, for looking it up without a scan of the cache
                     hash = options.queryHash || client.defaultQueryOptions(options).queryHash;
@@ -2920,7 +2896,7 @@
                     });
                 };
                 return attempt();
-            };
+            }, original);
         });
     }
 
@@ -4229,7 +4205,7 @@
             return false;
         }
         if (!subscribe.__wcfSessions) {
-            proto.subscribe = function (types, onMessage) {
+            proto.subscribe = keepMarks(function (types, onMessage) {
                 var args = arguments;
                 if (Array.isArray(types) && types.indexOf('Sessions') >= 0 && typeof onMessage === 'function') {
                     args = Array.prototype.slice.call(arguments);
@@ -4242,8 +4218,7 @@
                     };
                 }
                 return subscribe.apply(this, args);
-            };
-            keepMarks(proto.subscribe, subscribe);
+            }, subscribe);
             proto.subscribe.__wcfSessions = true;
             W.found.sessionMessages = true;
         }
@@ -4773,7 +4748,7 @@
             return play.apply(this, arguments);
         };
         shufflePlay.__wcfShuffle = true;
-        pm.play = shufflePlay;
+        pm.play = keepMarks(shufflePlay, play);
     }
 
     FIXES['shuffle-order'] = function () {
@@ -5158,7 +5133,7 @@
                 return orig.apply(player, arguments);
             };
             player.__wcfCurrentTime = { orig: orig, wrapper: wrapper, own: Object.prototype.hasOwnProperty.call(player, 'currentTime') };
-            player.currentTime = wrapper;
+            player.currentTime = keepMarks(wrapper, orig);
         }
         return true;
     }
@@ -5499,7 +5474,7 @@
         if (typeof stop !== 'function') {
             return;
         }
-        pm.stop = function (player) {
+        pm.stop = keepMarks(function (player) {
             var p = null;
             try {
                 p = player || pm.getCurrentPlayer();
@@ -5514,15 +5489,13 @@
                     stopAsked = null;
                 }
             });
-        };
-        keepMarks(pm.stop, stop);
+        }, stop);
         onPlaybackEvent(pm, 'playbackstop', function () {
             stopsHeard++;
         });
         onPlayerStart(function (player) {
-            if (jellyfinPlayer(player) && !player.__wcfStop) {
+            if (jellyfinPlayer(player) && onPlay(player, '__wcfStop', stopPlay)) {
                 player.__wcfStream = player.streamInfo || null; // its first stream, played before it was wrapped
-                onPlay(player, '__wcfStop', stopPlay);
             }
         });
         onTrigger('stopped', onStopped);
@@ -5558,16 +5531,16 @@
     // Checking: the first stream put back over a change that plays is the bug (and repaired); the change kept as the
     // player's stream is a clean pass. Watching: the bug reported, and repaired from then on.
     function onEarlyStart(player, args, dispatch) {
-        try {
-            keepEarlyChange(player);
-        } catch (e) { /* as Jellyfin left it */ }
+        if (jellyfinPlayer(player)) {
+            keepEarlyChange(player); // a failure here goes on to Jellyfin's listeners (onTrigger) as if the fix weren't there
+        }
         return dispatch();
     }
 
     function keepEarlyChange(player) {
-        var playing = player && player._currentPlayOptions, kept = player && player.streamInfo;
-        if (!jellyfinPlayer(player) || !isReload(playing) || !kept || !streamItem(playing) || streamItem(playing) !== streamItem(kept) ||
-            typeof player.currentSrc !== 'function' || String(player.currentSrc() || '').indexOf(playing.url) !== 0) {
+        var playing = player._currentPlayOptions, kept = player.streamInfo, item = streamItem(playing);
+        if (!isReload(playing) || !item || item !== streamItem(kept) || typeof player.currentSrc !== 'function' ||
+            String(player.currentSrc() || '').indexOf(playing.url) !== 0) {
             return; // no change made before the first stream played, or its stream isn't the one that plays
         }
         if (kept === playing) {
@@ -5638,7 +5611,7 @@
         var stop = player.stop;
         var fading = null; // the fade a stop began, { volume: what it began at, cut }, until it ends or is cut
         player.__wcfFade = true;
-        player.stop = function (destroyPlayer) {
+        player.stop = keepMarks(function (destroyPlayer) {
             var cut = fading;
             fading = null;
             // Whether Jellyfin's stop fades out (but on a TV), and the volume that fade should end at: the one Jellyfin's
@@ -5664,8 +5637,7 @@
                 }
             } catch (e) { /* as Jellyfin left it */ }
             return result;
-        };
-        keepMarks(player.stop, stop);
+        }, stop);
     }
 
     FIXES['audio-fade'] = function () {
@@ -5763,7 +5735,7 @@
             return chosen ? intercept.call(this, copyOf(options, { isFirstItem: true })) : intercept.apply(this, arguments);
         };
         wrapped.__wcfStillWatching = true;
-        plugin.intercept = wrapped;
+        plugin.intercept = keepMarks(wrapped, intercept);
         W.found.stillWatching = true;
     }
 
@@ -6185,7 +6157,7 @@
         }
         player.__wcfRepair = true;
         var pair = player.tryPair;
-        player.tryPair = function () {
+        player.tryPair = keepMarks(function () {
             var self = this, args = arguments, cast = this._castPlayer;
             if (!cast || cast.deviceState !== CAST_ACTIVE || !foundPm || foundPm.getCurrentPlayer() === this) {
                 // no session from before, or the Chromecast is the player already: not this bug's
@@ -6213,8 +6185,7 @@
                 }
                 return repairPair(self, cast, pair, args, e);
             });
-        };
-        keepMarks(player.tryPair, pair);
+        }, pair);
     }
 
     FIXES['cast-repair'] = function () {

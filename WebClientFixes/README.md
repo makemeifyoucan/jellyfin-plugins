@@ -275,9 +275,8 @@ What counts, for each fix:
 - `stream-stop`: a Stop (`playbackManager.stop`) during a reload of the stream. Jellyfin setting it aside (its player's
   `stopped` followed by no `playbackstop`, `isChangingStream` still set) is the bug, seen at once, and so is a reload
   reaching the player after a Stop Jellyfin handled, or after another item's first play (a change left over); both are
-  repaired, as the fix always does. A
-  Stop Jellyfin handles while the flag is set (during the `stopActiveEncodings` wait or while the new stream loads) is a
-  clean pass. Watching, the bug brings the fix back on and that Stop is carried out.
+  repaired, as the fix always does. A Stop Jellyfin handles while the flag is set (during the `stopActiveEncodings` wait
+  or while the new stream loads) is a clean pass. Watching, the bug brings the fix back on and that Stop is carried out.
 - `stream-early`: an item's first `playbackstart` with a reload of it playing (a change made before the first stream
   played). Jellyfin having put the first stream back is the bug, seen at once, and repaired, as the fix always does;
   the reload kept as the player's stream is a clean pass. Watching, the bug brings the fix back on.
@@ -397,42 +396,43 @@ the fix stand down on this page as the server retires it. Comments are for peopl
 before sending the script, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the
 endpoints and the counts, `Web/` the page injection and the fixes' parts on the server.
 
-Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from the
-Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
+Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
+the Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
 `Events.on(playbackManager, ...)` jellyfin-web makes once the page shows (`Events.on` is wrapped only until then);
 `onPlaybackEvent` subscribes to its events. `withQueryClient` finds jellyfin-web's query cache in React's tree:
 `#reactRoot` keeps the root fiber React made it with, and the tree on screen hangs off that fiber's `stateNode.current`,
 where the provider is the second fiber, so it is found as React's first render fills `#reactRoot` (an observer on
 `#reactRoot` until then, giving up after a while). `withCastPlayer` takes jellyfin-web's Chromecast player, which isn't
 a global, from the `chromecastloaded` event it sends on `document` as it makes each one (once a sign-in, only where
-Jellyfin loads it: Chromium browsers and the Android app), before adding its own handlers. The Android app's fixes install only where its `NativeInterface`
-bridge is, which the app puts in place before the page loads; so do the other fixes' waits for the app's own globals
-(`NavigationHelper`, `ExoPlayer`). The fixes that step into one event type's dispatch (`nowplaying-stop` for
-`playbackstop`, `tv-header` for `modechange`, `cast-rejoin` for the cast player's `connect`, `still-watching` for
-pluginManager's `registered`, `stream-stop` for a player's `stopped`, `stream-early` for a player's `playbackstart`)
-share one wrapper of `Events.trigger` (`onTrigger`), whichever is on; every other event goes to Jellyfin's own trigger unchanged. A fix
-failing there before it passed the event on hands it to Jellyfin's own trigger: Jellyfin fires some of these events
-inside its own promise chains, where a throw would stop playback. Every wrapper a fix puts in place (`keepMarks`) is given
-the wrapped function's own enumerable properties: a mark another script left on its wrapper of a shared method (DogEar
-marks its `playbackManager.seekMs` and `Events.trigger` wrappers) stays on top, whichever of the two wrapped first. The fixes that step into a player as it first plays
-(`stream-speed`, `stream-stop`, `audio-fade`) hear `playbackstart` through one listener (`onPlayerStart`), and those
-that watch jellyfin-web's query cache share one subscription to it (`onCacheEvent`). The fixes that watch the server's answers share one
-wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open` (`onResponse`): each request is shown to the fixes
-listening as it goes (its method and URL read once), and only one that some fix wants is followed to its answer. `user-policy`
-hears the policy saves the server accepted, `parental-refusal` every request it refused with 403. `ui-language` adds its header in that same `fetch` wrapper
-(`onFetchSend`), before the request goes. `keep-sign-in` hands jellyfin-web another promise for one request (`onFetchResult`), asking
-again meanwhile through the same wrapper. On a browser without `fetch` (old TVs' Chrome), jellyfin-web's polyfill is
-wrapped once it is set, and the `XMLHttpRequest` it sends through isn't heard a second time. `app-fullscreen` and
-`episode-end` hear the video page start to close through one `viewbeforehide` listener captured on `document`
-(`onVideoPageClosing`), which jellyfin-web's view manager fires on `#videoOsdPage` however the page is left; captured,
-it is heard ahead of the page's own handlers. A page in a layout of its own (the dashboard's) takes the video page out of
-the document before it closes, so the same helper also listens on the page itself, captured, from when it is shown
-(`viewbeforeshow`; `app-fullscreen` adds it already as the page asks for fullscreen), still ahead of the page's own
-handlers. `wake-audio` and `audio-route` share one wrapper of
-`AudioContext.prototype.createMediaElementSource`, put in place before jellyfin-web starts, which keeps the contexts that
-route Jellyfin's own media elements and tells the fixes of each of those routed (`onAudioRoute`); every call goes on to
-the method as it was, and another plugin's element routed through it is left out. Another plugin's wrapper of the same
-method works with it either way round.
+Jellyfin loads it: Chromium browsers and the Android app), before adding its own handlers. The Android app's fixes
+install only where its `NativeInterface` bridge is, which the app puts in place before the page loads; so do the other
+fixes' waits for the app's own globals (`NavigationHelper`, `ExoPlayer`). The fixes that step into one event type's
+dispatch (`nowplaying-stop` for `playbackstop`, `tv-header` for `modechange`, `cast-rejoin` for the cast player's
+`connect`, `still-watching` for pluginManager's `registered`, `stream-stop` for a player's `stopped`, `stream-early` for
+a player's `playbackstart`) share one wrapper of `Events.trigger` (`onTrigger`), whichever is on; every other event goes
+to Jellyfin's own trigger unchanged. A fix failing there before it passed the event on hands it to Jellyfin's own
+trigger: Jellyfin fires some of these events inside its own promise chains, where a throw would stop playback. Every
+wrapper a fix puts in place (`keepMarks`) is given the wrapped function's own enumerable properties: a mark another
+script left on its wrapper of a shared method (DogEar marks its `playbackManager.seekMs` and `Events.trigger` wrappers)
+stays on top, whichever of the two wrapped first. The fixes that step into a player as it first plays (`stream-speed`,
+`stream-stop`, `audio-fade`) hear `playbackstart` through one listener (`onPlayerStart`), and those that watch
+jellyfin-web's query cache share one subscription to it (`onCacheEvent`). The fixes that watch the server's answers
+share one wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open` (`onResponse`): each request is shown to the
+fixes listening as it goes (its method and URL read once), and only one that some fix wants is followed to its answer.
+`user-policy` hears the policy saves the server accepted, `parental-refusal` every request it refused with 403.
+`ui-language` adds its header in that same `fetch` wrapper (`onFetchSend`), before the request goes. `keep-sign-in`
+hands jellyfin-web another promise for one request (`onFetchResult`), asking again meanwhile through the same wrapper.
+On a browser without `fetch` (old TVs' Chrome), jellyfin-web's polyfill is wrapped once it is set, and the
+`XMLHttpRequest` it sends through isn't heard a second time. `app-fullscreen` and `episode-end` hear the video page
+start to close through one `viewbeforehide` listener captured on `document` (`onVideoPageClosing`), which jellyfin-web's
+view manager fires on `#videoOsdPage` however the page is left; captured, it is heard ahead of the page's own handlers.
+A page in a layout of its own (the dashboard's) takes the video page out of the document before it closes, so the same
+helper also listens on the page itself, captured, from when it is shown (`viewbeforeshow`; `app-fullscreen` adds it
+already as the page asks for fullscreen), still ahead of the page's own handlers. `wake-audio` and `audio-route` share
+one wrapper of `AudioContext.prototype.createMediaElementSource`, put in place before jellyfin-web starts, which keeps
+the contexts that route Jellyfin's own media elements and tells the fixes of each of those routed (`onAudioRoute`);
+every call goes on to the method as it was, and another plugin's element routed through it is left out. Another plugin's
+wrapper of the same method works with it either way round.
 
 Three fixes work on the server. `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
 each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:
