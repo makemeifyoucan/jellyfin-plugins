@@ -2610,6 +2610,27 @@ function fakePm(extra = {}) {
         check('stop: ...Jellyfin\'s audio player\'s stop on that page: contained and Now Playing closed (on), the bug told (checking, watching)', !fix.audioThrew && fix.applied === 1 && fix.backs === 1 && !chk.audioThrew && chk.posts === 'nowplaying-stop:bug' && chk.applied === 1 && watch.audioThrew && watch.posts === 'nowplaying-stop:bug', JSON.stringify([fix, chk, watch]));
     });
     test('nowplaying-stop', async check => {
+        // Every one of Jellyfin's own local players (jellyfin-web's, Jellyfin Desktop's, and the Android, iOS and Xbox
+        // apps' own) stopping with Now Playing open in the phone layout: the failing listener contained and Now Playing
+        // closed, as for jellyfin-web's audio player (review: the iOS and Xbox apps' players were left out at first).
+        const ids = ['htmlaudioplayer', 'htmlvideoplayer', 'photoplayer', 'bookplayer', 'pdfplayer', 'comicsplayer', 'youtubeplayer',
+            'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer', 'expoaudioplayer', 'expovideoplayer',
+            'uwpmediaplayervideoplayer', 'uwpvlcvideoplayer'];
+        const runs = await Promise.all(ids.map(async id => {
+            const s = await npRun('f=nowplaying-stop');
+            const player = { id, name: id, isLocalPlayer: true };
+            nowPlaying(s.events, player, true);
+            let threw = false;
+            try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = true; }
+            await wait(30);
+            const r = { id, threw, applied: appliedCount(s.w, 'nowplaying-stop'), backs: s.backs() };
+            s.w.close();
+            return r;
+        }));
+        const missed = runs.filter(r => r.threw || r.applied !== 1 || r.backs !== 1);
+        check('stop: each of Jellyfin\'s own players\' stops contained and Now Playing closed, the iOS and Xbox apps\' too', !missed.length, JSON.stringify(missed));
+    });
+    test('nowplaying-stop', async check => {
         // Another plugin guarding its own player's playbackstop with a wrapper of Events.trigger of its own (it runs that
         // stop's listeners each on its own), put there before this script's or after it: its player's stops reach its
         // guard, whichever wrapped first, and Jellyfin's audio player's stop is still this fix's.

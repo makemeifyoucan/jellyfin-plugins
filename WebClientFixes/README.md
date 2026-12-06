@@ -2,8 +2,8 @@
 
 Works around bugs in Jellyfin's web client (jellyfin-web) until Jellyfin fixes them. The official Android app and the LG
 webOS TV app load the same web client from the server, so the fixes apply there too. They act on Jellyfin's own players
-(jellyfin-web's audio and video players, Jellyfin Desktop's and the Android app's), for music, video and audiobooks
-alike; another plugin's player, such as DogEar's for books (from DogEar 0.9.0.0), is left to that plugin, which handles
+(jellyfin-web's audio and video players, and those of Jellyfin Desktop and the Android, iOS and Xbox apps), for music,
+video and audiobooks alike; another plugin's player, such as DogEar's for books (from DogEar 0.9.0.0), is left to that plugin, which handles
 these bugs for itself. The plugin doesn't look for other plugins. Each fix has its own switch. After each Jellyfin upgrade the plugin checks whether
 Jellyfin still needs each fix, and turns off the ones it no longer needs (see [After a Jellyfin upgrade](#after-a-jellyfin-upgrade)).
 

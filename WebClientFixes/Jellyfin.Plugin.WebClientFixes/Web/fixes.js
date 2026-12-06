@@ -785,11 +785,14 @@
     }
 
     // Jellyfin's own local players, the only ones the fixes act on: jellyfin-web's (its audio and video players, and those
-    // for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv) and the Android app's (ExoPlayer, an external
-    // app). Another plugin's player (one for books, say) fixes Jellyfin's bugs for itself, and is left alone: the
-    // plugins split by player, neither looking for the other.
+    // for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv), the Android app's (ExoPlayer, an external
+    // app), the iOS app's (its native audio and video players, jellyfin-expo's NativeAudioPlayer and NativeVideoPlayer)
+    // and the Xbox app's (its native video player, Windows' MediaPlayer or VLC, jellyfin-xbox's winuwp.js). Another
+    // plugin's player (one for books, say) fixes Jellyfin's bugs for itself, and is left alone: the plugins split by
+    // player, neither looking for the other.
     var JELLYFIN_PLAYERS = ['htmlaudioplayer', 'htmlvideoplayer', 'photoplayer', 'bookplayer', 'pdfplayer', 'comicsplayer',
-        'youtubeplayer', 'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer'];
+        'youtubeplayer', 'mpvaudioplayer', 'mpvvideoplayer', 'exoplayer', 'externalplayer', 'expoaudioplayer',
+        'expovideoplayer', 'uwpmediaplayervideoplayer', 'uwpvlcvideoplayer'];
 
     function jellyfinPlayer(player) {
         return !!player && !!player.isLocalPlayer && JELLYFIN_PLAYERS.indexOf(player.id) >= 0;
