@@ -4,10 +4,10 @@
     "versions": [
       {
         "version": "0.9.1.0",
-        "changelog": "fixes from a review of the whole plugin. An author folder directly under the library whose name starts with two dots (\"...And Others\") no longer gives an error when opened, and the books in it are read as books instead of loose files. If DogEar's player fails to load with the page (a network blip), DogEar's home rows and pages still work and books play in Jellyfin's own player; before, the rows and pages didn't appear. A slow seek is reported in the server log again, as before 0.9.0.0. The plugin's code was also reorganised and tidied, with no other change in behaviour intended: a page under another one is fetched again when it shows instead of at once, the home rows and the chapter list are redrawn only when something in them changed, and the smart rewind steps are kept in one place on the server.",
+        "changelog": "fixes from a review of the whole plugin. If DogEar's player fails to load with the page (a network blip), DogEar's home rows and pages still work and books play in Jellyfin's own player; before, the rows and pages didn't appear. A slow seek is reported in the server log again, as before 0.9.0.0. The plugin's code was also reorganised and tidied, with no other change in behaviour intended: a page under another one is fetched again when it shows instead of at once, the home rows and the chapter list are redrawn only when something in them changed, and the smart rewind steps are kept in one place on the server.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.9.1.0/dogear_0.9.1.0.zip",
-        "checksum": "3a138d60a33e64c327e4f3f677a8473c",
+        "checksum": "6e67a99e1181d3b05f81f712a4f6f43e",
         "timestamp": "2026-12-06T20:39:29Z"
       },
       {
