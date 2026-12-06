@@ -780,6 +780,34 @@
         }
     }
 
+    // playbackManager's stream changes, each of which may reload the playing video (changeStream: a new source for the
+    // same element), and its seek, which reloads it too where the stream can't seek (a transcode that isn't HLS); every
+    // seek (seekPercent, seekRelative, the OSD's slider) goes through seek. fn(player, name) runs before each, for
+    // stream-position and stream-speed, through one wrapper of each method; one failing stops neither the others nor
+    // Jellyfin's own change.
+    var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex', 'seek'];
+    var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
+    var streamChangeFns = null;
+
+    function onStreamChange(pm, fn) {
+        if (!streamChangeFns) {
+            var fns = streamChangeFns = [];
+            STREAM_CHANGES.forEach(function (name) {
+                var original = pm[name];
+                if (typeof original !== 'function') {
+                    return;
+                }
+                pm[name] = function (value, player) {
+                    try {
+                        callEach(fns, [player || pm.getCurrentPlayer(), name]);
+                    } catch (e) { /* Jellyfin's own change still runs */ }
+                    return original.apply(this, arguments);
+                };
+            });
+        }
+        streamChangeFns.push(fn);
+    }
+
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
     // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
     // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
@@ -4138,8 +4166,6 @@
     // (another video's, a seek's) takes it.
     // Checking: a change during a reload where Jellyfin's own position is over 10 s off the kept one is the bug; one
     // where it agrees is a clean pass. Watching (off): Jellyfin's position is used, and the bug reported.
-    var STREAM_CHANGES = ['setMaxStreamingBitrate', 'setAudioStreamIndex', 'setSubtitleStreamIndex'];
-    var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
     var reloadPending = null; // { player, item, ticks, reloading, since, expected (reloads still to start), answerMs }
 
     // Ticks (1/10,000,000 s) as m:ss.
@@ -4245,31 +4271,152 @@
                 }
             }
         }, true);
-        STREAM_CHANGES.forEach(function (name) {
-            var original = pm[name];
-            if (typeof original !== 'function') {
-                return;
+        onStreamChange(pm, function (player, name) {
+            if (name === 'seek') {
+                endReload(); // the position it goes to replaces the kept one
+            } else {
+                beforeStreamChange(pm, player, name);
             }
-            pm[name] = function (value, player) {
-                try {
-                    beforeStreamChange(pm, player || pm.getCurrentPlayer(), name);
-                } catch (e) { /* Jellyfin's own change still runs */ }
-                return original.apply(this, arguments);
-            };
         });
-        // Every seek (seekPercent, seekRelative, the OSD's slider) goes through seek: the position it goes to replaces
-        // the kept one.
-        var seek = pm.seek;
-        if (typeof seek === 'function') {
-            pm.seek = function () {
-                endReload();
-                return seek.apply(this, arguments);
-            };
-        }
     }
 
     FIXES['stream-position'] = function () {
         withPlaybackManager(hookStreamChanges);
+    };
+
+    // ================================================================== fix: stream-speed: not reported
+    //
+    // Every web player: the playback speed drops back to 1x whenever the video reloads its stream (a quality change; an
+    // audio track change wherever the browser can't switch tracks itself, Chrome and Firefox among them, or in a
+    // transcode; a burned-in subtitle on or off; a seek in a transcode that isn't HLS; the retry after a playback error),
+    // and the speed menu then shows 1x, while sessionStorage keeps the speed, so the next item plays at it again.
+    // playbackManager reloads through changeStream and setSrcIntoPlayer: htmlVideoPlayer.play gives the same <video> a
+    // new source (setCurrentSrc: its src, or hls.js attaching it), and a new source sets playbackRate back to
+    // defaultPlaybackRate (1), as the HTML spec says. jellyfin-web sets the speed again only in the video page's
+    // updatePlaybackRate (video/index.js), on playbackstart and mediastreamschange, which a reload fires neither of.
+    // Here, before each of those changes (playbackManager's, shared with stream-position) and at the player's error
+    // (which playbackManager retries from), the video element's speed is remembered when it is the user's (the
+    // sessionStorage playbackRateSpeed playbackManager keeps, other than 1; not a speed SyncPlay set to catch up); once
+    // the reload that follows (the element's loadstart within 15 s) plays, for the same item, a speed back at 1 is set
+    // again with player.setPlaybackRate, jellyfin-web's own, so its menu agrees. Each change while one is remembered
+    // expects a reload of its own, as stream-position's do. A speed the user picks meanwhile is theirs, as it is; audio,
+    // the Android app's own player and the desktop app's have no such element and are left alone. Not copying the speed
+    // into defaultPlaybackRate at each ratechange, which would keep it through any load: that would keep SyncPlay's
+    // speeds too, and hide from the check what Jellyfin does. jellyfin-android #1023 reports the same in the app's own
+    // player (ExoPlayer), which no plugin reaches.
+    // Checking: the speed once that reload plays (after Jellyfin's own handlers, given a second): still the remembered
+    // one is a clean pass, back at 1 the bug (and set again). Watching (off): the bug reported, and repaired from then on.
+    var SPEED_LOOK = 1000; // checking or watching: Jellyfin's own time to set the speed again once the reload plays
+    var RELOAD_CAUSES = { setMaxStreamingBitrate: 'a quality change', setAudioStreamIndex: 'an audio track change', setSubtitleStreamIndex: 'a subtitle change', seek: 'a seek' };
+    var speedPending = null; // { player, el, item, rate, what, since, reloading, expected (reloads still to start), loads }
+
+    // The speed the user picked, as playbackManager keeps it for the session (setPlaybackRate), or null.
+    function chosenSpeed() {
+        var v = null;
+        try {
+            v = window.sessionStorage.getItem('playbackRateSpeed');
+        } catch (e) { /* none kept */ }
+        var r = v === null ? NaN : Number(v);
+        return r > 0 && isFinite(r) ? r : null;
+    }
+
+    // Before a change that may reload jellyfin-web's video player: its element's speed, if it is the user's, kept for
+    // the reload. Each change while one is kept (for the same element and item, its reload started in time, or started
+    // within a minute) expects one more reload.
+    function beforeReload(pm, player, what) {
+        var el = player && player.isLocalPlayer && typeof player.setPlaybackRate === 'function' ? document.querySelector('.videoPlayerContainer video') : null;
+        var now = el && readPosition(pm, player);
+        if (!now || !now.item) {
+            return;
+        }
+        var p = speedPending, speed = chosenSpeed(), theirs = speed !== null && speed !== 1 && el.playbackRate === speed;
+        if (p && (p.el !== el || p.item !== now.item || Date.now() - p.since > (p.reloading ? 60000 : RELOAD_STARTS))) {
+            p = speedPending = null;
+        }
+        if (p) {
+            p.since = Date.now();
+            p.expected++;
+            p.what = what;
+            if (theirs) {
+                p.rate = speed; // played at it meanwhile (the user's own since)
+            }
+        } else if (theirs) {
+            speedPending = { player: player, el: el, item: now.item, rate: speed, what: what, since: Date.now(), reloading: false, expected: 1, loads: 0 };
+        }
+    }
+
+    // Once the reload plays (and Jellyfin's own handlers have run): the speed as Jellyfin left it. Let go after, unless
+    // a later change's reload is still to come; not judged if another reload began meanwhile (judged when that plays).
+    function judgeSpeed(pm, p, loads) {
+        if (speedPending !== p || p.loads !== loads) {
+            return;
+        }
+        var now = readPosition(pm, p.player);
+        if (!p.expected || !now || now.item !== p.item) {
+            speedPending = null;
+        }
+        if (!p.el.isConnected || !now || now.item !== p.item || chosenSpeed() !== p.rate) {
+            return; // stopped, another item (whose playbackstart sets the speed), or a speed the user picked meanwhile
+        }
+        var rate = p.el.playbackRate, after = 'after the video reloaded (' + p.what + ')';
+        if (rate === p.rate) {
+            evidence('stream-speed', 'clean', 'Jellyfin kept ' + p.rate + 'x ' + after);
+            return;
+        }
+        if (rate !== 1 || !bug('stream-speed', 'back at 1x instead of ' + p.rate + 'x ' + after)) {
+            return; // a speed of SyncPlay's, say
+        }
+        try {
+            p.player.setPlaybackRate(p.rate);
+        } catch (e) {
+            return;
+        }
+        applied('stream-speed', 'set ' + p.rate + 'x again ' + after);
+    }
+
+    function hookStreamSpeed(pm) {
+        // Media events don't bubble; on the document in the capture phase they are seen for every video element.
+        document.addEventListener('loadstart', function (e) {
+            var p = speedPending;
+            if (p && e.target === p.el) {
+                if (p.reloading || Date.now() - p.since <= RELOAD_STARTS) {
+                    p.reloading = true;
+                    p.loads++;
+                    p.expected = Math.max(0, p.expected - 1);
+                } else {
+                    speedPending = null; // not the change's reload: that change reloaded nothing
+                }
+            }
+        }, true);
+        document.addEventListener('playing', function (e) {
+            var p = speedPending;
+            if (p && p.reloading && e.target === p.el) {
+                p.reloading = false;
+                var loads = p.loads;
+                setTimeout(function () {
+                    judgeSpeed(pm, p, loads);
+                }, fixing('stream-speed') ? 0 : SPEED_LOOK);
+            }
+        }, true);
+        onStreamChange(pm, function (player, name) {
+            beforeReload(pm, player, RELOAD_CAUSES[name]);
+        });
+        // The player's error (its element's, a video it can't show, hls.js giving up): playbackManager's onPlaybackError
+        // retries it with a transcode, through changeStream.
+        whenSet('Events', function (ev) {
+            onTrigger(ev, 'error', function (obj, args, dispatch) {
+                try {
+                    if (obj && obj === pm.getCurrentPlayer()) {
+                        beforeReload(pm, obj, 'a playback error');
+                    }
+                } catch (e) { /* Jellyfin hears of the error all the same */ }
+                return dispatch();
+            });
+        });
+    }
+
+    FIXES['stream-speed'] = function () {
+        withPlaybackManager(hookStreamSpeed);
     };
 
     // ================================================================== fix: server-name: jellyfin-web #8753
