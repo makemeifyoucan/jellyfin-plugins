@@ -4996,7 +4996,9 @@ function fakePm(extra = {}) {
     // invalidateQueries marks what its filters pick stale and fetches the watched ones, starting each as it is called.
     // The Devices widget (useLiveSessions): ['Sessions', { activeWithinSeconds: 960 }] fetched (the server's sessions
     // active within 960 s), then each Sessions message's sessions that filterSessions keeps merged in by DeviceId
-    // (opts.fixed: a jellyfin-web taking the card list from them, cards in their order, as jellyfin-web #8893 would).
+    // (opts.fixed: a jellyfin-web taking the card list from them, cards in their order, as jellyfin-web #8893 would;
+    // opts.active: a jellyfin-web whose filter keeps sessions active within that many seconds, not 95; opts.updater: one
+    // handing setQueryData an updater instead of reading the list with getQueryData).
     // The Activity and Alerts widgets (useLogEntries): fetched as they mount (opts.fixedActivity: a jellyfin-web that
     // subscribes to ActivityLogEntry and marks them stale). The server: server.sessions, every session it has (each
     // message has them all; push() sends one), and newEntry(), an activity entry and the message to those subscribed.
@@ -5022,7 +5024,7 @@ function fakePm(extra = {}) {
             const hash = hashKey(key);
             let q = queries.get(hash);
             if (!q) {
-                q = { queryKey: key, queryHash: hash, observers: [], fetches: 0, state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
+                q = { queryKey: key, queryHash: hash, observers: [], fetches: 0, writes: 0, state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
                 q.getObserversCount = () => q.observers.length;
                 queries.set(hash, q);
                 notify({ type: 'added', query: q });
@@ -5049,8 +5051,11 @@ function fakePm(extra = {}) {
             fetchQuery: () => Promise.resolve(), // (findQueryClient knows the client by it)
             getQueryData: key => { const q = queries.get(hashKey(key)); return q && q.state.data; },
             setQueryData(key, data) {
+                if (typeof data === 'function') { const q = queries.get(hashKey(key)); data = data(q && q.state.data); }
                 if (data === undefined) { return undefined; }
-                dispatch(build(key), { type: 'success', data, manual: true });
+                const q = build(key);
+                q.writes++;
+                dispatch(q, { type: 'success', data, manual: true });
                 return data;
             },
             invalidateQueries(filters = {}) {
@@ -5114,9 +5119,9 @@ function fakePm(extra = {}) {
         renderReact(s.w, client);
         await wait(20);
         const copy = list => list.map(x => Object.assign({}, x));
-        const kept = list => list.filter(x => x.LastActivityDate && Date.parse(x.LastActivityDate) >= Date.now() - 95000 && (x.NowPlayingItem || x.UserId));
-        const updateSessions = list => {
-            const sessions = kept(list), data = client.getQueryData(SESSIONS_KEY);
+        const kept = list => list.filter(x => x.LastActivityDate && Date.parse(x.LastActivityDate) >= Date.now() - (opts.active || 95) * 1000 && (x.NowPlayingItem || x.UserId));
+        const updateSessions = (list, data) => {
+            const sessions = kept(list);
             if (opts.fixed) {
                 const ids = (data || []).map(x => x.Id);
                 return sessions.filter(x => ids.includes(x.Id)).sort((a, b) => ids.indexOf(a.Id) - ids.indexOf(b.Id)).concat(sessions.filter(x => !ids.includes(x.Id)));
@@ -5132,7 +5137,9 @@ function fakePm(extra = {}) {
         const mounted = [];
         const mountDevices = () => {
             mounted.push(client.observe(SESSIONS_KEY, () => Promise.resolve(copy(server.sessions.filter(x => Date.now() - Date.parse(x.LastActivityDate) < 960000)))));
-            mounted.push(socket.api.subscribe(['Sessions'], ({ Data }) => { client.setQueryData(SESSIONS_KEY, updateSessions(Data ?? [])); }));
+            mounted.push(socket.api.subscribe(['Sessions'], ({ Data }) => {
+                client.setQueryData(SESSIONS_KEY, opts.updater ? data => updateSessions(Data ?? [], data) : updateSessions(Data ?? [], client.getQueryData(SESSIONS_KEY)));
+            }));
         };
         const ACTIVITY = ['ActivityLogEntries', { startIndex: 0, limit: 7, minDate: secondsAgo(86400), hasUserId: true }];
         const ALERTS = ['ActivityLogEntries', { startIndex: 0, limit: 4, minDate: secondsAgo(604800), hasUserId: false }];
@@ -5147,6 +5154,7 @@ function fakePm(extra = {}) {
             await wait(20);
         }
         const push = (list = server.sessions) => socket.deliver({ MessageType: 'Sessions', Data: copy(list) });
+        const end = id => { server.sessions = server.sessions.filter(x => x.Id !== id); push(); }; // the server ends a session
         const newEntry = (withUser = true) => {
             server.entries.unshift(Object.assign({ Id: ++entryId, Name: 'entry ' + entryId }, withUser ? { UserId: 'u2' } : {}));
             socket.deliver({ MessageType: 'ActivityLogEntry', Data: [] });
@@ -5156,17 +5164,15 @@ function fakePm(extra = {}) {
         const shown = key => { const data = client.getQueryData(key); return data ? data.Items.map(e => e.Id).join(',') : ''; };
         const ours = () => client.invalidations.filter(f => f.predicate).length; // the fix's own refetches
         return Object.assign(s, {
-            server, socket, original, client, apiClient, mountDevices, mountActivity, push, newEntry, leave, cards, ours, ACTIVITY, ALERTS,
+            server, socket, original, client, apiClient, mountDevices, mountActivity, push, end, newEntry, leave, cards, ours, ACTIVITY, ALERTS,
             activity: () => shown(ACTIVITY), alerts: () => shown(ALERTS), count: () => appliedCount(s.w, 'dashboard-live'), details: () => appliedDetails(s.w, 'dashboard-live')
         });
     }
-    const without = (list, id) => list.filter(x => x.Id !== id);
     const ACTIVITY_JUDGED = 1100; // a second after an ActivityLogEntry message
     test('dashboard-live', async check => {
         const d = await dashboardHome(['dashboard-live']);
         check('dashboard-live: the SDK Api\'s subscribe wrapped once ApiClient is set; the cards as the page fetched them', d.socket.Api.prototype.subscribe !== d.original && d.w.__webClientFixes.found.sessionMessages === true && d.cards() === 's1,s2,s3', d.cards());
-        d.server.sessions = without(d.server.sessions, 's2'); // the phone's page closed: the server ends its session
-        d.push();
+        d.end('s2'); // the phone's page closed: the server ends its session
         check('dashboard-live: a session the server ended: its card taken off, the others kept', d.cards() === 's1,s3' && d.count() === 1, d.cards());
         check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Devices: took off 1 card of sessions that ended or went quiet', d.details().join());
         d.server.sessions = [liveSession('s4', 'tablet', { playing: true }), liveSession('s3', 'laptop'), liveSession('s1', 'tv', { playing: true })];
@@ -5204,8 +5210,7 @@ function fakePm(extra = {}) {
     test('dashboard-live', async check => {
         const d = await dashboardHome([]);
         check('dashboard-live: off: the SDK left alone', d.socket.Api.prototype.subscribe === d.original && !d.w.__webClientFixes.found.sessionMessages);
-        d.server.sessions = without(d.server.sessions, 's2');
-        d.push();
+        d.end('s2');
         check('dashboard-live: off: the ended session keeps its card (the bug the fix is for)', d.cards() === 's1,s2,s3', d.cards());
         d.newEntry();
         await wait(ACTIVITY_JUDGED);
@@ -5218,24 +5223,24 @@ function fakePm(extra = {}) {
         runs.forEach(d => d.push());
         await wait(20);
         check('dashboard-live check: a message with nothing to take off: nothing told', runs.every(d => !checks(d.posts).length && d.count() === 0), runs.map(d => checks(d.posts)).join(' | '));
-        runs.forEach(d => { d.server.sessions = without(d.server.sessions, 's2'); d.push(); });
+        runs.forEach(d => d.end('s2'));
         await wait(20);
         check('dashboard-live check: 12.4 keeping an ended session\'s card is the bug (and repaired)', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.cards() === 's1,s3' && buggy.count() === 1, checks(buggy.posts).join() + ' ' + buggy.cards());
         check('dashboard-live check: jellyfin-web taking it off itself is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's1,s3' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
+        check('dashboard-live check: ...jellyfin-web\'s handler run again dry wrote nothing: the list written once a message', fixed.client.cached(SESSIONS_KEY).writes === 2, fixed.client.cached(SESSIONS_KEY).writes);
         runs.forEach(d => d.w.close());
     });
     test('dashboard-live', async check => {
         // Another Sessions handler given to the SDK's Api ahead of the widget's (wrapped too): it writes no Devices list,
-        // so the list isn't looked at before jellyfin-web's own handler has run.
+        // so it runs once, as it is, and the list isn't looked at before jellyfin-web's own handler has run.
         const d = await dashboardHome('f=&c=dashboard-live', { fixed: true, mount: false });
         let heard = 0;
         d.socket.api.subscribe(['Sessions'], () => { heard++; });
         d.mountDevices();
         await wait(20);
-        d.server.sessions = without(d.server.sessions, 's2');
-        d.push();
+        d.end('s2');
         await wait(20);
-        check('dashboard-live check: a handler ahead of jellyfin-web\'s that writes no list: only jellyfin-web\'s update judged (a clean pass)', heard === 1 && checks(d.posts).join() === 'dashboard-live:clean' && d.cards() === 's1,s3', checks(d.posts).join());
+        check('dashboard-live check: a handler ahead of jellyfin-web\'s that writes no list: run once, only jellyfin-web\'s update judged (a clean pass)', heard === 1 && checks(d.posts).join() === 'dashboard-live:clean' && d.cards() === 's1,s3', checks(d.posts).join());
         d.w.close();
     });
     test('dashboard-live', async check => {
@@ -5243,7 +5248,7 @@ function fakePm(extra = {}) {
         const [buggy, fixed] = runs;
         runs.forEach(d => d.push());
         check('dashboard-live watch: a message with nothing to take off: the list as Jellyfin left it', buggy.cards() === 's1,s2,s3' && buggy.count() === 0 && buggy.w.__webClientFixes.modes['dashboard-live'] === 'watch');
-        runs.forEach(d => { d.server.sessions = without(d.server.sessions, 's2'); d.push(); });
+        runs.forEach(d => d.end('s2'));
         await wait(20);
         check('dashboard-live watch: jellyfin-web without the bug: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['dashboard-live'] === 'watch' && fixed.cards() === 's1,s3' && fixed.count() === 0);
         check('dashboard-live watch: 12.4: the bug reported, the fix back on, the card taken off', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.w.__webClientFixes.modes['dashboard-live'] === 'fix' && buggy.cards() === 's1,s3' && buggy.count() === 1, checks(buggy.posts).join());
@@ -5303,14 +5308,32 @@ function fakePm(extra = {}) {
         runs.forEach(d => d.w.close());
     });
     test('dashboard-live', async check => {
-        // Off the dashboard (a page with the same list somewhere else), and a date that doesn't read: left as it is.
-        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/home' }), dashboardHome(['dashboard-live'])]);
-        const [elsewhere, unreadable] = runs;
-        elsewhere.server.sessions = without(elsewhere.server.sessions, 's2');
-        elsewhere.push();
-        unreadable.push([Object.assign(liveSession('s1', 'tv'), { LastActivityDate: 'yesterday' })]);
-        check('dashboard-live: off the dashboard: nothing done', elsewhere.cards() === 's1,s2,s3' && elsewhere.count() === 0, elsewhere.cards());
-        check('dashboard-live: a date that doesn\'t read: nothing done', unreadable.cards() === 's1,s2,s3' && unreadable.count() === 0, unreadable.cards());
+        // Off the dashboard (a page with the same list somewhere else): left as it is.
+        const d = await dashboardHome(['dashboard-live'], { hash: '#/home' });
+        d.end('s2');
+        check('dashboard-live: off the dashboard: nothing done', d.cards() === 's1,s2,s3' && d.count() === 0, d.cards());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        // Which sessions stay is jellyfin-web's own filter's call (its handler run dry): one keeping sessions active
+        // within 300 s keeps the one quiet for 200 s, with the bug and without it.
+        const quiet = () => [liveSession('s1', 'tv', { playing: true }), liveSession('s5', 'kodi', { ago: 200, playing: true })];
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { sessions: quiet(), active: 300 }), dashboardHome('f=&c=dashboard-live', { sessions: quiet(), active: 300, fixed: true })]);
+        const [on, fixed] = runs;
+        runs.forEach(d => d.push());
+        check('dashboard-live: a jellyfin-web keeping sessions longer: the quiet one kept, nothing done', on.cards() === 's1,s5' && on.count() === 0, on.cards());
+        runs.forEach(d => d.end('s1'));
+        check('dashboard-live: ...an ended one still taken off', on.cards() === 's5' && on.count() === 1, on.cards());
+        check('dashboard-live check: ...and such a jellyfin-web without the bug is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's5' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // A handler giving setQueryData an updater (its dry run's updater given no list, as nothing is cached then).
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { updater: true }), dashboardHome('f=&c=dashboard-live', { updater: true, fixed: true })]);
+        const [on, fixed] = runs;
+        runs.forEach(d => d.end('s2'));
+        check('dashboard-live: a handler giving setQueryData an updater: the card taken off all the same', on.cards() === 's1,s3' && on.count() === 1, on.cards());
+        check('dashboard-live check: ...and one without the bug is a clean pass', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's1,s3' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
         runs.forEach(d => d.w.close());
     });
     test('dashboard-live', async check => {
@@ -5324,8 +5347,7 @@ function fakePm(extra = {}) {
         await wait(20);
         const handlers = d.socket.handlers.get('Sessions');
         check('dashboard-live: the SDK\'s Api made after ApiClient: found a moment later', d.socket.Api.prototype.subscribe !== d.original && handlers.length === 2 && handlers[0] === remote && handlers[1] !== remote);
-        d.server.sessions = without(d.server.sessions, 's2');
-        d.push();
+        d.end('s2');
         check('dashboard-live: ...and the card taken off', d.cards() === 's1,s3' && d.count() === 1, d.cards());
         d.leave();
         check('dashboard-live: the widget leaving removes its wrapped handler, the remote control\'s stays', d.socket.handlers.get('Sessions').length === 1 && d.socket.handlers.get('Sessions')[0] === remote);
