@@ -4497,6 +4497,161 @@
         onFetchSend(languageRequest);
     };
 
+    // ================================================================== fix: movie-posters: jellyfin-web #8485
+    //
+    // The modern layout (12.x's default on computers, phones and in the Android app; not the TV or the legacy layouts):
+    // a movies library's Movies tab shows every movie as a square instead of a poster when half or more of the page's
+    // movies have squarish pictures (concert films, home videos, fan art), or none has a picture of known size. With the
+    // Primary image type (the default) ItemsView.tsx asks for CardShape.Auto, and setCardData (cardBuilder.js) picks one
+    // shape for the whole page from the median PrimaryImageAspectRatio of its items (imageLoader's
+    // getPrimaryImageAspectRatio, snapped to 2:3, 16:9, 1 or 4:3): over 0.8 is square, 1.33 and over backdrop, and no
+    // ratio at all square too. The legacy Movies grid always used 'portrait' (movies.js). Here, on that tab, a Movie card
+    // Jellyfin made square gets the portrait card's padder (150%) and, under 31.25em, where card.scss makes squares half
+    // the row and posters a third, a poster's width; from 31.25em up both widths are the same. Style rules under a class
+    // on <html>, there while the page is that tab: React never touches <html>, so its renders aren't fought. The picture
+    // fills the taller card as every card picture does (object-fit: cover, its sides cut off), at the width Jellyfin
+    // asked for. The image types ItemsView gives shapes of their own (Banner, Disc's squares, Logo, Thumb), a page Auto
+    // makes backdrops, the other tabs and libraries, and the TV and legacy layouts are left alone.
+    // The tab is worked out as jellyfin-web works it out (useCurrentTab, useLibrary): the route /movies, its tab
+    // parameter, else the user's landing tab for the library (getDefaultViewIndex: '<user id>-landing-<library id>' in
+    // localStorage, Movies when unset), and that tab's view settings ('movies - <library id>' in localStorage, JSON,
+    // through usehooks-ts). Looked at again at each change of the router's state (routerHistory.ts sends HISTORY_UPDATE
+    // on document through Events.trigger, after the URL changed and before React draws the new page), as jellyfin-web
+    // saves view settings (usehooks-ts' local-storage event, sent before it draws them; storage, from another window),
+    // and as a page shows (viewshow: for the first page, which the router may have reached before the user was known).
+    // The router is built once, from the layout saved as the page loads (layoutManager, RootAppRouter.tsx): a legacy one
+    // saved then is the legacy app for the whole page; the TV's is told by its class on <html>.
+    // Movie cards drawn on that tab are noticed through a 1 ms style animation of this script's (animationstart): square
+    // cards under one name and, while checking, poster cards under another; one look a moment after each batch. Square
+    // cards are the bug (with the rule on, counted as stepping in). Checking: poster cards where Auto would have made
+    // squares are a clean pass, the median worked out as setCardData works it out over the items of the library query
+    // whose answer the cards show (['User', id, 'Items', <library>, 'ViewByType', 'movies', ...] in the query cache,
+    // matched by the cards' ids); poster cards where Auto makes posters anyway tell nothing. Watching (off): the bug is
+    // reported, and the rule is on from then.
+    var MOVIE_POSTERS = 'wcf-movie-posters', MOVIES_TAB = 'wcf-movies-tab';
+    var MOVIE_SQUARE = 'wcf-movie-square', MOVIE_POSTER = 'wcf-movie-poster'; // the animations of Movie cards drawn
+    var SHAPED_IMAGES = ['Banner', 'Disc', 'Logo', 'Thumb']; // the image types ItemsView gives a shape other than Auto
+    var legacyApp = false, moviesClient = null, moviesLook = null;
+
+    // Whether the page is the modern layout's Movies tab of a movies library, with an image type left to Auto.
+    function moviesTabShown() {
+        var hash = String(window.location.hash || ''), at = hash.indexOf('?');
+        if (legacyApp || layoutIs('tv') || routeOf(hash) !== '/movies' || typeof URLSearchParams !== 'function') {
+            return false;
+        }
+        var params = new URLSearchParams(at < 0 ? '' : hash.slice(at + 1)), library = params.get('topParentId'), tab = params.get('tab');
+        if (tab !== null ? parseInt(tab, 10) !== 0 : library && !landsOnMovies(library)) {
+            return false;
+        }
+        var settings = null;
+        try {
+            settings = JSON.parse(window.localStorage.getItem('movies - ' + library)); // none saved: null
+        } catch (e) { /* unreadable: jellyfin-web's defaults, then (Primary) */ }
+        return SHAPED_IMAGES.indexOf(settings && settings.ImageType) < 0;
+    }
+
+    // The library opens on its Movies tab: the user's landing tab for it unset (the default) or Movies.
+    function landsOnMovies(library) {
+        var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+        var landing = window.localStorage.getItem((user ? user + '-' : '') + 'landing-' + library);
+        return !landing || landing === 'movies';
+    }
+
+    function noteMoviesTab() {
+        var shown = false;
+        try {
+            shown = moviesTabShown();
+        } catch (e) { /* storage unreadable: left alone */ }
+        document.documentElement.classList.toggle(MOVIES_TAB, shown);
+    }
+
+    function movieCardsDrawn(e) {
+        if ((e.animationName === MOVIE_SQUARE || e.animationName === MOVIE_POSTER) && !moviesLook) {
+            moviesLook = setTimeout(judgeMovieCards, 0); // once the batch has started: one look for all its cards
+        }
+    }
+
+    function judgeMovieCards() {
+        moviesLook = null;
+        if (!document.documentElement.classList.contains(MOVIES_TAB)) {
+            return;
+        }
+        var squares = document.querySelectorAll('.card.squareCard[data-type="Movie"]').length;
+        if (squares) {
+            var what = squares + (squares === 1 ? ' movie' : ' movies');
+            if (bug('movie-posters', 'the Movies tab drew ' + what + ' as squares, not posters') && ruleOn('movie-posters')) {
+                applied('movie-posters', 'drew ' + what + ' on the Movies tab as posters, not squares');
+            }
+            return;
+        }
+        var posters = checking('movie-posters') && moviesClient ? document.querySelectorAll('.card.portraitCard[data-type="Movie"]') : [];
+        var items = posters.length ? shownItems(moviesClient, posters) : null;
+        if (items && autoSquare(items)) {
+            evidence('movie-posters', 'clean', 'Jellyfin drew ' + posters.length + ' movies on the Movies tab as posters, where its Auto shape makes squares');
+        }
+    }
+
+    // The items of the library query whose answer the cards show (the same ids, in the same order), or null.
+    function shownItems(client, cards) {
+        var ids = Array.prototype.map.call(cards, function (c) { return c.getAttribute('data-id'); }).join(), found = null;
+        userQueries(client, undefined, function (key) {
+            return key[2] === 'Items' && key[4] === 'ViewByType' && key[5] === 'movies';
+        }).some(function (q) {
+            var items = q.state.data && q.state.data.Items;
+            found = Array.isArray(items) && items.map(function (i) { return i && i.Id; }).join() === ids ? items : null;
+            return !!found;
+        });
+        return found;
+    }
+
+    // Whether setCardData gives these items square cards for Auto: the median of their PrimaryImageAspectRatio, snapped
+    // as getPrimaryImageAspectRatio snaps it, over 0.8 and under 1.33, or no ratio to go by.
+    function autoSquare(items) {
+        var ratios = items.map(function (i) { return (i && i.PrimaryImageAspectRatio) || 0; }).filter(Boolean).sort(function (a, b) { return a - b; });
+        if (!ratios.length) {
+            return true;
+        }
+        var half = Math.floor(ratios.length / 2), r = ratios.length % 2 ? ratios[half] : (ratios[half - 1] + ratios[half]) / 2;
+        [[2 / 3, 0.15], [16 / 9, 0.2], [1, 0.15], [4 / 3, 0.15]].some(function (snap) {
+            if (Math.abs(snap[0] - r) <= snap[1]) {
+                r = snap[0];
+                return true;
+            }
+            return false;
+        });
+        return r > 0.8 && r < 1.33;
+    }
+
+    FIXES['movie-posters'] = function () {
+        var squares = '.' + MOVIE_POSTERS + '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"]';
+        addStyle(squares + ' .cardPadder-square { padding-bottom: 150%; }\n' +
+            '@media not all and (min-width: 31.25em) { ' + squares + ' { width: 33.333333333333333%; } }\n' +
+            '@keyframes ' + MOVIE_SQUARE + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
+            '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"] { animation: ' + MOVIE_SQUARE + ' 1ms; }');
+        if (checking('movie-posters')) {
+            addStyle('@keyframes ' + MOVIE_POSTER + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
+                '.' + MOVIES_TAB + ' .card.portraitCard[data-type="Movie"] { animation: ' + MOVIE_POSTER + ' 1ms; }');
+            withQueryClient(function (client) { moviesClient = client; });
+        }
+        ruleOn('movie-posters');
+        try {
+            legacyApp = /-legacy$/.test(window.localStorage.getItem('layout') || '');
+        } catch (e) { /* the modern layout, the default */ }
+        document.addEventListener('animationstart', movieCardsDrawn, true);
+        document.addEventListener('viewshow', noteMoviesTab);
+        window.addEventListener('local-storage', noteMoviesTab);
+        window.addEventListener('storage', noteMoviesTab);
+        whenSet('Events', function (ev) {
+            onTrigger(ev, 'HISTORY_UPDATE', function (obj, args, dispatch) {
+                if (obj === document) {
+                    noteMoviesTab();
+                }
+                return dispatch();
+            });
+            noteMoviesTab();
+        });
+    };
+
     // ================================================================== fix: cast-repair: jellyfin-android #1842, jellyfin-web #35
     //
     // Chromecast, from Chrome, Edge and the other Chromium browsers and from the Android app: after Disconnect in the

@@ -70,6 +70,7 @@ public static class FixCatalog
         new FixInfo("playing-favorite", "Favourite undone while playing", "put back a favourite that the server's playback report undid (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
         new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence),
         new FixInfo("ui-language", "Server text in the browser's language, not the display language", "asked the server for the display language on the socket and requests jellyfin-web left in the browser's language (jellyfin #18516)", c => c.FixUiLanguage, Evidence),
+        new FixInfo("movie-posters", "Movies shown as squares instead of posters (Movies tab)", "drew the Movies tab's movies as posters, which jellyfin-web drew as squares from the shape of their pictures (jellyfin-web #8485)", c => c.FixMoviePosters, Evidence),
         new FixInfo("cast-repair", "Chromecast can't be picked again after Disconnect", "let the Chromecast be picked again after Disconnect, which leaves its session connected (jellyfin-android #1842)", c => c.FixCastRepair, Evidence),
         new FixInfo("parental-refusal", "Empty pages when an access schedule ends", "said why the server refused a user whose access schedule had ended, so the web client signs them out (jellyfin #17740)", c => c.FixParentalRefusal, Evidence)
     };

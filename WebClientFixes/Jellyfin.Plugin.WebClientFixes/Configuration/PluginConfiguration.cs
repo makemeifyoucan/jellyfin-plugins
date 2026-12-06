@@ -105,6 +105,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, while the display language isn't the browser's, the server socket and the API client's requests ask the server for the display language, so its text (scheduled tasks, track names) isn't in the browser's (jellyfin #18516, jellyfin-web #8708).</summary>
     public bool FixUiLanguage { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, in the modern layout, a movies library's Movies tab with the Primary image type shows its movies as posters, where jellyfin-web draws them as squares when half or more of the page's pictures are squarish, or none has a known size (jellyfin-web #8485).</summary>
+    public bool FixMoviePosters { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, once a signed-in user's access schedule has ended, the server's refusals say so (X-Application-Error-Code: ParentalControl) and the web client signs them out with Jellyfin's "Access restricted" message, instead of showing empty pages (jellyfin #17740, jellyfin-web #4447).</summary>
     public bool FixParentalRefusal { get; set; } = true;
 

@@ -671,6 +671,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="movie-posters">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixMoviePosters"><span>Movies shown as squares instead of posters (Movies tab)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">In a movies library's Movies tab, every movie shows as a square instead of a poster when many of them have squarish pictures, or none has a picture of known size.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin's newer layout picks one card shape for the whole page from the pictures on it: when half or more of them are squarish (concert films, home videos, fan art), or none has a known size, every movie is shown as a square. The older layout always showed posters. The fix shows them as posters again, at a poster's size; a picture of another shape fills the poster, with its sides cut off. Only on the Movies tab with the Primary image type (the default); the other image types keep their own shapes, and the TV layout isn't affected. Computers, phones and the Android app. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8485" target="_blank" rel="noopener">jellyfin-web #8485</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="cast-repair">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

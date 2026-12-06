@@ -6254,6 +6254,214 @@ function fakePm(extra = {}) {
         p.w.close();
     });
 
+    // ================================================================ movie-posters (jellyfin-web #8485)
+    // The modern layout's library page (ItemsView.tsx): a movies library's Movies tab at #/movies?topParentId=lib1, its
+    // view settings in localStorage ('movies - lib1', JSON, as usehooks-ts keeps them), the user's landing tab beside
+    // them ('u1-landing-lib1'), the router's HISTORY_UPDATE on document through Events.trigger (go() changes the URL first,
+    // as the router does). draw(shape, ratios) puts in the cards setCardData gave that shape (one per item, its id in
+    // data-id), with the library query's answer in the query cache, and sends each the animationstart the script's style
+    // animations would: jsdom runs no animations, so a card gets one where a rule of the script's with an animation
+    // matches it. card.scss's own sizes are on the page, so the padders' computed padding is the cascade's.
+    const MOVIES = '#/movies?topParentId=lib1&collectionType=movies';
+    const moviesPage = async (fixes, opts = {}) => {
+        const s = await setup(fixes, {
+            hash: opts.hash || MOVIES,
+            before: win => {
+                win.document.body.innerHTML = '<div id="reactRoot"></div><div class="itemsContainer vertical-wrap"></div>';
+                const st = win.document.createElement('style');
+                st.textContent = '.cardPadder-square { padding-bottom: 100%; } .cardPadder-portrait { padding-bottom: 150%; } .squareCard { width: 50%; } .portraitCard { width: 33.333333333333333%; }';
+                win.document.head.appendChild(st);
+                win.document.documentElement.classList.add('layout-' + (opts.layout || 'desktop'));
+                Object.keys(opts.store || {}).forEach(k => win.localStorage.setItem(k, opts.store[k]));
+                win.ApiClient.getCurrentUserId = () => (opts.user === undefined ? 'u1' : opts.user);
+                if (!opts.lateEvents) { win.Events = jellyfinEvents(); }
+            }
+        });
+        const { w, doc } = s;
+        const client = fakeQueryClient(() => Date.now());
+        renderReact(w, client);
+        const grid = doc.querySelector('.itemsContainer');
+        const animate = card => {
+            const rules = [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)];
+            const rule = rules.find(r => card.matches(r[1]));
+            if (rule) {
+                const e = new w.Event('animationstart', { bubbles: true });
+                Object.defineProperty(e, 'animationName', { value: rule[2] });
+                card.dispatchEvent(e);
+            }
+        };
+        const draw = async (shape, ratios, o = {}) => {
+            const items = ratios.map((r, i) => ({ Id: 'm' + (i + 1), Type: 'Movie', PrimaryImageAspectRatio: r || undefined }));
+            if (!o.noQuery) {
+                const key = ['User', 'u1', 'Items', 'lib1', 'ViewByType', 'movies', { itemType: ['Movie'], libraryViewSettings: { ImageType: 'Primary' } }];
+                await client.fetchQuery({ queryKey: key, queryFn: () => ({ Items: items, TotalRecordCount: items.length }), staleTime: 0 });
+            }
+            grid.innerHTML = items.map(it => '<div class="card ' + shape + 'Card card-hoverable card-withuserdata" data-id="' + it.Id + '" data-type="' + (o.type || 'Movie') + '">' +
+                '<div class="cardBox cardBox-bottompadded"><div class="cardScalable"><div class="cardPadder cardPadder-' + shape + '"></div></div></div></div>').join('');
+            grid.querySelectorAll('.card').forEach(animate);
+            await wait(5);
+        };
+        // The router moving to another page: the URL first, then its state sent to its subscribers.
+        const go = hash => {
+            w.history.pushState(null, '', hash);
+            w.Events.trigger(doc, 'HISTORY_UPDATE', [{ location: { pathname: hash.slice(1).split('?')[0] }, historyAction: 'PUSH' }]);
+        };
+        const html = () => doc.documentElement.classList;
+        const padding = () => w.getComputedStyle(grid.querySelector('.cardPadder')).paddingBottom;
+        const count = () => appliedCount(w, 'movie-posters');
+        return Object.assign(s, { client, grid, animate, draw, go, html, padding, count });
+    };
+    test('movie-posters', async check => {
+        const m = await moviesPage(['movie-posters']);
+        const st = fixStyles(m.doc).join('\n');
+        const squares = '.wcf-movie-posters.wcf-movies-tab .card.squareCard[data-type="Movie"]';
+        check('movie-posters: the rules: a poster\'s padder for square Movie cards on the tab, and under 31.25em a poster\'s width', st.includes(squares + ' .cardPadder-square { padding-bottom: 150%; }') &&
+            st.includes('@media not all and (min-width: 31.25em) { ' + squares + ' { width: 33.333333333333333%; } }'), st);
+        check('movie-posters: square Movie cards noticed through an animation of the tab\'s; poster cards only while checking', /\.wcf-movies-tab \.card\.squareCard\[data-type="Movie"\] \{ animation: wcf-movie-square 1ms; \}/.test(st) && !/wcf-movie-poster\b/.test(st), st);
+        check('movie-posters: on the Movies tab, with nothing saved (Primary): both classes on <html>', m.html().contains('wcf-movie-posters') && m.html().contains('wcf-movies-tab'), m.html().value);
+        await m.draw('square', [1, 1, 0.667]);
+        check('movie-posters: Jellyfin\'s square cards get a poster\'s padder', m.padding() === '150%', m.padding());
+        check('movie-posters: counted once for the batch, nothing told (fix mode)', m.count() === 1 && appliedDetails(m.w, 'movie-posters')[0] === 'drew 3 movies on the Movies tab as posters, not squares' && !checks(m.posts).length, JSON.stringify(m.w.__webClientFixes.log));
+        await m.draw('square', [1]);
+        check('movie-posters: each batch counts (another page of the library)', m.count() === 2 && appliedDetails(m.w, 'movie-posters')[1] === 'drew 1 movie on the Movies tab as posters, not squares', appliedDetails(m.w, 'movie-posters').join('|'));
+        await m.draw('portrait', [0.667, 0.667]);
+        check('movie-posters: poster cards: nothing to do, nothing counted', m.padding() === '150%' && m.count() === 2);
+        await m.draw('square', [1, 1], { type: 'BoxSet' });
+        check('movie-posters: square cards of anything but movies are left alone', m.padding() === '100%' && m.count() === 2, m.padding());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Moving around: Jellyfin's own HISTORY_UPDATE listeners (the app router's history) still hear every change.
+        const m = await moviesPage(['movie-posters'], { hash: '#/home' });
+        const heard = [];
+        m.w.Events.on(m.doc, 'HISTORY_UPDATE', (e, state) => heard.push(state.location.pathname));
+        check('movie-posters: elsewhere (home): the tab class off', !m.html().contains('wcf-movies-tab') && m.html().contains('wcf-movie-posters'));
+        m.go(MOVIES);
+        check('movie-posters: the router reaching the Movies tab puts it on, before the page is drawn', m.html().contains('wcf-movies-tab'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: ...and its square cards get posters', m.padding() === '150%' && m.count() === 1, m.padding());
+        m.go(MOVIES + '&tab=3');
+        check('movie-posters: another tab (Collections, tab=3): off', !m.html().contains('wcf-movies-tab'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: ...its square movie cards left alone, not counted', m.padding() === '100%' && m.count() === 1, m.padding());
+        m.go(MOVIES + '&tab=0');
+        check('movie-posters: the Movies tab chosen (tab=0): on', m.html().contains('wcf-movies-tab'));
+        m.go('#/tv?topParentId=lib2&collectionType=tvshows');
+        check('movie-posters: another library\'s page: off', !m.html().contains('wcf-movies-tab'));
+        m.go('#/movies?topParentId=lib2&collectionType=movies&tab=2');
+        check('movie-posters: another movies library\'s Favorites tab: off', !m.html().contains('wcf-movies-tab'));
+        check('movie-posters: Jellyfin\'s own listeners heard every change', heard.join() === '/movies,/movies,/movies,/tv,/movies', heard.join());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // The tab the library opens on, without a tab parameter: the user's landing tab for it, as jellyfin-web reads it.
+        const runs = await Promise.all([
+            moviesPage(['movie-posters'], { store: { 'u1-landing-lib1': 'favorites' } }),
+            moviesPage(['movie-posters'], { store: { 'u1-landing-lib1': 'movies' } }),
+            moviesPage(['movie-posters'], { store: { 'u1-landing-lib1': 'favorites' }, user: null })
+        ]);
+        const [favorites, movies, unknown] = runs;
+        check('movie-posters: the library opening on Favorites (the user\'s landing tab): off', !favorites.html().contains('wcf-movies-tab'));
+        check('movie-posters: ...on Movies: on', movies.html().contains('wcf-movies-tab'));
+        check('movie-posters: the user not known yet: the default tab, Movies', unknown.html().contains('wcf-movies-tab'));
+        unknown.w.ApiClient.getCurrentUserId = () => 'u1';
+        const page = unknown.doc.createElement('div');
+        unknown.doc.body.appendChild(page);
+        page.dispatchEvent(new unknown.w.CustomEvent('viewshow', { bubbles: true }));
+        check('movie-posters: ...looked at again as the page shows, the user known: their Favorites tab, off', !unknown.html().contains('wcf-movies-tab'));
+        runs.forEach(m => m.w.close());
+    });
+    test('movie-posters', async check => {
+        // The image type in the tab's view settings: Auto only for Primary (or none saved, or none in them).
+        const settings = type => JSON.stringify(Object.assign({ ShowTitle: true, ShowYear: true, ViewMode: 'grid', CardLayout: false, SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0 }, type ? { ImageType: type } : {}));
+        const m = await moviesPage(['movie-posters'], { store: { 'movies - lib1': settings('Disc') } });
+        check('movie-posters: the Disc image type (squares on purpose): off', !m.html().contains('wcf-movies-tab'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: ...its squares left alone', m.padding() === '100%' && m.count() === 0, m.padding());
+        // jellyfin-web saving the settings: localStorage, then its local-storage event, then React draws them.
+        const save = (value, type = 'local-storage') => {
+            m.w.localStorage.setItem('movies - lib1', value);
+            m.w.dispatchEvent(new m.w.StorageEvent(type, { key: 'movies - lib1' }));
+        };
+        save(settings('Primary'));
+        check('movie-posters: Primary saved: on at once (before React draws it)', m.html().contains('wcf-movies-tab'));
+        save(settings('Thumb'));
+        check('movie-posters: Thumb: off', !m.html().contains('wcf-movies-tab'));
+        save(settings(null), 'storage');
+        check('movie-posters: settings without an image type (saved in another window): on', m.html().contains('wcf-movies-tab'));
+        const stillOn = ['Banner', 'Logo'].filter(t => { save(settings(t)); return m.html().contains('wcf-movies-tab'); });
+        check('movie-posters: Banner and Logo: off', !stillOn.length, stillOn.join());
+        save('not json');
+        check('movie-posters: settings jellyfin-web can\'t read (its defaults: Primary): on', m.html().contains('wcf-movies-tab'));
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Layouts: the TV's and the legacy ones show Jellyfin's legacy Movies grid (always posters); jellyfin-web sets
+        // Events after this script, and the tab is worked out then.
+        const runs = await Promise.all([
+            moviesPage(['movie-posters'], { layout: 'tv' }),
+            moviesPage(['movie-posters'], { store: { layout: 'desktop-legacy' } }),
+            moviesPage(['movie-posters'], { store: { layout: 'mobile-legacy' }, layout: 'mobile' }),
+            moviesPage(['movie-posters'], { store: { layout: 'mobile' }, layout: 'mobile', lateEvents: true })
+        ]);
+        const [tv, legacy, mobileLegacy, mobile] = runs;
+        check('movie-posters: the TV layout: off', !tv.html().contains('wcf-movies-tab'));
+        check('movie-posters: the legacy desktop and phone layouts: off', !legacy.html().contains('wcf-movies-tab') && !mobileLegacy.html().contains('wcf-movies-tab'));
+        check('movie-posters: the phone layout, before jellyfin-web sets Events: not yet', !mobile.html().contains('wcf-movies-tab'));
+        mobile.w.Events = jellyfinEvents();
+        check('movie-posters: ...worked out as it does: on', mobile.html().contains('wcf-movies-tab'));
+        await mobile.draw('square', [1]);
+        check('movie-posters: ...and its squares drawn as posters', mobile.padding() === '150%' && mobile.count() === 1);
+        runs.forEach(m => m.w.close());
+    });
+    test('movie-posters', async check => {
+        const m = await moviesPage(['letter-bar']);
+        check('movie-posters: off: no rules, no classes', !fixStyles(m.doc).join('\n').includes('movie') && !m.html().contains('wcf-movies-tab') && !m.html().contains('wcf-movie-posters'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: off: Jellyfin\'s squares stay', m.padding() === '100%' && m.count() === 0);
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Checking. The bug: square cards (reported, and drawn as posters as always).
+        const m = await moviesPage('f=&c=movie-posters');
+        check('movie-posters check: poster cards noticed too', /\.wcf-movies-tab \.card\.portraitCard\[data-type="Movie"\] \{ animation: wcf-movie-poster 1ms; \}/.test(fixStyles(m.doc).join('\n')));
+        await m.draw('square', [1, 1, 0.667]);
+        check('movie-posters check: square cards are the bug, and repaired', checks(m.posts).join() === 'movie-posters:bug' && m.padding() === '150%' && m.count() === 1, checks(m.posts).join());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Checking, Jellyfin drawing posters: a clean pass only where its Auto shape (setCardData, from the median of the
+        // items' ratios as getPrimaryImageAspectRatio snaps it) would have made squares.
+        const cases = [
+            ['median 1 (two square pictures, one poster)', [1, 1, 0.667], true],
+            ['no ratios at all (Auto falls back to squares)', [0, 0], true],
+            ['median 0.82, over 0.8', [0.82], true],
+            ['median 1.16, between the square and 4:3 snaps', [1.16], true],
+            ['an even count: the middle two averaged, 0.83', [0.667, 1], true],
+            ['median 2:3 (ordinary posters)', [0.667, 0.667, 1], false],
+            ['median 0.81, snapped to 2:3', [0.81], false],
+            ['median 1.2, snapped to 4:3 (backdrops)', [1.2], false]
+        ];
+        const runs = await Promise.all(cases.map(() => moviesPage('f=&c=movie-posters')));
+        await Promise.all(runs.map((m, i) => m.draw('portrait', cases[i][1])));
+        const wrong = cases.filter((c, i) => checks(runs[i].posts).join() !== (c[2] ? 'movie-posters:clean' : '') || runs[i].count() !== 0).map(c => c[0]);
+        check('movie-posters check: poster cards: a clean pass exactly where Auto gives squares', !wrong.length, wrong.join(' | '));
+        const other = await moviesPage('f=&c=movie-posters');
+        await other.draw('portrait', [1, 1], { noQuery: true });
+        check('movie-posters check: poster cards no library query in the cache shows: nothing told', !checks(other.posts).length);
+        runs.concat(other).forEach(m => m.w.close());
+    });
+    test('movie-posters', async check => {
+        const m = await moviesPage('f=&w=movie-posters');
+        check('movie-posters watch: the tab watched, the rule off', m.html().contains('wcf-movies-tab') && !m.html().contains('wcf-movie-posters') && !/wcf-movie-poster\b/.test(fixStyles(m.doc).join('\n')));
+        await m.draw('portrait', [0.667]);
+        check('movie-posters watch: poster cards tell nothing', !m.posts.length);
+        await m.draw('square', [1, 1]);
+        check('movie-posters watch: square cards: the bug reported, the rule on from then, counted', checks(m.posts).join() === 'movie-posters:bug' && m.w.__webClientFixes.modes['movie-posters'] === 'fix' &&
+            m.html().contains('wcf-movie-posters') && m.padding() === '150%' && m.count() === 1, checks(m.posts).join());
+        m.w.close();
+    });
+
     // ================================================================ 0.17: cast-repair (jellyfin-android #1842, jellyfin-web #35)
     // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app: picked, then something plays on
     // it; then Disconnect, and the Chromecast plays on (its progress still reaches Jellyfin's cast player).
