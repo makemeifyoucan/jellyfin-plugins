@@ -6964,10 +6964,11 @@ function fakePm(extra = {}) {
         };
         ev.on(player, 'stopped', function () { pm.onPlaybackStopped(this); });
         ev.on(pm, 'playbackstop', () => { pm.stops++; });
-        ev.trigger(pm, 'playbackstart', [player]);
         const step = async fn => { fn(); await wait(10); };
+        const announce = () => step(() => ev.trigger(pm, 'playbackstart', [player]));
+        if (!opts.unannounced) { await announce(); }
         return {
-            s, pm, player, ev, ownPlay,
+            s, pm, player, ev, ownPlay, announce,
             // The next item on the player, as 12.4's playInternal plays it: the flag cleared, its stream kept, then play.
             next: () => step(() => {
                 Object.assign(player, { isChangingStream: false, streamInfo: { item: { Id: 'film2' } } });
@@ -7230,6 +7231,57 @@ function fakePm(extra = {}) {
         await wait(20);
         await t.plays();
         check('stream-stop: after a stop that never settles, the player\'s own \'stopped\' during a change: left to Jellyfin, which plays the new stream', t.playing() && t.pm.stops === 1 && t.pm._currentPlayer === t.player && t.pm.progress.length === 1 && !appliedCount(t.s.w, 'stream-stop') && !checks(t.s.posts).length, `${t.pm.stops} ${checks(t.s.posts)}`);
+        t.s.w.close();
+    });
+
+    test('stream-stop', async check => {
+        // A player stopped before its first playbackstart (a first load stopped while it loads), so before its play is
+        // wrapped: then its next item, and a change in it.
+        const t = await streamStops('f=&c=stream-stop', { unannounced: true });
+        await t.stop();
+        await t.next();
+        await t.plays();
+        await t.announce();
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.plays();
+        check('stream-stop: a player stopped before its play was wrapped, then a change in its next item: played, nothing judged', t.playing() && t.loaded() === 2 && t.pm.progress.length === 1 && !t.player.isChangingStream && t.pm._currentPlayer === t.player && !appliedCount(t.s.w, 'stream-stop') && !checks(t.s.posts).length, `${t.loaded()} ${t.pm.progress} ${checks(t.s.posts)}`);
+        t.s.w.close();
+    });
+    test('stream-stop', async check => {
+        // 12.4's audio player fading out for a Stop during a change, then another song picked within the fade:
+        // onPlaybackChanging unbinds onPlaybackStopped and stops the player (stop(false)), which fires 'stopped'.
+        let t = null;
+        t = await streamStops('f=&c=stream-stop', { player: { stop(destroy) {
+            if (!this.fading) {
+                this.fading = true;
+                return new Promise(() => {}); // the fade, cut short below
+            }
+            t.ev.trigger(this, 'stopped', [{}]);
+            if (destroy) { this.destroy(); }
+            return Promise.resolve();
+        } } });
+        await t.change();
+        await t.info();
+        await t.stop();
+        t.player._callbacks.stopped.splice(0); // Events.off(player, 'stopped', onPlaybackStopped)
+        t.player.stop(false);
+        await wait(20);
+        check('stream-stop check: a \'stopped\' Jellyfin isn\'t listening to (onPlaybackChanging\'s stop during a fade): not the bug, the flag left to Jellyfin', !checks(t.s.posts).length && t.player.isChangingStream === true && !appliedCount(t.s.w, 'stream-stop') && !t.pm.stops, `${checks(t.s.posts)} ${t.player.isChangingStream}`);
+        t.s.w.close();
+    });
+    test('stream-stop', async check => {
+        // Stop while the change's play loads, one of Jellyfin's playbackstop listeners throwing (remotecontrol.js's, with
+        // nowplaying-stop off): the stop carried out all the same, and the load it ended still withheld from Jellyfin.
+        const t = await streamStops(['stream-stop'], { early: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        t.ev.on(t.pm, 'playbackstop', () => { throw new TypeError('Cannot read properties of null'); });
+        await t.stop();
+        await t.plays(); // the load ended by the stop plays after all
+        check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.pm.stops === 1 && t.pm.stopReports.join() === '5060000000' && !t.pm.progress.length && !t.playing() && appliedCount(t.s.w, 'stream-stop') === 1, `${t.pm.stops} ${t.pm.progress} ${t.playing()} ${appliedCount(t.s.w, 'stream-stop')}`);
         t.s.w.close();
     });
 

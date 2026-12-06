@@ -5255,6 +5255,10 @@
             return dispatch();
         }
         stopAsked = null; // one stop, one 'stopped'
+        var heard = player._callbacks && player._callbacks.stopped;
+        if (!heard || !heard.length) {
+            return dispatch(); // Jellyfin isn't listening (onPlaybackChanging unbinds it for its own stop): nothing set aside
+        }
         var changing = player.isChangingStream === true, before = stopsHeard;
         var result = dispatch();
         try {
@@ -5268,7 +5272,7 @@
     function userStopped(player, changing, before, dispatch) {
         var reload = player.__wcfReload || null;
         if (stopsHeard > before) {
-            player.__wcfStopped = true;
+            stoppedNow(player);
             if (changing) {
                 evidence('stream-stop', 'clean', 'Jellyfin stopped during a stream change');
             }
@@ -5279,26 +5283,37 @@
         }
         player.isChangingStream = false;
         var start = reload && reload.streamInfo.playerStartPositionTicks;
-        if (typeof start === 'number') {
-            whileSwapped(foundPm, 'getPlayerState', function (own) {
-                return function (p) {
-                    var state = own.apply(this, arguments);
-                    if (p === player && state && state.PlayState) {
-                        state.PlayState.PositionTicks = start;
-                    }
-                    return state;
-                };
-            }, dispatch);
-        } else {
-            dispatch();
-        }
-        if (stopsHeard > before) { // else something besides the flag held it back: the bug told, nothing counted
-            player.__wcfStopped = true;
-            if (reload) {
-                reload.abandoned = true;
-                player.__wcfReload = null;
+        try {
+            if (typeof start === 'number') {
+                whileSwapped(foundPm, 'getPlayerState', function (own) {
+                    return function (p) {
+                        var state = own.apply(this, arguments);
+                        if (p === player && state && state.PlayState) {
+                            state.PlayState.PositionTicks = start;
+                        }
+                        return state;
+                    };
+                }, dispatch);
+            } else {
+                dispatch();
             }
-            applied('stream-stop', 'carried out a Stop Jellyfin set aside ' + (reload ? 'while a stream change loaded' : 'during a stream change'));
+        } finally { // a listener of Jellyfin's failing after the stop was carried out: still carried out
+            if (stopsHeard > before) { // else something besides the flag held it back: the bug told, nothing counted
+                stoppedNow(player);
+                if (reload) {
+                    reload.abandoned = true;
+                    player.__wcfReload = null;
+                }
+                applied('stream-stop', 'carried out a Stop Jellyfin set aside ' + (reload ? 'while a stream change loaded' : 'during a stream change'));
+            }
+        }
+    }
+
+    // A player Jellyfin has stopped: a reload reaching it before its next item's play is left over. Only once its play is
+    // wrapped (its first playbackstart): the wrapper is what an item's first stream clears it at.
+    function stoppedNow(player) {
+        if (player.__wcfStop) {
+            player.__wcfStopped = true;
         }
     }
 
