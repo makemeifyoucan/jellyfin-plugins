@@ -1024,8 +1024,8 @@
         return !!id && (ids || []).some(function (x) { return normId(x) === id; });
     }
 
-    // Jellyfin's own bugs around playback (a leftover player after a video, a sleeping audio output, Now Playing's
-    // stop on phones) are worked around by the Web Client Fixes plugin, when installed; it also wraps pm.play.
+    // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
+    // stop on phones) are worked around in player.js (see "Jellyfin's bugs" there), which also wraps pm.play.
     function startLocally(pm, plan) {
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
@@ -1083,7 +1083,7 @@
             }
             if (loaded && a.paused && waited > 1500) {
                 diag('paused before starting', { webAudio: contextStates() });
-                wakeAudio('paused before starting');
+                wakeSoundPath('paused before starting');
                 return; // the listener (or the system) paused it: their call
             }
             if (waited < 8000) {
@@ -1105,7 +1105,7 @@
             if (woke < 2) {
                 woke++;
                 diag('loaded but not moving', { webAudio: contextStates(), t: a.currentTime });
-                wakeAudio('not moving');
+                wakeSoundPath('not moving');
                 startedAt = Date.now() - 4000; // look again in 4 s
                 setTimeout(poll, 500);
                 return;
@@ -1148,7 +1148,7 @@
         if (pm) {
             q.deliver = false; // we start it here; the server only works out where
         }
-        wakeAudio('play pressed'); // while the tap still counts
+        wakeSoundPath('play pressed'); // while the tap still counts
         var pressedAt = Date.now();
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
@@ -1274,7 +1274,7 @@
             return;
         }
         if (a.paused) {
-            wakeAudio('play pressed');
+            wakeSoundPath('play pressed');
             var p = a.play();
             if (p && p.catch) {
                 p.catch(function () { control('Unpause'); });
@@ -1365,18 +1365,13 @@
         return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable && hub.boostAvailable());
     }
 
-    // The Web Client Fixes plugin keeps the audio output awake (Android suspends it, and a page never hears of it);
-    // when installed, the plugin asks it before starting a book and when a start looks frozen.
-    function wakeAudio(reason) {
-        var fixes = window.__webClientFixes;
-        return !!(fixes && typeof fixes.wakeAudio === 'function' && fixes.wakeAudio(reason));
+    // The player's sound path, where Android put it to sleep (player.js, "the sound path's sleep"): woken before a book
+    // starts, while the tap still counts, and when a start looks frozen. The player itself wakes it at every play.
+    function wakeSoundPath(reason) {
+        return typeof hub.wake === 'function' && hub.wake(reason);
     }
 
     function contextStates() {
-        var fixes = window.__webClientFixes;
-        if (fixes && typeof fixes.contextStates === 'function') {
-            return fixes.contextStates();
-        }
         return hub.contextState ? hub.contextState() : 'none';
     }
 

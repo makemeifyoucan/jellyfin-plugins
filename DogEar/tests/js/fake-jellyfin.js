@@ -36,11 +36,21 @@
  * media.log lists every event fired ({el, type}); media.onevent(el, type), if set, runs after each.
  * installFakeAudioContext(window) (installFakeMedia does it, as media.audio): nodes record their connections (out),
  * createMediaElementSource counts its calls and refuses an element twice, contexts start in audio.initialState.
+ * A context tells its 'statechange' listeners (addEventListener) of every change of state; resume() runs it (counted in
+ * audio.resumes) unless audio.resumeRefused (Android's answer while the system holds the audio: it resolves and the
+ * context stays as it was); suspend(), close() (counted in audio.closes); audio.sleep(ctx) is the system taking the
+ * audio: the context suspended, and saying so.
  *
  * makePlaybackManager(window, player, options) follows jellyfin-web's playbackmanager.js for one local player: Events
  * wiring as initMediaPlayer, player data kept on the player (getPlayerData returns the player: streamInfo,
- * isChangingStream), play/playAfterBitrateDetect/createStreamInfo, onPlaybackChanging, onPlaybackStopped,
- * onPlaybackError with enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer, getCurrentTicks.
+ * isChangingStream), _currentPlayer (null or the player), play/playInternal/playAfterBitrateDetect/createStreamInfo,
+ * onPlaybackChanging (reading currentItem(activePlayer).ServerId first, which throws for a player left current with
+ * nothing loaded; playInternal's last catch swallows it, as jellyfin-web's does: nothing plays), onPlaybackStopped
+ * (state.NextMediaType and NextItem set before its 'playbackstop' events), onPlaybackError with
+ * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
+ * resetSubtitleOffset false), getCurrentTicks. options.videoPlayer stands for the Android app's own video player: it
+ * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
+ * playlist, never becomes current (records: videoPlays).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -50,7 +60,8 @@
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
  * rejected play(); default 100), library (id → item, for play({ids})).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
- * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), streamInfos (every one given to
+ * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
+ * failed inside playInternal, swallowed: {itemId, error}), streamInfos (every one given to
  * player.play), changes (changeStream with params or a new stream: {ticks, params, streamInfo}), nativeSeeks, errors
  * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
  * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
@@ -83,7 +94,7 @@ function timeRanges(window, list) {
 
 function installFakeAudioContext(window) {
     const routed = new WeakSet();
-    const audio = { contexts: [], sources: 0, sourceNodes: [], resumes: 0, initialState: 'running' };
+    const audio = { contexts: [], sources: 0, sourceNodes: [], resumes: 0, closes: 0, initialState: 'running', resumeRefused: false };
     class Param {
         constructor(value) { this.value = value; }
     }
@@ -96,7 +107,22 @@ function installFakeAudioContext(window) {
         constructor() {
             this.state = audio.initialState;
             this.destination = new Node(this, 'destination');
+            this.listeners = [];
             audio.contexts.push(this);
+        }
+        addEventListener(type, fn) {
+            if (type === 'statechange') {
+                this.listeners.push(fn);
+            }
+        }
+        removeEventListener(type, fn) {
+            this.listeners = this.listeners.filter(f => f !== fn);
+        }
+        setState(state) {
+            if (this.state !== state) {
+                this.state = state;
+                this.listeners.slice(0).forEach(fn => fn.call(this, { type: 'statechange', target: this }));
+            }
         }
         createMediaElementSource(el) {
             if (routed.has(el)) {
@@ -121,11 +147,28 @@ function installFakeAudioContext(window) {
         }
         resume() {
             audio.resumes++;
-            this.state = 'running';
+            if (this.state !== 'closed' && !audio.resumeRefused) {
+                this.setState('running');
+            }
+            return window.Promise.resolve();
+        }
+        suspend() {
+            if (this.state !== 'closed') {
+                this.setState('suspended');
+            }
+            return window.Promise.resolve();
+        }
+        close() {
+            audio.closes++;
+            this.setState('closed');
             return window.Promise.resolve();
         }
     }
     window.AudioContext = AudioContext;
+    // The system taking the audio (Android: a call, another app): the context is suspended, and says so.
+    audio.sleep = function (ctx) {
+        ctx.setState('suspended');
+    };
     // The kinds of node the sound goes through from `node`, following each one's first connection.
     audio.route = function (node) {
         const kinds = [];
@@ -532,8 +575,9 @@ function makePlaybackManager(window, player, options) {
     let sessions = 0;
     const pm = {
         player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
-        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1
+        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], failedPlays: []
     };
+    Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: p => { current = p; } });
 
     // ---- the server's PlaybackInfo, and createStreamInfo
     const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);
@@ -681,6 +725,13 @@ function makePlaybackManager(window, player, options) {
             playNextAfterEnded = false;
             promise = onPlaybackChanging(item, mine);
         }
+        if (!mine && options.videoPlayer && item.MediaType === 'Video') {
+            // the Android app's own video player: it manages its own playlist, so it never becomes current
+            return promise.then(() => {
+                onStarted();
+                pm.videoPlays.push(item.Id);
+            });
+        }
         if (!mine) {
             return promise.then(() => {
                 if (current) {
@@ -710,10 +761,12 @@ function makePlaybackManager(window, player, options) {
     }
     function playInternal(item, playOptions, onStarted) {
         playOptions.fullscreen = playOptions.fullscreen !== false;
-        return later().then(() => playAfterBitrateDetect(item, playOptions, onStarted).catch(onPlaybackRejection)).catch(() => {});
+        return later().then(() => playAfterBitrateDetect(item, playOptions, onStarted).catch(onPlaybackRejection))
+            .catch(e => { pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) }); });
     }
     function onPlaybackChanging(newItem, samePlayer) {
         const state = getPlayerState();
+        const serverId = pm.currentItem(current).ServerId; // throws for a player left current with nothing loaded
         Events.off(player, 'stopped', onPlaybackStopped);
         return player.stop(!samePlayer).then(() => {
             player.streamInfo = null;
@@ -734,6 +787,8 @@ function makePlaybackManager(window, player, options) {
         const errorOccurred = displayErrorCode && typeof displayErrorCode === 'string';
         const nextItem = playNextAfterEnded && !errorOccurred ? nextItemInfo() : null;
         const info = { player, state, nextItem: nextItem ? nextItem.item : null, nextMediaType: nextItem ? nextItem.item.MediaType : null };
+        state.NextMediaType = info.nextMediaType;
+        state.NextItem = info.nextItem;
         if (streamInfo && streamInfo.item.ServerId) {
             streamInfo.ended = true;
             report('stopped', state, null, 'stopped');
@@ -797,6 +852,7 @@ function makePlaybackManager(window, player, options) {
             }
             const source = playbackInfo(item, profile, { startTicks: ticks, enableDirectPlay: params.EnableDirectPlay });
             const streamInfo = createStreamInfo(item, source, ticks);
+            streamInfo.resetSubtitleOffset = false;
             record.streamInfo = streamInfo;
             player.isChangingStream = true;
             const set = () => setSrcIntoPlayer(streamInfo);

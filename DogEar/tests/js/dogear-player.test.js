@@ -74,8 +74,9 @@ function answerCanPlayType(w, types) {
 
 // A jellyfin-web page with player.js registered as pluginManager does it, and playbackManager attached.
 // o: items (id → item: file lengths default to RunTimeTicks; transcodes have no known length), durationOf(url, id)
-// (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, pm (playbackManager options),
-// beforeLoad(w).
+// (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, android (the app's
+// NativeInterface on the page), pm (playbackManager options), beforeLoad(w). t.clock(ms) moves Date.now on and runs the
+// timers of a second or more that fall due (shorter ones run as usual).
 async function setup(o = {}) {
     const errors = [];
     const virtualConsole = new VirtualConsole();
@@ -109,6 +110,41 @@ async function setup(o = {}) {
     };
     let now = 1700000000000;
     w.Date.now = () => now;
+    // Timers of a second or more wait for the fake clock (t.clock), so no test waits for them.
+    const held = [];
+    const realSetTimeout = w.setTimeout, realClearTimeout = w.clearTimeout;
+    w.setTimeout = function (fn, ms, ...args) {
+        if (ms >= 1000) {
+            const h = { due: now + ms, fn: () => fn(...args) };
+            held.push(h);
+            return h;
+        }
+        return realSetTimeout.call(w, fn, ms, ...args);
+    };
+    w.clearTimeout = function (h) {
+        const i = held.indexOf(h);
+        if (i >= 0) {
+            held.splice(i, 1);
+        } else {
+            realClearTimeout.call(w, h);
+        }
+    };
+    const clock = ms => {
+        const until = now + ms;
+        for (;;) {
+            held.sort((a, b) => a.due - b.due);
+            if (!held.length || held[0].due > until) {
+                break;
+            }
+            const h = held.shift();
+            now = Math.max(now, h.due);
+            h.fn();
+        }
+        now = until;
+    };
+    if (o.android) {
+        w.NativeInterface = {}; // the Android app's bridge
+    }
     if (o.beforeLoad) {
         o.beforeLoad(w);
     }
@@ -121,7 +157,7 @@ async function setup(o = {}) {
     return {
         w, media, hub, rec, player, pm, deps, errors, Player,
         el: () => hub.element(),
-        clock: ms => { now += ms; },
+        clock,
         audio: media.audio,
         close: () => w.close()
     };
@@ -856,6 +892,565 @@ function done(t, name) {
         t.pm.setMute(true);
         check('boost (Safari): muted on the path', volumeNode.gain.value === 0);
         done(t, 'boost Safari');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: the sound path's sleep
+    const logged = (t, event) => t.rec.logs.filter(l => l.event === 'player ' + event);
+    const click = (w, target) => (target || w.document.body).dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    {
+        // Android suspends the context when something else takes the audio, and never wakes it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        const ctx = t.audio.contexts[0];
+        const resumes = t.audio.resumes;
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: woken when its context falls asleep while the element plays', ctx.state === 'running' && t.audio.resumes === resumes + 1
+            && logged(t, 'sound path woken').some(l => l.data.reason === 'asleep while playing'), logged(t, 'sound path woken'));
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: not again within 3 s (a context the system keeps taking makes no loop)', ctx.state === 'suspended' && t.audio.resumes === resumes + 1);
+        t.clock(3000);
+        await turns();
+        check('sleep: woken once the 3 s are up', ctx.state === 'running' && t.audio.resumes === resumes + 2);
+        t.audio.resumeRefused = true;
+        t.clock(5000);
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: a resume Android refuses leaves it asleep', ctx.state === 'suspended');
+        t.audio.resumeRefused = false;
+        click(t.w);
+        await turns();
+        check('sleep: woken at the next tap', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'tap'));
+        const afterTap = t.audio.resumes;
+        click(t.w);
+        await turns();
+        check('sleep: a tap once awake does nothing', t.audio.resumes === afterTap);
+        t.player.pause();
+        await turns();
+        t.clock(5000);
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: left asleep while paused', ctx.state === 'suspended' && t.audio.resumes === afterTap);
+        t.player.unpause();
+        await turns();
+        check('sleep: woken when the element plays again', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'play'));
+        t.audio.resumeRefused = true;
+        t.clock(5000);
+        t.audio.sleep(ctx);
+        await turns();
+        t.audio.resumeRefused = false;
+        t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
+        await turns();
+        check('sleep: woken when the page comes back to the front', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'back in front'));
+        check('sleep: hub.wake() false while awake', t.hub.wake('play pressed') === false);
+        ctx.suspend();
+        check('sleep: hub.wake() wakes it (DogEar\'s Play, a start that looks frozen)', t.hub.wake('play pressed') === true && ctx.state === 'running');
+        done(t, 'sleep');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('sleep: hub.wake() false without a sound path', t.hub.wake('play pressed') === false && t.audio.resumes === 0);
+        done(t, 'sleep no path');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: the Android app's audio output
+    {
+        const A = book('a1', 30), R = book('r1', 30, { IsRemote: true });
+        const t = await setup({ items: { a1: A, r1: R }, android: true });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('app route: the element goes through Web Audio once it plays', t.audio.contexts.length === 1 && t.audio.sources === 1
+            && t.audio.sourceNodes[0].mediaElement === el && logged(t, 'routed for the low-latency output').length === 1);
+        check('app route: straight through (the boost off)', JSON.stringify(t.audio.route(t.audio.sourceNodes[0])) === JSON.stringify(['source', 'gain', 'gain', 'gain', 'destination'])
+            && t.hub.boostOn() === false && t.hub.contextState() === 'running', t.audio.route(t.audio.sourceNodes[0]));
+        check('app route: the voice boost then needs no tap and makes no new context', t.hub.boost(true, false) === true && t.hub.boostOn() === true
+            && t.audio.contexts.length === 1 && t.audio.sources === 1);
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('app route: once routed, a remote source asks for CORS too (else it would reach the path as silence)', el.getAttribute('crossorigin') === 'anonymous');
+        done(t, 'app route');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: not in a browser', t.audio.contexts.length === 0 && t.audio.sources === 0);
+        done(t, 'app route browser');
+    }
+    {
+        // A context made without a tap that doesn't run yet: built at the next tap that runs it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.audio.initialState = 'suspended';
+        t.audio.resumeRefused = true;
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: not built in a context that doesn\'t run', t.audio.contexts.length === 1 && t.audio.sources === 0);
+        t.audio.resumeRefused = false;
+        click(t.w);
+        await turns();
+        check('app route: built once a tap runs it', t.audio.sources === 1 && t.hub.contextState() === 'running');
+        t.media.advance(t.el(), 1);
+        await t.pm.stop();
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: once only', t.audio.contexts.length === 1 && t.audio.sources === 1);
+        done(t, 'app route suspended');
+    }
+    {
+        const R = book('r1', 30, { IsRemote: true }), A = book('a1', 30);
+        const t = await setup({ items: { r1: R, a1: A }, android: true });
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('app route: not for a remote source fetched without CORS', t.el().getAttribute('crossorigin') === null && t.audio.contexts.length === 0);
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: routed with the next file of the server\'s', t.audio.sources === 1);
+        done(t, 'app route remote');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: never where Web Audio is off limits (iOS)', t.audio.contexts.length === 0);
+        done(t, 'app route iOS');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: a book started without a tap
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('app autoplay: refused, it waits paused', el.paused === true && t.hub.item() === A && t.pm.errors.length === 0);
+        t.media.playRejects = null;
+        const button = t.w.document.createElement('button');
+        t.w.document.body.appendChild(button);
+        click(t.w, button);
+        await turns();
+        check('app autoplay: a tap on a control is the control\'s', el.paused === true);
+        const key = new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+        t.w.document.body.dispatchEvent(key);
+        await turns();
+        check('app autoplay: nor does a key that goes back start it', el.paused === true);
+        const div = t.w.document.createElement('div');
+        t.w.document.body.appendChild(div);
+        click(t.w, div);
+        await turns();
+        check('app autoplay: the next tap elsewhere starts it', el.paused === false && logged(t, 'started at a tap').length === 1);
+        click(t.w, div);
+        await turns();
+        check('app autoplay: once', logged(t, 'started at a tap').length === 1);
+        done(t, 'app autoplay');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        t.media.playRejects = null;
+        click(t.w);
+        await turns();
+        check('app autoplay: not once it was stopped', t.el().paused === true && t.hub.item() === null && logged(t, 'started at a tap').length === 0);
+        done(t, 'app autoplay stopped');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.playRejects = null;
+        click(t.w);
+        await turns();
+        check('app autoplay: a browser leaves it to the listener\'s Play', t.el().paused === true);
+        done(t, 'app autoplay browser');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: a leftover player after a video
+    {
+        // The Android app: a video started while a book plays goes to the app's own player, which never becomes current.
+        const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
+        const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.advance(t.el(), 5);
+        await t.pm.play({ items: [V] });
+        await turns();
+        check('leftover: the video plays in the app\'s player, this one stopped', t.pm.videoPlays.length === 1 && t.hub.item() === null);
+        check('leftover: and is left current with nothing loaded (jellyfin-web #8900)', t.pm.getCurrentPlayer() === t.player);
+        t.clock(3000);
+        check('leftover: let go 3 s later', t.pm.getCurrentPlayer() === null && logged(t, 'let go of the leftover player').length === 1);
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('leftover: the next book plays', t.pm.failedPlays.length === 0 && t.hub.item() === B && t.el().paused === false, t.pm.failedPlays);
+        done(t, 'leftover idle');
+    }
+    {
+        const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
+        const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [V] });
+        await turns();
+        await t.pm.play({ items: [B] }); // within the 3 s
+        await turns();
+        check('leftover: let go before the next play (which would fail inside jellyfin-web)', t.pm.failedPlays.length === 0 && t.hub.item() === B
+            && logged(t, 'let go of the leftover player').some(l => l.data === 'before play'), t.pm.failedPlays);
+        done(t, 'leftover before play');
+    }
+    {
+        // Every change of item looks leftover for a moment: never judged while a play is under way.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let during = null;
+        t.deps.events.on(t.pm, 'playbackstop', () => {
+            if (during === null) {
+                t.clock(5000); // the look after A's play falls due here, with A stopped and B not yet set
+                during = t.pm.getCurrentPlayer();
+                t.pm.play({ items: [B] }); // and a play asked for now (a second tap) looks before it too
+                during = during === t.pm.getCurrentPlayer() ? during : 'let go';
+            }
+        });
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('leftover: not let go during a change of item', during === t.player && logged(t, 'let go of the leftover player').length === 0);
+        t.clock(5000);
+        check('leftover: nor once the new item plays', t.pm.getCurrentPlayer() === t.player && t.hub.item() === B && logged(t, 'let go of the leftover player').length === 0);
+        await t.pm.stop();
+        t.clock(5000);
+        check('leftover: nothing to do after a plain stop', t.pm.getCurrentPlayer() === null && logged(t, 'let go of the leftover player').length === 0);
+        done(t, 'leftover change');
+    }
+    {
+        // A file played to its end with the next one queued: jellyfin-web goes on with nextTrack (not play), and this
+        // player looks leftover between the two as well.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        let stops = 0;
+        t.deps.events.on(t.pm, 'playbackstop', () => {
+            if (++stops === 2) {
+                t.clock(5000); // A ended, and stopped again for B; B not yet set
+            }
+        });
+        t.media.finish(t.el());
+        await turns();
+        check('leftover: not let go between a file played to its end and the next', stops === 2 && t.hub.item() === B && t.pm.getCurrentPlayer() === t.player
+            && logged(t, 'let go of the leftover player').length === 0, { stops, item: t.hub.item() && t.hub.item().Id });
+        done(t, 'leftover next file');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: a stop during a stream change
+    // The seek's new stream waits for the profile (a promise the test releases): the stop lands before jellyfin-web sets
+    // isChangingStream, while it is set, or while the new stream's play() is pending.
+    function gatedProfile() {
+        let release;
+        const gate = new Promise(r => { release = r; });
+        return { gate, release: () => release(), profile: (item, options) => (options ? gate.then(() => browserProfile()) : browserProfile()) };
+    }
+    const progressAfter = (t, n) => t.pm.reports.slice(n).filter(r => r.kind === 'progress');
+    {
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        await t.pm.stop();
+        const n = t.pm.reports.length;
+        check('stop before the stream change: heard', reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1);
+        g.release();
+        await turns();
+        check('stop before the stream change: the new stream isn\'t played', t.pm.streamInfos.length === 2 && el.getAttribute('src') === null
+            && t.hub.item() === null && logged(t, 'stream change after a stop: not played').length === 1);
+        check('stop before the stream change: nothing reported after the stop', progressAfter(t, n).length === 0 && t.player.isChangingStream === false, progressAfter(t, n));
+        check('stop before the stream change: jellyfin-web holds no stream', t.player.streamInfo === null && t.pm.getCurrentPlayer() === null);
+        done(t, 'stop before change');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode', delay: 30 } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        for (let i = 0; i < 500 && !t.player.isChangingStream; i++) {
+            await new Promise(r => setTimeout(r, 0));
+        }
+        const changing = t.player.isChangingStream === true && t.pm.streamInfos.length === 1;
+        t.media.finish(el);
+        check('stop during the stream change: an end of the old stream meanwhile is no end', changing && t.rec.ended.length === 0 && t.pm.errors.length === 0
+            && logged(t, 'end during a stream change').length === 1);
+        await t.pm.stop();
+        const n = t.pm.reports.length;
+        check('stop during the stream change: heard (jellyfin-web would ignore it)', reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1
+            && t.pm.getCurrentPlayer() === null && logged(t, 'stop during a stream change').length === 1, reportsOf(t, 'stopped', 'a1'));
+        await turns(100);
+        await new Promise(r => setTimeout(r, 100));
+        await turns();
+        check('stop during the stream change: the new stream isn\'t played', t.pm.streamInfos.length === 2 && el.getAttribute('src') === null && t.hub.item() === null);
+        check('stop during the stream change: nothing reported after the stop', progressAfter(t, n).length === 0 && t.pm.reports.length === n, t.pm.reports.slice(n));
+        done(t, 'stop during change');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' }, durationOf: url => (/StartTimeTicks=12000000000&/.test(url) ? null : undefined) });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        const pending = t.pm.streamInfos.length === 2 && t.player.isChangingStream === true && t.player.currentSrc() === t.pm.streamInfos[1].url;
+        await t.pm.stop();
+        const n = t.pm.reports.length;
+        await turns();
+        check('stop while the new stream starts: heard', pending && reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1 && t.pm.getCurrentPlayer() === null,
+            { pending, stops: reportsOf(t, 'stopped', 'a1').length });
+        check('stop while the new stream starts: it plays nothing more, reports nothing more', el.getAttribute('src') === null && t.hub.item() === null
+            && t.pm.reports.length === n && t.player.isChangingStream === false, t.pm.reports.slice(n));
+        done(t, 'stop while change starts');
+    }
+    {
+        // A seek's new stream that lands once another file plays (the next one started meanwhile).
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.pm.seek(20 * MIN);
+        await t.pm.play({ items: [B] });
+        await turns();
+        const bSrc = el.getAttribute('src'), bInfo = t.player.streamInfo;
+        g.release();
+        await turns();
+        check('a stream change for another file: not played', el.getAttribute('src') === bSrc && t.hub.item() === B && t.player.currentSrc() === bInfo.url);
+        check('a stream change for another file: jellyfin-web holds the file playing again', t.player.streamInfo === bInfo);
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 4.5);
+        check('a stream change for another file: the reports follow the file playing', lastProgress(t).ItemId === 'b2' && near(lastProgress(t).PositionTicks, 5 * S), lastProgress(t));
+        done(t, 'change for another file');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener
+    const nowPlayingThrows = () => { throw new TypeError('Cannot read properties of undefined (reading \'Type\')'); };
+    // jellyfin-web's Stop, and what escaped from it (null: nothing).
+    const stopThrough = async t => {
+        try {
+            await t.pm.stop();
+            return null;
+        } catch (e) {
+            return e;
+        }
+    };
+    {
+        // Now Playing open on a phone: its playbackstop listener on the player throws (remotecontrol.js).
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let backs = 0, after = 0;
+        t.deps.appRouter.back = () => { backs++; };
+        t.deps.events.on(t.player, 'playbackstop', nowPlayingThrows);
+        t.deps.events.on(t.player, 'playbackstop', () => { after++; });
+        t.w.location.hash = '#/queue';
+        const escaped = await stopThrough(t);
+        await turns();
+        check('playbackstop listener failing: nothing escapes into jellyfin-web\'s stop handling', escaped === null, String(escaped));
+        check('playbackstop listener failing: the listeners after it still run', after === 1);
+        check('playbackstop listener failing: playbackManager\'s own playbackstop goes out, nothing stays current', t.pm.stops.length === 1 && t.pm.getCurrentPlayer() === null);
+        check('playbackstop listener failing: Now Playing\'s step back is taken', backs === 1);
+        check('playbackstop listener failing: the error still reaches the console', t.errors.length === 1 && /reading 'Type'/.test(t.errors[0]), t.errors);
+        t.errors.length = 0;
+        done(t, 'playbackstop guard');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let backs = 0;
+        t.deps.appRouter.back = () => { backs++; };
+        t.deps.events.on(t.player, 'playbackstop', () => { t.deps.appRouter.back(); });
+        t.deps.events.on(t.player, 'playbackstop', nowPlayingThrows);
+        t.w.location.hash = '#/queue';
+        await stopThrough(t);
+        await turns();
+        check('playbackstop listener failing: no second step back when one was taken', backs === 1 && t.pm.getCurrentPlayer() === null);
+        t.errors.length = 0;
+        done(t, 'playbackstop guard back taken');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let backs = 0;
+        t.deps.appRouter.back = () => { backs++; };
+        t.deps.events.on(t.player, 'playbackstop', nowPlayingThrows);
+        t.w.location.hash = '#/home';
+        await stopThrough(t);
+        await turns();
+        check('playbackstop listener failing: no step back away from Now Playing', backs === 0 && t.pm.getCurrentPlayer() === null);
+        t.errors.length = 0;
+        const other = {}, events = t.deps.events;
+        events.on(other, 'playbackstop', nowPlayingThrows);
+        let thrown = false;
+        try {
+            events.trigger(other, 'playbackstop', [{}]);
+        } catch (e) {
+            thrown = true;
+        }
+        check('playbackstop listener failing: another player\'s events go on as they are', thrown);
+        const trigger = events.trigger;
+        new t.Player(t.deps); // eslint-disable-line no-new
+        check('playbackstop guard: Events.trigger wrapped once', events.trigger === trigger);
+        done(t, 'playbackstop guard elsewhere');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.deps.events.on(t.player, 'stopped', () => { throw new Error('a stopped listener failing'); });
+        let failed = false;
+        try {
+            await t.pm.stop();
+        } catch (e) {
+            failed = true; // out of jellyfin-web's stop, as before
+        }
+        check('stopped listener failing: the player is still stopped', failed && t.hub.item() === null && t.player.currentSrc() === null);
+        done(t, 'stopped listener failing');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: the TV remote's Pause key
+    function pauseKey(w, init) {
+        const e = new w.KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init));
+        Object.defineProperty(e, 'keyCode', { value: 19 });
+        w.document.body.dispatchEvent(e);
+        return e;
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        pauseKey(t.w, { code: '' });
+        await turns();
+        check('pause key: LG\'s Pause (keyCode 19, no code) pauses the book', el.paused === true && logged(t, 'pause key').length === 1);
+        t.player.unpause();
+        await turns();
+        pauseKey(t.w, { code: 'Pause' });
+        await turns();
+        check('pause key: one with its name is jellyfin-web\'s', el.paused === false);
+        const handled = e => { if (e.keyCode === 19) { e.preventDefault(); } };
+        t.w.addEventListener('keydown', handled);
+        pauseKey(t.w, { code: '' });
+        await turns();
+        check('pause key: one jellyfin-web handled is left to it', el.paused === false);
+        t.w.removeEventListener('keydown', handled);
+        await t.pm.stop();
+        pauseKey(t.w, { code: '' });
+        await turns();
+        check('pause key: nothing with no book', logged(t, 'pause key').length === 1);
+        done(t, 'pause key');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: KDE Plasma's media controls
+    // The Plasma Browser Integration's page script, as it shims navigator.mediaSession (own setActionHandler, metadata
+    // and playbackState); its content script's pagehide listener on window.
+    function plasmaShim(w) {
+        const shim = { actions: [], metadataSets: [], callbacks: {}, metadata: null, playbackState: 'none' };
+        const session = {};
+        session.setActionHandler = (name, cb) => {
+            shim.actions.push([name, !!cb]);
+            if (cb) { shim.callbacks[name] = cb; } else { delete shim.callbacks[name]; }
+        };
+        Object.defineProperty(session, 'metadata', { get: () => shim.metadata, set: m => { shim.metadataSets.push(m); shim.metadata = m; } });
+        Object.defineProperty(session, 'playbackState', { get: () => shim.playbackState, set: s => { shim.playbackState = s; } });
+        Object.defineProperty(w.navigator, 'mediaSession', { value: session, configurable: true });
+        shim.session = session;
+        shim.gone = 0;
+        w.addEventListener('pagehide', () => { shim.gone++; });
+        return shim;
+    }
+    function pageChange(w) {
+        const view = w.document.createElement('div');
+        view.className = 'page';
+        w.document.body.appendChild(view);
+        view.dispatchEvent(new w.CustomEvent('pagehide', { bubbles: true, detail: {} }));
+        view.remove();
+    }
+    {
+        const A = book('a1', 30);
+        let shim = null;
+        const t = await setup({ items: { a1: A }, beforeLoad: w => { shim = plasmaShim(w); } });
+        let pages = 0;
+        t.w.document.addEventListener('pagehide', () => { pages++; }); // jellyfin-web's own page listeners (pageClassOn)
+        shim.session.setActionHandler('nexttrack', () => {});
+        shim.session.metadata = { title: 'File a1' };
+        pageChange(t.w);
+        check('plasma: with no book, a change of page reaches window as before', shim.gone === 1 && pages === 1);
+        const sets = shim.metadataSets.length;
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('plasma: when the book plays after that, the shim is told its actions again', shim.actions.some(a => a[0] === 'skipad' && a[1])
+            && last(shim.actions)[0] === 'skipad' && last(shim.actions)[1] === false && shim.callbacks.nexttrack && !shim.callbacks.skipad, shim.actions);
+        check('plasma: and the metadata again', shim.metadataSets.length === sets + 2 && shim.metadataSets[sets] === null && shim.metadata.title === 'File a1');
+        pageChange(t.w);
+        check('plasma: while the book is loaded, a change of page stops at the document', shim.gone === 1 && pages === 2);
+        t.player.pause();
+        await turns();
+        pageChange(t.w);
+        check('plasma: paused too', shim.gone === 1 && pages === 3);
+        const told = shim.actions.length;
+        t.player.unpause();
+        await turns();
+        check('plasma: nothing told again when nothing was lost', shim.actions.length === told);
+        t.w.dispatchEvent(new t.w.Event('pagehide'));
+        check('plasma: the browser\'s own pagehide still reaches window', shim.gone === 2);
+        await t.pm.stop();
+        pageChange(t.w);
+        check('plasma: stopped, a change of page reaches window again', shim.gone === 3);
+        check('plasma: no playbackState of the player\'s own', typeof Object.getOwnPropertyDescriptor(t.w.navigator.mediaSession, 'playbackState').get === 'function'
+            && shim.playbackState === 'none');
+        done(t, 'plasma');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        let gone = 0;
+        t.w.addEventListener('pagehide', () => { gone++; });
+        await t.pm.play({ items: [A] });
+        await turns();
+        pageChange(t.w);
+        check('plasma: without the extension, a change of page goes on to window', gone === 1);
+        done(t, 'plasma none');
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);
