@@ -2707,20 +2707,22 @@ function fakePm(extra = {}) {
         n.w.close();
     });
     test('app-notification', async check => {
-        const runs = await Promise.all([appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&w=app-notification', { rate: 1.5 }), appNotify('f=&c=app-notification')]);
-        const [bugged, fixed, watched, normal] = runs;
-        bugged.jellyfin();
-        fixed.jellyfin({ playbackRate: 1.5 });
+        // Not checked (the app ignores a speed in the data): jellyfin-web sending one someday is sent in listening time
+        // all the same, without it, so an app that read it couldn't apply it twice; and nothing is ever judged.
+        const runs = await Promise.all([appNotify(['app-notification'], { rate: 1.5 }), appNotify('f=&c=app-notification', { rate: 1.5 }), appNotify('f=&w=app-notification', { rate: 1.5 })]);
+        const [sped, asked, watched] = runs;
+        sped.jellyfin({ playbackRate: 1.5 });
+        check('0.18.1 app-notification: jellyfin-web sending the speed: still sent in listening time, without the speed', sped.last().itemId === BOOK + '@1.5' && sped.last().position === 40000 &&
+            sped.last().duration === 2400000 && !('playbackRate' in sped.last()) && sped.count() === 1, JSON.stringify(sped.last()));
+        sped.state.pos = 600000000;
+        await sped.media('seeked');
+        sped.pm.seekMs(20000);
+        check('0.18.1 app-notification: ...after a seek in the page too, and a seek from the bar multiplied back', sped.last().position === 40000 && !('playbackRate' in sped.last()) && sped.seeks.join() === '30000', JSON.stringify(sped.last()));
+        asked.jellyfin();
+        asked.jellyfin({ playbackRate: 1.5 });
         watched.jellyfin();
-        normal.jellyfin();
-        check('0.17.2 app-notification: checking: no speed for audio at 1.5x is the bug, and fixed', checks(bugged.posts).join() === 'app-notification:bug' && bugged.last().itemId === BOOK + '@1.5', checks(bugged.posts).join());
-        check('0.17.2 app-notification: checking: jellyfin-web sending the speed is a clean pass, passed on as it is', checks(fixed.posts).join() === 'app-notification:clean' && fixed.last().itemId === BOOK && fixed.last().position === 60000, checks(fixed.posts).join());
-        fixed.state.pos = 600000000;
-        await fixed.media('seeked');
-        fixed.pm.seekMs(20000);
-        check('0.17.2 app-notification: checking: ...and after a seek in the page, sent again as it is (the speed not applied twice), seeks from the bar left alone', fixed.last().itemId === BOOK && fixed.last().position === 60000 && fixed.last().playbackRate === 1.5 && fixed.seeks.join() === '20000' && fixed.count() === 0, JSON.stringify(fixed.last()));
-        check('0.17.2 app-notification: watching: the bug reported, and fixed from then on', checks(watched.posts).join() === 'app-notification:bug' && watched.last().itemId === BOOK + '@1.5', checks(watched.posts).join());
-        check('0.17.2 app-notification: checking: audio at 1x tells nothing', !checks(normal.posts).length && normal.last().itemId === BOOK);
+        check('0.18.1 app-notification: never judged, even in a mode the server never sends it (checking: fixed; watching: left as it is)', !checks(asked.posts).length && !checks(watched.posts).length &&
+            asked.last().itemId === BOOK + '@1.5' && watched.last().itemId === BOOK && watched.last().position === 60000, checks(asked.posts).concat(checks(watched.posts)).join());
         runs.forEach(n => n.w.close());
     });
 

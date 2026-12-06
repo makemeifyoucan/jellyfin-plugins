@@ -6,12 +6,11 @@ using Jellyfin.Plugin.WebClientFixes.Configuration;
 namespace Jellyfin.Plugin.WebClientFixes;
 
 /// <summary>
-/// A fix, everywhere the server needs it: its id (as the device script and its settings know it), what the settings page
-/// and the server log call it, its switch, how devices check it after a Jellyfin upgrade, and the Jellyfin release known
-/// to fix its bug.
+/// A fix, everywhere the server needs it: its id (as the device script and its settings know it), what the server log calls
+/// it, its switch, how devices check it after a Jellyfin upgrade, and the Jellyfin release known to fix its bug.
 /// </summary>
 /// <param name="Id">The fix id.</param>
-/// <param name="Name">What the settings page and the retirement log call it.</param>
+/// <param name="Name">What the retirement log and the Status API call it (the settings page shows its switch's label).</param>
 /// <param name="Logged">What the server log says it did when a device reports it stepped in.</param>
 /// <param name="IsOn">Its switch in the settings.</param>
 /// <param name="Checks">How devices check it: <see cref="FixCatalog.Evidence"/> or <see cref="FixCatalog.None"/>.</param>
@@ -50,7 +49,7 @@ public static class FixCatalog
         new FixInfo("app-bitrate", "Auto quality held to 1.5 Mbps in the app's player (Android app)", "gave the Android app's player its own Auto instead of 1.5 Mbps (jellyfin-android #2227)", c => c.FixAppBitrate, Evidence),
         new FixInfo("cast-rejoin", "Casting controls gone soon after casting starts (Android app)", "kept the casting controls when the Android app reconnected to the Chromecast it was casting to (jellyfin-android #459)", c => c.FixCastRejoin, Evidence),
         new FixInfo("app-script-cache", "Web client downloaded again at every start (Android app)", "let the Android app keep jellyfin-web's main script cached across starts, instead of downloading and compiling it again at each one", c => c.FixAppScriptCache, Evidence),
-        new FixInfo("app-notification", "Notification's progress off at other speeds (Android app)", "sent the Android app's notification its position and length at the playback speed, and again after a seek in the page", c => c.FixAppNotification, Evidence),
+        new FixInfo("app-notification", "Notification's progress off at other speeds (Android app)", "sent the Android app's notification its position and length at the playback speed, and again after a seek in the page", c => c.FixAppNotification, None),
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
         new FixInfo("mouse-cursor", "Mouse pointer gone in the video player (phone layout)", "showed the mouse pointer again over the video player in the phone layout (jellyfin-web #8716)", c => c.FixMouseCursor, Evidence),
         new FixInfo("home-empty", "Empty home screen after a landscape video (phones)", "fetched again the library list the home screen waited on, which the side menu changing at a rotation had cancelled", c => c.FixHomeEmpty, Evidence),

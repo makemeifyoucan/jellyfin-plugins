@@ -14,7 +14,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
-3. Dashboard › Web Client Fixes shows the switches and each fix's *Status*. The server log gets a line such as
+3. Dashboard › Web Client Fixes lists the fixes in one table, each fix's switch beside its *State*, how often it
+   *Stepped in* and when it was *Last* needed. The server log gets a line such as
    `Web Client Fixes cleared the audio player Jellyfin left behind after a video (jellyfin-web #8900) on Pixel 8 (Jellyfin Android)`,
    at most once every 10 minutes per device and fix.
 
@@ -134,14 +135,19 @@ What counts, for each fix:
   `?<build hash>?deferred=true`. With `&ts=<time>` after it is the bug (and it is redirected, as the fix always does);
   without, a clean pass: an app that no longer adds the time. The fix's own redirect target has that shape too, but it
   always follows a request with the time from the same start, whose bug has ended the check by then (on until the next
-  upgrade). A script request carries no sign-in, so the device is the one its user agent names (the web view's model,
-  its whole user agent as the device's id: two phones alike count as one). So the check follows the apps in use, not
-  Jellyfin: it retires the fix only once every app that starts has stopped adding the time, and watching, the first
-  start of an older app brings it back, and is redirected.
-- `app-notification`: in the Android app, jellyfin-web sending the notification its data while its audio plays at a
-  speed other than 1x. With the speed in it (`playbackRate`) a clean pass, and passed on as it is; without, the bug
-  (and it is sent at the speed, as the fix always does). Audio at 1x tells nothing, and so does a seek: the check
-  follows jellyfin-web, so an app that someday took the speed another way would still read as the bug.
+  upgrade). A script request carries no sign-in, so a clean pass counts only from an address the Android app was
+  signed in from in the last 7 days, and for that sign-in's device (of several behind one address, the one its user
+  agent's model names, else the address itself, as one device): an invented user agent from anywhere else can't retire
+  the fix. A bug counts from anywhere, for no device in particular: it can only keep the fix on, or bring it back, and a
+  phone on mobile data starts from a new address each time. Behind a reverse proxy, clean passes count only once it is
+  a known proxy in Jellyfin's networking settings (until then every request seems to come from the proxy). So the check
+  follows the apps in use, not Jellyfin: it retires the fix only once every app that starts has stopped adding the
+  time, and watching, the first start of an older app brings it back, and is redirected.
+- `app-notification`: not checked. jellyfin-web sending the notification a speed (`playbackRate`) wouldn't show that
+  the app uses it: the app copies a fixed list of keys (`NativeInterface.kt` `updateMediaSession`) and sets 1x itself
+  (`MediaExtensions.kt`). So the fix sends listening time without the speed, whatever jellyfin-web sends (an app that
+  read it would apply it twice), and stays on through upgrades until it's switched off, or a plugin release retires it
+  once both jellyfin-web and the app handle the speed.
 - `nowplaying-stop`: playback stopping with nothing next while Now Playing is open in the phone layout. Every listener
   getting through is a clean pass; one failing with a `TypeError` (Now Playing reading `item.Type` on `undefined`,
   however the browser words it) is the bug. A video's stop (a cast's, say) tells nothing: Now Playing only fails on
@@ -174,8 +180,8 @@ What counts, for each fix:
   "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the
   bug: the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's
   way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired at once. It looks only
-  outside fullscreen, and three times a page at most. Meanwhile *Status* shows what the check waits for (the fix's
-  `Waiting` in `Fixes.cs`) instead of a count.
+  outside fullscreen, and three times a page at most. Meanwhile its *State* on the settings page shows what the check
+  waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
 - `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
   inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
   fix's rule, so the check sees what Jellyfin does by itself.
@@ -304,8 +310,9 @@ times it stepped in since its last report (so *Stepped in* counts every time; th
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
 page reloads); the device and app names come from its sign-in. The settings page reads `GET /WebClientFixes/Status`
-(each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) and
-turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins only).
+(each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
+the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
+only).
 
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
 settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
@@ -381,7 +388,15 @@ it. The target goes through Jellyfin untouched, so the script is served to the a
 header is added to it: it carries the build hash, but a plugin that rewrites jellyfin-web's files as they are served
 can change it under the same hash, and the web view keeps it anyway on Jellyfin's ETag and Last-Modified (fresh by
 their age, then a 304). Each redirect counts in *Stepped in* once an hour per device (every start of the app steps
-in), with the device its user agent names, and it records its checks itself.
+in), and it records its checks itself. *Stepped in* and clean passes count only from an address the Android app was
+signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`: Jellyfin's session events, a
+session starting and its activity, with the address Jellyfin gave it; kept in memory, 7 days, 500 address and device
+pairs at most); of several devices signed in there, the one the user agent's model names, else the address as one
+"Android device" (an app signs in with the phone's name, often not its model). A bug counts from anywhere, for no
+device. The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options,
+on a copy of the request), so behind a reverse proxy Jellyfin knows it is the client's; with an `X-Forwarded-For`
+left over (a proxy Jellyfin doesn't know, whose address every request through it would share) there is none. After a
+server restart, an app's start counts from its next start (the app signs in just after the script request).
 
 ## Adding a fix for a new Jellyfin bug
 
@@ -401,7 +416,7 @@ in), with the device its user agent names, and it records its checks itself.
      (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
      is true from then on); where one look leaves no doubt (as `native-subtitles`' does), `fixed('<id>', detail)` when
      Jellyfin handled it by itself, which retires the fix at once on one device's word: such a fix has a `Waiting` in
-     `Fixes.cs` (what the look waits for, shown in *Status*), and the server takes `fixed` only from a fix with one,
+     `Fixes.cs` (what the look waits for, shown in its *State*), and the server takes `fixed` only from a fix with one,
      and counts no clean passes for it; a fix that can't be checked without letting the bug happen isn't checked
      (`FixCatalog.None`)
    - patch the narrowest thing possible: wrap one method, guard one event type, and check the bug's condition before
@@ -413,8 +428,10 @@ in), with the device its user agent names, and it records its checks itself.
    - `PluginConfiguration`: a `bool` property, default `true`
    - `FixCatalog.All` in `Fixes.cs`: the id, its name, the server log's wording, its switch, and how it is checked
      (and `Waiting` for a check one look settles)
-   - `configPage.html`: a checkbox under its device's heading, its id the setting's name (every checkbox on the form is
-     loaded and saved as its setting). The label is the symptom, then the scope in parentheses; below it one or two
+   - `configPage.html`: a row in its device's group of the fixes table, `<tr class="wcfFix" data-fix="<id>">`, with the
+     checkbox in its first cell, its id the setting's name (every checkbox on the form is loaded and saved as its
+     setting), then the empty `wcfState`, `wcfCount` and `wcfLast` cells the status fills (copy a row next to it). The
+     label is the symptom, then the scope in parentheses; below it one or two
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
@@ -422,7 +439,8 @@ in), with the device its user agent names, and it records its checks itself.
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
      and watching (`w=`) leaves Jellyfin's code alone until the bug shows
    - in `tests/Tests/Program.cs`, the new id in `AllIds`, in catalogue order; its tests then check that the switch,
-     `fixes.js` and the settings page each have it, in the same order (a fix that works on the server alone goes in
+     `fixes.js` and the settings page each have it, in the same order, and that its row's `data-fix` sits beside its own
+     switch (a fix that works on the server alone goes in
      `serverOnly` instead of `fixes.js`)
 5. **Bump the version** in the csproj and `build.yaml`, with a changelog line. Then run `./build.sh` at the repository
    root: it builds every plugin, runs every test suite and writes the release zips to `artifacts/`; `./build.sh --manifest`
