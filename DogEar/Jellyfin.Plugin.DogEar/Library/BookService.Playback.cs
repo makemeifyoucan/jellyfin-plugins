@@ -69,8 +69,7 @@ public sealed partial class BookService
         }
 
         plan.StartIndex = rp.FileIndex;
-        var rewind = SmartRewind.Ticks(rp.LastActivityUtc, DateTime.UtcNow);
-        plan.StartPositionTicks = rp.PositionTicks > rewind ? rp.PositionTicks - rewind : 0;
+        plan.StartPositionTicks = SmartRewind.ResumeAt(rp, DateTime.UtcNow);
         return plan;
     }
 
@@ -216,7 +215,7 @@ public sealed partial class BookService
         {
             var f = book.Files[i];
             var tracked = _store.Get(user.Id, f.Id);
-            var jellyfin = _watch.Get(user, f);
+            var jellyfin = tracked is null ? _watch.Get(user, f) : default;
             if (tracked is { F: true } || (tracked is null && jellyfin.Played))
             {
                 _store.Reopen(user.Id, f.Id, tracked?.T ?? jellyfin.LastPlayedUtc ?? DateTime.MinValue.AddDays(1), book.KeyAt(i));

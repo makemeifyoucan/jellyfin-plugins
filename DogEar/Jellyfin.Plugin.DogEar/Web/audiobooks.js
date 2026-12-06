@@ -79,6 +79,11 @@
         });
     }
 
+    // "1 book", "3 books".
+    function countText(n, one, many) {
+        return n + ' ' + (n === 1 ? one : many);
+    }
+
     function fmt(ticks) {
         var t = Math.max(0, Math.floor((ticks || 0) / TICKS));
         var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
@@ -169,12 +174,12 @@
 
     // The player's element, whatever it holds (audioEl: only while it plays something).
     function playerElement() {
-        return typeof hub.element === 'function' ? hub.element() : null;
+        return hub.element();
     }
 
     function watchAudioElement() {
         onPlayer('play pause ended stalled emptied waiting', function (a, name) {
-            diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: playingId(), webAudio: contextStates() + (hub.boostOn() ? ', boost on' : '') });
+            diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: playingId(), webAudio: hub.contextState() + (hub.boostOn() ? ', boost on' : '') });
         });
         onPlayer('seeked playing pause emptied', function (a, name) { responded(name); });
         onPlayer('error', function (a) {
@@ -188,7 +193,7 @@
 
     function watchEnvironment() {
         document.addEventListener('visibilitychange', function () {
-            diag('page ' + (document.hidden ? 'hidden' : 'visible'), { webAudio: contextStates() });
+            diag('page ' + (document.hidden ? 'hidden' : 'visible'), { webAudio: hub.contextState() });
             refreshStaleShelf();
         });
         window.addEventListener('online', function () { diag('network online'); });
@@ -251,9 +256,13 @@
     // file); a request already on its way is shared instead of sent twice.
     var detailPending = {};
 
+    // A book's details, kept for 15 s. Forced: asked for again, and the copy kept is dropped at once, so nothing reads it
+    // while the new one loads.
     function loadDetail(bookId, force) {
         var c = detailCache[bookId];
-        if (!force && c && Date.now() - c.t < 15000) {
+        if (force) {
+            delete detailCache[bookId];
+        } else if (c && Date.now() - c.t < 15000) {
             return Promise.resolve(c.detail);
         }
         if (detailPending[bookId]) {
@@ -360,7 +369,7 @@
 
     // The item the player plays (normalized id), or null.
     function playingId() {
-        var item = typeof hub.item === 'function' ? hub.item() : null;
+        var item = hub.item();
         return item && item.Id ? normId(item.Id) : null;
     }
 
@@ -521,18 +530,16 @@
             state.switching = null;
         }
         locateFile(id);
-        var wasPaused = state.paused;
+        var wasPaused = state.paused, resumed = wasPaused && !a.paused;
         state.paused = a.paused;
         if (!wasPaused && a.paused) {
             pauseSleep();
-        } else if (wasPaused && !a.paused) {
+        } else if (resumed) {
             resumeSleep();
-            bedtimeDue = true;
         }
 
         state.pos = livePos();
-        if (bedtimeDue) {
-            bedtimeDue = false;
+        if (resumed) {
             bedtimeSleep(); // once the position is the book's ("end of chapter" is this chapter's end)
         }
 
@@ -553,7 +560,7 @@
     var SAFETY_MS = 10000;
     var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
-    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [], bedtimeDue = false;
+    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
     // Whether a moment hasn't come yet. One that hasn't is a moment to look again (the soonest is woken for).
     function notYet(t) {
@@ -685,14 +692,20 @@
 
     // ------------------------------------------------------------------ smart rewind, credits, up next
 
-    // How far to step back on resuming after a pause: more the longer you were away (same steps as the server's
-    // resume). The player asks (hub.rewindSeconds) whenever the book goes on after a pause, however it was resumed.
+    // How far to step back on resuming after a pause: more the longer you were away, in the server's steps
+    // (SmartRewindSteps: from how many seconds away each applies). The player asks (hub.rewindSeconds) whenever the book
+    // goes on after a pause, however it was resumed.
     function rewindSeconds(awayMs) {
         if (!cfg.SmartRewind) {
             return awayMs > 5 * 60 * 1000 ? (cfg.ResumeRewindSeconds || 0) : 0;
         }
-        var s = awayMs / 1000;
-        return s < 10 ? 0 : s < 60 ? 2 : s < 600 ? 5 : s < 3600 ? 10 : s < 86400 ? 20 : 30;
+        var seconds = 0;
+        (cfg.SmartRewindSteps || []).forEach(function (step) {
+            if (awayMs >= step[0] * 1000) {
+                seconds = step[1];
+            }
+        });
+        return seconds;
     }
 
     // Where the book ends: where its end credits start while they are skipped (skippedCreditsStart). Otherwise its
@@ -918,11 +931,12 @@
 
     // ------------------------------------------------------------------ reaching the player reliably
 
-    // Commands sent through the server reach this device over its live connection, and Jellyfin drops them without
-    // a word when that connection is closed (phones after sleep, Wi-Fi/mobile switches, the app coming back from the
-    // background). So: in the Android app, drive Jellyfin's own player directly (it exposes it to the page); in a
-    // browser, reopen the connection first, and if the server says the device isn't connected, reconnect and retry.
-    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop', Pause: 'pause', Unpause: 'unpause', PlayPause: 'playPause', NextTrack: 'nextTrack', PreviousTrack: 'previousTrack' };
+    // A command goes to jellyfin-web's playbackManager on this page when there is one (DogEar's player is one of its
+    // players). Only without it does it go through the server, which reaches this device over its live connection, and
+    // Jellyfin drops those without a word when that connection is closed (phones after sleep, Wi-Fi/mobile switches, the
+    // app coming back from the background): the connection is reopened first, and if the server says the device isn't
+    // connected, reopened again and the command retried.
+    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop', Unpause: 'unpause' };
 
     function localPlayer() {
         var pm = playbackManager();
@@ -1001,7 +1015,7 @@
     // ---- how long the player takes to respond: logged, and reported when it's slow
 
     var SLOW_MS = 3000;
-    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'], Pause: ['pause'], Unpause: ['playing'], PlayPause: ['pause', 'playing'] };
+    var RESPONSE_EVENTS = { Stop: ['emptied', 'pause'], Unpause: ['playing'] };
     var awaiting = null; // {command, at}
 
     function expectResponse(command) {
@@ -1085,7 +1099,7 @@
                 return;
             }
             if (loaded && a.paused && waited > 1500) {
-                diag('paused before starting', { webAudio: contextStates() });
+                diag('paused before starting', { webAudio: hub.contextState() });
                 wakeSoundPath('paused before starting');
                 return; // the listener (or the system) paused it: their call
             }
@@ -1107,7 +1121,7 @@
             // Loaded and "playing" but the clock isn't moving: the audio output is asleep.
             if (woke < 2) {
                 woke++;
-                diag('loaded but not moving', { webAudio: contextStates(), t: a.currentTime });
+                diag('loaded but not moving', { webAudio: hub.contextState(), t: a.currentTime });
                 wakeSoundPath('not moving');
                 startedAt = Date.now() - 4000; // look again in 4 s
                 setTimeout(poll, 500);
@@ -1156,7 +1170,6 @@
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
         // The book's details don't depend on the Play request (it changes nothing they show): asked for alongside it.
-        delete detailCache[bookId];
         var detail = loadDetail(bookId, true);
         detail.catch(function () {});
         return (pm ? send() : viaServer(send)).then(function (plan) {
@@ -1217,12 +1230,16 @@
     }
 
     // Seek anywhere in the book; crosses files when needed.
+    // A place in the playing book, kept short of its end (a seek to the very end would end it).
+    function inBook(bookTicks) {
+        return Math.max(0, Math.min(bookTicks, state.detail.Book.DurationTicks - TICKS));
+    }
+
     function seekBook(targetBookTicks) {
         if (!state.detail) {
             return;
         }
-        var total = state.detail.Book.DurationTicks;
-        targetBookTicks = Math.max(0, Math.min(targetBookTicks, total - TICKS));
+        targetBookTicks = inBook(targetBookTicks);
         if (remoteDogEar()) {
             remoteDo('seek', { n: targetBookTicks }, { pos: targetBookTicks });
             return;
@@ -1239,10 +1256,10 @@
     function seekInFile(ticks) {
         state.lastSeekAt = Date.now();
         state.seekTarget = fileStart(state.fileIndex) + ticks;
-        if (audioEl() && hub.player.seekable()) {
-            hub.seek(ticks); // instant in direct play
+        if (audioEl()) {
+            hub.seek(ticks); // instant in direct play; in a transcode the player asks Jellyfin for a new stream from there
         } else {
-            control('Seek', ticks); // a transcode: Jellyfin asks the server for a new stream from there
+            control('Seek', ticks);
         }
         state.pos = ticks;
         render();
@@ -1365,17 +1382,13 @@
     // (player.js): built from a tap, the first time it is turned on (a context created without one would start silent),
     // never on iOS (Web Audio breaks speed and pitch there).
     function boostSupported() {
-        return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable && hub.boostAvailable());
+        return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable());
     }
 
     // The player's sound path, where Android put it to sleep (player.js, "the sound path's sleep"): woken before a book
     // starts, while the tap still counts, and when a start looks frozen. The player itself wakes it at every play.
     function wakeSoundPath(reason) {
-        return typeof hub.wake === 'function' && hub.wake(reason);
-    }
-
-    function contextStates() {
-        return hub.contextState ? hub.contextState() : 'none';
+        return hub.wake(reason);
     }
 
     function setBoost(on, fromTap) {
@@ -1384,19 +1397,17 @@
 
     // A file of no book DogEar knows: plain speed and sound.
     function plainSound() {
-        if (hub.boostOn && hub.boostOn()) {
+        if (hub.boostOn()) {
             hub.boost(false);
         }
-        if (hub.setRate) {
-            hub.setRate(1);
-        }
+        hub.setRate(1);
     }
 
     function boostOn() {
         if (remoteOn()) {
             return !!remote.last.boost;
         }
-        return !!(hub.boostOn && hub.boostOn());
+        return hub.boostOn();
     }
 
     // Per book, like speed, and the same on every device (see saveSettings). Never builds the sound path on its own
@@ -1492,9 +1503,7 @@
     // Puts back the volume the timer's fade-out turned down (a fade cut short: stop, pause, +5, a new timer, off); the
     // fade picks up again from there. The fade is the player's own share of the listener's volume, never saved as theirs.
     function endFade() {
-        if (hub.setGain) {
-            hub.setGain(1);
-        }
+        hub.setGain(1);
     }
 
     function clearSleep() {
@@ -1756,41 +1765,6 @@
         return !!(state.playing && state.detail && state.detail.HasEmbeddedChapters);
     }
 
-    // Media keys reach jellyfin-web's media session handlers, which call playbackManager.nextTrack and previousTrack
-    // (mediaSessionSubscriber.ts), hooked in hookPlayer. Only without Jellyfin's playbackManager are they caught here.
-    function hookMediaSession() {
-        var ms = navigator.mediaSession;
-        if (!ms || !ms.setActionHandler || ms.__abpHooked || playbackManager()) {
-            return;
-        }
-        ms.__abpHooked = true;
-        var original = ms.setActionHandler.bind(ms);
-        var saved = {};
-        var wrap = function (action) {
-            return function (details) {
-                if (chapterNavActive()) {
-                    return action === 'nexttrack' ? nextChapter() : prevChapter();
-                }
-                if (saved[action]) {
-                    return saved[action](details);
-                }
-                control(action === 'nexttrack' ? 'NextTrack' : 'PreviousTrack');
-            };
-        };
-        ms.setActionHandler = function (action, handler) {
-            if (action === 'nexttrack' || action === 'previoustrack') {
-                saved[action] = handler;
-                return original(action, handler ? wrap(action) : null);
-            }
-            return original(action, handler);
-        };
-        ['nexttrack', 'previoustrack'].forEach(function (a) {
-            try {
-                original(a, wrap(a));
-            } catch (e) { /* unsupported */ }
-        });
-    }
-
     function hookAndroid() {
         var nav = window.NavigationHelper;
         // The Android app sends its back button / side swipe to NavigationHelper.goBack(), which exits the app when
@@ -2005,7 +1979,7 @@
 
     // Whether voice boost can be switched on this device from elsewhere: once its sound path is built (from a tap here).
     function boostSwitchable() {
-        return boostSupported() && contextStates() !== 'none';
+        return boostSupported() && hub.contextState() !== 'none';
     }
 
     // What the playing device tells its remotes: which page it is, the book, the position in it (while a seek settles,
@@ -2016,9 +1990,8 @@
         if (!state.playing || !d || !playingHere()) {
             return { tab: TAB, book: null };
         }
-        var since = Date.now() - state.lastSeekAt;
-        var pos = state.seekTarget != null && since < SEEK_SETTLE_MS
-            ? state.seekTarget + (state.paused ? 0 : since * (TICKS / 1000) * rate()) : bookPos();
+        var pos = state.seekTarget != null && Date.now() - state.lastSeekAt < SEEK_SETTLE_MS
+            ? movedOn({ pos: state.seekTarget, paused: state.paused, rate: rate() }, state.lastSeekAt) : bookPos();
         return {
             tab: TAB, book: d.Book.Id, pos: Math.max(0, Math.floor(pos)), paused: !!state.paused, rate: rate(),
             boost: boostOn(), boostOk: boostSwitchable(), sleep: sleepReport(sleep)
@@ -2071,7 +2044,7 @@
 
     // DogEar's state follows a book playing on the device Jellyfin controls from here.
     function remoteOn() {
-        return !!(remote && remote.last && remote.last.book && state.detail && state.detail.Book.Id === remote.last.book);
+        return !!(remote && remote.last && remote.last.book && detailIs(remote.last.book));
     }
 
     // Jellyfin controls another device from here, and DogEar there answers (whether or not a book plays there).
@@ -2316,7 +2289,7 @@
 
     // The file and position a book position is at.
     function remoteAt(bookTicks) {
-        var total = state.detail.Book.DurationTicks, t = Math.max(0, Math.min(bookTicks, total - TICKS)), i = indexAt(state.detail.Files, t);
+        var t = inBook(bookTicks), i = indexAt(state.detail.Files, t);
         return { file: i, pos: t - fileStart(i) };
     }
 
@@ -2607,6 +2580,10 @@
         if (top) {
             if (top.el.classList.contains('hide')) {
                 top.el.classList.remove('hide');
+                if (top.stale) {
+                    top.stale = false;
+                    top.refresh();
+                }
                 if (top.onShow) {
                     top.onShow();
                 }
@@ -2645,9 +2622,13 @@
         return showScreen('stats', null);
     }
 
-    // Now Playing is Jellyfin's own route; while a book plays the plugin's player stands in for it there.
+    // Now Playing is Jellyfin's own route (#/queue); while a book plays the plugin's player stands in for it there.
+    function onQueueRoute(hash) {
+        return /^#\/queue\b/i.test(hash);
+    }
+
     function openPlayer() {
-        if (/^#\/queue\b/i.test(location.hash)) {
+        if (onQueueRoute(location.hash)) {
             syncPlayerRoute();
             return;
         }
@@ -2662,7 +2643,7 @@
     }
 
     function syncPlayerRoute() {
-        var onQueue = /^#\/queue\b/i.test(location.hash);
+        var onQueue = onQueueRoute(location.hash);
         var player = findScreen('player');
         var book = !!(state.playing && state.detail);
         if (onQueue && book && !player) {
@@ -3160,7 +3141,7 @@
     // progress); otherwise the progress the details were loaded with.
     function heardTo(d) {
         var p = d.Book.Progress || {};
-        if (state.detail && state.detail.Book.Id === d.Book.Id && (state.playing || d.heardTicks != null)) {
+        if (detailIs(d.Book.Id) && (state.playing || d.heardTicks != null)) {
             d.heardTicks = bookPos();
         }
         return d.heardTicks != null ? d.heardTicks : p.IsFinished ? Infinity : p.BookPositionTicks || 0;
@@ -3174,41 +3155,59 @@
 
     // Chapters as Jellyfin lists an album's tracks: number, title, length, then played (listened up to here) and more.
     // The chapter playing now shows Jellyfin's equalizer in place of its number, as in its Now Playing list.
+    // One row of a list, as Jellyfin's list view builds it. All but cls and attrs are HTML: lead (the number or icon at
+    // its start), title, secondary (the line under it), aside (on the right) and buttons. action: the row's body is its
+    // action (a tap plays or opens it); button: the whole row is a button.
+    function listRowHtml(o) {
+        var tag = o.button ? 'button' : 'div';
+        return '<' + tag + (o.button ? ' type="button" class="listItem listItem-button' : ' class="listItem') + ' listItem-border abp-row' + (o.cls ? ' ' + o.cls : '') + '"' + (o.attrs || '') + '>' +
+            (o.lead != null ? '<div class="listItem-indexnumberleft">' + o.lead + '</div>' : '') +
+            '<div class="listItemBody' + (o.action ? ' itemAction' : '') + ' listItemBody-noleftpadding"><div class="listItemBodyText">' + o.title + '</div>' +
+                (o.secondary ? '<div class="listItemBodyText secondary">' + o.secondary + '</div>' : '') + '</div>' +
+            (o.aside != null ? '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + o.aside + '</div></div>' : '') +
+            (o.buttons ? '<div class="listViewUserDataButtons">' + o.buttons + '</div>' : '') +
+            '</' + tag + '>';
+    }
+
     function chapterRowsHtml(d) {
-        var p = d.Book.Progress || {};
         var playingThis = playingBook(d.Book.Id);
         var heard = heardTo(d), live = d.heardTicks != null;
         var cur = playingThis ? (currentChapter() || {}).Index
             : live ? (heard >= d.Book.DurationTicks - TICKS ? -1 : chapterIndexAt(d, heard))
-            : (p.IsStarted && !p.IsFinished ? chapterIndexAt(d, heard) : -1);
+            : (isStarted(d.Book) ? chapterIndexAt(d, heard) : -1);
+        var credits = 'Credits' + (cfg.SkipCredits ? ' · skipped unless picked' : ''), more = esc(L('ButtonMore', 'More'));
         return d.Chapters.map(function (c) {
             var done = chapterHeard(c, heard);
             var now = c.Index === cur;
-            return '<div class="listItem listItem-border abp-row focusable' + (now ? ' abp-current' : '') + (done ? ' abp-done' : '') + (c.IsCredits ? ' abp-credits' : '') + '" tabindex="0" data-chapter="' + c.Index + '">' +
-                '<div class="listItem-indexnumberleft">' + (now && playingThis
-                    ? '<span class="playlistIndexIndicatorImage abp-eq' + (state.paused ? ' playlistIndexIndicatorPausedImage' : '') + '"></span>'
-                    : (c.Index + 1)) + '</div>' +
-                '<div class="listItemBody itemAction listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(c.Title) + '</bdi></div>' +
-                    (c.IsCredits ? '<div class="listItemBodyText secondary">Credits' + (cfg.SkipCredits ? ' · skipped unless picked' : '') + '</div>' : '') + '</div>' +
-                '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + fmt(c.DurationTicks) + '</div></div>' +
-                '<div class="listViewUserDataButtons">' +
-                    '<button type="button" class="listItemButton paper-icon-button-light emby-button" data-mark="' + c.Index + '" title="' + (done ? 'Listened' : 'Mark listened up to here') + '">' +
+            return listRowHtml({
+                cls: 'focusable' + (now ? ' abp-current' : '') + (done ? ' abp-done' : '') + (c.IsCredits ? ' abp-credits' : ''),
+                attrs: ' tabindex="0" data-chapter="' + c.Index + '"',
+                lead: now && playingThis ? '<span class="playlistIndexIndicatorImage abp-eq' + (state.paused ? ' playlistIndexIndicatorPausedImage' : '') + '"></span>' : c.Index + 1,
+                action: true,
+                title: '<bdi>' + esc(c.Title) + '</bdi>',
+                secondary: c.IsCredits ? credits : '',
+                aside: fmt(c.DurationTicks),
+                buttons: '<button type="button" class="listItemButton paper-icon-button-light emby-button" data-mark="' + c.Index + '" title="' + (done ? 'Listened' : 'Mark listened up to here') + '">' +
                         icon('check', playedIconClass(done)) + '</button>' +
-                    '<button type="button" class="listItemButton itemAction paper-icon-button-light" data-chapter-menu="' + c.Index + '" title="' + esc(L('ButtonMore', 'More')) + '">' + icon('more_vert') + '</button>' +
-                '</div></div>';
+                    '<button type="button" class="listItemButton itemAction paper-icon-button-light" data-chapter-menu="' + c.Index + '" title="' + more + '">' + icon('more_vert') + '</button>'
+            });
         }).join('');
     }
 
     function bookmarkRowsHtml(d) {
+        var del = esc(L('Delete', 'Delete'));
         return d.Bookmarks.map(function (bm) {
             var c = d.Chapters[chapterIndexAt(d, bm.BookPositionTicks)];
-            return '<div class="listItem listItem-border abp-row abp-bm focusable" tabindex="0" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '">' +
-                '<div class="listItem-indexnumberleft">' + icon('bookmark') + '</div>' +
-                '<div class="listItemBody itemAction listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(bm.Note || 'Bookmark') + '</bdi></div>' +
-                    (c ? '<div class="listItemBodyText secondary">' + esc(c.Title) + ' \u00b7 ' + fmt(bm.BookPositionTicks - c.BookStartTicks) + '</div>' : '') + '</div>' +
-                '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + fmt(bm.BookPositionTicks) + '</div></div>' +
-                '<div class="listViewUserDataButtons"><button type="button" class="listItemButton paper-icon-button-light abp-bm-del" title="' + esc(L('Delete', 'Delete')) + '">' + icon('delete') + '</button></div>' +
-                '</div>';
+            return listRowHtml({
+                cls: 'abp-bm focusable',
+                attrs: ' tabindex="0" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '"',
+                lead: icon('bookmark'),
+                action: true,
+                title: '<bdi>' + esc(bm.Note || 'Bookmark') + '</bdi>',
+                secondary: c ? esc(c.Title) + ' \u00b7 ' + fmt(bm.BookPositionTicks - c.BookStartTicks) : '',
+                aside: fmt(bm.BookPositionTicks),
+                buttons: '<button type="button" class="listItemButton paper-icon-button-light abp-bm-del" title="' + del + '">' + icon('delete') + '</button>'
+            });
         }).join('');
     }
 
@@ -3233,8 +3232,13 @@
     }
 
     // Whether the book is the one playing now.
+    // Whether the book is the one the player follows (state.detail), and whether it plays.
+    function detailIs(id) {
+        return !!(state.detail && state.detail.Book.Id === id);
+    }
+
     function playingBook(id) {
-        return !!(state.playing && state.detail && state.detail.Book.Id === id);
+        return !!state.playing && detailIs(id);
     }
 
     // A chapter picked from a list: moves the player when the book plays, otherwise starts the book there.
@@ -3366,8 +3370,14 @@
         if (shelves.fav && favVisible) {
             refreshFavorites(); // a hidden tab's row is fetched when it shows (watchFavorites)
         }
+        // The page showing is fetched again now; the ones underneath it when they show again (dropScreen).
         screens.forEach(function (s) {
-            if (s.refresh) {
+            if (!s.refresh) {
+                return;
+            }
+            if (s.el.classList.contains('hide')) {
+                s.stale = true;
+            } else {
                 s.refresh();
             }
         });
@@ -3399,7 +3409,12 @@
         if (!card) {
             items.forEach(function (b) { shelfBooks[b.Id] = b; });
         }
-        shelf.innerHTML = items.length ? rowHtml(title, items.map(card || function (b) { return cardHtml(b); }).join(''), mode ? { link: 'browse', linkArg: mode } : {}) : '';
+        var html = items.length ? rowHtml(title, items.map(card || function (b) { return cardHtml(b); }).join(''), mode ? { link: 'browse', linkArg: mode } : {}) : '';
+        if (shelf.__abpHtml === html) {
+            return; // unchanged: its cards, focus and scroll stay
+        }
+        shelf.__abpHtml = html;
+        shelf.innerHTML = html;
         shelf.style.display = items.length ? '' : 'none'; // an empty row is hidden, as Jellyfin's are
     }
 
@@ -3463,6 +3478,19 @@
         }, function () {
             shelfLoading = false;
         });
+    }
+
+    // The first match that isn't in a page Jellyfin keeps hidden, nor in a tab that isn't showing. It asks the browser
+    // for no layout, so it is cheap enough for every DOM change (visible() is exact, but makes the browser lay the page
+    // out first).
+    function shown(selector) {
+        var list = document.querySelectorAll(selector);
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
+                return list[i];
+            }
+        }
+        return null;
     }
 
     function visible(selector) {
@@ -3565,7 +3593,7 @@
         if (!isHome()) {
             return;
         }
-        container = container || visible('.homeSectionsContainer');
+        container = container || shown('.homeSectionsContainer');
         if (!container) {
             return;
         }
@@ -3598,16 +3626,15 @@
             if (!row.isConnected) {
                 return true;
             }
-            container = container || visible('.homeSectionsContainer');
+            container = container || shown('.homeSectionsContainer');
             return !!container && !shelfInPlace(container, key);
         });
     }
 
     // The container for rows that have their books but aren't on the page (home showing for the first time, or Jellyfin
-    // rebuilding its sections), found without asking the browser for layout, so it can run on every DOM change: not in
-    // a page Jellyfin keeps hidden, nor in a tab that isn't showing. Jellyfin fills the container with its slots and
-    // names it in one step (homesections.js loadSections), so the rows can go up with them. records: the DOM changes;
-    // only one that added something can have brought the container.
+    // rebuilding its sections), on every DOM change. Jellyfin fills the container with its slots and names it in one
+    // step (homesections.js loadSections), so the rows can go up with them. records: the DOM changes; only one that added
+    // something can have brought the container.
     function shelfWaiting(records) {
         var waiting = HOME_ROWS.some(function (key) {
             var row = shelves[key];
@@ -3616,13 +3643,7 @@
         if (!waiting || !records.some(function (r) { return r.addedNodes.length; }) || !isHome()) {
             return null;
         }
-        var list = document.querySelectorAll('.homeSectionsContainer');
-        for (var i = 0; i < list.length; i++) {
-            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
-                return list[i];
-            }
-        }
-        return null;
+        return shown('.homeSectionsContainer');
     }
 
     // ------------------------------------------------------------------ the Favorites tab
@@ -3633,7 +3654,7 @@
     var favLoading = false, favVisible = false;
 
     function favoritesTab() {
-        return visible('.homePage #favoritesTab .sections');
+        return shown('.homePage #favoritesTab .sections');
     }
 
     function refreshFavorites() {
@@ -3773,6 +3794,11 @@
     }
 
     // Loads a page's content with Jellyfin's spinner, and draws it unless the page was closed meanwhile.
+    // A page's message in place of its content (HTML).
+    function emptyHtml(html) {
+        return '<div class="padded-left padded-right abp-empty">' + html + '</div>';
+    }
+
     function loadScreen(s, request, draw, what) {
         spinner(true);
         return request.then(function (data) {
@@ -3783,7 +3809,7 @@
         }, function () {
             spinner(false);
             if (!s.closed) {
-                s.el.innerHTML = '<div class="padded-left padded-right abp-empty">Could not load ' + what + '.</div>';
+                s.el.innerHTML = emptyHtml('Could not load ' + what + '.');
             }
         });
     }
@@ -3795,7 +3821,6 @@
             return loadScreen(s, loadDetail(id, force), drawBook, 'this book');
         };
         s.refresh = function () {
-            delete detailCache[id];
             return load(true);
         };
         s.el.addEventListener('click', function (e) { bookPageClick(s, e); });
@@ -4074,9 +4099,9 @@
     // player's copy is loaded afresh if it is that book, and every page showing books redraws.
     function bookChanged(id) {
         delete detailCache[id];
-        if (state.detail && state.detail.Book.Id === id) {
+        if (detailIs(id)) {
             loadDetail(id, true).then(function (fresh) {
-                if (state.detail && state.detail.Book.Id === id) {
+                if (detailIs(id)) {
                     // This device's speed and boost stay: saveSettings changes them before the server has them, and an
                     // answer that left before a change was stored would put the old ones back.
                     fresh.Settings = state.detail.Settings;
@@ -4098,12 +4123,13 @@
                 return;
             }
             box.innerHTML = listSection('Not in your library', list.map(function (m) {
-                return '<div class="listItem listItem-border abp-row abp-missing-row">' +
-                    '<div class="listItem-indexnumberleft">' + esc(m.Sequence) + '</div>' +
-                    '<div class="listItemBody listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(m.Title) + '</bdi>' +
-                        (m.IsNew ? '<span class="abp-new-badge">New</span>' : '') + '</div>' +
-                        (m.Upcoming ? '<div class="listItemBodyText secondary">Coming soon</div>' : '') + '</div>' +
-                    '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + (m.Year || '') + '</div></div></div>';
+                return listRowHtml({
+                    cls: 'abp-missing-row',
+                    lead: esc(m.Sequence),
+                    title: '<bdi>' + esc(m.Title) + '</bdi>' + (m.IsNew ? '<span class="abp-new-badge">New</span>' : ''),
+                    secondary: m.Upcoming ? 'Coming soon' : '',
+                    aside: m.Year || ''
+                });
             }).join(''), 'abp-missing-list');
         }, function () { /* no Audible match or offline: show nothing */ });
     }
@@ -4145,7 +4171,7 @@
             image: cover ? detailImageHtml(cover) : '',
             name: name,
             parent: author ? linkButton('author', author) : '',
-            misc: [books.length + (books.length === 1 ? ' book' : ' books'), finished ? finished + ' finished' : null, human(total)],
+            misc: [countText(books.length, 'book', 'books'), finished ? finished + ' finished' : null, human(total)],
             buttons: next ? detailButton('next', 'play_arrow', (isStarted(next) ? 'Continue: ' : 'Start: ') + next.Title, 'btnPlay').replace('data-act="next"', 'data-act="next" data-arg="' + esc(next.Id) + '"') : '',
             content: '',
             // Full width under the cover, as Jellyfin lists a collection's items.
@@ -4263,7 +4289,7 @@
                 st.withPeople = st.withPeople || !!people;
                 draw();
             }, function () {
-                wrap.innerHTML = '<div class="padded-left padded-right abp-empty">Could not load audiobooks.</div>';
+                wrap.innerHTML = emptyHtml('Could not load audiobooks.');
             });
         };
 
@@ -4292,9 +4318,9 @@
             count.textContent = list.length;
             count.classList.toggle('hide', !st.all.length);
             if (!list.length) {
-                wrap.innerHTML = '<div class="padded-left padded-right abp-empty">' + (st.all.length
+                wrap.innerHTML = emptyHtml(st.all.length
                     ? 'Nothing matches.'
-                    : 'No audiobooks found. Books need to be in a library with content type “Books”.') + '</div>';
+                    : 'No audiobooks found. Books need to be in a library with content type “Books”.');
                 st.shownKeys = [];
                 return;
             }
@@ -4431,7 +4457,7 @@
     }
 
     function daysText(n) {
-        return n + (n === 1 ? ' day' : ' days');
+        return countText(n, 'day', 'days');
     }
 
     // The last 30 days as columns from one baseline, scaled to the busiest day (named on the line at the top). Each
@@ -4465,15 +4491,17 @@
             '</div>' +
             '<div class="verticalSection"><h2 class="sectionTitle sectionTitle-cards">Last 30 days</h2>' + daysChartHtml(st.Days || []) + '</div>' +
             listSection('Books finished', years.length ? years.map(function (y) {
-                return '<div class="listItem listItem-border abp-row"><div class="listItemBody listItemBody-noleftpadding"><div class="listItemBodyText">' + y.Year + '</div></div>' +
-                    '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + y.Count + (y.Count === 1 ? ' book' : ' books') + '</div></div></div>';
+                return listRowHtml({ title: y.Year, aside: countText(y.Count, 'book', 'books') });
             }).join('') : '<div class="secondaryText">None yet.</div>', 'abp-finished-years') +
             (top.length ? listSection('Most listened this month', top.map(function (t, i) {
-                return '<button type="button" class="listItem listItem-button listItem-border abp-row" data-open-book="' + esc(t.Book.Id) + '">' +
-                    '<div class="listItem-indexnumberleft">' + (i + 1) + '</div>' +
-                    '<div class="listItemBody listItemBody-noleftpadding"><div class="listItemBodyText"><bdi>' + esc(t.Book.Title) + '</bdi></div>' +
-                        (t.Book.Author ? '<div class="listItemBodyText secondary"><bdi>' + esc(t.Book.Author) + '</bdi></div>' : '') + '</div>' +
-                    '<div class="secondary listItemMediaInfo"><div class="mediaInfoItem">' + esc(listenedText(t.Seconds)) + '</div></div></button>';
+                return listRowHtml({
+                    button: true,
+                    attrs: ' data-open-book="' + esc(t.Book.Id) + '"',
+                    lead: i + 1,
+                    title: '<bdi>' + esc(t.Book.Title) + '</bdi>',
+                    secondary: t.Book.Author ? '<bdi>' + esc(t.Book.Author) + '</bdi>' : '',
+                    aside: esc(listenedText(t.Seconds))
+                });
             }).join(''), 'abp-top-books') : '') +
         '</div>';
     }
@@ -4750,9 +4778,14 @@
             return;
         }
         var c = currentChapter(), heard = heardTo(d);
-        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + (state.paused ? 1 : 0) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' +
+        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' +
             d.Chapters.filter(function (x) { return chapterHeard(x, heard); }).length;
         if (list.__abpKey === key) {
+            // A pause or resume changes only the playing row's indicator.
+            var eq = list.querySelector('.abp-eq');
+            if (eq) {
+                eq.classList.toggle('playlistIndexIndicatorPausedImage', !!state.paused);
+            }
             return;
         }
         list.__abpKey = key;
@@ -5501,7 +5534,7 @@
         var title = combineTitle(book);
         var d = formDialog(title, '<div class="abp-combine"><div class="fieldDescription">Loading…</div></div>', 'abp-combine-dialog');
         var box = d.el.querySelector('.abp-combine');
-        var poll = null;
+        var poll = null, watching = false; // while a job runs, its status is asked for 2 s after each answer
         var last = null; // the server's last answer
         var oneFile = null; // set from the first answer
         var format = null;
@@ -5535,7 +5568,7 @@
         };
         var show = function (s) {
             if (d.closed) {
-                clearInterval(poll);
+                clearTimeout(poll);
                 return;
             }
             last = s;
@@ -5565,17 +5598,25 @@
                     '<button type="button" class="raised button-delete block emby-button" data-act="delete-originals">Delete original files</button>';
             }
             box.innerHTML = html;
-            if (busy && !poll) {
-                poll = setInterval(function () { api.get('Books/' + book.Id + '/Combine').then(show, function () {}); }, 2000);
-            } else if (!busy && poll) {
-                clearInterval(poll);
-                poll = null;
+            clearTimeout(poll);
+            if (busy) {
+                watching = true;
+                poll = setTimeout(ask, 2000);
+            } else if (watching) {
+                watching = false;
                 if (s.State === 'done') {
                     toast(oneFile ? 'Combined. Jellyfin will pick up the new file shortly.' : 'Converted. Jellyfin will pick up the change shortly.');
                 }
             }
         };
-        d.onClose = function () { clearInterval(poll); };
+        var ask = function () {
+            api.get('Books/' + book.Id + '/Combine').then(show, function () {
+                if (!d.closed) {
+                    poll = setTimeout(ask, 2000);
+                }
+            });
+        };
+        d.onClose = function () { clearTimeout(poll); };
         box.addEventListener('click', function (e) {
             var row = e.target.closest('.abp-choice');
             if (row) {
@@ -5648,7 +5689,7 @@
 
     function detailButtons() {
         // With the plugin's pages on, a book's own page is the plugin's; only "Open in Jellyfin" shows Jellyfin's.
-        if (!cfg || !cfg.ShowDetailButtons || (cfg.OpenLibrariesInBrowser && !/[?&]abpNative=1/.test(location.hash))) {
+        if (!cfg || !cfg.ShowDetailButtons || (cfg.OpenLibrariesInBrowser && !nativeAsked(location.hash))) {
             return;
         }
         var m = /^#\/details\?(.*)$/i.exec(location.hash);
@@ -5706,6 +5747,10 @@
     // A link with abpNative=1 (the menu's "Open in Jellyfin") still reaches Jellyfin's page.
     var locateCache = {};
 
+    function nativeAsked(hash) {
+        return /[?&]abpNative=1/.test(hash);
+    }
+
     function routeItemId(hash) {
         var details = /^#\/details\?(?:.*&)?id=([0-9a-fA-F-]{32,36})/i.exec(hash);
         if (details) {
@@ -5750,11 +5795,11 @@
 
     function takeOver() {
         var href = location.href, hash = location.hash;
-        if (/^#\/queue\b/i.test(hash)) {
+        if (onQueueRoute(hash)) {
             syncPlayerRoute();
             return;
         }
-        if (!cfg.OpenLibrariesInBrowser || /[?&]abpNative=1/.test(hash)) {
+        if (!cfg.OpenLibrariesInBrowser || nativeAsked(hash)) {
             return;
         }
         var id = routeItemId(hash);
@@ -5931,6 +5976,7 @@
             var sh = shelves[key];
             if (sh) {
                 sh.innerHTML = '';
+                sh.__abpHtml = '';
                 sh.style.display = 'none';
             }
         });
@@ -5967,7 +6013,6 @@
             nativeRowsCss();
             hookLiveUpdates();
             hookRemote();
-            hookMediaSession();
             if (!watchEnvironment.done) {
                 watchEnvironment.done = true;
                 watchEnvironment();

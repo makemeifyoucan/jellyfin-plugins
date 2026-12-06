@@ -169,6 +169,9 @@ Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks ==
 // ---------- progress tracking via playback events
 void Raise(string evt, object e) => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
 PlaybackProgressEventArgs Prog(BaseItem item, double minutes) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
+// The home rows the way the controller asks for them, from the user's books.
+HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
+    svc.GetHome(user, svc.BooksWithProgress(user), limit, new HomeRows(true, nextInSeries, true, includeListenAgain));
 
 Raise("PlaybackProgress", Prog(phm, 2.5)); // 2.5 min: Jellyfin itself would drop this (< 5 min)
 var rp = svc.GetResume(phmBook, user);
@@ -258,7 +261,7 @@ Check("set position at file boundary -> next file", rp.FileIndex == 2 && rp.Posi
 phm.DateCreated = DateTime.UtcNow.AddDays(-10);
 foreach (var c in ch) c.DateCreated = DateTime.UtcNow.AddDays(-1);
 index.Invalidate();
-var home0 = svc.GetHome(user, 10, true);
+var home0 = Home(10, true);
 Check("in-progress book on continue listening, not recently added", home0.ContinueListening.Any(b => b.Id == mist.Id) && home0.RecentlyAdded.All(b => b.Id != mist.Id));
 
 // ---------- 1.1: editing
@@ -411,13 +414,13 @@ Check("scan state survives restart", reloaded.TriedRecently(multiBook.Key + "|" 
 
 // ---------- 1.4: Recently Added = books never started; Continue Listening merges series without duplicates
 var anyBook = index.FindByAnyId(fresh.Id)!;
-Check("never-started book is recently added", svc.GetHome(user, 50, true).RecentlyAdded.Any(b => b.Id == anyBook.Id));
+Check("never-started book is recently added", Home(50, true).RecentlyAdded.Any(b => b.Id == anyBook.Id));
 Raise("PlaybackProgress", Prog(fresh, 1));
-Check("started book leaves recently added", !svc.GetHome(user, 50, true).RecentlyAdded.Any(b => b.Id == anyBook.Id) && svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == anyBook.Id));
+Check("started book leaves recently added", !Home(50, true).RecentlyAdded.Any(b => b.Id == anyBook.Id) && Home(50, true).ContinueListening.Any(b => b.Id == anyBook.Id));
 svc.MarkFinished(anyBook, user);
-Check("finished book on neither shelf", svc.GetHome(user, 50, true) is var hf && !hf.RecentlyAdded.Any(b => b.Id == anyBook.Id) && !hf.ContinueListening.Any(b => b.Id == anyBook.Id));
+Check("finished book on neither shelf", Home(50, true) is var hf && !hf.RecentlyAdded.Any(b => b.Id == anyBook.Id) && !hf.ContinueListening.Any(b => b.Id == anyBook.Id));
 Raise("PlaybackProgress", Prog(fresh, 2));
-Check("re-listen: continue listening yes, recently added no", svc.GetHome(user, 50, true) is var hr && hr.ContinueListening.Any(b => b.Id == anyBook.Id) && !hr.RecentlyAdded.Any(b => b.Id == anyBook.Id));
+Check("re-listen: continue listening yes, recently added no", Home(50, true) is var hr && hr.ContinueListening.Any(b => b.Id == anyBook.Id) && !hr.RecentlyAdded.Any(b => b.Id == anyBook.Id));
 
 // a three-book series: book 1 finished, book 2 untouched -> one "up next" card for book 2
 string SerPath(int n) => $"{Root}/Ursula K. Le Guin/Earthsea/{n} - Earthsea Book {n}/book.m4b";
@@ -426,17 +429,17 @@ allItems.AddRange(ser);
 index.Invalidate();
 var b1 = index.FindByAnyId(ser[0].Id)!;
 svc.MarkFinished(b1, user);
-var hs = svc.GetHome(user, 50, true);
+var hs = Home(50, true);
 var upNext = hs.ContinueListening.Where(b => b.Series == "Earthsea").ToList();
 Check("series up next", upNext.Count == 1 && upNext[0].Id == ser[1].Id && upNext[0].NextInSeries, string.Join(",", upNext.Select(b => b.Title)));
 Check("series up next not in recently added twice", hs.RecentlyAdded.Count(b => b.Id == ser[1].Id) <= 1);
-Check("option off: no up next", !svc.GetHome(user, 50, false).ContinueListening.Any(b => b.Series == "Earthsea"));
+Check("option off: no up next", !Home(50, false).ContinueListening.Any(b => b.Series == "Earthsea"));
 Raise("PlaybackProgress", Prog(ser[1], 5));
-var hs2 = svc.GetHome(user, 50, true).ContinueListening.Where(b => b.Series == "Earthsea").ToList();
+var hs2 = Home(50, true).ContinueListening.Where(b => b.Series == "Earthsea").ToList();
 Check("in-progress book replaces up next (one card per series)", hs2.Count == 1 && hs2[0].Id == ser[1].Id && !hs2[0].NextInSeries);
 svc.MarkFinished(index.FindByAnyId(ser[1].Id)!, user);
 svc.MarkFinished(index.FindByAnyId(ser[2].Id)!, user);
-Check("finished series off the shelf", !svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Series == "Earthsea"));
+Check("finished series off the shelf", !Home(50, true).ContinueListening.Any(b => b.Series == "Earthsea"));
 
 // ---------- 1.4: Jellyfin watched state is live (no stale copy from the index)
 var watchItem = ser[2];
@@ -1093,7 +1096,7 @@ await Task.Delay(20);
 Raise("PlaybackStopped", Stop(againFiles[0], 30, completed: true)); // to its end: part 2 is next, finished on the first listen
 rp = svc.GetResume(relisten, user);
 Check("listening again: a part's end is not the book's end", !rp.IsFinished && rp.FileIndex == 1 && rp.PositionTicks == 0, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
-Check("listening again: still on Continue Listening", svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == relisten.Id));
+Check("listening again: still on Continue Listening", Home(50, true).ContinueListening.Any(b => b.Id == relisten.Id));
 await Task.Delay(20);
 Raise("PlaybackProgress", Prog(againFiles[1], 0.05)); // stopped in part 2's first seconds (or paused at the end of part 1)
 Raise("PlaybackStopped", Stop(againFiles[1], 0.05));
@@ -1281,7 +1284,7 @@ Raise("PlaybackProgress", Prog(ecFile, 57 - SecMin(0.4)));
 Raise("PlaybackStopped", Stop(ecFile, 57 + SecMin(0.2)));
 rp = svc.GetResume(ecBook, user);
 Check("end credits skipped: Jellyfin's reports after the player's finish leave the book finished", rp.IsFinished && store.Get(user.Id, ecFile.Id) is { F: true }, $"{rp.IsFinished} {rp.PositionTicks}");
-Check("end credits skipped: ...off Continue Listening, finished once", !svc.GetHome(user, 50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);
+Check("end credits skipped: ...off Continue Listening, finished once", !Home(50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);
 // Start now in Up next, 8 s before the end credits: Finished, then the next book replaces it (Jellyfin's stop there).
 svc.ResetProgress(ecBook, user);
 Raise("PlaybackProgress", Prog(ecFile, 50));
@@ -1427,6 +1430,8 @@ Jellyfin.Plugin.DogEar.Api.ClientConfigDto ConfigFor(User who)
 }
 Check("client settings: the user's audiobook library is listed", ConfigFor(user).LibraryIds.Contains(libId));
 Check("client settings: a user without access gets neither its id nor its name", ConfigFor(outsider) is { LibraryIds.Length: 0, LibraryName: null });
+Check("client settings: smart rewind's steps, as the server's", ConfigFor(user).SmartRewindSteps is { Length: 6 } steps
+    && steps.All(st => SmartRewind.Seconds(TimeSpan.FromSeconds(st[0]), true, 0) == st[1] && (st[0] == 0 || SmartRewind.Seconds(TimeSpan.FromSeconds(st[0] - 1), true, 0) != st[1])));
 
 // ---------- the Audible id field: audiobooks and the audiobook libraries' folders only
 var audibleId = new AudibleExternalId(index);
@@ -1770,12 +1775,12 @@ svc.MarkFinished(slip, user, byHand: false); // the player reached the skipped e
 svc.MarkUnplayed(slip, user);
 Check("finishes: ...as does one the player marked at the skipped end credits", listening.TimesFinished(user.Id, slip.Id) == slipTimes + 1);
 svc.MarkFinished(older, user);
-Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && svc.GetHome(user, 50, true).ContinueListening.All(b => b.TimesFinished == 0));
+Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && Home(50, true).ContinueListening.All(b => b.TimesFinished == 0));
 
-var againRow = svc.GetHome(user, 50, true, includeListenAgain: true).ListenAgain;
+var againRow = Home(50, true, includeListenAgain: true).ListenAgain;
 Check("listen again: finished books, the last finished first", againRow.Count >= 2 && againRow[0].Id == older.Id && againRow.Any(b => b.Id == tally.Id) && againRow.All(b => b.Progress?.IsFinished == true),
     string.Join(",", againRow.Select(b => b.Title)));
-Check("listen again: only when asked for", svc.GetHome(user, 50, true).ListenAgain.Count == 0);
+Check("listen again: only when asked for", Home(50, true).ListenAgain.Count == 0);
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowListenAgainShelf = true;
 var homeAgain = (controller.GetHome(10).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as HomeDto;
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowListenAgainShelf = false;

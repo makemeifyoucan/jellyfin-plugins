@@ -22,7 +22,7 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// <summary>
 /// Admins' editing: metadata, covers, and identifying a book against the online sources.
 /// </summary>
-public sealed class EditController : AudiobooksControllerBase
+public sealed class EditController : DogEarControllerBase
 {
     private readonly BookMetadataService _metadata;
 

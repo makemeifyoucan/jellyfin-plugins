@@ -105,7 +105,8 @@ public sealed class UserProgress
 }
 
 /// <summary>
-/// Persists tracked positions and bookmarks to a JSON file in the plugin's data folder.
+/// Persists each user's tracked positions, bookmarks, per-book settings and sleep timer choices to a JSON file in the
+/// plugin's data folder.
 /// </summary>
 public sealed class ProgressStore : IDisposable
 {

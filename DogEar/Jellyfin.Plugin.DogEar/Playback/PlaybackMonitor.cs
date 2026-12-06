@@ -196,7 +196,6 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var session = e.Session;
-        var rewind = SmartRewind.Ticks(rp.LastActivityUtc, DateTime.UtcNow);
 
         if (rp.FileIndex == startedIndex && rp.PositionTicks > MinimumWorthResumingTicks)
         {
@@ -205,8 +204,7 @@ public sealed class PlaybackMonitor : IHostedService
                 return;
             }
 
-            var target = Math.Max(0, rp.PositionTicks - rewind);
-            _ = SeekLaterAsync(session, item.Name, target);
+            _ = SeekLaterAsync(session, item.Name, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {

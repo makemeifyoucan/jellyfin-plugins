@@ -23,7 +23,7 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// Playing a book on the calling device (or another of the user's), commands to its player, what it plays now,
 /// and the player's diagnostics reports.
 /// </summary>
-public sealed class PlaybackController : AudiobooksControllerBase
+public sealed class PlaybackController : DogEarControllerBase
 {
     private static readonly RateGate DiagnosticsGate = new(TimeSpan.FromMinutes(1));
     private readonly ILogger<PlaybackController> _logger;
@@ -63,7 +63,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
         var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
         if (!deliver)
         {
-            // The client starts playback itself (the Android app can); only the plan is needed.
+            // The page starts playback itself, in DogEar's player: only the plan is needed.
             if (fromStart)
             {
                 Books.AwaitStartOver(book!, user!, DeviceId);

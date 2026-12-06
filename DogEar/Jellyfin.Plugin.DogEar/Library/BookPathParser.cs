@@ -195,7 +195,8 @@ public static partial class BookPathParser
         return MultiSpaceRegex().Replace(s, " ").Trim();
     }
 
-    private static List<string> SplitRelative(string libraryRoot, string dir)
+    /// <summary>The folders from the library root down to <paramref name="dir"/>; none when it isn't below the root.</summary>
+    public static List<string> SplitRelative(string libraryRoot, string dir)
     {
         if (string.IsNullOrEmpty(libraryRoot))
         {

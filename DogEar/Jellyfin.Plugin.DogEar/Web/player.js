@@ -40,6 +40,26 @@
 
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
     hub.speeds = SPEEDS;
+    // What DogEar (audiobooks.js) asks of the player, answered as for a player with nothing loaded until jellyfin-web
+    // has made it: no item, no element, plain speed, no sound path. The player puts its own in when it is made (and
+    // sets hub.player).
+    hub.item = hub.element = hub.position = function () {
+        return null;
+    };
+    hub.fileLength = function () {
+        return 0;
+    };
+    hub.rate = function () {
+        return 1;
+    };
+    hub.seek = hub.setRate = hub.setGain = noop;
+    hub.boost = hub.boostOn = hub.wake = function () {
+        return false;
+    };
+    hub.contextState = function () {
+        return 'none';
+    };
+    hub.boostAvailable = boostAvailable;
 
     window.DogEarPlayer = function () {
         return Promise.resolve(DogEarPlayer);
@@ -47,6 +67,11 @@
 
     function audioContextClass() {
         return window.AudioContext || window.webkitAudioContext || null;
+    }
+
+    // Voice boost needs Web Audio, and is never offered on iOS (Web Audio breaks speed and pitch there).
+    function boostAvailable() {
+        return !!audioContextClass() && !IOS;
     }
 
     // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which has a
@@ -1183,13 +1208,9 @@
             applyVolume();
         };
 
-        hub.boostAvailable = function () {
-            return !!audioContextClass() && !IOS;
-        };
-
         // Voice boost on or off; false when it can't be (no Web Audio, iOS, or no sound path yet and not from a tap).
         hub.boost = function (on, fromTap) {
-            if (!el || !hub.boostAvailable()) {
+            if (!el || !boostAvailable()) {
                 return false;
             }
             if (!graph) {

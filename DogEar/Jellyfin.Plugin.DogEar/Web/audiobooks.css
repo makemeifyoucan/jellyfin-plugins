@@ -1,5 +1,5 @@
 /*
- * Audiobooks plugin. The plugin's screens are built from Jellyfin's own components with its classes, so their look
+ * DogEar. The plugin's screens are built from Jellyfin's own components with its classes, so their look
  * comes from Jellyfin's stylesheets and the user's theme (jellyfin-fallback.css, served in front of this file, fills
  * in until Jellyfin has loaded its own). The rules here only place the plugin's pages and cover the few things
  * Jellyfin has no class for. Colours come from the theme's palette variables, with Jellyfin's defaults as fallback.

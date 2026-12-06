@@ -187,7 +187,7 @@ That path is the folder holding `MediaBrowser.Controller.dll`, e.g. `/jellyfin` 
 Tests (build the plugin in Release first; the .NET tests take the same `-p:JellyfinRefDir=...` switch, or use NuGet without it):
 - `tests/Harness`: parsing, resume maths, chapter files, matching, and a live HTTP test of the page injection (run it from its own folder: `cd tests/Harness && dotnet run -c Release`)
 - `tests/Integration`: the book index, resume and auto-resume, credits, next book, smart rewind, health report, series listing, metadata fallbacks, and real ffmpeg runs of combining and converting to each format (including putting everything back when it fails, and a missing encoder), against Jellyfin entities (`cd tests/Integration && dotnet run -c Release`)
-- `tests/js`: the web player in a simulated jellyfin-web page (`npm ci` at the repository root, then `node tests/js/player.test.js`)
+- `tests/js`: the scripts in a simulated jellyfin-web page (`npm ci` at the repository root, then `node tests/js/<suite>.test.js`): `player.test.js` for the player (`player.js`), `audiobooks.test.js` for the page script (`audiobooks.js`) on it, `page.test.js` for the settings page
 - `tools/live-player.js`: the player in a real Jellyfin, through the scripts the server injects (`JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh` at the repository root, then `node DogEar/tools/live-player.js`): direct play across files, speed, smart rewind, the sleep fade, voice boost, stop, a transcode, Jellyfin Desktop's device profile, the book's end and a leftover player after a video (jellyfin-web #8900, on a page whose first play was the book)
 
 From the repository root, `./build.sh` builds and tests every plugin and writes the release zips to `artifacts/`.
