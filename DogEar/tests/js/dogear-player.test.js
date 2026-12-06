@@ -501,6 +501,7 @@ function done(t, name) {
         const during = [];
         t.deps.events.on(t.player, 'stopped', () => stopped++);
         t.deps.events.on(t.pm, 'playbackstop', () => during.push({ position: t.hub.position(), item: t.hub.item() && t.hub.item().Id }));
+        const logged = t.media.log.length;
         await t.pm.stop();
         const stop = reportsOf(t, 'stopped', 'a1');
         check('stop (direct): the stop report says where it stopped', stop.length === 1 && stop[0].PositionTicks === 10.5 * MIN, stop.map(r => r.PositionTicks));
@@ -512,6 +513,9 @@ function done(t, name) {
         check('stop: the element is emptied', el.getAttribute('src') === null && el.currentSrc === '');
         check('stop: hub idle', t.hub.item() === null && t.hub.position() === null && t.hub.fileLength() === 0);
         await turns();
+        const after = t.media.log.slice(logged).filter(e => e.el === el).map(e => e.type);
+        // 'pause' is queued, then dropped by the load that empties the element, as in browsers: 'emptied' is the one
+        check('stop: Jellyfin\'s Stop (stop and destroy) lets the element fire emptied', after.includes('emptied'), after);
         check('stop: the next file doesn\'t start', t.pm.streamInfos.length === 1);
         check('stop: no pause report after the stop', !t.pm.reports.some(r => r.kind === 'progress' && r.event === 'pause'));
         done(t, 'stop direct');

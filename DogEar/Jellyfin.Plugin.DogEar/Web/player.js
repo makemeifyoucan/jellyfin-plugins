@@ -389,7 +389,12 @@
             if (el) {
                 opts = null;
                 pausedAt = 0;
-                clearElement();
+                // Once only: jellyfin-web's Stop is stop(true, true), and stop() has just emptied the element. A second
+                // load() in the same task would drop the 'pause' and 'emptied' that the first one queued, and fire none
+                // of its own, so a Stop would show no element events at all.
+                if (el.getAttribute('src') !== null) {
+                    clearElement();
+                }
             }
         };
 
