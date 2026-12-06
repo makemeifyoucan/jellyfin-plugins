@@ -1846,6 +1846,12 @@
                     var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
                     return seekInChapter(s.c, t);
                 }
+                if (typeof ms === 'number' && nativeSpeed !== 1 && nativeInfo && !nativeOurs && isHere(player)) {
+                    // The app's notification has the file in listening time too (fileAtSpeed).
+                    var args = Array.prototype.slice.call(arguments);
+                    args[0] = Math.round(ms * nativeSpeed);
+                    return seekMs.apply(pm, args);
+                }
                 return seekMs.apply(pm, arguments);
             };
             pm.seekMs.__abpChapters = true;
@@ -5071,11 +5077,18 @@
     // changes. The Android app moves its notification on at 1x and takes a new title and length only with a new item id
     // (RemotePlayerService, notify): it gets the chapter in listening time at the book's speed, so its bar keeps up and
     // ends with the chapter, under an id made of the file's, the chapter's and the speed.
+    //
+    // When the notification shows the file instead (no chapters, or the bar set to the book), jellyfin-web's data for it
+    // has the same faults, which no plugin fixes for this player but DogEar: at a speed other than 1x it goes in listening
+    // time under an id made of the file's and the speed (fileAtSpeed), and a seek from its bar is multiplied back; after a
+    // seek or a speed change here, the position is sent again (jellyfin-web sends it only at its playback events).
     var controlsShown = null; // the chapter the media controls show: { c, pos (into it), at, rate, paused }
     var jellyfinMeta = null;  // jellyfin-web's own metadata for the browser's session, the last it set
     var nativeInfo = null;    // jellyfin-web's own data for the app's notification, the last it sent (null once hidden)
     var nativeUpdate = null;  // the app's NativeShell.updateMediaSession, hooked
     var nativeOurs = false;   // the app's notification shows what DogEar sent, not jellyfin-web's
+    var nativeSpeed = 1;      // the speed the notification shows the file at (1: as jellyfin-web sent it)
+    var fileAgainQueued = false;
 
     // Only while their seeks reach DogEar (jellyfin-web's playbackManager hooked): otherwise a seek there would be taken
     // as the file's time.
@@ -5122,17 +5135,55 @@
                     return; // sent as the chapter
                 }
                 nativeOurs = false;
-                return nativeUpdate.apply(shell, arguments);
+                return nativeUpdate.call(shell, fileAtSpeed(info));
             };
             var hide = shell.hideMediaSession;
             if (typeof hide === 'function') {
                 shell.hideMediaSession = function () {
                     nativeInfo = null; // nothing to put back once playback stopped
                     nativeOurs = false;
+                    nativeSpeed = 1;
                     return hide.apply(shell, arguments);
                 };
             }
+            onPlayer('seeked ratechange', fileAgain);
         }
+    }
+
+    // jellyfin-web's data for the notification: for the file playing here at a speed other than 1x, in listening time
+    // (divided by the speed) under the file's id with the speed after it ('<id>@1.5'); anything else as it is. A speed of
+    // jellyfin-web's own (playbackRate), should it send one someday, is taken out: the figures are listening time already.
+    function fileAtSpeed(info) {
+        var r = info && audioEl() ? rate() : 1;
+        var file = !!info && info.isLocalPlayer && info.action !== 'playbackstop' && !remoteOn() && normId(info.itemId) === playingId();
+        nativeSpeed = file && r > 0 && r !== 1 ? r : 1;
+        if (nativeSpeed === 1) {
+            return info;
+        }
+        var sent = Object.assign({}, info, {
+            itemId: info.itemId + '@' + r,
+            position: Math.round((info.position || 0) / r),
+            duration: Math.round((info.duration || 0) / r)
+        });
+        delete sent.playbackRate;
+        return sent;
+    }
+
+    // After a seek or a speed change here, while the notification shows the file: its position again, once for the
+    // events of one change, after jellyfin-web's own handlers.
+    function fileAgain() {
+        if (fileAgainQueued || !nativeInfo || nativeOurs || controlsShown) {
+            return;
+        }
+        fileAgainQueued = true;
+        setTimeout(function () {
+            fileAgainQueued = false;
+            var a = audioEl();
+            if (!nativeInfo || nativeOurs || controlsShown || !a || normId(nativeInfo.itemId) !== playingId()) {
+                return;
+            }
+            sendNative({ position: Math.round(livePos() / (TICKS / 1000)), isPaused: !!a.paused });
+        }, 0);
     }
 
     function chapterMeta(m, c) {
@@ -5143,9 +5194,9 @@
         }
     }
 
-    // jellyfin-web's last data for the app's notification, with these changes.
+    // jellyfin-web's last data for the app's notification, with these changes (the file's at its speed: fileAtSpeed).
     function sendNative(changes) {
-        nativeUpdate.call(window.NativeShell, Object.assign({}, nativeInfo, { action: 'timeupdate' }, changes));
+        nativeUpdate.call(window.NativeShell, fileAtSpeed(Object.assign({}, nativeInfo, { action: 'timeupdate' }, changes)));
     }
 
     // Writes the chapter into the media controls when it changed, the position jumped from where they would have moved
