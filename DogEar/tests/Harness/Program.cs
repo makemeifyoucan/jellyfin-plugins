@@ -49,6 +49,10 @@ var e = BookPathParser.Parse(R, $"{R}/Author/Series/Some Title, Book 2.5/x.mp3")
 Eq("trailing index title", "Some Title", e.Title);
 Eq("trailing index", 2.5m, e.SeriesIndex);
 
+var dots = BookPathParser.Parse(R, $"{R}/...And Others/A Dotted Book/x.mp3");
+Eq("a folder named with leading dots is inside the library: author", "...And Others", dots.Author);
+Eq("a folder named with leading dots is inside the library: title", "A Dotted Book", dots.Title);
+
 var f = BookPathParser.Parse(R, $"{R}/Author Name/Loose Book.m4b");
 Eq("loose author", "Author Name", f.Author);
 Eq("loose key is file", $"{R}/Author Name/Loose Book.m4b", f.Key);

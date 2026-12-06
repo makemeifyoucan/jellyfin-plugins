@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
+using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -22,7 +23,7 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// <summary>
 /// The injected player's files and the settings it needs. Under /Audiobooks, like every route of the plugin.
 /// </summary>
-public sealed class ClientController : AudiobooksControllerBase
+public sealed class ClientController : DogEarControllerBase
 {
     public ClientController(BookService books, IUserManager users)
         : base(books, users)
@@ -61,6 +62,7 @@ public sealed class ClientController : AudiobooksControllerBase
             SkipBackSeconds = Math.Clamp(c.SkipBackSeconds, 5, 300),
             SkipForwardSeconds = Math.Clamp(c.SkipForwardSeconds, 5, 300),
             ResumeRewindSeconds = Math.Clamp(c.ResumeRewindSeconds, 0, 120),
+            SmartRewindSteps = SmartRewind.Steps.Select(step => new[] { step.FromSeconds, step.Seconds }).ToArray(),
             PreviousChapterThresholdSeconds = Math.Clamp(c.PreviousChapterThresholdSeconds, 0, 60),
             ShowHomeShelf = c.ShowHomeShelf,
             ShowDetailButtons = c.ShowDetailButtons,
@@ -82,7 +84,7 @@ public sealed class ClientController : AudiobooksControllerBase
             TextScale = (c.TextSize ?? string.Empty).ToLowerInvariant() switch { "large" => 1.1, "xlarge" => 1.25, _ => 1.0 },
             LibraryName = libraries.Count == 1 ? libraries[0].Name : null,
             IsAdmin = User.IsInRole("Administrator"),
-            Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1.0"
+            Version = Plugin.AssemblyVersion ?? "1.0"
         };
     }
 

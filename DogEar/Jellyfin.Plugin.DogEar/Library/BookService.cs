@@ -156,8 +156,10 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             var f = book.Files[i];
-            var jf = _watch.Get(user, f);
             var tracked = positions[i];
+            // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
+            // for otherwise.
+            var jf = tracked is null ? _watch.Get(user, f) : default;
             inputs.Add(new FileProgressInput
             {
                 RuntimeTicks = f.RunTimeTicks ?? 0,
@@ -569,21 +571,17 @@ public sealed partial class BookService
         _listening.Finish(user.Id, book.Id, DateTime.UtcNow, book.KeyAt(0), undoable: byHand);
     }
 
-    /// <summary>
-    /// The home shelves in one pass over the user's books.
-    /// Continue Listening: books in progress, plus the next unstarted book of any series the user is part-way
-    /// through (only when nothing in that series is in progress, so there is never a second card for one series).
-    /// Recently Added: newest books the user has never started. Listen again (when asked for): finished books, the most
-    /// recently finished first.
-    /// </summary>
-    public HomeDto GetHome(User user, int limit, bool includeNextInSeries, bool includeListenAgain = false) =>
-        GetHome(user, BooksWithProgress(user), limit, new HomeRows(true, includeNextInSeries, true, includeListenAgain));
-
     /// <summary>The user's books, each with its progress: what the home rows choose from.</summary>
     public List<(Book Book, ResumePoint Resume)> BooksWithProgress(User user) =>
         GetVisibleBooks(user).Select(b => (b, GetResume(b, user))).ToList();
 
-    /// <summary>The home rows asked for, from the user's books and their progress (<see cref="BooksWithProgress"/>).</summary>
+    /// <summary>
+    /// The home rows asked for, in one pass over the user's books and their progress (<see cref="BooksWithProgress"/>).
+    /// Continue Listening: books in progress, plus the next unstarted book of any series the user is part-way
+    /// through (only when nothing in that series is in progress, so there is never a second card for one series).
+    /// Recently Added: newest books the user has never started. Listen again: finished books, the most recently
+    /// finished first.
+    /// </summary>
     public HomeDto GetHome(User user, IReadOnlyList<(Book Book, ResumePoint Resume)> all, int limit, HomeRows rows)
     {
         // Progress is needed for every book to choose; the full card (cover tag etc.) only for the ones shown.
@@ -675,6 +673,3 @@ public sealed partial class BookService
         ChapterIndex = chapterIndex
     };
 }
-
-/// <summary>Which home rows to build: Continue Listening (with the next book of series part-way through), Recently Added, Listen Again.</summary>
-public readonly record struct HomeRows(bool ContinueListening, bool NextInSeries, bool RecentlyAdded, bool ListenAgain);

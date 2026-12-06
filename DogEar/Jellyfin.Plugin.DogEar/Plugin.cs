@@ -26,6 +26,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public static Plugin? Instance { get; private set; }
 
+    /// <summary>The plugin's assembly version (null if it has none), read once.</summary>
+    public static readonly string? AssemblyVersion = typeof(Plugin).Assembly.GetName().Version?.ToString();
+
     /// <summary>
     /// Raised just before Jellyfin removes the plugin, so its services can undo what they changed outside the plugin's
     /// own files (the audiobook libraries in every user's "exclude from latest" list).

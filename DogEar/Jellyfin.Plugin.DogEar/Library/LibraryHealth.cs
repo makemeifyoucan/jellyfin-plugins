@@ -89,7 +89,7 @@ public sealed partial class LibraryHealth
         // Audio files sitting next to other book folders: the outer folder became a book too. Sorted by path, a
         // folder's sub-folders come straight after it, so each only needs comparing with its neighbour.
         var folders = books.Where(b => b.FolderPath is not null)
-            .Select(b => (Book: b, Path: b.FolderPath!.TrimEnd('/', '\\') + Path.DirectorySeparatorChar))
+            .Select(b => (Book: b, Path: PathUtil.WithSeparator(b.FolderPath!)))
             .OrderBy(f => f.Path, StringComparer.Ordinal)
             .ToList();
         for (var i = 0; i + 1 < folders.Count; i++)

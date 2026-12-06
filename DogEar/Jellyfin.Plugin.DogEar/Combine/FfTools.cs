@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Metadata;
 
 namespace Jellyfin.Plugin.DogEar.Combine;
 
@@ -50,11 +51,11 @@ public static class FfTools
         root.TryGetProperty("format", out var format);
         var chapters = root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0;
         return new ProbeInfo(
-            Str(audio, "codec_name") ?? string.Empty,
-            (int)Num(audio, "sample_rate"),
-            (int)Num(audio, "channels"),
-            (long)(Num(audio, "bit_rate") is > 0 and var br ? br : Num(format, "bit_rate")),
-            Num(format, "duration"),
+            audio.Str("codec_name") ?? string.Empty,
+            (int)audio.Num("sample_rate"),
+            (int)audio.Num("channels"),
+            (long)(audio.Num("bit_rate") is > 0 and var br ? br : format.Num("bit_rate")),
+            format.Num("duration"),
             chapters);
     }
 
@@ -182,19 +183,5 @@ public static class FfTools
         var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
         var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
         return clean.Length == 0 ? "Audiobook" : clean.Length > 150 ? clean[..150] : clean;
-    }
-
-    private static string? Str(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-
-    private static double Num(JsonElement e, string name)
-    {
-        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v))
-        {
-            return 0;
-        }
-
-        return v.ValueKind == JsonValueKind.Number ? v.GetDouble()
-            : double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
     }
 }
