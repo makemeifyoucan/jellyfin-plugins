@@ -14,12 +14,12 @@ namespace Jellyfin.Plugin.DogEar.Api;
 [ApiController]
 [Route("Audiobooks")]
 [Authorize]
-public abstract class AudiobooksControllerBase : ControllerBase
+public abstract class DogEarControllerBase : ControllerBase
 {
     protected const string UserIdClaim = "Jellyfin-UserId";
     protected const string DeviceIdClaim = "Jellyfin-DeviceId";
 
-    protected AudiobooksControllerBase(BookService books, IUserManager users)
+    protected DogEarControllerBase(BookService books, IUserManager users)
     {
         Books = books;
         Users = users;

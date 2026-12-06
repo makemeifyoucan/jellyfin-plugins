@@ -25,7 +25,7 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// Browsing books and keeping your place in them: the lists and pages, the home rows, what a Jellyfin item is in
 /// audiobook terms, progress and bookmarks.
 /// </summary>
-public sealed class BooksController : AudiobooksControllerBase
+public sealed class BooksController : DogEarControllerBase
 {
     private readonly ILibraryManager _library;
     private readonly IDisplayPreferencesManager _displayPreferences;
@@ -230,28 +230,27 @@ public sealed class BooksController : AudiobooksControllerBase
         {
             foreach (var root in locations)
             {
-                var r = root.TrimEnd('/', '\\');
-                if (string.Equals(item.Path.TrimEnd('/', '\\'), r, StringComparison.Ordinal))
+                if (PathUtil.Same(item.Path, root))
                 {
                     return Ok(new LocateDto { LibraryId = id });
                 }
 
-                if (!item.Path.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                if (!PathUtil.IsUnder(item.Path, root))
                 {
                     continue;
                 }
 
-                var parts = Path.GetRelativePath(r, item.Path).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+                var parts = BookPathParser.SplitRelative(root, item.Path);
                 var dto = new LocateDto { LibraryId = id, Author = BookPathParser.CleanName(parts[0]) };
-                if (parts.Length >= 2)
+                if (parts.Count >= 2)
                 {
                     // Prefer the series name as the books in it are indexed (handles edits and odd folder names).
-                    var seriesFolder = Path.Combine(r, parts[0], parts[1]);
-                    var inSeries = Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && b.FolderPath.StartsWith(seriesFolder + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+                    var seriesFolder = Path.Combine(root, parts[0], parts[1]);
+                    var inSeries = Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, seriesFolder));
                     dto.Series = inSeries?.Series ?? BookPathParser.CleanName(parts[1]);
                     dto.Author = inSeries?.Author ?? dto.Author;
                 }
-                else if (Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && b.FolderPath.StartsWith(item.Path.TrimEnd('/', '\\') + Path.DirectorySeparatorChar, StringComparison.Ordinal)) is { } byAuthor)
+                else if (Books.Index.GetBooks(id).FirstOrDefault(b => b.FolderPath is not null && PathUtil.IsUnder(b.FolderPath, item.Path)) is { } byAuthor)
                 {
                     dto.Author = byAuthor.Author ?? dto.Author;
                 }

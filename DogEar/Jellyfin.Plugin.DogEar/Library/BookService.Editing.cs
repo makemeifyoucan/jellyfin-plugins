@@ -228,18 +228,11 @@ public sealed partial class BookService
 
         if (o.CoverFile is not null && System.IO.File.Exists(o.CoverFile))
         {
-            var fs = System.IO.File.OpenRead(o.CoverFile);
-            await using (fs.ConfigureAwait(false))
-            {
-                await _providers.SaveImage(book.Representative, fs, MimeFor(o.CoverFile), ImageType.Primary, null, ct).ConfigureAwait(false);
-            }
-
-            await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+            await SetCoverAsync(book, o.CoverFile, MimeFor(o.CoverFile), ct).ConfigureAwait(false);
         }
         else if (!string.IsNullOrEmpty(o.CoverUrl))
         {
-            await _providers.SaveImage(book.Representative, o.CoverUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
-            await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+            await SetCoverFromUrlAsync(book, o.CoverUrl, ct).ConfigureAwait(false);
         }
 
         _index.Invalidate();
@@ -301,13 +294,7 @@ public sealed partial class BookService
                 return false;
             }
 
-            var input = System.IO.File.OpenRead(copy);
-            await using (input.ConfigureAwait(false))
-            {
-                await _providers.SaveImage(book.Representative, input, mimeType, ImageType.Primary, null, ct).ConfigureAwait(false);
-            }
-
-            await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+            await SetCoverAsync(book, copy, mimeType, ct).ConfigureAwait(false);
         }
         catch
         {
@@ -322,10 +309,28 @@ public sealed partial class BookService
 
     public async Task SaveCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
-        await _providers.SaveImage(book.Representative, url, ImageType.Primary, null, ct).ConfigureAwait(false);
-        await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+        await SetCoverFromUrlAsync(book, url, ct).ConfigureAwait(false);
         RememberCover(book, null, url);
         _index.Invalidate();
+    }
+
+    /// <summary>Makes the image file the book's cover in Jellyfin.</summary>
+    private async Task SetCoverAsync(Book book, string file, string mimeType, CancellationToken ct)
+    {
+        var input = System.IO.File.OpenRead(file);
+        await using (input.ConfigureAwait(false))
+        {
+            await _providers.SaveImage(book.Representative, input, mimeType, ImageType.Primary, null, ct).ConfigureAwait(false);
+        }
+
+        await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Makes the image at the address the book's cover in Jellyfin.</summary>
+    private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct)
+    {
+        await _providers.SaveImage(book.Representative, url, ImageType.Primary, null, ct).ConfigureAwait(false);
+        await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
     }
 
     /// <summary>

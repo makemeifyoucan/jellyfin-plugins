@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
@@ -8,6 +9,12 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// </summary>
 public static class SmartRewind
 {
+    /// <summary>
+    /// From how long away each rewind applies, shortest first. The page gets them with its config (Client/Config), for
+    /// the rewind after a pause in its player.
+    /// </summary>
+    public static readonly IReadOnlyList<(int FromSeconds, int Seconds)> Steps = new[] { (0, 0), (10, 2), (60, 5), (600, 10), (3600, 20), (86400, 30) };
+
     public static int Seconds(TimeSpan away, bool smart, int fixedSeconds)
     {
         if (!smart)
@@ -15,15 +22,16 @@ public static class SmartRewind
             return Math.Max(0, fixedSeconds);
         }
 
-        return away.TotalSeconds switch
+        var seconds = 0;
+        foreach (var step in Steps)
         {
-            < 10 => 0,
-            < 60 => 2,
-            < 600 => 5,
-            < 3600 => 10,
-            < 86400 => 20,
-            _ => 30
-        };
+            if (away.TotalSeconds >= step.FromSeconds)
+            {
+                seconds = step.Seconds;
+            }
+        }
+
+        return seconds;
     }
 
     public static long Ticks(DateTime? lastActivityUtc, DateTime nowUtc)
@@ -32,4 +40,7 @@ public static class SmartRewind
         var away = lastActivityUtc is { } t ? nowUtc - t : TimeSpan.FromDays(1);
         return TimeSpan.FromSeconds(Seconds(away, c.SmartRewind, c.ResumeRewindSeconds)).Ticks;
     }
+
+    /// <summary>Where a book resumes: its place, stepped back for the time since it was last played.</summary>
+    public static long ResumeAt(ResumePoint resume, DateTime nowUtc) => Math.Max(0, resume.PositionTicks - Ticks(resume.LastActivityUtc, nowUtc));
 }

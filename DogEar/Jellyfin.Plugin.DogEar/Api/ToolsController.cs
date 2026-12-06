@@ -19,7 +19,7 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// Library tools: the health report, missing books of a series, and combining or converting a book's files.
 /// Also under /Audiobooks.
 /// </summary>
-public sealed class ToolsController : AudiobooksControllerBase
+public sealed class ToolsController : DogEarControllerBase
 {
     private readonly LibraryHealth _health;
     private readonly SeriesLookup _series;

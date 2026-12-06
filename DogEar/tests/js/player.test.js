@@ -1,3193 +1,1481 @@
-// Exercises audiobooks.js inside a simulated jellyfin-web page (jsdom), with a fake ApiClient and server. DogEar's player
-// (player.js) is registered as jellyfin-web registers it, with fake-jellyfin.js's playbackManager and browser media
-// element: a book plays on the page through Jellyfin's queue and DogEar's player, as in a browser, and audiobooks.js
-// follows it through window.__dogearPlayer.
 'use strict';
+// DogEar's audio player inside jellyfin-web (Web/player.js) on its own, in jsdom: a browser's media element and
+// jellyfin-web's playbackManager are faked by fake-jellyfin.js.
+// npm ci (once, at the repository root), then: node tests/js/player.test.js
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const { installFakeMedia, makePlaybackManager, makeDeps } = require('./fake-jellyfin');
 
+const SRC = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/player.js'), 'utf8');
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
-const WEB = path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/');
-const script = fs.readFileSync(WEB + 'audiobooks.js', 'utf8');
-const playerScript = fs.readFileSync(WEB + 'player.js', 'utf8');
+const S = TICKS;
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
 }
-const wait = ms => new Promise(r => setTimeout(r, ms));
-// Waits until cond() holds, at most ms (checked every 50 ms): for what DogEar does on a real timer, which a busy machine
-// (every plugin's tests at once) can run late.
-const waitFor = async (cond, ms = 3000) => {
-    const end = Date.now() + ms;
-    while (!cond() && Date.now() < end) {
-        await wait(50);
-    }
-};
-// A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
-const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
+// Lets queued media events and the fake server's round trips run: each turn is one setTimeout(0).
+const turns = async (n = 40) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
+const near = (a, b, tolerance = 10) => typeof a === 'number' && Math.abs(a - b) <= tolerance;
+const last = list => list[list.length - 1];
 
-// ---- fake library: one big m4b with embedded chapters, one multi-file book
-const single = {
-    Book: { Id: 'book1', Title: 'Project Hail Mary', Author: 'Andy Weir', DurationTicks: 30 * MIN, FileCount: 1, ImageItemId: 'book1', Progress: { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 12 * MIN, BookPositionTicks: 12 * MIN, Percent: 40, ChapterIndex: 1 } },
-    Overview: 'A lone astronaut.', Genres: [], People: [{ Name: 'Ray Porter', Role: 'Narrator' }],
-    Files: [{ Index: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', Name: 'Project Hail Mary', RuntimeTicks: 30 * MIN, BookStartTicks: 0 }],
-    Chapters: [
-        { Index: 0, Title: 'Chapter 1', FileIndex: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', StartTicks: 0, BookStartTicks: 0, DurationTicks: 10 * MIN },
-        { Index: 1, Title: 'Chapter 2', FileIndex: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', StartTicks: 10 * MIN, BookStartTicks: 10 * MIN, DurationTicks: 10 * MIN },
-        { Index: 2, Title: 'Chapter 3', FileIndex: 0, ItemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', StartTicks: 20 * MIN, BookStartTicks: 20 * MIN, DurationTicks: 10 * MIN }
-    ],
-    Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}
-};
-const multiFiles = ['bbbb0001', 'bbbb0002', 'bbbb0003'].map((p, i) => ({ Index: i, ItemId: p + '000000000000000000000000', Name: 'Part ' + (i + 1), RuntimeTicks: 5 * MIN, BookStartTicks: i * 5 * MIN }));
-const multi = {
-    Book: { Id: 'book2', Title: 'The Final Empire', Author: 'Brandon Sanderson', Series: 'Mistborn', SeriesIndex: 1, DurationTicks: 15 * MIN, FileCount: 3, Progress: { IsStarted: false } },
-    Overview: null, Genres: [], People: [], Files: multiFiles,
-    Chapters: multiFiles.map((f, i) => ({ Index: i, Title: f.Name, FileIndex: i, ItemId: f.ItemId, StartTicks: 0, BookStartTicks: f.BookStartTicks, DurationTicks: 5 * MIN })),
-    Bookmarks: [], HasEmbeddedChapters: false, ProviderIds: {}
-};
-
-const CFG16 = { SkipCredits: true, AutoPlayNextInSeries: true, AutoPlayCountdownSeconds: 10, SmartRewind: true, EnableVoiceBoost: true };
-const CRED = 'cccc5555cccc5555cccc5555cccc5555';
-const credits = {
-    Book: { Id: 'book5', Title: 'Saga Book One', Author: 'J. Doe', Series: 'Saga', SeriesIndex: 1, DurationTicks: 30 * MIN, FileCount: 1, Progress: { IsStarted: false } },
-    Overview: null, Genres: [], People: [], HasEmbeddedChapters: true, ProviderIds: {}, Bookmarks: [],
-    Files: [{ Index: 0, ItemId: CRED, Name: 'Saga Book One', RuntimeTicks: 30 * MIN, BookStartTicks: 0 }],
-    Chapters: [
-        { Index: 0, Title: 'Opening Credits', FileIndex: 0, ItemId: CRED, StartTicks: 0, BookStartTicks: 0, DurationTicks: 1 * MIN, IsCredits: true },
-        { Index: 1, Title: 'Chapter 1', FileIndex: 0, ItemId: CRED, StartTicks: 1 * MIN, BookStartTicks: 1 * MIN, DurationTicks: 13 * MIN },
-        { Index: 2, Title: 'Chapter 2', FileIndex: 0, ItemId: CRED, StartTicks: 14 * MIN, BookStartTicks: 14 * MIN, DurationTicks: 14 * MIN },
-        { Index: 3, Title: 'End Credits', FileIndex: 0, ItemId: CRED, StartTicks: 28 * MIN, BookStartTicks: 28 * MIN, DurationTicks: 2 * MIN, IsCredits: true }
-    ],
-    NextBook: { Id: 'book6', Title: 'Saga Book Two', SeriesIndex: 2 }
-};
-const book6 = Object.assign({}, single, { Book: Object.assign({}, single.Book, { Id: 'book6', Title: 'Saga Book Two' }) });
-// Jellyfin 12.4's home page in its default order: ten slots, .section0 … .section9 (homesections.js). Jellyfin's
-// "Recently Added in …" rows sit inside their slot, which loses verticalSection; their titles link to the library tab.
-const DEFAULT_SECTIONS = ['smalllibrarytiles', 'resume', 'resumeaudio', 'resumebook', 'livetv', 'nextup', 'latestmedia', 'none', 'none', 'none'];
-function homeSlots(order, offset = 0) {
-    const inner = {
-        smalllibrarytiles: () => 'Native section',
-        resume: () => '<div class="itemsContainer" data-monitor="videoplayback,markplayed"></div>',
-        resumeaudio: () => '<div class="itemsContainer" data-monitor="audioplayback,markplayed"></div>',
-        resumebook: () => '<div class="itemsContainer" data-monitor="markplayed"></div>',
-        nextup: () => '<div class="itemsContainer" data-monitor="videoplayback,markplayed"></div>',
-        latestmedia: () => '<div class="verticalSection"><div class="sectionTitleContainer"><a href="#/movies?topParentId=m1&collectionType=movies&tab=1">Recently Added in Movies</a></div></div>'
-    };
-    return order.map((type, i) => type === 'latestmedia'
-        ? `<div class="section${i + offset} nativeLatest">${inner.latestmedia()}</div>`
-        : `<div class="verticalSection section${i + offset}">${(inner[type] || (() => ''))()}</div>`).join('');
+function book(id, minutes, extra) {
+    return Object.assign({ Id: id, Name: 'File ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: minutes * MIN, Container: 'm4b', AudioCodec: 'aac' }, extra || {});
 }
-const HOME_SLOTS = homeSlots(DEFAULT_SECTIONS);
-const CRED_ROUTES = { 'Audiobooks/Books/book5': credits, ['Audiobooks/Resolve/' + CRED]: credits.Book, 'Audiobooks/Books/book6': book6, __cfg: CFG16 };
+const isStatic = url => /[?&]Static=true/.test(url);
+const idOf = url => (/\/Audio\/([^/]+)\//.exec(url) || [])[1];
 
-// A browser's device profile, as appHost gives it: the books' m4b files play directly, a transcode is mp3 over http.
-const PROFILE = {
-    MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 384000,
-    DirectPlayProfiles: [{ Container: 'm4b,m4a,mp4,mp3,flac', AudioCodec: 'aac,mp3,flac', Type: 'Audio' }],
-    TranscodingProfiles: [{ Container: 'mp3', Type: 'Audio', AudioCodec: 'mp3', Context: 'Streaming', Protocol: 'http', MaxAudioChannels: '2' }],
-    ContainerProfiles: [], CodecProfiles: [], SubtitleProfiles: []
-};
-
-async function setup(hash, overrides) {
-    const dom = new JSDOM(`<!DOCTYPE html><html><head></head><body>
-        <div class="page"><div class="homeSectionsContainer">${HOME_SLOTS}</div></div>
-        <div class="page itemDetailPage"><div class="mainDetailButtons"><button class="btnPlay">Play</button></div></div>
-        <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
-        </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
-    const w = dom.window;
-    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { return this.parentNode; } });
-    w.HTMLElement.prototype.scrollIntoView = function () {};
-    w.HTMLElement.prototype.scrollBy = function () {};
-    w.scrollTo = () => {};
-    const calls = [];
-    const routes = {
-        'Audiobooks/Client/Config': { SkipBackSeconds: 30, SkipForwardSeconds: 30, ResumeRewindSeconds: 5, PreviousChapterThresholdSeconds: 5, ShowHomeShelf: true, ShowDetailButtons: true, AlwaysShowNativeStopButton: true, HomeShelfLimit: 12, IsAdmin: true,
-            ShowRecentlyAddedShelf: true, HideNativeContinueListening: true, OpenLibrariesInBrowser: true, LibraryIds: ['abc00000000000000000000000000001'], CardScale: 1.25, TextScale: 1.1 },
-        'Audiobooks/Home': { ContinueListening: [single.Book, Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension', NextInSeries: true, Progress: { IsStarted: false, IsFinished: false, Percent: 0 } })], RecentlyAdded: [multi.Book], Sections: DEFAULT_SECTIONS },
-        'Audiobooks/Locate/fedc0000000000000000000000000001': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book1', Author: 'Andy Weir' },
-        'Audiobooks/Locate/fedc0000000000000000000000000002': { LibraryId: 'abc00000000000000000000000000001', Author: 'Brandon Sanderson', Series: 'Mistborn' },
-        'Audiobooks/Books/book1/Edit': { ItemId: 'book1', Title: 'Project Hail Mary', FolderTitle: 'Project Hail Mary', Author: 'Andy Weir', Series: null, SeriesIndex: null, Year: 2021, Overview: 'A lone astronaut.', Genres: ['Sci-Fi'], Narrators: ['Ray Porter'], Publisher: 'Audible', Asin: 'B08G9PRS1K' },
-        'Audiobooks/Books': [single.Book, multi.Book],
-        'Audiobooks/Books/book1': single,
-        'Audiobooks/Books/book2': multi,
-        'Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111': single.Book,
-        'Audiobooks/Resolve/detailitem': multi.Book
-    };
-    multiFiles.forEach(f => { routes['Audiobooks/Resolve/' + f.ItemId] = multi.Book; });
-    const extra = Object.assign({}, overrides || {});
-    if (extra.__cfg) {
-        Object.assign(routes['Audiobooks/Client/Config'], extra.__cfg);
-        delete extra.__cfg;
-    }
-    const withAudio = extra.__audio; // Web Audio in this browser (the voice boost's sound path)
-    delete extra.__audio;
-    const playHook = extra.__play;
-    delete extra.__play;
-    const htmlClass = extra.__htmlClass;
-    delete extra.__htmlClass;
-    if (htmlClass) {
-        w.document.documentElement.className = htmlClass;
-    }
-    const storage = extra.__storage;
-    delete extra.__storage;
-    const apiExtra = extra.__api; // more of Jellyfin's ApiClient: (calls) => methods
-    delete extra.__api;
-    const beforeScript = extra.__before; // (document) => changes to the page before the plugin's script runs
-    delete extra.__before;
-    const noPlayer = extra.__noPlayer; // jellyfin-web never made DogEar's player (a config.json without its plugin list)
-    delete extra.__noPlayer;
-    const durationOf = extra.__durations; // (url, item id) => the element's duration in s for a stream; null: not known yet
-    delete extra.__durations;
-    const moreItems = extra.__items || {}; // more of Jellyfin's items, by id (an AudioBook item of no book DogEar knows)
-    delete extra.__items;
-    const moreDeps = extra.__deps; // more of what jellyfin-web hands its plugins
-    delete extra.__deps;
-    Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
-    Object.assign(routes, extra);
-    const parse = url => {
-        const u = new URL(url);
-        return { path: u.pathname.replace(/^\//, ''), query: Object.fromEntries(u.searchParams) };
-    };
-    w.ApiClient = {
-        getUrl: (p, q) => 'http://srv/' + p + (q ? '?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v != null)).toString() : ''),
-        getCurrentUserId: () => 'user1',
-        serverId: () => 'srv1',
-        updateFavoriteStatus: (uid, id, fav) => { calls.push({ type: 'FAVORITE', path: id, fav }); return Promise.resolve({ IsFavorite: fav }); },
-        accessToken: () => 'token',
-        getJSON: url => {
-            const { path: p, query } = parse(url);
-            calls.push({ type: 'GET', path: p, query });
-            // Jellyfin's ApiClient rejects with the response, whose status says why.
-            return p in routes ? Promise.resolve(JSON.parse(JSON.stringify(routes[p]))) : Promise.reject(Object.assign(new Error('404 ' + p), { status: 404 }));
-        },
-        ajax: req => {
-            const { path: p, query } = parse(req.url);
-            calls.push({ type: req.type, path: p, query, body: req.data ? JSON.parse(req.data) : undefined });
-            if (/\/Play$/.test(p)) {
-                const id = p.split('/')[2];
-                const plan = { BookId: id, ItemIds: ((routes['Audiobooks/Books/' + id] || {}).Files || []).map(f => f.ItemId), StartIndex: 0, StartPositionTicks: 0, Sent: query.deliver !== 'false' };
-                return Promise.resolve(playHook ? playHook(plan, query) : plan);
-            }
-            if (/\/Bookmarks$/.test(p)) {
-                return Promise.resolve({ Id: 'bm1' });
-            }
-            return Promise.resolve({});
-        }
-    };
-    if (apiExtra) {
-        Object.assign(w.ApiClient, apiExtra(calls));
-    }
-
-    // Jellyfin's items: each book's files (the books in the routes) are AudioBook items, anything else a song.
-    const fileOf = id => {
-        for (const k of Object.keys(routes)) {
-            const d = routes[k];
-            const file = /^Audiobooks\/Books\/[^/]+$/.test(k) && d && d.Files && d.Files.find(f => f.ItemId === id);
-            if (file) {
-                return { book: d, file };
-            }
-        }
-        return null;
-    };
-    const itemFor = id => {
-        const f = fileOf(id), base = { Id: id, MediaType: 'Audio', ServerId: 'srv1' };
-        if (moreItems[id]) {
-            return Object.assign(base, { Name: id, Type: 'AudioBook', RunTimeTicks: 30 * MIN, Container: 'm4b', AudioCodec: 'aac' }, moreItems[id]);
-        }
-        return f ? Object.assign(base, { Name: f.file.Name, Type: 'AudioBook', RunTimeTicks: f.file.RuntimeTicks, Container: 'm4b', AudioCodec: 'aac' })
-            : Object.assign(base, { Name: 'A song', Type: 'Audio', RunTimeTicks: 3 * MIN, Container: 'mp3', AudioCodec: 'mp3' });
-    };
-    // The queue DogEar asks for: the file's book, one item per file.
-    const queueOf = id => { const f = fileOf(id); return f ? f.book.Files.map(x => x.ItemId) : [id]; };
-
-    // The browser: every audio element behaves like one (fake-jellyfin.js). A direct stream's length is its item's, a
-    // transcode's unknown (Infinity).
-    const media = installFakeMedia(w);
-    media.durations = url => {
-        const m = /\/Audio\/([0-9a-f]+)\//i.exec(url), id = m ? m[1] : null;
-        const d = durationOf ? durationOf(url, id) : undefined;
-        if (d !== undefined) {
-            return d === null ? undefined : d;
-        }
-        return /[?&]Static=true/i.test(url) ? itemFor(id).RunTimeTicks / TICKS : Infinity;
-    };
-    if (!withAudio) {
-        delete w.AudioContext;
-        delete w.webkitAudioContext;
-    }
-    const handlers = {};
-    Object.defineProperty(w.navigator, 'mediaSession', { value: { setActionHandler: (a, h) => { handlers[a] = h; } }, configurable: true });
-    w.Events = eventsOf(w); // jellyfin-web's utils/events.ts, which it hands its plugins too
-    w.prompt = () => 'my note';
-    w.confirm = () => true;
-    if (beforeScript) {
-        beforeScript(w.document);
-    }
-    // The server injects player.js, then audiobooks.js, ahead of jellyfin-web's own scripts.
-    w.eval(playerScript);
-    w.eval(script);
-    // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
-    const pmOptions = { errorDelay: 0, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) };
-    let pm = null, player = null, deps = null;
-    if (!noPlayer) {
-        const Player = await w.DogEarPlayer();
-        pm = makePlaybackManager(w, null, pmOptions);
-        deps = makeDeps(w, pm, { profile: PROFILE });
-        // These tests read DogEar's own copies of Jellyfin's toast and confirm dialog (used when none is handed over).
-        delete deps.toast;
-        delete deps.confirm;
-        Object.assign(deps, moreDeps || {});
-        player = new Player(deps);
-        pm.attach(player);
-        // jellyfin-web's media session handlers (mediaSessionSubscriber.ts): the media keys are playbackManager's.
-        const ms = w.navigator.mediaSession;
-        if (ms && typeof ms.setActionHandler === 'function') {
-            ms.setActionHandler('nexttrack', () => pm.nextTrack());
-            ms.setActionHandler('previoustrack', () => pm.previousTrack());
-        }
-    }
-    // A test's last action can leave the page watcher's turn (a microtask) still to come: close after it, while the
-    // window still has its globals, as a browser would have run it.
-    const close = w.close.bind(w);
-    w.close = () => { Promise.resolve().then(close); };
-    const t = { w, calls, handlers, doc: w.document, routes, media, pm, player, deps, hub: w.__dogearPlayer, pmOptions, itemFor, queueOf };
-    w.__t = t;
-    await wait(300);
-    return t;
-}
-
-// Jellyfin plays a file on DogEar's player, `seconds` into it: the file's book queued from that file (one item per file,
-// as DogEar starts a book), or the item alone. Resolves with the player's element once it plays. opts.method:
-// 'Transcode' for a transcoded stream; opts.paused: paused once it plays. A start at a place is a seek, as in browsers.
-async function addAudio(w, itemId, seconds, opts = {}) {
-    const t = w.__t;
-    const queue = t.queueOf(itemId);
-    await t.pm.play({ items: queue.map(t.itemFor), startIndex: queue.indexOf(itemId), startPositionTicks: Math.round(seconds * TICKS), method: opts.method });
-    await turns();
-    const a = t.hub.element();
-    if (opts.paused && a) {
-        a.pause();
-        await turns();
-    }
-    return a;
-}
-
-// The element has played on (or back) to `seconds` in its stream: no seek, the time update a browser sends.
-function playTo(w, a, seconds) {
-    const media = w.__t.media;
-    media.state(a).time = seconds;
-    media.advance(a, 0);
-}
-
-// The element plays to its end: the end of its file, or, for a stream of unknown length, `at` (its own time), where it
-// ends. The player tells jellyfin-web, which goes on to the book's next file or stops at the end of its queue.
-async function playToEnd(w, a, at) {
-    if (at != null) {
-        playTo(w, a, at);
-    }
-    w.__t.media.finish(a);
-    await wait(700);
-}
-
-// The pause events the element sent.
-function pauses(w, a) {
-    return w.__t.media.log.filter(e => e.el === a && e.type === 'pause').length;
-}
-
-// Calls to jellyfin-web's playbackManager.play, recorded; passed on, unless `drop` (a play that goes nowhere).
-function recordPlays(pm, drop) {
-    const plays = [], play = pm.play;
-    pm.play = function (o) {
-        plays.push(o);
-        return drop ? Promise.resolve() : play.apply(pm, arguments);
-    };
-    return plays;
-}
-
-// A browser's media session, as Chromium's: metadata is an accessor on the prototype. Each write is logged: the
-// metadata in meta, the position state in positions (null for a clear). jellyfin-web's own metadata is set before
-// DogEar runs (mediaSessionSubscriber.ts).
-const fileMeta = win => new win.MediaMetadata({ title: 'Project Hail Mary (file)', artist: 'Andy Weir', album: 'PHM', artwork: [{ src: 'cover' }] });
-function fakeMediaSession(win, meta, positions) {
-    win.MediaMetadata = class { constructor(o) { Object.assign(this, { title: '', artist: '', album: '', artwork: [] }, o); } };
-    class MediaSession {
-        get metadata() { return this.__m || null; }
-        set metadata(m) { this.__m = m; meta.push(m); }
-        setActionHandler() {}
-        setPositionState(st) { positions.push(st === undefined ? null : st); }
-    }
-    const ms = new MediaSession();
-    Object.defineProperty(win.navigator, 'mediaSession', { value: ms, configurable: true });
-    ms.metadata = fileMeta(win);
-}
-
-// jellyfin-web's playbackManager as the lock screen and the notification reach it (seekMs; the calls that reached
-// jellyfin-web's own in seeks), and DogEar's player, the one playing here.
-function seekingPm(w) {
-    const t = w.__t;
-    return { pm: t.pm, seeks: t.pm.msSeeks, here: t.player };
-}
-
-function nativeBarOpens(doc) {
-    const bar = doc.querySelector('.nowPlayingBar');
-    if (!bar.__count) {
-        bar.__count = { n: 0 };
-        bar.addEventListener('click', e => { if (!e.target.closest('button, input')) { bar.__count.n++; } });
-    }
-    return bar.__count;
-}
-function tapBar(doc) { nativeBarOpens(doc); doc.querySelector('.nowPlayingBarText a').click(); }
-// Jellyfin's now-playing bar opens its Now Playing route; the plugin's player stands in there while a book plays.
-async function openQueue(w) { w.location.hash = '#/queue'; await wait(150); }
-// An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
-// From the menu opened last (one closed a moment ago can still be on the page).
-// The chapter rows' ticks: 'x' for a chapter heard, '-' for one not.
-function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-done') ? 'x' : '-').join(''); }
-async function pick(doc, id) { [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="' + id + '"]').click(); await wait(80); }
-// The open player's sleep timer: '30' (minutes) or 'chapter'.
-async function setSleep(doc, id) { doc.querySelector('.abp-player [data-act="sleep"]').click(); await wait(20); await pick(doc, id); }
-
-// Jellyfin's now-playing bar as nowPlayingBar.js and emby-slider drive it: the slider sends valueset for each value set
-// by script (emby-input makes every input's value setter send it), its change seeks by percent
-// (playbackManager.seekPercent), getBubbleText gives the time shown while dragging, setBufferedRanges paints what is
-// buffered, and Previous more than 5 s in goes back to 0 %. drag(v) is a mouse drag (the browser moves the value: no
-// valueset); touch(...values) is emby-slider's drag on iOS, which sets the value by script at each move, with touched
-// set. update(seconds, runtimeSeconds) is Jellyfin's timer writing the file's position.
-function jellyfinBar(w, pm, player) {
-    const doc = w.document;
-    doc.querySelectorAll('.nowPlayingBar').forEach(e => e.remove());
-    const bar = doc.createElement('div');
-    bar.className = 'nowPlayingBar';
-    bar.innerHTML = '<button type="button" class="previousTrackButton"></button><div class="nowPlayingBarCurrentTime"></div>' +
-        '<input type="range" class="nowPlayingBarPositionSlider" min="0" max="100" step=".01" value="0">';
-    const slider = bar.querySelector('.nowPlayingBarPositionSlider'), time = bar.querySelector('.nowPlayingBarCurrentTime');
-    const raw = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value');
-    Object.defineProperty(slider, 'value', { configurable: true, get() { return raw.get.call(this); }, set(v) { raw.set.call(this, v); this.dispatchEvent(new w.CustomEvent('valueset')); } });
-    const fmtS = t => { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); };
-    let runtime = 0, position = 0;
-    slider.getBubbleText = v => 'file ' + fmtS(runtime * v / 100);
-    slider.setBufferedRanges = (ranges, rt, pos) => { slider.__buffered = { ranges, runtime: rt, position: pos }; };
-    slider.addEventListener('input', () => { slider.dragging = true; });
-    slider.addEventListener('change', () => { slider.dragging = false; });
-    slider.addEventListener('change', () => pm.seekPercent(parseFloat(slider.value), player));
-    bar.querySelector('.previousTrackButton').addEventListener('click', e => {
-        if (e.detail > 1) { return; }
-        if (position >= 5) { pm.seekPercent(0, player); slider.value = 0; return; }
-        pm.previousTrack(player);
-    });
-    doc.body.appendChild(bar);
+// A Chromium-like profile, as jellyfin-web's browserDeviceProfile builds it (the parts that matter here).
+function browserProfile() {
+    const audio = c => ({ Container: c, Type: 'Audio' });
     return {
-        bar, slider, time,
-        previous: () => bar.querySelector('.previousTrackButton').dispatchEvent(new w.MouseEvent('click', { bubbles: true, detail: 1 })),
-        drag: v => { raw.set.call(slider, v); slider.dispatchEvent(new w.Event('input')); slider.dispatchEvent(new w.Event('change')); },
-        touch(...values) {
-            slider.touched = true;
-            values.forEach(v => { slider.value = v; slider.dispatchEvent(new w.Event('input')); });
-            slider.touched = false;
-            slider.dispatchEvent(new w.Event('change'));
-        },
-        update(seconds, runtimeSeconds) {
-            position = seconds;
-            runtime = runtimeSeconds;
-            slider.value = 100 * seconds / runtimeSeconds;
-            slider.setBufferedRanges([{ start: 0, end: 15 * MIN }], runtimeSeconds * 1e7, seconds * 1e7);
-            time.innerHTML = fmtS(seconds) + ' / ' + fmtS(runtimeSeconds);
+        MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 384000,
+        DirectPlayProfiles: [
+            { Container: 'webm', Type: 'Video', VideoCodec: 'vp8,vp9,av1', AudioCodec: 'vorbis,opus' },
+            { Container: 'mp4,m4v', Type: 'Video', VideoCodec: 'h264,vp9,av1', AudioCodec: 'aac,mp3,opus,flac' },
+            audio('opus'), { Container: 'webm', AudioCodec: 'opus', Type: 'Audio' }, audio('mp3'), audio('aac'),
+            { Container: 'm4a', AudioCodec: 'aac', Type: 'Audio' }, { Container: 'm4b', AudioCodec: 'aac', Type: 'Audio' },
+            audio('flac'), audio('webma'), audio('wav'), audio('ogg')
+        ],
+        TranscodingProfiles: [
+            { Container: 'mp4', Type: 'Audio', AudioCodec: 'aac', Context: 'Streaming', Protocol: 'hls', MaxAudioChannels: '2', MinSegments: '1', BreakOnNonKeyFrames: true },
+            { Container: 'aac', Type: 'Audio', AudioCodec: 'aac', Context: 'Streaming', Protocol: 'http', MaxAudioChannels: '2' },
+            { Container: 'mp3', Type: 'Audio', AudioCodec: 'mp3', Context: 'Streaming', Protocol: 'http', MaxAudioChannels: '2' },
+            { Container: 'opus', Type: 'Audio', AudioCodec: 'opus', Context: 'Static', Protocol: 'http', MaxAudioChannels: '2' },
+            { Container: 'mp3', Type: 'Audio', AudioCodec: 'mp3', Context: 'Static', Protocol: 'http', MaxAudioChannels: '2' },
+            { Container: 'mp4', Type: 'Video', AudioCodec: 'aac,opus', VideoCodec: 'h264', Context: 'Streaming', Protocol: 'hls', MaxAudioChannels: '2' },
+            { Container: 'ts', Type: 'Video', AudioCodec: 'aac,mp3', VideoCodec: 'h264', Context: 'Streaming', Protocol: 'hls', MaxAudioChannels: '2' }
+        ],
+        ContainerProfiles: [], CodecProfiles: [{ Type: 'Video', Codec: 'h264', Conditions: [] }],
+        SubtitleProfiles: [{ Format: 'vtt', Method: 'External' }]
+    };
+}
+// The desktop app's profile, made for its mpv player: every audio file plays as it is.
+function desktopProfile() {
+    return {
+        MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 1280000,
+        DirectPlayProfiles: [{ Type: 'Video' }, { Type: 'Audio' }, { Type: 'Photo' }],
+        TranscodingProfiles: [
+            { Type: 'Video', Container: 'ts', AudioCodec: 'aac,mp3,ac3,opus,flac', VideoCodec: 'h264,hevc', Context: 'Streaming', Protocol: 'hls', MaxAudioChannels: '6' },
+            { Type: 'Audio' }
+        ],
+        ContainerProfiles: [], CodecProfiles: [], SubtitleProfiles: [{ Format: 'srt', Method: 'External' }]
+    };
+}
+// What an element answers to canPlayType: Qt's official builds (no AAC), or a browser with it.
+const QT_NO_AAC = ['audio/mpeg', 'audio/flac', 'audio/wav', 'audio/mp4; codecs="flac"', 'audio/mp4; codecs="opus"',
+    'audio/ogg; codecs="opus"', 'audio/ogg; codecs="vorbis"', 'audio/webm; codecs="opus"'];
+const WITH_AAC = QT_NO_AAC.concat(['audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="mp4a.6B"', 'audio/aac']);
+function answerCanPlayType(w, types) {
+    w.HTMLMediaElement.prototype.canPlayType = type => (types.includes(type) ? 'probably' : '');
+}
+
+// A jellyfin-web page with player.js registered as pluginManager does it, and playbackManager attached.
+// o: items (id → item: file lengths default to RunTimeTicks; transcodes have no known length), durationOf(url, id)
+// (seconds, null: unknown until media.metadata), profile, settings, features, userAgent, android (the app's
+// NativeInterface on the page), pm (playbackManager options), beforeLoad(w). t.clock(ms) moves Date.now on and runs the
+// timers of a second or more that fall due (shorter ones run as usual).
+async function setup(o = {}) {
+    const errors = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', e => errors.push(String(e && (e.stack || e.message || e))));
+    const dom = new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>', { url: 'http://srv/web/index.html', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole });
+    const w = dom.window;
+    if (o.userAgent) {
+        Object.defineProperty(w.navigator, 'userAgent', { value: o.userAgent, configurable: true });
+    }
+    const media = installFakeMedia(w);
+    const items = o.items || {};
+    media.durations = url => {
+        const id = idOf(url);
+        if (o.durationOf) {
+            const d = o.durationOf(url, id);
+            if (d !== undefined) {
+                return d === null ? undefined : d;
+            }
+        }
+        return isStatic(url) ? (items[id] ? items[id].RunTimeTicks / TICKS : 1800) : Infinity;
+    };
+    answerCanPlayType(w, WITH_AAC);
+    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [] };
+    const hub = w.__dogearPlayer = {
+        rateChosen: r => rec.rateChosen.push(r),
+        ended: info => rec.ended.push(info),
+        log: (event, data) => rec.logs.push({ event, data }),
+        ready: p => rec.ready.push(p),
+        // DogEar's smart rewind settings: 3 s after 5 s away, 10 s after a minute
+        rewindSeconds: away => { rec.rewindAsked.push(away); return away >= 60000 ? 10 : away >= 5000 ? 3 : 0; }
+    };
+    let now = 1700000000000;
+    w.Date.now = () => now;
+    // Timers of a second or more wait for the fake clock (t.clock), so no test waits for them.
+    const held = [];
+    const realSetTimeout = w.setTimeout, realClearTimeout = w.clearTimeout;
+    w.setTimeout = function (fn, ms, ...args) {
+        if (ms >= 1000) {
+            const h = { due: now + ms, fn: () => fn(...args) };
+            held.push(h);
+            return h;
+        }
+        return realSetTimeout.call(w, fn, ms, ...args);
+    };
+    w.clearTimeout = function (h) {
+        const i = held.indexOf(h);
+        if (i >= 0) {
+            held.splice(i, 1);
+        } else {
+            realClearTimeout.call(w, h);
         }
     };
+    const clock = ms => {
+        const until = now + ms;
+        for (;;) {
+            held.sort((a, b) => a.due - b.due);
+            if (!held.length || held[0].due > until) {
+                break;
+            }
+            const h = held.shift();
+            now = Math.max(now, h.due);
+            h.fn();
+        }
+        now = until;
+    };
+    if (o.android) {
+        w.NativeInterface = {}; // the Android app's bridge
+    }
+    if (o.beforeLoad) {
+        o.beforeLoad(w);
+    }
+    w.eval(SRC);
+    const Player = await w.DogEarPlayer();
+    const deps = makeDeps(w, null, { profile: 'profile' in o ? o.profile : browserProfile(), settings: o.settings, features: o.features });
+    const player = new Player(deps);
+    const pm = makePlaybackManager(w, player, Object.assign({ errorDelay: 0 }, o.pm));
+    deps.playbackManager = pm;
+    return {
+        w, media, hub, rec, player, pm, deps, errors, Player,
+        el: () => hub.element(),
+        clock,
+        audio: media.audio,
+        close: () => w.close()
+    };
+}
+const reportsOf = (t, kind, itemId) => t.pm.reports.filter(r => r.kind === kind && (!itemId || r.ItemId === itemId));
+const lastProgress = t => last(reportsOf(t, 'progress'));
+function done(t, name) {
+    check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
+    t.close();
 }
 
 (async () => {
-    // ---------------- home shelf, FAB, browser
+    // ---------------------------------------------------------------- registration
     {
-        const { w, calls, doc } = await setup('#/home');
-        await wait(900);
-        const container = doc.querySelector('.homeSectionsContainer');
-        check('shelf where Jellyfin\'s Continue Listening is set (its slot, default 3rd)', container.querySelector('.abp-shelf-cl').nextElementSibling === container.querySelector('.section2'));
-        check('shelf has card', !!container.querySelector('.abp-card[data-book="book1"]'));
-        check('shelf card tells screen readers what is left', container.querySelector('.abp-card[data-book="book1"] .cardImageContainer').getAttribute('aria-label').includes('18m left'));
-        check('cards in Jellyfin\'s card markup', !!container.querySelector('.card.overflowSquareCard .cardBox .cardScalable .cardImageContainer') && !!container.querySelector('.abp-card .cardText-first'));
-        check('Jellyfin\'s hover menu: play, played, favourite, more', ['play', 'played', 'favorite', 'menu'].every(a => container.querySelector('.abp-card[data-book="book1"] [data-card-act="' + a + '"]')));
-        check('home rows avoid Jellyfin\'s itemsContainer class (its home page calls methods on those)', !container.querySelector('.abp-shelf .itemsContainer'));
-        check('native section kept', container.textContent.includes('Native section'));
-        check('no floating button', !doc.querySelector('.abp-fab'));
-        check('native stop css', !!doc.getElementById('abp-stop-css'));
-        check('mobile stop button', !!doc.querySelector('.nowPlayingBarRight .abp-native-stop'));
-
-        // home re-render wipes our shelf -> it comes back
-        container.innerHTML = '<div class="verticalSection">Re-rendered</div>';
-        await wait(100);
-        check('shelf re-placed after re-render', container.firstChild.classList && container.firstChild.classList.contains('abp-shelf'));
-
-        const native0 = nativeBarOpens(doc);
-        doc.querySelector('.nowPlayingBarText a').click();
-        await wait(50);
-        check('bar tap with nothing playing goes to Jellyfin', native0.n === 1 && !doc.querySelector('.abp-player'));
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        const browser = doc.querySelector('.abp-browser');
-        check('browser opens', !!browser);
-        check('browser groups by author', browser.textContent.includes('Andy Weir') && browser.textContent.includes('Brandon Sanderson'));
-        browser.querySelector('.abp-filter').value = 'mistborn';
-        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
-        await wait(200); // search redraws once typing pauses
-        check('browser filter', browser.querySelectorAll('.abp-card').length === 1);
-
-        // the card's play button plays, and stays on the page as Jellyfin's cards do
-        browser.querySelector('.abp-card[data-book="book2"] [data-card-act="play"]').click();
-        await wait(150);
-        const play = calls.find(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book2/Play');
-        check('card play posts', !!play);
-        check('card play stays on the page', !doc.querySelector('.abp-player') && !!doc.querySelector('.abp-browser'));
-        check('book detail fetched once when playing', calls.filter(c => c.path === 'Audiobooks/Books/book2' && c.type !== 'POST').length === 1, String(calls.filter(c => c.path === 'Audiobooks/Books/book2').length));
-        w.close();
+        const t = await setup();
+        const p = t.player;
+        check('registration: window.DogEarPlayer resolves to the class', typeof t.Player === 'function' && p instanceof t.Player);
+        check('registration: name', typeof p.name === 'string' && p.name.length > 0, p.name);
+        check('registration: id dogearplayer', p.id === 'dogearplayer');
+        check('registration: type mediaplayer', p.type === 'mediaplayer');
+        check('registration: priority -0.5 (ahead of Jellyfin\'s audio player, 1, and mpv, 0)', p.priority === -0.5);
+        check('registration: a local player', p.isLocalPlayer === true);
+        check('registration: asks the server how to stream each file', p.useServerPlaybackInfoForAudio === true);
+        const unbound = p.canPlayMediaType;
+        check('registration: canPlayMediaType works unbound (createTarget maps it)',
+            JSON.stringify(['Audio', 'Video', 'Photo', 'Book'].map(unbound)) === '[true,false,false,false]' && unbound('audio') === true && unbound(undefined) === false);
+        check('registration: canPlayItem only for audiobooks', p.canPlayItem({ Type: 'AudioBook' }) === true
+            && p.canPlayItem({ Type: 'Audio' }) === false && p.canPlayItem({ Type: 'Episode' }) === false && p.canPlayItem(null) === false);
+        check('registration: no audio track choice', p.canSetAudioStreamIndex() === false);
+        check('registration: setSubtitleStreamIndex exists', typeof p.setSubtitleStreamIndex === 'function');
+        const rates = p.getSupportedPlaybackRates();
+        check('registration: playback rates are {name, id}', Array.isArray(rates) && rates.length > 3
+            && rates.every(r => typeof r.name === 'string' && typeof r.id === 'number' && r.id > 0) && rates.some(r => r.id === 1), rates);
+        check('registration: supports PlaybackRate only', p.supports('PlaybackRate') === true && p.supports('SetAspectRatio') === false);
+        check('registration: no trailers, instant mix, shuffle, seekRelative or own playlist',
+            ['playTrailers', 'instantMix', 'shuffle', 'seekRelative', 'getPlaylist'].every(k => p[k] === undefined));
+        check('registration: idle: currentSrc() null, paused() false, currentTime() 0',
+            p.currentSrc() === null && p.paused() === false && p.currentTime() === 0);
+        check('registration: idle: volume 100, not muted, no buffered ranges',
+            p.getVolume() === 100 && p.isMuted() === false && JSON.stringify(p.getBufferedRanges()) === '[]');
+        check('registration: hub.ready gets the player', t.rec.ready.length === 1 && t.rec.ready[0] === p);
+        check('registration: hub.player and hub.speeds', t.hub.player === p && Array.isArray(t.hub.speeds) && t.hub.speeds.includes(1));
+        check('registration: idle hub: item, position null; no element yet', t.hub.item() === null && t.hub.position() === null && t.hub.element() === null);
+        const first = t.w.DogEarPlayer;
+        t.w.eval(SRC);
+        check('registration: loading the script again keeps the first', t.w.DogEarPlayer === first);
+        done(t, 'registration');
     }
 
-    // ---------------- a click on the cover opens the book page (Jellyfin's overlay lets clicks through to the cover)
+    // ---------------------------------------------------------------- device profile
     {
-        const { w, doc } = await setup('#/home');
-        await wait(900);
-        const cover = doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer');
-        check('cover is a link to the item, like cardBuilder\'s', cover.tagName === 'A' && /#\/details\?id=book1&serverId=srv1/.test(cover.getAttribute('href')));
-        const ev = new w.MouseEvent('click', { bubbles: true, cancelable: true });
-        cover.querySelector('img').dispatchEvent(ev);
-        await wait(150);
-        check('click on the cover image opens the book page', !!doc.querySelector('.abp-book'));
-        check('the link itself is not followed', ev.defaultPrevented && /#\/home/.test(w.location.hash));
-        w.close();
-    }
+        const t = await setup();
+        const item = book('a1', 30);
+        const base = browserProfile();
+        const before = JSON.stringify(base);
+        t.deps.appHost.getDeviceProfile = () => Promise.resolve(base);
+        const p = await t.player.getDeviceProfile(item);
+        check('profile (browser): the base object is not changed', JSON.stringify(base) === before && p !== base);
+        check('profile (browser): the base\'s DirectPlayProfiles first, in order, then MP4 audio in every codec the element plays there',
+            JSON.stringify(p.DirectPlayProfiles.slice(0, base.DirectPlayProfiles.length)) === JSON.stringify(base.DirectPlayProfiles)
+            && JSON.stringify(p.DirectPlayProfiles.slice(base.DirectPlayProfiles.length)) === JSON.stringify([{ Container: 'mp4,m4a,m4b,mov', AudioCodec: 'aac,mp3,flac,opus', Type: 'Audio' }]),
+            p.DirectPlayProfiles.slice(base.DirectPlayProfiles.length));
+        check('profile (browser): no HLS for audio', !p.TranscodingProfiles.some(x => x.Type === 'Audio' && x.Protocol === 'hls'));
+        check('profile (browser): the http audio and every video transcoding profile kept, in order',
+            JSON.stringify(p.TranscodingProfiles) === JSON.stringify(base.TranscodingProfiles.filter(x => !(x.Type === 'Audio' && x.Protocol === 'hls'))));
+        check('profile (browser): the rest kept', p.MaxStreamingBitrate === base.MaxStreamingBitrate && JSON.stringify(p.CodecProfiles) === JSON.stringify(base.CodecProfiles));
 
-    // ---------------- mobile layout: Jellyfin's bottom-right play button instead of the hover menu
-    {
-        const { w, calls, doc } = await setup('#/home', { __htmlClass: 'layout-mobile' });
-        await wait(900);
-        const card = doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]');
-        const btn = card.querySelector('.cardOverlayButton.cardOverlayButton-br[data-card-act="play"]');
-        check('mobile: play button at the bottom right of the cover', !!btn && !!btn.querySelector('.play_arrow') && btn.previousElementSibling.classList.contains('cardImageContainer'));
-        check('mobile: no hover menu', !card.querySelector('.cardOverlayContainer'));
-        btn.click();
-        await wait(300);
-        check('mobile: the play button plays without opening a page', calls.some(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Play') && !doc.querySelector('.abp-book') && !doc.querySelector('.abp-player'));
-        card.querySelector('.cardImageContainer img').click();
-        await wait(150);
-        check('mobile: a tap on the cover opens the book page', !!doc.querySelector('.abp-book'));
-        w.close();
-    }
+        const hlsOnly = browserProfile();
+        hlsOnly.TranscodingProfiles = hlsOnly.TranscodingProfiles.filter(x => x.Protocol === 'hls');
+        t.deps.appHost.getDeviceProfile = () => Promise.resolve(hlsOnly);
+        const p2 = await t.player.getDeviceProfile(item);
+        const audioTp = p2.TranscodingProfiles.filter(x => x.Type === 'Audio');
+        check('profile (HLS-only audio transcoding): gets http ones', audioTp.length === 2 && audioTp.every(x => x.Protocol === 'http' && x.Container === 'aac')
+            && audioTp.some(x => x.Context === 'Streaming') && audioTp.some(x => x.Context === 'Static'), audioTp);
+        check('profile (HLS-only audio transcoding): video HLS kept', p2.TranscodingProfiles.filter(x => x.Type === 'Video').length === 2);
 
-    // ---------------- Jellyfin's Favorites tab gets an Audiobooks row after its Books row
-    {
-        const { w, calls, doc } = await setup('#/home?tab=1');
-        await wait(600);
-        const section = (name, type) => '<div class="verticalSection"><div class="sectionTitleContainer sectionTitleContainer-cards padded-left"><a href="#/list?serverId=srv1&type=' + type + '&IsFavorite=true" class="more sectionTitleTextButton"><h2 class="sectionTitle">' + name + '</h2></a></div></div>';
-        const jfSections = section('Movies', 'Movie') + section('Songs', 'Audio') + section('Books', 'Book') + section('Channels', 'LiveTVChannel');
-        const home = doc.createElement('div');
-        home.className = 'homePage';
-        home.innerHTML = '<div class="tabContent" id="favoritesTab" data-index="1"><div class="sections">' + jfSections + '</div></div>';
-        doc.body.appendChild(home);
-        await wait(300);
-        const favCalls = () => calls.filter(c => c.path === 'Audiobooks/Books' && c.query.filter === 'favorites').length;
-        const row = () => doc.querySelector('#favoritesTab .abp-shelf-fav');
-        check('favorites: row asks the server for favourite books', favCalls() === 1);
-        check('favorites: Audiobooks row with the books', !!row() && row().querySelector('.sectionTitle').textContent === 'Audiobooks' && row().querySelectorAll('.abp-card').length === 2);
-        check('favorites: placed right after Jellyfin\'s Books row', !!row() && row().previousElementSibling.querySelector('a[href*="type=Book&"]') && row().nextElementSibling.textContent.includes('Channels'));
-        check('favorites: title opens the library filtered to favourites', row().querySelector('[data-act="browse"]').getAttribute('data-arg') === 'favorites');
-        // Jellyfin rebuilds its sections: the row comes back
-        doc.querySelector('#favoritesTab .sections').innerHTML = jfSections;
-        await wait(300);
-        check('favorites: row re-placed after Jellyfin redraws the tab', !!row() && row().previousElementSibling.querySelector('a[href*="type=Book&"]'));
-        // Showing the tab again refreshes the row, like Jellyfin's rows
-        home.remove();
-        await wait(1100);
-        doc.body.appendChild(home);
-        await wait(300);
-        check('favorites: refreshed when the tab is shown again', favCalls() === 2, String(favCalls()));
-        // Removing a favourite from the card refreshes it
-        row().querySelector('.abp-card[data-book="book1"] [data-card-act="favorite"]').click();
-        await wait(200);
-        check('favorites: changing a favourite from the card updates the row', calls.some(c => c.type === 'FAVORITE' && c.path === 'book1' && c.fav === true) && favCalls() === 3);
-        // The title link: the library browser with the Favorites filter
-        row().querySelector('[data-act="browse"]').click();
-        await wait(200);
-        const browser = doc.querySelector('.abp-browser');
-        check('favorites: library filter shows only favourites', !!browser && browser.querySelectorAll('.abp-card').length === 0 && !browser.querySelector('.abp-badge').classList.contains('hide'));
-        w.close();
-    }
+        const desk = desktopProfile();
+        const deskBefore = JSON.stringify(desk);
+        t.deps.appHost.getDeviceProfile = () => Promise.resolve(desk);
+        answerCanPlayType(t.w, QT_NO_AAC);
+        const q = await t.player.getDeviceProfile(item);
+        const qAudio = q.DirectPlayProfiles.filter(x => x.Type === 'Audio');
+        const qTp = q.TranscodingProfiles.filter(x => x.Type === 'Audio');
+        check('profile (desktop, Qt without AAC): base not changed', JSON.stringify(desk) === deskBefore);
+        check('profile (desktop, Qt without AAC): every audio profile names its container', qAudio.length > 0 && qAudio.every(x => x.Container), qAudio);
+        check('profile (desktop, Qt without AAC): no AAC anywhere', !qAudio.some(x => /aac/.test(x.Container + ',' + (x.AudioCodec || ''))), qAudio);
+        check('profile (desktop, Qt without AAC): m4b only with the codecs it decodes',
+            qAudio.some(x => /m4b/.test(x.Container) && x.AudioCodec === 'flac,opus'), qAudio);
+        check('profile (desktop, Qt without AAC): mp3, flac, ogg, webm, wav from canPlayType',
+            ['mp3', 'flac', 'ogg,oga', 'webm', 'wav'].every(c => qAudio.some(x => x.Container === c)), qAudio.map(x => x.Container));
+        check('profile (desktop, Qt without AAC): transcodes to mp3 over http', qTp.length === 2 && qTp.every(x => x.Container === 'mp3' && x.AudioCodec === 'mp3' && x.Protocol === 'http'), qTp);
+        check('profile (desktop): video and photo profiles kept', q.DirectPlayProfiles.some(x => x.Type === 'Video' && !x.Container)
+            && q.DirectPlayProfiles.some(x => x.Type === 'Photo') && q.TranscodingProfiles.some(x => x.Type === 'Video' && x.Protocol === 'hls'));
+        check('profile (desktop): the container-less audio transcoding profile is gone', !q.TranscodingProfiles.some(x => x.Type === 'Audio' && !x.Container));
 
-    // ---------------- 1.7.3: a load on home asks for the rows together with the settings, once
-    {
-        const { w, calls, doc } = await setup('#/home');
-        await wait(700);
-        const gets = p => calls.filter(c => c.path === p);
-        const home = gets('Audiobooks/Home'), conf = gets('Audiobooks/Client/Config');
-        check('start-up: settings asked for once', conf.length === 1, String(conf.length));
-        check('start-up: rows asked for once, alongside the settings (server picks the limit)', home.length === 1 && !home[0].query.limit && calls.indexOf(home[0]) < calls.indexOf(conf[0]), JSON.stringify(home.map(h => h.query)));
-        check('start-up: rows shown from that answer', doc.querySelectorAll('.abp-shelf-cl .abp-card').length > 0);
-        doc.dispatchEvent(new w.Event('viewshow'));
-        await wait(200);
-        check('start-up: Jellyfin\'s viewshow right after does not ask again', gets('Audiobooks/Home').length === 1);
-        w.close();
+        answerCanPlayType(t.w, WITH_AAC);
+        const r = await t.player.getDeviceProfile(item);
+        const rAudio = r.DirectPlayProfiles.filter(x => x.Type === 'Audio');
+        const rTp = r.TranscodingProfiles.filter(x => x.Type === 'Audio');
+        check('profile (desktop, with AAC): m4b with aac', rAudio.some(x => /m4b/.test(x.Container) && x.AudioCodec === 'aac,mp3,flac,opus'), rAudio);
+        check('profile (desktop, with AAC): an aac container', rAudio.some(x => x.Container === 'aac'));
+        check('profile (desktop, with AAC): transcodes to aac over http', rTp.length === 2 && rTp.every(x => x.Container === 'aac' && x.Protocol === 'http'), rTp);
+
+        t.deps.appHost.getDeviceProfile = undefined;
+        const own = await t.player.getDeviceProfile(item);
+        check('profile (no appHost profile): one from the element', own.DirectPlayProfiles.some(x => x.Type === 'Audio' && /m4b/.test(x.Container))
+            && own.TranscodingProfiles.length === 2 && own.MaxStreamingBitrate > 0);
+        done(t, 'profile');
     }
     {
-        // the last settings seen on this device had both rows off: no early request
-        const { w, calls } = await setup('#/home', { __cfg: { ShowHomeShelf: false, ShowRecentlyAddedShelf: false }, __storage: { 'abp.homeRows': '0' } });
-        await wait(700);
-        check('start-up: no row request when rows are off', !calls.some(c => c.path === 'Audiobooks/Home'));
-        w.close();
+        // End to end: what the "server" makes of the player's profile.
+        const wma = book('w1', 30, { Container: 'wma', AudioCodec: 'wmav2' });
+        const t = await setup({ items: { w1: wma } });
+        await t.pm.play({ items: [wma] });
+        await turns();
+        const si = t.pm.streamInfos[0];
+        check('profile (browser): a file the browser can\'t play transcodes progressively, not as HLS',
+            si.playMethod === 'Transcode' && /\/stream\.aac\?/.test(si.url) && !/m3u8/.test(si.url), si.url);
+        done(t, 'profile end to end');
     }
     {
-        // a load that starts elsewhere doesn't ask for rows
-        const { w, calls } = await setup('#/details?id=x');
-        await wait(700);
-        check('start-up: no early row request away from home', !calls.some(c => c.path === 'Audiobooks/Home' && !c.query.limit));
-        w.close();
+        // An Opus m4b (what Combine or convert makes): jellyfin-web's profile takes m4b only in AAC.
+        const opus = book('o1', 30, { Container: 'm4b', AudioCodec: 'opus' });
+        const t = await setup({ items: { o1: opus } });
+        await t.pm.play({ items: [opus] });
+        await turns();
+        const si = t.pm.streamInfos[0];
+        check('profile (browser): an Opus m4b plays directly where the element plays Opus in MP4', si.playMethod === 'DirectPlay' && isStatic(si.url), si.url);
+        done(t, 'profile opus m4b');
+    }
+    {
+        const aac = book('a1', 30);
+        const t = await setup({ items: { a1: aac }, profile: desktopProfile() });
+        answerCanPlayType(t.w, QT_NO_AAC);
+        await t.pm.play({ items: [aac] });
+        await turns();
+        const si = t.pm.streamInfos[0];
+        check('profile (desktop, Qt without AAC): an AAC audiobook transcodes to mp3', si.playMethod === 'Transcode' && /\/stream\.mp3\?/.test(si.url), si.url);
+        done(t, 'profile desktop end to end');
     }
 
-    // ---------------- other media (music) keeps Jellyfin's own now-playing behaviour
+    // ---------------------------------------------------------------- direct play
     {
-        const { w, doc, pm } = await setup('#/home');
-        await addAudio(w, 'cccc3333cccc3333cccc3333cccc3333', 30); // a song: not DogEar's player's (Jellyfin's own plays it)
-        await wait(1300);
-        check('music: not played by DogEar\'s player', !w.__dogearPlayer.item() && pm.messages.includes('ErrorPlayerNotFound'), pm.messages.join());
-        const nat = nativeBarOpens(doc);
-        tapBar(doc);
-        await wait(50);
-        check('music: bar tap goes to Jellyfin', nat.n === 1 && !doc.querySelector('.abp-player') && !doc.querySelector('.nowPlayingBarInfoContainer').title);
-        w.close();
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? null : undefined) });
+        const positions = [];
+        t.media.onevent = () => { const pos = t.hub.position(); if (pos != null) { positions.push(pos); } };
+        const playing = t.pm.play({ items: [A, B], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        const si = t.pm.streamInfos[0];
+        check('direct: jellyfin-web gives a direct play stream from 10:00', si && si.playMethod === 'DirectPlay' && si.transcodingOffsetTicks === 0 && si.playerStartPositionTicks === 10 * MIN, si && si.url);
+        check('direct: the element is in the page, hidden', el && el.parentNode === t.w.document.body && el.classList.contains('hide'));
+        check('direct: the URL carries the start as a hint (#t=)', el && /#t=600$/.test(el.getAttribute('src')), el && el.getAttribute('src'));
+        check('direct: before the duration is known, position() is the start', t.hub.position() === 10 * MIN, t.hub.position());
+        check('direct: before the duration is known, currentTime() is the start', t.player.currentTime() === 600000, t.player.currentTime());
+        check('direct: currentSrc() is the stream\'s URL', t.player.currentSrc() === si.url);
+        t.media.metadata(el, 1800);
+        await playing;
+        await turns();
+        check('direct: the element goes to the start once its duration is known', el.currentTime === 600, el.currentTime);
+        check('direct: position() never reported anything before the start', positions.length > 3 && positions.every(p => p >= 10 * MIN - 10), positions.slice(0, 8));
+        const start = reportsOf(t, 'start')[0];
+        check('direct: the start report says 10:00', start && start.PositionTicks === 10 * MIN && start.PlayMethod === 'DirectPlay', start && start.PositionTicks);
+        check('direct: the start report can seek', start && start.CanSeek === true);
+        t.media.advance(el, 5);
+        check('direct: currentTime() is the stream\'s time (the file\'s)', t.player.currentTime() === 605000, t.player.currentTime());
+        check('direct: progress reports carry the file position', lastProgress(t) && lastProgress(t).PositionTicks === 605 * S && lastProgress(t).event === 'timeupdate', lastProgress(t));
+        check('direct: seekable()', t.player.seekable() === true);
+        check('direct: duration() is the file\'s run time', t.player.duration() === 30 * 60000);
+        t.pm.seek(20 * MIN);
+        check('direct: pm.seek sets the element\'s time', el.currentTime === 1200 && t.pm.nativeSeeks.length === 1 && t.pm.changes.length === 0, el.currentTime);
+        await turns();
+        check('direct: pm.seek lands there', t.hub.position() === 20 * MIN && t.pm.streamInfos.length === 1, t.hub.position());
+        t.media.advance(el, 1);
+        check('direct: a progress report after the seek', lastProgress(t).PositionTicks === 1201 * S, lastProgress(t).PositionTicks);
+        t.media.setBuffered(el, [[600, 700], [1190, 1260]]);
+        check('direct: buffered ranges in file ticks', JSON.stringify(t.player.getBufferedRanges()) === JSON.stringify([{ start: 600 * S, end: 700 * S }, { start: 1190 * S, end: 1260 * S }]), t.player.getBufferedRanges());
+        check('direct: pm.isPlaying', t.pm.isPlaying() === true && t.pm.getCurrentPlayer() === t.player);
+        check('direct: the queue is the two files', t.pm.playlist.length === 2 && t.pm.index === 0);
+        done(t, 'direct');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        t.media.honorFragment = true;
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        const seeks = t.media.log.filter(e => e.el === el && e.type === 'seeking').length;
+        check('direct (a browser that takes #t=): starts there, without a second seek', el.currentTime === 600 && seeks === 1, { t: el.currentTime, seeks });
+        check('direct (a browser that takes #t=): start report', reportsOf(t, 'start')[0].PositionTicks === 10 * MIN);
+        done(t, 'direct #t=');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('direct from the beginning: no #t=, at 0', !/#t=/.test(el.getAttribute('src')) && el.currentTime === 0 && t.hub.position() === 0);
+        check('direct from the beginning: playing', el.paused === false && t.player.paused() === false && reportsOf(t, 'start')[0].IsPaused === false);
+        done(t, 'direct from 0');
     }
 
-    // ---------------- Previous chapter with the threshold at 0: always the chapter before, never a restart
+    // ---------------------------------------------------------------- transcodes
     {
-        const { w, doc } = await setup('#/home', { __cfg: { PreviousChapterThresholdSeconds: 0 } });
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        const prev = () => doc.querySelector('.abp-player [data-act="prev"]').click();
-        playTo(w, a, 20 * 60 + 8); // 8 s into chapter 3
-        prev();
-        check('threshold 0: Previous goes to the chapter before, even 8 s in', a.currentTime === 10 * 60, a.currentTime);
-        playTo(w, a, 3); // 3 s into chapter 1
-        prev();
-        check('threshold 0: Previous in the first chapter restarts it', a.currentTime === 0, a.currentTime);
-        w.close();
+        // A transcode started at 10:00 whose clock starts at 0 (relative); the seek's new stream has an absolute clock.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        t.media.starts = url => (/StartTimeTicks=12000000000/.test(url) ? 1200 : 0);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        const si = t.pm.streamInfos[0];
+        check('transcode: jellyfin-web adds the start as transcodingOffsetTicks', si.playMethod === 'Transcode' && si.transcodingOffsetTicks === 10 * MIN && si.playerStartPositionTicks === 10 * MIN);
+        check('transcode: a progressive stream from 10:00', /\/stream\.aac\?/.test(si.url) && /StartTimeTicks=6000000000/.test(si.url) && !/#t=/.test(el.getAttribute('src')), si.url);
+        check('transcode: position() is the start before the stream has moved', t.hub.position() === 10 * MIN);
+        check('transcode: the start report says 10:00', reportsOf(t, 'start')[0].PositionTicks === 10 * MIN, reportsOf(t, 'start')[0].PositionTicks);
+        check('transcode: currentTime() is the stream\'s time', t.player.currentTime() === 0, t.player.currentTime());
+        t.media.advance(el, 0.2);
+        check('transcode: still the start under 300 ms in', t.hub.position() === 10 * MIN && !t.rec.logs.some(l => l.event === 'player stream clock'));
+        t.media.advance(el, 0.3);
+        check('transcode (relative clock): position() is start + stream time', near(t.hub.position(), 600.5 * S), t.hub.position());
+        check('transcode (relative clock): the progress report too', near(lastProgress(t).PositionTicks, 600.5 * S), lastProgress(t).PositionTicks);
+        check('transcode (relative clock): decided once', t.rec.logs.filter(l => l.event === 'player stream clock').length === 1
+            && t.rec.logs.find(l => l.event === 'player stream clock').data.absolute === false);
+        t.media.advance(el, 399.5);
+        check('transcode (relative clock): still relative 400 s in (past half the start)', near(t.hub.position(), 1000 * S) && near(lastProgress(t).PositionTicks, 1000 * S), t.hub.position());
+        check('transcode: not seekable()', t.player.seekable() === false);
+        t.media.setBuffered(el, [[0, 430]]);
+        check('transcode (relative clock): buffered ranges in file ticks', JSON.stringify(t.player.getBufferedRanges()) === JSON.stringify([{ start: 600 * S, end: 1030 * S }]), t.player.getBufferedRanges());
+        t.pm.seek(20 * MIN);
+        check('transcode: pm.seek asks for a new stream', t.pm.nativeSeeks.length === 0 && t.pm.changes.length === 1 && t.pm.changes[0].ticks === 20 * MIN);
+        await turns();
+        const si2 = t.pm.streamInfos[1];
+        check('transcode: the new stream is a transcode from 20:00', si2 && si2.playMethod === 'Transcode' && si2.transcodingOffsetTicks === 20 * MIN
+            && /StartTimeTicks=12000000000/.test(si2.url) && t.player.currentSrc() === si2.url, si2 && si2.url);
+        check('transcode (absolute clock on the new stream): decided again', near(t.hub.position(), 20 * MIN), t.hub.position());
+        t.media.advance(el, 10);
+        check('transcode (absolute clock): position() is the stream time', near(t.hub.position(), 1210 * S), t.hub.position());
+        check('transcode (absolute clock): the progress report too', near(lastProgress(t).PositionTicks, 1210 * S), lastProgress(t).PositionTicks);
+        check('transcode: no stop report for a stream change', reportsOf(t, 'stopped').length === 0);
+        done(t, 'transcode relative');
     }
-
-    // ---------------- single m4b with embedded chapters
     {
-        const { w, calls, doc, handlers, pm, hub } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        check('resolved playing book', calls.some(c => c.path === 'Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111'));
-        const native = nativeBarOpens(doc);
-        doc.querySelector('.nowPlayingBarRight .playPauseButton').click();
-        doc.querySelector('.nowPlayingBarPositionSlider').click();
-        await wait(50);
-        check('bar controls not intercepted', !doc.querySelector('.abp-player'));
-        check('bar hints at the player', doc.querySelector('.nowPlayingBarInfoContainer').title === 'Open the audiobook player');
-        tapBar(doc);
-        await wait(50);
-        check('bar tap is Jellyfin\'s (it opens Now Playing)', native.n === 1 && !doc.querySelector('.abp-player'));
-        await openQueue(w);
-        check('Now Playing shows the audiobook player while a book plays', !!doc.querySelector('.abp-player.nowPlayingPage') && doc.documentElement.classList.contains('abp-cover'));
-        const player = doc.querySelector('.abp-player');
-        check('player open', !!player);
-        check('chapter label', player.querySelector('.abp-chapter-name').textContent.includes('Chapter 2') && player.querySelector('.abp-chapter-name').textContent.includes('2 of 3'));
-        check('elapsed in chapter', player.querySelector('.abp-t-el').textContent === '2:00', player.querySelector('.abp-t-el').textContent);
-        check('book left', player.querySelector('.abp-book-left').textContent.includes('40%'), player.querySelector('.abp-book-left').textContent);
-
-        player.querySelector('[data-act="next"]').click();
-        check('next chapter seeks in file (direct play)', a.currentTime === 20 * 60, a.currentTime);
-
-        playTo(w, a, 20 * 60 + 2); // 2 s into chapter 3
-        player.querySelector('[data-act="prev"]').click();
-        check('prev within threshold -> previous chapter', a.currentTime === 10 * 60, a.currentTime);
-
-        playTo(w, a, 10 * 60 + 100); // 100 s into chapter 2
-        player.querySelector('[data-act="prev"]').click();
-        check('prev after threshold -> restart chapter', a.currentTime === 10 * 60, a.currentTime);
-
-        player.querySelector('[data-act="back"]').click();
-        check('skip back 30 s', a.currentTime === 10 * 60 - 30, a.currentTime);
-        player.querySelector('[data-act="fwd"]').click();
-        check('skip forward 30 s', a.currentTime === 10 * 60, a.currentTime);
-
-        // media keys -> chapters (embedded): jellyfin-web's media session handlers call its playbackManager's nextTrack
-        const streams = pm.streamInfos.length;
-        check('media session hooked', typeof handlers.nexttrack === 'function');
-        handlers.nexttrack({ action: 'nexttrack' });
-        check('media key next -> chapter', a.currentTime === 20 * 60 && pm.streamInfos.length === streams, a.currentTime);
-
-        // Android notification -> chapters (the app calls jellyfin-web's playbackManager too)
-        w.NavigationHelper = { playbackManager: pm };
-        await wait(1100);
-        playTo(w, a, 20 * 60 + 1);
-        pm.previousTrack();
-        check('android prev -> chapter', a.currentTime === 10 * 60 && pm.streamInfos.length === streams && pm.index === 0, a.currentTime + ' ' + (pm.streamInfos.length - streams));
-
-        // speed is applied and remembered
-        player.querySelector('[data-act="speed"]').click();
-        await wait(20);
-        check('speed menu is Jellyfin\'s action sheet', !!doc.querySelector('.dialogContainer .actionSheet.abp-menu .actionSheetMenuItem'));
-        const opt = [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '1.5×');
-        opt.click();
-        await wait(200);
-        check('speed applied', a.playbackRate === 1.5);
-        check('menu closed', !doc.querySelector('.abp-menu'));
-        const speedSaved = calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Settings').pop();
-        check('speed remembered on the server, for every device, and as the default', !!speedSaved && speedSaved.body.Speed === 1.5 && speedSaved.body.DefaultSpeed === 1.5 && w.localStorage.getItem('abp.speed.book1') === null, JSON.stringify(speedSaved && speedSaved.body));
-        await wait(1100);
-        check('remaining scaled by speed', player.querySelector('.abp-book-left').textContent.includes('at 1.5×'), player.querySelector('.abp-book-left').textContent);
-
-        // sleep at end of chapter
-        playTo(w, a, 10 * 60 + 5);
-        await wait(1100);
-        await setSleep(doc, 'chapter');
-        playTo(w, a, 20 * 60 - 0.2);
-        await wait(1200);
-        check('sleep pauses at chapter end', pauses(w, a) >= 1 && a.paused);
-
-        // play/pause
-        player.querySelector('[data-act="play"]').click();
-        check('play resumes', !a.paused);
-        player.querySelector('[data-act="play"]').click();
-        check('pause', a.paused);
-
-        // bookmark
-        player.querySelector('[data-act="bookmark"]').click();
-        await wait(50);
-        const promptForm = doc.querySelector('.abp-prompt form');
-        check('bookmark note asked in Jellyfin\'s prompt dialog', promptForm && promptForm.querySelector('input.emby-input').value.includes('Chapter'));
-        promptForm.querySelector('input').value = 'my note';
-        promptForm.dispatchEvent(new w.Event('submit', { cancelable: true }));
-        await wait(150);
-        const bm = calls.find(c => c.path === 'Audiobooks/Books/book1/Bookmarks');
-        check('bookmark posted', bm && bm.body.Note === 'my note' && bm.body.FileIndex === 0);
-
-        // the ⋮ menu has only what the page has no button for
-        player.querySelector('[data-act="more"]').click();
-        await wait(50);
-        const menuIds = [...doc.querySelectorAll('.abp-menu [data-id]')].map(b => b.getAttribute('data-id'));
-        check('player menu: no speed, sleep, bookmark or stop (they are on the page)', !['speed', 'sleep', 'bookmark', 'stop'].some(id => menuIds.includes(id)), menuIds.join(','));
-        check('player menu: go to book, more by the author, edit for admins', ['book', 'author', 'edit'].every(id => menuIds.includes(id)), menuIds.join(','));
-        w.history.back();
-        await wait(250);
-        check('player menu closes with Back, player stays', !doc.querySelector('.abp-menu') && !!doc.querySelector('.abp-player'));
-
-        // stop: jellyfin-web's Stop, on this device (its playbackManager), which empties the player
-        player.querySelector('[data-act="stop"]').click();
-        await wait(50);
-        const last = pm.stops[pm.stops.length - 1];
-        check('stop: Jellyfin\'s Stop on this device, not through the server', pm.stopCalls === 1 && !hub.item() && last && !last.nextItem
-            && !calls.some(c => c.path === 'Audiobooks/Control'), pm.stopCalls + ' ' + JSON.stringify(calls.filter(c => c.path === 'Audiobooks/Control')));
-
-        // Stopped. Leaving Now Playing is Jellyfin's job; DogEar's player steps back itself only when one of Jellyfin's
-        // own stop handlers failed (as on phones). None did here: no back step of its own.
-        await wait(1700);
-        check('after the stop: no back step of its own', w.location.hash.startsWith('#/queue'), w.location.hash);
-        w.history.back();
-        await wait(200);
-        const nat = nativeBarOpens(doc), before = nat.n;
-        tapBar(doc);
-        await wait(50);
-        check('after stop the bar is Jellyfin\'s again', nat.n === before + 1 && !doc.querySelector('.nowPlayingBarInfoContainer').title);
-        w.close();
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        t.media.starts = url => (isStatic(url) ? 0 : 600);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        check('transcode (absolute clock): the element starts at 600', el.currentTime === 600);
+        check('transcode (absolute clock): position() 10:00 and the start report', t.hub.position() === 10 * MIN && reportsOf(t, 'start')[0].PositionTicks === 10 * MIN, reportsOf(t, 'start')[0].PositionTicks);
+        t.media.advance(el, 30);
+        check('transcode (absolute clock): 30 s on', t.hub.position() === 630 * S && lastProgress(t).PositionTicks === 630 * S, lastProgress(t).PositionTicks);
+        t.media.setBuffered(el, [[600, 650]]);
+        check('transcode (absolute clock): buffered ranges not shifted', JSON.stringify(t.player.getBufferedRanges()) === JSON.stringify([{ start: 600 * S, end: 650 * S }]), t.player.getBufferedRanges());
+        done(t, 'transcode absolute');
     }
-
-    // ---------------- multi-file book: crossing files, chapter list, transcoding seek
     {
-        const { w, calls, doc, pmOptions } = await setup('#/home');
-        const a = await addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
-        await wait(1300);
-        await openQueue(w);
-        const player = doc.querySelector('.abp-player');
-        check('multi chapter label', player.querySelector('.abp-chapter-name').textContent.includes('Part 2'));
-        pmOptions.delay = 400; // jellyfin-web takes its time to switch files (it asks the server how to stream each)
-        player.querySelector('[data-act="back"]').click();
-        await wait(50);
-        const cross = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
-        check('skip back across file -> Play bookPositionTicks', cross && Number(cross.query.bookPositionTicks) === (5 * 60 + 10 - 30) * TICKS, JSON.stringify(cross));
-
-        player.querySelector('[data-act="next"]').click();
-        await wait(50);
-        const nextFile = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').pop();
-        check('next chapter in next file -> Play chapterIndex', nextFile && nextFile.query.chapterIndex === '2', JSON.stringify(nextFile));
-
-        // the chapters, listed like Now Playing's queue
-        await wait(1100);
-        const list = player.querySelector('.abp-chapter-list.nowPlayingPlaylist');
-        check('chapter list lists 3', list && list.querySelectorAll('.listItem[data-chapter]').length === 3);
-        check('while the player switches files, the planned place shows, not the file being left', !!list.querySelector('.abp-current[data-chapter="0"]'));
-        await wait(1500); // the switch lands (the fake server's plan starts at file 1)
-        check('the switch lands: the first file plays', w.__dogearPlayer.item().Id === multiFiles[0].ItemId, w.__dogearPlayer.item().Id);
-        playTo(w, a, 3);
-        await wait(1300);
-        const landed = player.querySelector('.abp-chapter-list');
-        check('current chapter marked with Jellyfin\'s equalizer', !!landed.querySelector('.abp-current[data-chapter="0"] .playlistIndexIndicatorImage'));
-        w.close();
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => ({ method: 'Transcode', copyTimestamps: true }) } });
+        t.media.starts = url => (isStatic(url) ? 0 : 600);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        const si = t.pm.streamInfos[0];
+        check('copytimestamps: no offset from jellyfin-web', /CopyTimestamps=true/.test(si.url) && si.transcodingOffsetTicks === 0);
+        check('copytimestamps: start at 10:00', t.hub.position() === 10 * MIN && reportsOf(t, 'start')[0].PositionTicks === 10 * MIN, reportsOf(t, 'start')[0].PositionTicks);
+        check('copytimestamps: currentTime() is the file time', t.player.currentTime() === 600000);
+        t.media.advance(el, 30);
+        check('copytimestamps: 30 s on', lastProgress(t).PositionTicks === 630 * S, lastProgress(t).PositionTicks);
+        done(t, 'copytimestamps');
     }
 
     {
-        // transcoded stream (started at 12:00): where it is comes from the player, a seek is a new stream from there
-        const { w, calls, doc, pm } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { method: 'Transcode' });
-        await wait(1300);
-        await openQueue(w); // the open player shows each second of the stream as it plays (timeupdate)
-        playTo(w, a, 30); // the stream's clock starts at 0: 30 s into it
-        await wait(300);
-        const player = doc.querySelector('.abp-player');
-        check('transcode: the place in the file', player.querySelector('.abp-t-el').textContent === '2:30', player.querySelector('.abp-t-el').textContent);
-        player.querySelector('[data-act="fwd"]').click();
-        await wait(50);
-        const change = pm.changes[0];
-        check('transcoded seek: a new stream from there, through Jellyfin on this device', pm.changes.length === 1 && change.ticks === (12 * 60 + 30 + 30) * TICKS
-            && !calls.some(c => c.path === 'Audiobooks/Control'), JSON.stringify(pm.changes.map(c => c.ticks)));
-        w.close();
+        // A seek before the first stream plays (a slow transcode start; a skip right after pressing play): the new
+        // stream's load makes the first play() reject with AbortError, which the player resolves, and jellyfin-web then
+        // runs onPlaybackStarted for the first streamInfo, keeping its transcodingOffsetTicks (10:00, not 20:00).
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' }, durationOf: url => (/StartTimeTicks=6000000000&/.test(url) ? null : undefined) });
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.pm.seek(20 * MIN);
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 9.5);
+        check('seek before the first stream plays: the element plays the new stream', el.currentSrc === t.pm.streamInfos[1].url && near(t.hub.position(), 1210 * S), t.hub.position());
+        check('seek before the first stream plays: progress reports follow the new stream', near(lastProgress(t).PositionTicks, 1210 * S),
+            { reported: lastProgress(t).PositionTicks / MIN, offsetKept: t.player.streamInfo.transcodingOffsetTicks / MIN });
+        done(t, 'seek before playing');
     }
 
-    // ---------------- detail page buttons
+    // ---------------------------------------------------------------- ends
     {
-        const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s', { __cfg: { OpenLibrariesInBrowser: false } });
-        await wait(600);
-        const btn = doc.querySelector('.mainDetailButtons .abp-detail-btn');
-        check('detail listen button (Jellyfin\'s round button)', btn && btn.title.includes('Listen') && btn.classList.contains('detailButton'));
-        check('detail chapters button', doc.querySelectorAll('.mainDetailButtons .abp-detail-btn').length === 2);
-        check('detail buttons need only the book card (no chapter list)', !calls.some(c => c.path === 'Audiobooks/Books/book2'));
-        btn.click();
-        await wait(100);
-        check('detail listen plays book', calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
-
-        // a non-audiobook page gets nothing
-        w.location.hash = '#/details?id=movie1';
-        await wait(500);
-        check('no buttons for other items', doc.querySelectorAll('.mainDetailButtons .abp-detail-btn').length === 0);
-        w.close();
+        // A transcode that ends a minute short of the run time: the whole file.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 25 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 239.5);
+        check('end (transcode): at 29:00', near(t.hub.position(), 29 * MIN));
+        t.media.finish(el);
+        check('end (transcode, a minute short): hub.ended, full, at the run time',
+            t.rec.ended.length === 1 && t.rec.ended[0].itemId === 'a1' && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 30 * MIN, t.rec.ended);
+        const stop = reportsOf(t, 'stopped', 'a1');
+        check('end (transcode): the stop report says the whole run time', stop.length === 1 && stop[0].PositionTicks === 30 * MIN, stop.map(r => r.PositionTicks));
+        check('end (transcode): playbackstop names the next file', t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B);
+        check('end (transcode): no error', t.pm.errors.length === 0);
+        await turns();
+        check('end (transcode): the next file plays', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B && t.player.currentSrc() === t.pm.streamInfos[1].url);
+        const stops = reportsOf(t, 'stopped', 'a1');
+        check('end: jellyfin-web\'s second stop report (starting the next file) says where it stopped too',
+            stops.length === 2 && stops[1].via === 'changing' && stops[1].PositionTicks === 30 * MIN, stops.map(r => [r.via, r.PositionTicks]));
+        check('end: the next file\'s start report', reportsOf(t, 'start', 'b2').length === 1 && reportsOf(t, 'start', 'b2')[0].PositionTicks === 0);
+        check('end: the next file starts from its beginning, unpaused', t.hub.position() === 0 && t.player.paused() === false);
+        done(t, 'end transcode');
     }
     {
-        // with the plugin's pages on, Jellyfin's page of a book is the plugin's: no lookups for buttons
-        const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s');
-        await wait(600);
-        check('plugin pages on: no detail buttons, no lookup', !doc.querySelector('.abp-detail-btn') && !calls.some(c => c.path === 'Audiobooks/Resolve/detailitem'));
-        w.close();
+        // Direct play of a file 3 minutes shorter than Jellyfin measured.
+        const A = book('a1', 33), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? 1800 : undefined) });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        check('end (direct): hub.fileLength() is the element\'s', t.hub.fileLength() === 1800 * S);
+        t.media.advance(el, 1000);
+        t.media.finish(el);
+        check('end (direct, at the element\'s real duration): full', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 33 * MIN, t.rec.ended);
+        check('end (direct): the stop report says the run time', reportsOf(t, 'stopped', 'a1')[0].PositionTicks === 33 * MIN, reportsOf(t, 'stopped', 'a1')[0].PositionTicks);
+        check('end (direct): no error', t.pm.errors.length === 0);
+        await turns();
+        check('end (direct): the next file plays', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B);
+        done(t, 'end direct');
     }
-
-    // ---------------- book sheet actions
     {
-        const { w, calls, doc } = await setup('#/home');
-        await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        const sheet = doc.querySelector('.abp-book');
-        check('book page in Jellyfin\'s detail layout', sheet && !!sheet.querySelector('.detailPagePrimaryContainer .detailRibbon .mainDetailButtons') && sheet.querySelector('.nameContainer').textContent.includes('Project Hail Mary'));
-        check('narrator in Jellyfin\'s detail lines', sheet.querySelector('.itemDetailsGroup').textContent.includes('Ray Porter'));
-        check('resume button', sheet.querySelector('[data-act="resume"]').title === 'Resume');
-        check('book page replaces the home page, with a history entry', doc.documentElement.classList.contains('abp-cover') && w.history.state && w.history.state.usr && w.history.state.usr.abp.length === 1);
-        sheet.querySelector('[data-act="more"]').click();
-        await wait(50);
-        check('identify for admins in the menu', !!doc.querySelector('.abp-menu [data-id="match"]'));
-        w.history.back();
-        await wait(250);
-        check('back closes the menu only', !doc.querySelector('.abp-menu') && !!doc.querySelector('.abp-book'));
-        sheet.querySelector('[data-chapter="2"]').click();
-        await wait(100);
-        const p = calls.find(c => c.path === 'Audiobooks/Books/book1/Play');
-        check('chapter row plays chapter', p && p.query.chapterIndex === '2');
-        w.close();
+        // A transcode cut 10 minutes short: retried from there; cut short again at the same place: the end.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 1199.5);
+        t.media.finish(el);
+        check('cut short: not an end', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, t.rec.ended);
+        check('cut short: an error to jellyfin-web, which retries from 20:00', t.pm.errors.length === 1 && t.pm.errors[0].type === 'NETWORK_ERROR'
+            && t.pm.errors[0].retried === true && t.pm.errors[0].ticks === 20 * MIN, t.pm.errors);
+        await turns();
+        const si = t.pm.streamInfos[1];
+        check('cut short: a new transcode from 20:00', si && si.playMethod === 'Transcode' && si.playerStartPositionTicks === 20 * MIN && t.pm.changes[0].params.EnableDirectPlay === false, si && si.url);
+        check('cut short: the profile is asked for again as a retry', t.deps.appHost.profileCalls.some(c => c.options && c.options.isRetry === true));
+        check('cut short: playing again from 20:00', t.player.currentSrc() === si.url && t.hub.position() === 20 * MIN && t.player.paused() === false);
+        t.media.advance(el, 0.5);
+        t.media.finish(el);
+        check('cut short again at the same place: the end of the file, not full',
+            t.rec.ended.length === 1 && t.rec.ended[0].full === false && near(t.rec.ended[0].ticks, 20 * MIN + 0.5 * S), t.rec.ended);
+        check('cut short again: no second retry', t.pm.errors.length === 1);
+        check('cut short again: the stop report says where', near(reportsOf(t, 'stopped', 'a1')[0].PositionTicks, 20 * MIN + 0.5 * S), reportsOf(t, 'stopped', 'a1').map(r => r.PositionTicks));
+        await turns();
+        check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
+        done(t, 'cut short');
     }
-
-    // ---------------- 1.1: the doubling bug - transcoded stream whose timeline is already absolute
+    // ---------------------------------------------------------------- stop
     {
-        // The player tells a stream whose clock starts at the file's from one that starts at 0: shown once, not doubled.
-        const { w, doc, media, hub } = await setup('#/home');
-        media.starts = url => (/StartTimeTicks=7200000000\b/.test(url) ? 12 * 60 : undefined);
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { method: 'Transcode' });
-        await wait(1300);
-        await openQueue(w);
-        playTo(w, a, 12 * 60 + 30); // 30 s into the stream, whose clock says 12:30
-        await wait(300);
-        const player = doc.querySelector('.abp-player');
-        check('absolute timeline not doubled', player.querySelector('.abp-t-el').textContent === '2:30', player.querySelector('.abp-t-el').textContent);
-        check('absolute timeline percent', player.querySelector('.abp-book-left').textContent.startsWith('42%'), player.querySelector('.abp-book-left').textContent);
-        // A seek: a new stream from 20:00 (transcoded too), whose clock starts at 0 this time.
-        w.__t.pmOptions.answer = () => 'Transcode';
-        w.__t.pm.seek(20 * MIN);
-        await wait(300);
-        playTo(w, hub.element(), 5);
-        await wait(300);
-        check('new stream re-detected (relative)', player.querySelector('.abp-chapter-name').textContent.includes('Chapter 3') && player.querySelector('.abp-t-el').textContent === '0:05', player.querySelector('.abp-t-el').textContent);
-        // The stream says it is further on than the file is long: the book's place stays within the file.
-        playTo(w, hub.element(), 15 * 60);
-        await wait(300);
-        check('position clamped to file', player.querySelector('.abp-book-left').textContent.startsWith('100%'), player.querySelector('.abp-book-left').textContent);
-        w.close();
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 30);
+        let stopped = 0;
+        const during = [];
+        t.deps.events.on(t.player, 'stopped', () => stopped++);
+        t.deps.events.on(t.pm, 'playbackstop', () => during.push({ position: t.hub.position(), item: t.hub.item() && t.hub.item().Id }));
+        const logged = t.media.log.length;
+        await t.pm.stop();
+        const stop = reportsOf(t, 'stopped', 'a1');
+        check('stop (direct): the stop report says where it stopped', stop.length === 1 && stop[0].PositionTicks === 10.5 * MIN, stop.map(r => r.PositionTicks));
+        check('stop: one stopped event, not an end', stopped === 1 && t.rec.ended.length === 0);
+        check('stop: hub.position() while jellyfin-web handles the stop is where it stopped (or null), not 0',
+            during.length === 1 && (during[0].position === null || during[0].position === 10.5 * MIN), during);
+        check('stop: currentSrc() null, paused() false', t.player.currentSrc() === null && t.player.paused() === false);
+        check('stop: jellyfin-web sees nothing playing', t.pm.isPlaying() === false && t.pm.getCurrentPlayer() === null);
+        check('stop: the element is emptied', el.getAttribute('src') === null && el.currentSrc === '');
+        check('stop: hub idle', t.hub.item() === null && t.hub.position() === null && t.hub.fileLength() === 0);
+        await turns();
+        const after = t.media.log.slice(logged).filter(e => e.el === el).map(e => e.type);
+        // 'pause' is queued, then dropped by the load that empties the element, as in browsers: 'emptied' is the one
+        check('stop: Jellyfin\'s Stop (stop and destroy) lets the element fire emptied', after.includes('emptied'), after);
+        check('stop: the next file doesn\'t start', t.pm.streamInfos.length === 1);
+        check('stop: no pause report after the stop', !t.pm.reports.some(r => r.kind === 'progress' && r.event === 'pause'));
+        done(t, 'stop direct');
     }
-
-    // ---------------- 1.4: merged Continue Listening, Recently Added above native Latest, arrows, live refresh
     {
-        const subs = [];
-        const { w, calls, doc } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
-        const userDataChanged = () => subs.filter(x => x.types.includes('UserDataChanged')).forEach(x => x.fn({ MessageType: 'UserDataChanged', Data: {} }));
-        const scrolls = [];
-        w.HTMLElement.prototype.scrollBy = function (o) { scrolls.push(o.left); };
-        await wait(900);
-        const container = doc.querySelector('.homeSectionsContainer');
-        const shelves = [...container.querySelectorAll('.abp-shelf')];
-        const titles = shelves.map(sh => sh.querySelector('.sectionTitle').textContent);
-        check('two shelves, titled as Jellyfin titles its rows', titles.join('|') === 'Continue Listening|Recently Added in Audiobooks', titles.join('|'));
-        check('one home request', calls.filter(c => c.path === 'Audiobooks/Home').length === 1 && !calls.some(c => /Audiobooks\/(Series|ContinueListening|RecentlyAdded)$/.test(c.path)));
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
-        check('continue listening directly above Jellyfin\'s Continue Listening slot', cl.nextElementSibling === container.querySelector('.section2'));
-        check('recently added directly above native latest', ra.nextElementSibling && ra.nextElementSibling.classList.contains('nativeLatest'));
-        check('up next card in continue listening', cl.querySelector('.abp-card[data-book="book9"]') && cl.textContent.includes('Up next'), cl.textContent);
-        check('native continue-listening hidden', (doc.getElementById('abp-native-rows-css') || {}).textContent.includes('audioplayback,markplayed'));
-        check('size variables applied', doc.documentElement.style.getPropertyValue('--abp-card-scale') === '1.25');
-        check('jellyfin row arrows on each shelf', shelves.every(sh => sh.querySelectorAll('.emby-scrollbuttons .paper-icon-button-light.emby-scrollbuttons-button').length === 2));
-        check('arrows pinned like jellyfin\'s (shelf is the positioned container)', shelves.every(sh => sh.classList.contains('emby-scroller-container')));
-        check('arrows hidden when the row fits', shelves.every(sh => sh.querySelector('.abp-scrollbuttons').classList.contains('hide')));
-        // give the row a width: 3000 px of cards in a 1000 px row
-        const raRow = ra.querySelector('.abp-scroller');
-        let left = 0;
-        Object.defineProperty(raRow, 'scrollWidth', { get: () => 3000 });
-        Object.defineProperty(raRow, 'clientWidth', { get: () => 1000 });
-        Object.defineProperty(raRow, 'scrollLeft', { get: () => left });
-        const prevBtn = ra.querySelector('[data-scroll="-1"]'), nextBtn = ra.querySelector('[data-scroll="1"]');
-        const scrolled = async to => { left = to; raRow.dispatchEvent(new w.Event('scroll')); await wait(10); };
-        await scrolled(0);
-        check('at the start: both shown, previous dimmed', !ra.querySelector('.abp-scrollbuttons').classList.contains('hide') && prevBtn.disabled && !nextBtn.disabled);
-        nextBtn.click();
-        await scrolled(900);
-        check('in the middle: both active', !prevBtn.disabled && !nextBtn.disabled);
-        prevBtn.click();
-        await scrolled(2000);
-        check('at the end: next dimmed, not hidden', !prevBtn.disabled && nextBtn.disabled && !ra.querySelector('.abp-scrollbuttons').classList.contains('hide'));
-        check('arrows scroll the row', scrolls.length === 2 && scrolls[0] > 0 && scrolls[1] < 0, JSON.stringify(scrolls));
-        check('arrow click opens nothing', !doc.querySelector('.abp-sheet, .abp-browser'));
-
-        // Jellyfin's Recently Added slot gone, then back (a re-render): Recently Added follows
-        container.querySelector('.nativeLatest').remove();
-        await wait(100);
-        check('fallback: after continue listening', ra.previousElementSibling === cl, ra.previousElementSibling && ra.previousElementSibling.className);
-        const late = doc.createElement('div');
-        late.className = 'section6 lateLatest';
-        late.innerHTML = '<div class="verticalSection"><a href="#/tv?topParentId=t1&collectionType=tvshows&tab=1">Recently Added in Shows</a></div>';
-        container.appendChild(late);
-        await wait(150);
-        check('moves above the re-rendered Recently Added slot', ra.nextElementSibling === late);
-
-        const before = calls.filter(c => c.path === 'Audiobooks/Home').length;
-        userDataChanged();
-        await wait(2800);
-        check('live refresh on UserDataChanged', calls.filter(c => c.path === 'Audiobooks/Home').length > before);
-        const afterFirst = calls.filter(c => c.path === 'Audiobooks/Home').length;
-        userDataChanged();
-        userDataChanged();
-        await wait(2800);
-        check('live refreshes held back while progress streams in (30 s apart)', calls.filter(c => c.path === 'Audiobooks/Home').length === afterFirst);
-        w.close();
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 59.5);
+        await t.pm.stop();
+        check('stop (transcode): the stop report says where it stopped', reportsOf(t, 'stopped', 'a1')[0].PositionTicks === 11 * MIN, reportsOf(t, 'stopped', 'a1')[0].PositionTicks);
+        done(t, 'stop transcode');
     }
-
-    // ---------------- away from home the rows aren't fetched: a change there leaves them for the way back
     {
-        const { w, calls, doc } = await setup('#/home');
-        await wait(900);
-        const homeGets = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
-        w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
-        await wait(800);
-        const before = homeGets();
-        const played = doc.querySelector('.abp-browser .abp-card[data-book="book1"] [data-card-act="played"]');
-        played.click();
-        await wait(2000);
-        check('away from home: marking a book played doesn\'t fetch the home rows', homeGets() === before && calls.some(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Finished' && !c.query.played), homeGets() - before);
-        w.location.hash = '#/home';
-        await wait(800);
-        check('back home: the rows are fetched', homeGets() === before + 1, homeGets() - before);
-        w.close();
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.advance(t.el(), 60);
+        await t.pm.play({ items: [B] });
+        await turns();
+        const stops = reportsOf(t, 'stopped', 'a1');
+        check('another file while one plays: one stop report, where it was', stops.length === 1 && stops[0].via === 'changing' && stops[0].PositionTicks === 11 * MIN, stops.map(r => [r.via, r.PositionTicks]));
+        check('another file while one plays: playbackstop names it', t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B);
+        check('another file while one plays: it plays from its start', t.pm.streamInfos[1].item === B && t.hub.position() === 0 && reportsOf(t, 'start', 'b2').length === 1);
+        done(t, 'stop by playing another');
     }
 
-    // ---------------- empty shelves are hidden
+    // ---------------------------------------------------------------- errors
     {
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book] } });
-        await wait(900);
-        const cl = doc.querySelector('.abp-shelf-cl'), ra = doc.querySelector('.abp-shelf-ra');
-        check('empty continue listening hidden', cl.style.display === 'none' && ra.style.display === '');
-        check('browse link moves to recently added', !!ra.querySelector('[data-act="browse"]'));
-        w.close();
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        t.media.playRejects = url => (isStatic(url) ? 'NotSupportedError' : null);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        check('NotSupportedError: the element fired its own error (code 4)', t.media.log.some(e => e.el === el && e.type === 'error'));
+        check('NotSupportedError: play() rejected, and the error was reported once', t.pm.errors.length === 1 && t.pm.errors[0].type === 'MEDIA_NOT_SUPPORTED', t.pm.errors);
+        check('NotSupportedError: jellyfin-web retries with a transcode from the start position', t.pm.errors[0].retried === true && t.pm.errors[0].ticks === 10 * MIN
+            && last(t.pm.streamInfos).playMethod === 'Transcode' && last(t.pm.streamInfos).playerStartPositionTicks === 10 * MIN, t.pm.errors);
+        check('NotSupportedError: the transcode plays', t.player.currentSrc() === last(t.pm.streamInfos).url && t.player.paused() === false && t.hub.position() === 10 * MIN);
+        done(t, 'NotSupportedError');
     }
-
-    // ---------------- 1.1: watch state + editing from the book sheet
     {
-        const { w, calls, doc } = await setup('#/home');
-        await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        const sheet = doc.querySelector('.abp-book');
-        sheet.querySelector('[data-mark="1"]').click();
-        await wait(80);
-        const pos = calls.find(c => c.path === 'Audiobooks/Books/book1/Position');
-        check('mark listened up to chapter', pos && pos.body.BookPositionTicks === 20 * MIN, JSON.stringify(pos));
-        check('mark does not start playback', !calls.some(c => c.path === 'Audiobooks/Books/book1/Play'));
-
-        sheet.querySelector('[data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'edit');
-        await wait(100);
-        const form = doc.querySelector('.abp-edit.formDialog form');
-        check('edit form filled', form && form.querySelector('[name="Title"]').value === 'Project Hail Mary' && form.querySelector('[name="Narrators"]').value === 'Ray Porter' && form.querySelector('[name="Asin"]').value === 'B08G9PRS1K');
-        form.querySelector('[name="Series"]').value = 'Standalones';
-        form.querySelector('[name="SeriesIndex"]').value = '2.5';
-        form.querySelector('[name="Genres"]').value = 'Sci-Fi, Space';
-        form.querySelector('[name="coverUrl"]').value = 'https://example.org/c.jpg';
-        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
-        await wait(150);
-        const img = calls.find(c => c.path === 'Audiobooks/Books/book1/ImageUrl');
-        const edit = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
-        check('cover url saved first', img && img.body.Url === 'https://example.org/c.jpg' && calls.indexOf(img) < calls.indexOf(edit));
-        check('edit posted', edit && edit.body.Series === 'Standalones' && edit.body.SeriesIndex === 2.5 && edit.body.Genres.join() === 'Sci-Fi,Space' && edit.body.Narrators[0] === 'Ray Porter', JSON.stringify(edit && edit.body));
-        w.close();
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('NotAllowedError: play() resolves (the listener can press play)', reportsOf(t, 'start').length === 1 && t.pm.errors.length === 0);
+        check('NotAllowedError: paused, waiting for a tap', el.paused === true && t.player.paused() === true);
+        t.media.playRejects = null;
+        t.pm.unpause();
+        await turns();
+        check('NotAllowedError: a tap plays it', el.paused === false && lastProgress(t).event === 'unpause');
+        t.media.fail(el, 2);
+        check('NotAllowedError: element errors are reported after that', t.pm.errors.length === 1 && t.pm.errors[0].type === 'NETWORK_ERROR');
+        await turns(); // jellyfin-web's retry, before the page goes
+        done(t, 'NotAllowedError');
     }
-
-    // ---------------- 1.1: opening an audiobook library opens the browser
     {
-        const { w, calls, doc } = await setup('#/home');
-        await wait(500);
-        w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
-        await wait(800);
-        check('library opens audiobook browser', !!doc.querySelector('.abp-browser'));
-        check('shown in place of Jellyfin\'s library page, at its URL', w.location.hash.startsWith('#/list?parentId=abc') && doc.documentElement.classList.contains('abp-cover'), w.location.hash);
-        check('browser filtered to library', calls.some(c => c.path === 'Audiobooks/Books' && c.query.libraryId === 'abc00000000000000000000000000001'));
-        w.location.hash = '#/list?parentId=def00000000000000000000000000002&serverId=srv1';
-        await wait(300);
-        check('other libraries untouched', !calls.some(c => c.path === 'Audiobooks/Books' && c.query.libraryId === 'def00000000000000000000000000002'));
-        w.close();
-    }
-
-    // ---------------- 1.3: native book / series pages are replaced, abpNative bypasses
-    {
-        const { w, doc } = await setup('#/home');
-        await wait(500);
-        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
-        await wait(800);
-        check('book page -> plugin book page at the same URL', !!doc.querySelector('.abp-book') && w.location.hash.startsWith('#/details?id=fedc'), w.location.hash);
-        w.location.hash = '#/list?parentId=fedc0000000000000000000000000002&serverId=srv1';
-        await wait(800);
-        check('series folder -> series page (the book page went with its URL)', !!doc.querySelector('.abp-series') && !doc.querySelector('.abp-book'));
-        w.location.hash = '#/details?id=fedc0000000000000000000000000001&abpNative=1&serverId=srv1';
-        await wait(800);
-        check('abpNative keeps the native page', !doc.querySelector('.abp-book') && !doc.querySelector('.abp-series') && w.location.hash.includes('abpNative=1') && !doc.documentElement.classList.contains('abp-cover'));
-        w.close();
-    }
-
-    // ---------------- 1.3: Android back gesture closes plugin screens before leaving the app
-    {
-        const { w, doc } = await setup('#/home');
-        let exits = 0;
-        w.NavigationHelper = { goBack: () => { exits++; } };
-        await wait(1200);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(100);
-        doc.querySelector('.abp-browser [data-card-act="info"]').click();
-        await wait(150);
-        check('two pages open', doc.querySelectorAll('.abp-page').length === 2 && doc.querySelectorAll('.abp-page:not(.hide)').length === 1);
-        w.NavigationHelper.goBack();
-        await wait(300);
-        check('back closes top page only', doc.querySelectorAll('.abp-page').length === 1 && !!doc.querySelector('.abp-browser:not(.hide)') && exits === 0);
-        w.history.forward();
-        await wait(300);
-        check('forward brings the page back', !!doc.querySelector('.abp-book:not(.hide)') && doc.querySelectorAll('.abp-page').length === 2);
-        w.history.back();
-        await wait(300);
-        w.NavigationHelper.goBack();
-        await wait(300);
-        check('back closes next page', doc.querySelectorAll('.abp-page').length === 0 && exits === 0 && !doc.documentElement.classList.contains('abp-cover'));
-        w.NavigationHelper.goBack();
-        check('then back reaches the app', exits === 1);
-        w.close();
-    }
-
-    // ================================================================ 1.6
-    const posted = (calls, path) => calls.filter(c => c.type === 'POST' && c.path === path);
-
-    // ---------------- opening credits are skipped; a picked credits chapter plays
-    {
-        const { w, doc } = await setup('#/home', CRED_ROUTES);
-        const a = await addAudio(w, CRED, 10); // 10 s into the opening credits
-        await wait(2900); // a start at a place is a seek: credits wait for it to settle
-        check('opening credits skipped to chapter 1', a.currentTime === 60, a.currentTime);
-        await openQueue(w);
-        const row = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]');
-        check('credits tagged in the chapter list', row && row.classList.contains('abp-credits') && /credits/i.test(row.querySelector('.secondary').textContent));
-        const endRow = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]');
-        check('opening and end credits: listed as skipped', [row, endRow].every(r => /skipped unless picked/.test(r.querySelector('.secondary').textContent)), endRow.querySelector('.secondary').textContent);
-        row.click();
-        await wait(3200);
-        check('picked credits chapter is not skipped', a.currentTime === 0, a.currentTime);
-        w.close();
-    }
-
-    // A seek, as the element makes one (seeking, then seeked): the credits and the book's end are looked at once it has
-    // settled (right after a seek the element can still report the old place). until: what the check after it expects,
-    // waited for a little longer should the settle timer run late.
-    const seekTo = async (w, a, seconds, until) => { a.currentTime = seconds; await wait(2900); if (until) { await waitFor(until); } };
-    // DogEar asked Jellyfin to stop (its Stop on this device, or the server's): not an end of the queue.
-    const stopSent = (calls, pm) => pm.stopCalls > 0 || calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
-    // The finishes posted; -1 if one isn't marked as played (the player reached the end, not Mark played): a real listen,
-    // which Mark unplayed doesn't take back.
-    const finished = calls => {
-        const f = posted(calls, 'Audiobooks/Books/book5/Finished');
-        return f.every(c => c.query.played === 'true') ? f.length : -1;
-    };
-    const nextStarted = calls => posted(calls, 'Audiobooks/Books/book6/Play').length;
-    const upNextShown = doc => doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)');
-    // Where Jellyfin's last stop report put the book (its position when the player stopped).
-    const stoppedAt = pm => { const r = pm.reports.filter(x => x.kind === 'stopped').pop(); return r ? r.PositionTicks : null; };
-    // The credits book playing at <seconds>, once the start has settled. duration: the file's length as the element knows
-    // it (a VBR file can be shorter than Jellyfin measured); method: 'Transcode' for a transcoded stream.
-    const credBook = async (seconds, cfg, duration, method, until) => {
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {},
-            duration ? { __durations: (url, id) => (id === CRED && /Static=true/.test(url) ? duration : undefined) } : {}));
-        const a = await addAudio(t.w, CRED, seconds, { method });
-        await wait(2900);
-        if (until) {
-            await waitFor(() => until(t));
+        const A = book('a1', 30, { SupportsTranscoding: false });
+        const t = await setup({ items: { a1: A } });
+        for (const [code, type] of [[2, 'NETWORK_ERROR'], [3, 'MEDIA_DECODE_ERROR'], [4, 'MEDIA_NOT_SUPPORTED']]) {
+            const before = t.pm.errors.length;
+            await t.pm.play({ items: [A], startPositionTicks: 5 * MIN });
+            await turns();
+            t.media.advance(t.el(), 10);
+            t.media.fail(t.el(), code);
+            const e = t.pm.errors[before];
+            check('error code ' + code + ' after the start: ' + type, t.pm.errors.length === before + 1 && e.type === type && e.retried === false, t.pm.errors.slice(before));
+            check('error code ' + code + ': jellyfin-web stops, reporting where', last(t.pm.messages) === 'PlaybackError.' + type
+                && last(reportsOf(t, 'stopped')).PositionTicks === 5 * MIN + 10 * S && t.player.currentSrc() === null, last(reportsOf(t, 'stopped')));
+            await turns();
         }
-        return Object.assign(t, { a });
-    };
-
-    // ---------------- end credits skipped: up next before them, then at their start the book is finished and the next starts
+        await t.pm.play({ items: [A] });
+        await turns();
+        const before = t.pm.errors.length;
+        t.media.fail(t.el(), 1);
+        check('error code 1 (aborted) is ignored', t.pm.errors.length === before && t.player.currentSrc() !== null);
+        await t.pm.stop();
+        t.media.fail(t.el(), 2);
+        check('errors while idle are ignored', t.pm.errors.length === before);
+        done(t, 'error codes');
+    }
     {
-        const { w, calls, doc, a, pm } = await credBook(28 * 60 - 6, null, null, null, t => !!upNextShown(t.doc)); // 6 s before the end credits
-        const banner = doc.querySelector('.abp-upnext');
-        check('up next in the last seconds before the end credits', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two') && /Up next in 6 s/.test(banner.textContent), banner && banner.textContent);
-        await seekTo(w, a, 28 * 60 + 1, () => finished(calls) === 1 && nextStarted(calls) === 1); // the story is over
-        check('end credits skipped: book marked finished', finished(calls) === 1);
-        check('end credits skipped: next book started', nextStarted(calls) === 1);
-        check('end credits skipped: no stop needed (the next book replaces it)', !stopSent(calls, pm));
-        check('banner closed', !upNextShown(doc));
-        w.close();
+        // A decode error after the metadata, before it plays: browsers fire 'error' (code 3) but don't reject play()
+        // (only a source that can't play at all, code 4, rejects it), so the start jellyfin-web waits on never settles.
+        const A = book('a1', 30, { SupportsTranscoding: false });
+        const t = await setup({ items: { a1: A }, durationOf: (url, id) => (id === 'a1' ? null : undefined) });
+        let settled = false;
+        t.pm.play({ items: [A] }).then(() => { settled = true; });
+        await turns();
+        const el = t.el();
+        t.media.metadata(el, 1800, true);
+        await turns();
+        check('error before it plays: the element has its metadata, play() pending', el.readyState === 1 && !settled && t.pm.streamInfos.length === 1);
+        t.media.fail(el, 3);
+        await turns();
+        check('error before it plays (code 3): jellyfin-web hears of it (not left waiting on play())', settled && t.pm.errors.length === 1, { settled, errors: t.pm.errors });
+        done(t, 'error before playing');
     }
 
-    // ---------------- cancelled up next: finished and stopped at the end credits, nothing plays next
+    // ---------------------------------------------------------------- speed
     {
-        const { w, calls, doc, a, pm } = await credBook(28 * 60 - 6);
-        doc.querySelector('.abp-upnext [data-act="cancel"]').click();
-        check('cancel hides up next', !upNextShown(doc));
-        check('hidden up next is out of reach of focus (not only faded out)', doc.querySelector('.abp-upnext').classList.contains('hide'));
-        await seekTo(w, a, 28 * 60 - 0.3); // the end credits' start, the moment the player looks
-        check('cancelled: no next book', !nextStarted(calls));
-        check('cancelled: finished and stopped at the end credits', finished(calls) === 1 && stopSent(calls, pm) && !w.__dogearPlayer.item());
-        w.close();
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.pm.setPlaybackRate('1.5');
+        check('speed: setPlaybackRate (a string) sets the element\'s rate', el.playbackRate === 1.5 && el.defaultPlaybackRate === 1.5 && t.player.getPlaybackRate() === 1.5);
+        check('speed: pitch kept', el.preservesPitch === true);
+        check('speed: hub.rateChosen told', JSON.stringify(t.rec.rateChosen) === '[1.5]', t.rec.rateChosen);
+        t.media.advance(el, 1);
+        check('speed: reported', lastProgress(t).PlaybackRate === 1.5);
+        t.pm.increasePlaybackRate();
+        check('speed: Jellyfin\'s speed up key', t.player.getPlaybackRate() === 1.75 && el.playbackRate === 1.75);
+        t.pm.decreasePlaybackRate();
+        check('speed: and down', t.player.getPlaybackRate() === 1.5 && el.playbackRate === 1.5);
+        t.player.setPlaybackRate(0);
+        t.player.setPlaybackRate('fast');
+        check('speed: nonsense ignored', t.player.getPlaybackRate() === 1.5 && t.rec.rateChosen.length === 3);
+        t.media.finish(el);
+        await turns();
+        check('speed: kept for the next file', t.pm.streamInfos[1].item === B && el.playbackRate === 1.5 && el.preservesPitch === true, el.playbackRate);
+        t.hub.setRate(1.25);
+        check('speed: hub.setRate sets it without rateChosen', el.playbackRate === 1.25 && t.player.getPlaybackRate() === 1.25 && t.hub.rate() === 1.25 && t.rec.rateChosen.length === 3);
+        done(t, 'speed');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.pm.setPlaybackRate(2);
+        t.media.advance(el, 0.5);
+        t.pm.seek(10 * MIN);
+        await turns();
+        check('speed: kept through a transcode reload', t.pm.streamInfos.length === 2 && el.playbackRate === 2 && el.defaultPlaybackRate === 2, el.playbackRate);
+        done(t, 'speed transcode');
     }
 
-    // ---------------- auto-play off, skip on: the book ends where the end credits start
+    // ---------------------------------------------------------------- volume
     {
-        const { w, calls, a, pm } = await credBook(28 * 60 - 2, { AutoPlayNextInSeries: false });
-        check('skip on, auto-play off: nothing before the end credits', !finished(calls) && !stopSent(calls, pm));
-        await seekTo(w, a, 28 * 60 + 1, () => finished(calls) === 1 && stopSent(calls, pm));
-        check('skip on, auto-play off: finished and stopped at the end credits, nothing next', finished(calls) === 1 && stopSent(calls, pm) && !nextStarted(calls));
-        w.close();
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, settings: { volume: 0.25 } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('volume: the saved volume is applied to the element', el.volume === 0.25 && t.player.getVolume() === 63, [el.volume, t.player.getVolume()]);
+        let changes = 0;
+        t.deps.events.on(t.player, 'volumechange', () => changes++);
+        t.pm.setVolume(50);
+        check('volume: setVolume(50) uses the cubic curve', el.volume === 0.125, el.volume);
+        check('volume: saved', t.deps.appSettings.get('volume') === '0.125', t.deps.appSettings.get('volume'));
+        check('volume: one volumechange to jellyfin-web', changes === 1 && reportsOf(t, 'progress').filter(r => r.event === 'volumechange').length === 1);
+        check('volume: getVolume round-trips', t.player.getVolume() === 50);
+        await turns();
+        check('volume: the element\'s own volumechange isn\'t passed on', changes === 1);
+        t.hub.setGain(0.5);
+        await turns();
+        check('volume: hub.setGain(0.5) halves the element\'s volume', el.volume === 0.0625, el.volume);
+        check('volume: the fade isn\'t reported or saved, and getVolume is unchanged', changes === 1 && t.deps.appSettings.get('volume') === '0.125' && t.player.getVolume() === 50);
+        t.pm.setVolume(100);
+        check('volume: a volume change during a fade keeps the fade', el.volume === 0.5 && t.player.getVolume() === 100, el.volume);
+        t.hub.setGain(1);
+        check('volume: the fade undone', el.volume === 1);
+        t.pm.setMute(true);
+        check('volume: setMute mutes and fires volumechange', el.muted === true && t.player.isMuted() === true && changes === 3 && lastProgress(t).IsMuted === true);
+        t.pm.setMute(false);
+        check('volume: unmute', el.muted === false && changes === 4);
+        t.pm.setVolume(0);
+        check('volume: 0 isn\'t saved (the next start would be silent)', el.volume === 0 && t.deps.appSettings.get('volume') === '1');
+        done(t, 'volume');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, settings: { volume: 0.25 }, features: ['physicalvolumecontrol'] });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('volume: not restored where the volume is the device\'s', t.el().volume === 1 && t.player.getVolume() === 100);
+        done(t, 'volume physical');
     }
 
-    // ---------------- picked end credits play to the book's end, then the book is finished and the next starts
+    // ---------------------------------------------------------------- smart rewind
     {
-        const { w, calls, doc, pm, a } = await credBook(20 * 60);
-        await openQueue(w);
-        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click();
-        await wait(3200);
-        check('picked end credits play: not stopped, not finished at their start', a.currentTime === 28 * 60 && !stopSent(calls, pm) && !finished(calls), a.currentTime);
-        await seekTo(w, a, 30 * 60 - 6, () => !!upNextShown(doc));
-        check('picked end credits: up next counts down to the book\'s end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
-        await playToEnd(w, a);
-        check('picked end credits: at the book\'s end, finished and the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls, pm));
-        w.close();
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 60);
+        t.pm.pause();
+        await turns();
+        check('rewind: paused', el.paused === true && t.player.paused() === true && lastProgress(t).event === 'pause' && lastProgress(t).IsPaused === true);
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        check('rewind: after 2 minutes away, asks DogEar how far', JSON.stringify(t.rec.rewindAsked) === '[120000]', t.rec.rewindAsked);
+        check('rewind: goes back 10 s and plays on', el.currentTime === 650 && el.paused === false && t.hub.position() === 650 * S, el.currentTime);
+        t.pm.pause();
+        await turns();
+        t.clock(2000);
+        t.pm.unpause();
+        await turns();
+        check('rewind: not after a short pause', el.currentTime === 650 && t.rec.rewindAsked.length === 2, el.currentTime);
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.seek(12 * MIN);
+        await turns();
+        t.pm.unpause();
+        await turns();
+        check('rewind: none after a seek made while paused', el.currentTime === 720 && t.rec.rewindAsked.length === 2, { t: el.currentTime, asked: t.rec.rewindAsked });
+        t.pm.pause();
+        await turns();
+        t.clock(300000);
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('rewind: none at the start of a new file', t.rec.rewindAsked.length === 2 && t.hub.position() === 0 && el.currentTime === 0, { asked: t.rec.rewindAsked, t: el.currentTime });
+        t.media.advance(el, 100);
+        t.media.finish(el);
+        await turns();
+        check('rewind: none after a file ends', t.rec.rewindAsked.length === 2);
+        done(t, 'rewind direct');
+    }
+    {
+        // Paused before the element knows the file's length: its own seek to the start, once it does, is no seek of the
+        // listener's, so the pause still counts.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? null : undefined) });
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.player.pause(); // as jellyfin-web's pause does (the fake's acts only once a play has landed)
+        await turns();
+        t.media.metadata(el, 1800);
+        await turns();
+        check('rewind (paused before the start): at the start', el.currentTime === 600 && el.paused === true, { t: el.currentTime, paused: el.paused });
+        t.clock(120000);
+        t.player.unpause();
+        await turns();
+        check('rewind (paused before the start): the pause still counts', JSON.stringify(t.rec.rewindAsked) === '[120000]' && el.currentTime === 590, { asked: t.rec.rewindAsked, t: el.currentTime });
+        done(t, 'rewind paused before the start');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 59.5);
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        const change = t.pm.changes[0];
+        check('rewind (transcode): asks jellyfin-web for a stream 10 s back', change && change.ticks === 650 * S && last(t.pm.streamInfos).playerStartPositionTicks === 650 * S, change && change.ticks);
+        check('rewind (transcode): playing from there', t.hub.position() === 650 * S && t.player.paused() === false, t.hub.position());
+        done(t, 'rewind transcode');
     }
 
-    // ---------------- next chapter on the last chapter: the book ends (the end credits are skipped, not picked)
+    // ---------------------------------------------------------------- crossOrigin
     {
-        const { w, calls, doc, pm } = await credBook(20 * 60, { AutoPlayNextInSeries: false });
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="next"]').click();
-        await wait(300);
-        check('next chapter into skipped end credits: finished and stopped, the credits not played', finished(calls) === 1 && stopSent(calls, pm) && stoppedAt(pm) === 20 * MIN, stoppedAt(pm));
-        w.close();
-    }
-    {
-        const { w, calls, doc, pm } = await credBook(20 * 60);
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="next"]').click();
-        await wait(300);
-        check('next chapter into skipped end credits: finished, then the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls, pm));
-        w.close();
-    }
-
-    // ---------------- skip off: the end credits play; up next in the book's last seconds; the next book starts at its end
-    const PLAY_CREDITS = { SkipCredits: false };
-    {
-        const { w, calls, doc, pm, a } = await credBook(28 * 60 - 6, PLAY_CREDITS); // 6 s before the end credits
-        check('skip off: no up next before the end credits', !upNextShown(doc));
-        await seekTo(w, a, 28 * 60 + 1); // into the end credits
-        check('skip off: end credits play (not stopped)', a.currentTime === 28 * 60 + 1 && !stopSent(calls, pm), a.currentTime);
-        check('skip off: the book is not over at the end credits (not finished, no next book)', !finished(calls) && !nextStarted(calls));
-        await seekTo(w, a, 30 * 60 - 6, () => !!upNextShown(doc)); // the end credits' last seconds
-        const banner = doc.querySelector('.abp-upnext');
-        check('skip off: up next shown in the book\'s last seconds', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
-        await playToEnd(w, a);
-        check('skip off: played to the end, book marked finished', finished(calls) === 1);
-        check('skip off: played to the end, next book started', nextStarted(calls) === 1);
-        check('skip off: banner closed', !upNextShown(doc));
-        w.close();
-    }
-    {
-        const { w, calls, doc, pm, a } = await credBook(30 * 60 - 6, PLAY_CREDITS);
-        doc.querySelector('.abp-upnext [data-act="cancel"]').click();
-        await playToEnd(w, a);
-        check('skip off, cancelled: the end credits play out, finished at the end, no stop sent, nothing next', finished(calls) === 1 && !stopSent(calls, pm) && !nextStarted(calls));
-        w.close();
+        const A = book('a1', 30), R = book('r1', 30, { IsRemote: true }), C = book('c1', 30);
+        const t = await setup({ items: { a1: A, r1: R, c1: C } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('crossOrigin: anonymous for the server\'s own files', el.getAttribute('crossorigin') === 'anonymous');
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('crossOrigin: none for a remote source', t.pm.streamInfos[1].mediaSource.IsRemote === true && el.getAttribute('crossorigin') === null);
+        await t.pm.play({ items: [C] });
+        await turns();
+        check('crossOrigin: anonymous again after it', el.getAttribute('crossorigin') === 'anonymous');
+        done(t, 'crossOrigin');
     }
 
-    // ---------------- a moment a check waits for comes while the player is being looked at: still woken for
-    // (a busy machine's timer fires a little early, and the clock has passed the moment by the time the next wake is
-    // set): the settle after a seek into the book's last seconds still shows up next, not 5 s later at the book's end.
+    // ---------------------------------------------------------------- for DogEar (the hub)
     {
-        const { w, doc, a } = await credBook(28 * 60 + 1, PLAY_CREDITS);
-        const realNow = w.Date.now.bind(w.Date), setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w);
-        let skew = 0, early = false, bump = false;
-        w.Date.now = () => realNow() + skew;
-        w.setTimeout = (fn, ms, ...args) => {
-            if (!early && ms > 2000 && ms <= 2500) { // the settle's wake: fired 5 ms early, the clock 10 ms on just after
-                early = true;
-                return setT(() => { bump = true; fn(...args); }, ms - 5);
+        const A = book('a1', 30), T = book('t1', 30);
+        const t = await setup({ items: { a1: A, t1: T }, pm: { answer: item => (item.Id === 't1' ? 'Transcode' : undefined) } });
+        check('hub: no voice boost before there is an element', t.hub.boost(true, true) === false);
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        check('hub: item() and element()', t.hub.item() === A && el && el.tagName === 'AUDIO');
+        check('hub: position() and fileLength()', t.hub.position() === 10 * MIN && t.hub.fileLength() === 1800 * S);
+        t.hub.seek(15 * MIN);
+        check('hub: seek() in direct play moves the element', el.currentTime === 900 && t.pm.changes.length === 0);
+        await turns();
+        check('hub: seek() lands', t.hub.position() === 15 * MIN);
+        await t.pm.play({ items: [T], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.advance(el, 0.5);
+        t.hub.seek(20 * MIN);
+        await turns();
+        check('hub: seek() in a transcode asks jellyfin-web for a new stream', t.pm.changes.length === 1 && t.pm.changes[0].ticks === 20 * MIN && t.hub.position() === 20 * MIN);
+        check('hub: fileLength() 0 for a transcode', t.hub.fileLength() === 0);
+        check('hub: log() hook gets the player\'s events', t.rec.logs.some(l => l.event === 'player play'));
+        done(t, 'hub');
+    }
+    {
+        const A = book('a1', 30), B = book('b2', 30);
+        const t = await setup({ items: { a1: A, b2: B } });
+        t.audio.initialState = 'suspended';
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('boost: available', t.hub.boostAvailable() === true);
+        check('boost: off with no sound path is fine', t.hub.boost(false, false) === true && t.audio.contexts.length === 0);
+        check('boost: not without a tap the first time, and no AudioContext made', t.hub.boost(true, false) === false && t.audio.contexts.length === 0 && t.hub.boostOn() === false && t.hub.contextState() === 'none');
+        check('boost: from a tap: on', t.hub.boost(true, true) === true && t.hub.boostOn() === true);
+        check('boost: one sound path through AudioContext\'s createMediaElementSource', t.audio.contexts.length === 1 && t.audio.sources === 1 && t.audio.sourceNodes[0].mediaElement === t.el());
+        check('boost: a suspended context is resumed', t.audio.resumes === 1 && t.hub.contextState() === 'running');
+        const source = t.audio.sourceNodes[0];
+        check('boost: the compressor is in', JSON.stringify(t.audio.route(source)) === JSON.stringify(['source', 'gain', 'compressor', 'gain', 'gain', 'gain', 'destination']), t.audio.route(source));
+        check('boost: off takes it out', t.hub.boost(false) === true && t.hub.boostOn() === false
+            && JSON.stringify(t.audio.route(source)) === JSON.stringify(['source', 'gain', 'gain', 'gain', 'destination']), t.audio.route(source));
+        check('boost: the path stays', t.audio.sources === 1 && t.audio.contexts.length === 1);
+        check('boost: on again without a tap', t.hub.boost(true, false) === true && t.hub.boostOn() === true && t.audio.sources === 1
+            && t.audio.route(source).includes('compressor'));
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('boost: the next file keeps the path and the boost', t.audio.sources === 1 && t.audio.contexts.length === 1 && t.audio.route(source).includes('compressor') && t.hub.boostOn() === true);
+        done(t, 'boost');
+    }
+    {
+        const t = await setup({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1', items: { a1: book('a1', 30) } });
+        await t.pm.play({ items: [book('a1', 30)] });
+        await turns();
+        check('boost (iOS): not available', t.hub.boostAvailable() === false && t.hub.boost(true, true) === false && t.audio.contexts.length === 0);
+        done(t, 'boost iOS');
+    }
+    {
+        const t = await setup({ beforeLoad: w => { delete w.AudioContext; } });
+        await t.pm.play({ items: [book('a1', 30)] });
+        await turns();
+        check('boost (no Web Audio): not available', t.hub.boostAvailable() === false && t.hub.boost(true, true) === false);
+        done(t, 'boost no Web Audio');
+    }
+    {
+        // Safari ignores an element's volume once it is routed into Web Audio: the volume goes on the path too.
+        const t = await setup({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15' });
+        await t.pm.play({ items: [book('a1', 30)] });
+        await turns();
+        check('boost (Safari): available on a Mac', t.hub.boostAvailable() === true && t.hub.boost(true, true) === true);
+        const volumeNode = t.audio.sourceNodes[0].out[0].out[0].out[0].out[0].out[0]; // source, input, compressor, make-up, output, volume
+        t.pm.setVolume(50);
+        check('boost (Safari): the volume on the path', volumeNode && volumeNode.kind === 'gain' && volumeNode.gain.value === 0.125, volumeNode && volumeNode.gain.value);
+        t.hub.setGain(0.5);
+        check('boost (Safari): the fade on the path', volumeNode.gain.value === 0.0625);
+        t.pm.setMute(true);
+        check('boost (Safari): muted on the path', volumeNode.gain.value === 0);
+        done(t, 'boost Safari');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: the sound path's sleep
+    const logged = (t, event) => t.rec.logs.filter(l => l.event === 'player ' + event);
+    const click = (w, target) => (target || w.document.body).dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    {
+        // Android suspends the context when something else takes the audio, and never wakes it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        const ctx = t.audio.contexts[0];
+        const resumes = t.audio.resumes;
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: woken when its context falls asleep while the element plays', ctx.state === 'running' && t.audio.resumes === resumes + 1
+            && logged(t, 'sound path woken').some(l => l.data.reason === 'asleep while playing'), logged(t, 'sound path woken'));
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: not again within 3 s (a context the system keeps taking makes no loop)', ctx.state === 'suspended' && t.audio.resumes === resumes + 1);
+        t.clock(3000);
+        await turns();
+        check('sleep: woken once the 3 s are up', ctx.state === 'running' && t.audio.resumes === resumes + 2);
+        t.audio.resumeRefused = true;
+        t.clock(5000);
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: a resume Android refuses leaves it asleep', ctx.state === 'suspended');
+        t.audio.resumeRefused = false;
+        click(t.w);
+        await turns();
+        check('sleep: woken at the next tap', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'tap'));
+        const afterTap = t.audio.resumes;
+        click(t.w);
+        await turns();
+        check('sleep: a tap once awake does nothing', t.audio.resumes === afterTap);
+        t.player.pause();
+        await turns();
+        t.clock(5000);
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: left asleep while paused', ctx.state === 'suspended' && t.audio.resumes === afterTap);
+        t.player.unpause();
+        await turns();
+        check('sleep: woken when the element plays again', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'play'));
+        t.audio.resumeRefused = true;
+        t.clock(5000);
+        t.audio.sleep(ctx);
+        await turns();
+        t.audio.resumeRefused = false;
+        t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
+        await turns();
+        check('sleep: woken when the page comes back to the front', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'back in front'));
+        check('sleep: hub.wake() false while awake', t.hub.wake('play pressed') === false);
+        ctx.suspend();
+        check('sleep: hub.wake() wakes it (DogEar\'s Play, a start that looks frozen)', t.hub.wake('play pressed') === true && ctx.state === 'running');
+        done(t, 'sleep');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('sleep: hub.wake() false without a sound path', t.hub.wake('play pressed') === false && t.audio.resumes === 0);
+        done(t, 'sleep no path');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: the Android app's audio output
+    {
+        const A = book('a1', 30), R = book('r1', 30, { IsRemote: true });
+        const t = await setup({ items: { a1: A, r1: R }, android: true });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('app route: the element goes through Web Audio once it plays', t.audio.contexts.length === 1 && t.audio.sources === 1
+            && t.audio.sourceNodes[0].mediaElement === el && logged(t, 'routed for the low-latency output').length === 1);
+        check('app route: straight through (the boost off)', JSON.stringify(t.audio.route(t.audio.sourceNodes[0])) === JSON.stringify(['source', 'gain', 'gain', 'gain', 'destination'])
+            && t.hub.boostOn() === false && t.hub.contextState() === 'running', t.audio.route(t.audio.sourceNodes[0]));
+        check('app route: the voice boost then needs no tap and makes no new context', t.hub.boost(true, false) === true && t.hub.boostOn() === true
+            && t.audio.contexts.length === 1 && t.audio.sources === 1);
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('app route: once routed, a remote source asks for CORS too (else it would reach the path as silence)', el.getAttribute('crossorigin') === 'anonymous');
+        done(t, 'app route');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: not in a browser', t.audio.contexts.length === 0 && t.audio.sources === 0);
+        done(t, 'app route browser');
+    }
+    {
+        // A context made without a tap that doesn't run yet: built at the next tap that runs it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.audio.initialState = 'suspended';
+        t.audio.resumeRefused = true;
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: not built in a context that doesn\'t run', t.audio.contexts.length === 1 && t.audio.sources === 0);
+        t.audio.resumeRefused = false;
+        click(t.w);
+        await turns();
+        check('app route: built once a tap runs it', t.audio.sources === 1 && t.hub.contextState() === 'running');
+        t.media.advance(t.el(), 1);
+        await t.pm.stop();
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: once only', t.audio.contexts.length === 1 && t.audio.sources === 1);
+        done(t, 'app route suspended');
+    }
+    {
+        const R = book('r1', 30, { IsRemote: true }), A = book('a1', 30);
+        const t = await setup({ items: { r1: R, a1: A }, android: true });
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('app route: not for a remote source fetched without CORS', t.el().getAttribute('crossorigin') === null && t.audio.contexts.length === 0);
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: routed with the next file of the server\'s', t.audio.sources === 1);
+        done(t, 'app route remote');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('app route: never where Web Audio is off limits (iOS)', t.audio.contexts.length === 0);
+        done(t, 'app route iOS');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: a book started without a tap
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        check('app autoplay: refused, it waits paused', el.paused === true && t.hub.item() === A && t.pm.errors.length === 0);
+        t.media.playRejects = null;
+        const button = t.w.document.createElement('button');
+        t.w.document.body.appendChild(button);
+        click(t.w, button);
+        await turns();
+        check('app autoplay: a tap on a control is the control\'s', el.paused === true);
+        const key = new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+        t.w.document.body.dispatchEvent(key);
+        await turns();
+        check('app autoplay: nor does a key that goes back start it', el.paused === true);
+        const div = t.w.document.createElement('div');
+        t.w.document.body.appendChild(div);
+        click(t.w, div);
+        await turns();
+        check('app autoplay: the next tap elsewhere starts it', el.paused === false && logged(t, 'started at a tap').length === 1);
+        click(t.w, div);
+        await turns();
+        check('app autoplay: once', logged(t, 'started at a tap').length === 1);
+        done(t, 'app autoplay');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, android: true });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        t.media.playRejects = null;
+        click(t.w);
+        await turns();
+        check('app autoplay: not once it was stopped', t.el().paused === true && t.hub.item() === null && logged(t, 'started at a tap').length === 0);
+        done(t, 'app autoplay stopped');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.playRejects = null;
+        click(t.w);
+        await turns();
+        check('app autoplay: a browser leaves it to the listener\'s Play', t.el().paused === true);
+        done(t, 'app autoplay browser');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: a leftover player after a video
+    {
+        // The Android app: a video started while a book plays goes to the app's own player, which never becomes current.
+        // The book is the first play since the page loaded, when playbackManager has no _currentPlayer yet.
+        const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
+        const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
+        check('leftover: a fresh page\'s playbackManager has no current player yet', !('_currentPlayer' in t.pm));
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.advance(t.el(), 5);
+        await t.pm.play({ items: [V] });
+        await turns();
+        check('leftover: the video plays in the app\'s player, this one stopped', t.pm.videoPlays.length === 1 && t.hub.item() === null);
+        check('leftover: and is left current with nothing loaded (jellyfin-web #8900)', t.pm.getCurrentPlayer() === t.player);
+        t.clock(3000);
+        check('leftover: let go 3 s later', t.pm.getCurrentPlayer() === null && logged(t, 'let go of the leftover player').length === 1);
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('leftover: the next book plays', t.pm.failedPlays.length === 0 && t.hub.item() === B && t.el().paused === false, t.pm.failedPlays);
+        done(t, 'leftover idle');
+    }
+    {
+        const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
+        const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [V] });
+        await turns();
+        await t.pm.play({ items: [B] }); // within the 3 s
+        await turns();
+        check('leftover: let go before the next play (which would fail inside jellyfin-web)', t.pm.failedPlays.length === 0 && t.hub.item() === B
+            && logged(t, 'let go of the leftover player').some(l => l.data === 'before play'), t.pm.failedPlays);
+        done(t, 'leftover before play');
+    }
+    {
+        // Every change of item looks leftover for a moment: never judged while a play is under way.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let during = null;
+        t.deps.events.on(t.pm, 'playbackstop', () => {
+            if (during === null) {
+                t.clock(5000); // the look after A's play falls due here, with A stopped and B not yet set
+                during = t.pm.getCurrentPlayer();
+                t.pm.play({ items: [B] }); // and a play asked for now (a second tap) looks before it too
+                during = during === t.pm.getCurrentPlayer() ? during : 'let go';
             }
-            return setT(fn, ms, ...args);
-        };
-        w.clearTimeout = id => {
-            if (bump) { bump = false; skew += 10; } // scheduleWake clears the old timer just before it reads the clock
-            return clearT(id);
-        };
-        a.currentTime = 30 * 60 - 6;
-        await wait(2900);
-        check('a moment come while looking: up next in the book\'s last seconds after the settle', early && !!upNextShown(doc), { early, shown: !!upNextShown(doc) });
-        w.close();
-    }
-
-    // ---------------- a last file shorter than Jellyfin measured (VBR): its end is the book's end; a stop there isn't
-    {
-        const { w, calls, doc, a } = await credBook(29 * 60, PLAY_CREDITS, 29 * 60 + 30); // the file ends 30 s before the measured length
-        await seekTo(w, a, 29 * 60 + 24, () => !!upNextShown(doc));
-        check('last file shorter than measured: Up next counts down to its real end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
-        await playToEnd(w, a);
-        check('last file shorter than measured: its end finishes the book and starts the next', finished(calls) === 1 && nextStarted(calls) === 1);
-        w.close();
-    }
-    {
-        // A transcode from 14:00 whose stream ends a minute in (the transcode stopped, the server restarting).
-        const { w, calls, pm, a } = await credBook(14 * 60, null, null, 'Transcode');
-        await playToEnd(w, a, 60);
-        check('an end far short of the measured length (the stream cut short): not finished, nothing next', !finished(calls) && !nextStarted(calls));
-        check('the stream cut short: jellyfin-web asks for a new one from there', pm.errors.length === 1 && pm.errors[0].retried && pm.errors[0].ticks === 15 * MIN, JSON.stringify(pm.errors));
-        w.close();
-    }
-    {
-        const { w, calls, pm, a } = await credBook(29 * 60, PLAY_CREDITS);
-        await seekTo(w, a, 29 * 60 + 30);
-        pm.stop(); // the listener's Stop there (Jellyfin's bar, the notification): no end from the element
-        await wait(400);
-        check('skip off: a stop in the end credits, short of the end: not finished, nothing next', !finished(calls) && !nextStarted(calls));
-        w.close();
-    }
-
-    // ---------------- auto-play off and skip off: credits play, nothing else happens
-    {
-        const { w, calls } = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: { SkipCredits: false, AutoPlayNextInSeries: false } }));
-        const a = await addAudio(w, CRED, 10);
-        await wait(2900);
-        check('skip off: opening credits play', a.currentTime === 10, a.currentTime);
-        a.currentTime = 28 * 60 + 2; // a seek into the end credits
-        await wait(2900);
-        check('skip off: end credits play', a.currentTime === 28 * 60 + 2, a.currentTime);
-        check('auto-play off: nothing at the credits', !posted(calls, 'Audiobooks/Books/book5/Finished').length && !posted(calls, 'Audiobooks/Books/book6/Play').length);
-        w.close();
-    }
-
-    // ---------------- smart rewind after a pause, however it was resumed (the player asks DogEar how far)
-    {
-        const { w } = await setup('#/home', CRED_ROUTES);
-        let now = Date.now();
-        w.Date.now = () => now;
-        const a = await addAudio(w, CRED, 5 * 60);
-        await wait(1300);
-        a.pause();
-        await wait(1200);
-        now += 2 * 60 * 1000; // two minutes away
-        a.play();               // e.g. from the lock screen
-        await wait(1200);
-        check('smart rewind: 5 s after two minutes', a.currentTime === 5 * 60 - 5, a.currentTime);
-        a.pause();
-        await wait(1200);
-        now += 3 * 1000; // a moment
-        a.play();
-        await wait(1200);
-        check('smart rewind: nothing after a moment', a.currentTime === 5 * 60 - 5, a.currentTime);
-        w.close();
-    }
-
-    // ---------------- library browser: collapsible groups, remembered, expand/collapse all, narrator grouping
-    {
-        const { w, calls, doc } = await setup('#/home', { 'Audiobooks/Books': [Object.assign({}, single.Book, { Narrators: ['Ray Porter'], Genres: ['Sci-Fi'] }), Object.assign({}, multi.Book, { Narrators: ['Michael Kramer'], Genres: ['Fantasy'] })] });
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        let b = doc.querySelector('.abp-browser');
-        b.querySelector('[data-act="group"]').click();
-        await wait(30);
-        await pick(doc, 'author');
-        const head = () => doc.querySelector('.abp-browser [data-group="Andy Weir"]');
-        head().click();
-        check('group collapses', head().closest('.abp-group').classList.contains('abp-collapsed') && !head().closest('.abp-group').querySelector('.abp-card'));
-        check('collapsed group remembered', JSON.parse(w.localStorage.getItem('abp.browser.collapsed.author')).indexOf('Andy Weir') >= 0);
-        w.history.back();
-        await wait(300);
-        check('back closes the library page', !doc.querySelector('.abp-browser'));
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        check('still collapsed when reopened', head().getAttribute('aria-expanded') === 'false');
-        head().click();
-        check('expands again with its cards', head().getAttribute('aria-expanded') === 'true' && !!head().closest('.abp-group').querySelector('.abp-card'));
-        b = doc.querySelector('.abp-browser');
-        b.querySelector('[data-act="collapse-all"]').click();
-        check('collapse all', b.querySelectorAll('.abp-group.abp-collapsed').length === 2 && !b.querySelector('.abp-card'));
-        b.querySelector('.abp-filter').value = 'final';
-        b.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
-        await wait(200);
-        check('search shows matches even in collapsed groups', b.querySelectorAll('.abp-card').length === 1);
-        b.querySelector('.abp-filter').value = '';
-        b.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
-        await wait(200);
-        b.querySelector('[data-act="expand-all"]').click();
-        check('expand all', !b.querySelector('.abp-group.abp-collapsed') && b.querySelectorAll('.abp-card').length === 2);
-        b.querySelector('[data-act="group"]').click();
-        await wait(30);
-        await pick(doc, 'narrator');
-        await wait(100);
-        check('narrator grouping asks for people', calls.some(c => c.path === 'Audiobooks/Books' && c.query.people === 'true'));
-        check('grouped by narrator', !!b.querySelector('[data-group="Ray Porter"]') && !!b.querySelector('[data-group="Michael Kramer"]'));
-        b.querySelector('[data-act="group"]').click();
-        await wait(30);
-        await pick(doc, 'genre');
-        check('grouped by genre', !!b.querySelector('[data-group="Sci-Fi"]') && !!b.querySelector('[data-group="Fantasy"]'));
-        w.close();
-    }
-
-    // ---------------- series page lists books missing from the library
-    {
-        const { w, doc } = await setup('#/home', {
-            'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }, { Sequence: '8', Title: 'Ghostbloods', Upcoming: true }],
-            'Audiobooks/Books': [multi.Book]
         });
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="info"]').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="series"]').click();
-        await wait(200);
-        const rows = [...doc.querySelectorAll('.abp-series .abp-missing-row')].map(r => r.textContent);
-        check('missing books listed', rows.length === 2 && rows[0].includes('The Well of Ascension') && /coming/i.test(rows[1]), rows.join(' | '));
-        check('no New badge on a book that isn\'t new', !doc.querySelector('.abp-series .abp-new-badge'));
-        w.close();
-    }
-
-    // ---------------- links from the health report open the book
-    {
-        const hex = 'dddd4444dddd4444dddd4444dddd4444';
-        const { w, doc } = await setup('#/home?abpBook=' + hex, { ['Audiobooks/Books/' + hex]: Object.assign({}, single, { Book: Object.assign({}, single.Book, { Id: hex }) }) });
-        await wait(800);
-        check('health link opens the book', !!doc.querySelector('.abp-book') && !w.location.hash.includes('abpBook'), w.location.hash);
-        w.close();
-    }
-
-    // ---------------- voice boost: the player's own sound path, built from a tap, switched per book
-    {
-        const { w, doc, calls, media, hub } = await setup('#/home', { __audio: true, __cfg: CFG16 });
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        check('no sound path until the listener asks', media.audio.contexts.length === 0 && hub.contextState() === 'none');
-        await openQueue(w);
-        const btn = doc.querySelector('.abp-player [data-act="boost"]');
-        check('boost button offered', !!btn);
-        btn.click();
-        const path = () => media.audio.route(media.audio.sourceNodes[0]).join(' > ');
-        check('boost on: the player\'s sound path, built from the tap, with the compressor in', media.audio.contexts.length === 1 && hub.boostOn()
-            && path() === 'source > gain > compressor > gain > gain > gain > destination' && btn.classList.contains('buttonActive'), path());
-        const boostSaves = () => calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Settings').map(c => c.body.Boost);
-        check('boost remembered per book, on the server', boostSaves().join() === 'true' && w.localStorage.getItem('abp.boost.book1') === null, boostSaves().join());
-        btn.click();
-        check('boost off: straight through, remembered', !hub.boostOn() && path() === 'source > gain > gain > gain > destination' && boostSaves().join() === 'true,false', path());
-        check('one sound path, kept', media.audio.contexts.length === 1 && media.audio.sources === 1);
-        w.close();
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('leftover: not let go during a change of item', during === t.player && logged(t, 'let go of the leftover player').length === 0);
+        t.clock(5000);
+        check('leftover: nor once the new item plays', t.pm.getCurrentPlayer() === t.player && t.hub.item() === B && logged(t, 'let go of the leftover player').length === 0);
+        await t.pm.stop();
+        t.clock(5000);
+        check('leftover: nothing to do after a plain stop', t.pm.getCurrentPlayer() === null && logged(t, 'let go of the leftover player').length === 0);
+        done(t, 'leftover change');
     }
     {
-        const { w, doc } = await setup('#/home');
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        await openQueue(w);
-        check('no Web Audio: no boost button', !doc.querySelector('.abp-player [data-act="boost"]'));
-        w.close();
-    }
-
-    // ---------------- combine or convert from the book's ⋮ menu (admins)
-    // Opens a book's Combine screen from its page; returns the screen and the menu entry's text.
-    const openCombineScreen = async (doc, id) => {
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="' + id + '"] [data-card-act="info"]').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        const entry = [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="combine"]');
-        const label = entry ? entry.textContent : '';
-        await pick(doc, 'combine');
-        await wait(150);
-        return { box: doc.querySelector('.abp-combine-dialog .abp-combine'), label };
-    };
-    const checkedOf = (box, attr) => [...box.querySelectorAll('[' + attr + '][aria-checked="true"]')].map(b => b.getAttribute(attr));
-    const choose = async (box, attr, value) => { box.querySelector('[' + attr + '="' + value + '"]').click(); await wait(30); };
-    const combineButton = box => box.querySelector('[data-act="combine"]');
-    {
-        const { w, calls, doc } = await setup('#/home', {
-            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
-            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 },
-            'Audiobooks/Books': [multi.Book]
-        });
-        await wait(900);
-        const { box, label } = await openCombineScreen(doc, 'book2');
-        check('combine: the menu entry of a multi-file book', /Combine or convert/.test(label), label);
-        check('combine offered for multi-file books', box && box.textContent.includes('3 files (MP3)') && !!combineButton(box));
-        check('combine: one file in AAC by default for MP3 files', checkedOf(box, 'data-one').join() === 'true' && checkedOf(box, 'data-format').join() === 'aac' &&
-            combineButton(box).textContent === 'Combine into one m4b' && !combineButton(box).disabled, combineButton(box).textContent);
-        const mp3 = () => box.querySelector('[data-format="mp3"]');
-        check('combine: the current format is marked, and can still be combined into', /Current/.test(mp3().textContent) && !mp3().disabled &&
-            !/Current/.test(box.querySelector('[data-format="aac"]').textContent));
-        check('combine: three formats with what they mean', box.querySelectorAll('[data-format]').length === 3 && /smallest files/.test(box.querySelector('[data-format="opus"]').textContent) &&
-            /chapter tags/.test(mp3().textContent));
-        await choose(box, 'data-one', 'false');
-        check('combine: keeping the files drops the default format', checkedOf(box, 'data-format').length === 0 && combineButton(box).disabled && combineButton(box).textContent === 'Pick a format');
-        check('combine: files already in a format can\'t be converted to it', mp3().disabled && !box.querySelector('[data-format="opus"]').disabled);
-        await choose(box, 'data-one', 'true');
-        check('combine: one file again brings the default back', checkedOf(box, 'data-format').join() === 'aac');
-        await choose(box, 'data-format', 'opus');
-        check('combine: a picked format names the result', checkedOf(box, 'data-format').join() === 'opus' && combineButton(box).textContent === 'Combine into one Opus m4b');
-        check('combine: the picked row keeps the focus', doc.activeElement === box.querySelector('[data-format="opus"]'));
-        await choose(box, 'data-one', 'false');
-        check('combine: a picked format stays when keeping the files', checkedOf(box, 'data-format').join() === 'opus' && combineButton(box).textContent === 'Convert to Opus');
-        combineButton(box).click();
-        await wait(50);
-        const ask = doc.querySelector('.abp-confirm .text').textContent;
-        check('combine: asks first, saying it takes time', /Convert the files of "The Final Empire" to Opus\?/.test(ask) && /few minutes/.test(ask), ask);
-        doc.querySelector('.abp-confirm [data-id="ok"]').click();
-        await wait(150);
-        const sent = posted(calls, 'Audiobooks/Books/book2/Combine');
-        check('combine started', sent.length === 1);
-        check('combine: sends the files and the format', sent.length === 1 && sent[0].body.OneFile === false && sent[0].body.Format === 'opus', JSON.stringify(sent[0] && sent[0].body));
-        w.close();
-    }
-    {
-        // a book of Opus files is combined in Opus (copied, so quickly)
-        const { w, doc } = await setup('#/home', {
-            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
-            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['opus'], OriginalFiles: 0, OriginalBytes: 0 },
-            'Audiobooks/Books': [multi.Book]
-        });
-        await wait(900);
-        const { box } = await openCombineScreen(doc, 'book2');
-        check('combine: Opus files are combined in Opus by default', checkedOf(box, 'data-format').join() === 'opus' && combineButton(box).textContent === 'Combine into one Opus m4b');
-        combineButton(box).click();
-        await wait(50);
-        const ask = doc.querySelector('.abp-confirm .text').textContent;
-        check('combine: joining without re-encoding isn\'t said to take long', /into one Opus m4b\?$/.test(ask), ask);
-        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
-        w.close();
-    }
-    {
-        // a one-file book is converted: no format until one is picked, and the server's reason is shown when it says no
-        const { w, calls, doc } = await setup('#/home', {
-            'Audiobooks/Books/book1/Edit': { ItemId: 'book1', Title: 'Project Hail Mary', FolderTitle: 'Project Hail Mary', Genres: [], Narrators: [] },
-            'Audiobooks/Books/book1/Combine': { State: 'none', FileCount: 1, CannotCombine: 'The book is already one file.', CannotConvert: null, Codecs: ['aac'], OriginalFiles: 0, OriginalBytes: 0 },
-            'Audiobooks/Books': [single.Book]
-        });
-        const ajax = w.ApiClient.ajax;
-        w.ApiClient.ajax = req => {
-            if (req.type === 'POST' && /\/Combine$/.test(req.url)) {
-                calls.push({ type: 'POST', path: 'Audiobooks/Books/book1/Combine', body: JSON.parse(req.data), dataType: req.dataType });
-                return Promise.reject({ status: 400, json: () => Promise.resolve({ State: 'failed', Message: 'The book is playing. Stop it first.' }) });
+        // A file played to its end with the next one queued: jellyfin-web goes on with nextTrack (not play), and this
+        // player looks leftover between the two as well.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        let stops = 0;
+        t.deps.events.on(t.pm, 'playbackstop', () => {
+            if (++stops === 2) {
+                t.clock(5000); // A ended, and stopped again for B; B not yet set
             }
-            return ajax(req);
-        };
-        await wait(900);
-        const { box, label } = await openCombineScreen(doc, 'book1');
-        check('convert: the menu entry of a one-file book', /Convert format/.test(label) && !/Combine/.test(label), label);
-        check('convert: a one-file book has no choice of files', box && box.textContent.includes('one file (AAC)') && !box.querySelector('[data-one]'));
-        check('convert: no format until one is picked', checkedOf(box, 'data-format').length === 0 && combineButton(box).disabled && combineButton(box).textContent === 'Pick a format');
-        check('convert: not to the format it is in', box.querySelector('[data-format="aac"]').disabled && /Current/.test(box.querySelector('[data-format="aac"]').textContent));
-        await choose(box, 'data-format', 'mp3');
-        check('convert: a picked format', !combineButton(box).disabled && combineButton(box).textContent === 'Convert to MP3');
-        combineButton(box).click();
-        await wait(50);
-        const ask = doc.querySelector('.abp-confirm .text').textContent;
-        check('convert: asks first', /^Convert "Project Hail Mary" to MP3\?/.test(ask), ask);
-        doc.querySelector('.abp-confirm [data-id="ok"]').click();
-        await wait(150);
-        const sent = posted(calls, 'Audiobooks/Books/book1/Combine');
-        check('convert: sends one file kept, the format, and reads the answer as JSON', sent.length === 1 && sent[0].body.OneFile === false && sent[0].body.Format === 'mp3' && sent[0].dataType === 'json',
-            JSON.stringify(sent[0]));
-        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
-        check('convert: the server\'s reason when it says no', /The book is playing\. Stop it first\./.test(toasts) && !combineButton(box).disabled, toasts);
-        w.close();
-    }
-
-    // ================================================================ 1.6.1: reaching the player reliably
-    // Opens the library and presses a book's play button.
-    const playFromLibrary = async (doc, id) => {
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="' + id + '"] [data-card-act="play"]').click();
-    };
-
-    // ---------------- Android: the app's own player starts the book (jellyfin-web's playbackManager), no server round trip
-    {
-        const { w, calls, doc, pm, hub } = await setup('#/home');
-        w.NavigationHelper = { goBack() {}, playbackManager: pm }; // the app hands the page jellyfin-web's own
-        const plays = recordPlays(pm);
-        await wait(900);
-        await playFromLibrary(doc, 'book2');
-        await wait(400);
-        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
-        check('android: server only plans', play && play.query.deliver === 'false');
-        check('android: started locally', plays.length === 1 && plays[0].ids.length === 3 && plays[0].serverId === 'srv1' && plays[0].startIndex === 0, JSON.stringify(plays));
-        check('android: playing on DogEar\'s player', hub.item() && hub.item().Id === multiFiles[0].ItemId);
-        await wait(1300);
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="stop"]').click();
-        check('android: stop is local', pm.stopCalls === 1 && !hub.item() && !calls.some(c => c.path === 'Audiobooks/Control'));
-        await wait(8200);
-        check('android: no retry once it started', plays.length === 1);
-        w.close();
-    }
-
-    // ---------------- browsers: DogEar's player hands DogEar jellyfin-web's playbackManager; play, skip and stop stay on
-    // the device
-    {
-        const { w, calls, doc, pm, hub } = await setup('#/home');
-        check('the player made by jellyfin-web hands over its parts (no bridge)', hub.player && hub.deps && hub.deps.playbackManager === pm && hub.deps.events === w.Events
-            && typeof w.AudiobooksBridge === 'undefined');
-        const plays = recordPlays(pm);
-        await wait(900);
-        await playFromLibrary(doc, 'book2');
-        await wait(400);
-        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
-        check('browser: server only plans', play && play.query.deliver === 'false');
-        check('browser: started on the device', plays.length === 1 && plays[0].serverId === 'srv1');
-        await wait(1300);
-        await openQueue(w);
-        const a = hub.element();
-        doc.querySelector('.abp-player [data-act="fwd"]').click();
-        await wait(150);
-        check('browser: skip seeks on the device', a.currentTime === 30 && !pm.changes.length && !calls.some(c => c.path === 'Audiobooks/Control'), a.currentTime);
-        check('browser: quick response logged, not reported', !calls.some(c => c.path === 'Audiobooks/Diagnostics'));
-        // The player takes 3.5 s to react to the stop: that gets reported.
-        const stopNow = pm.stop;
-        pm.stop = function () { setTimeout(() => stopNow.apply(pm, arguments), 3500); return Promise.resolve(); };
-        doc.querySelector('.abp-player [data-act="stop"]').click();
-        await wait(100);
-        check('browser: stop on the device', !calls.some(c => c.path === 'Audiobooks/Control'));
-        await wait(3600);
-        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('browser: stopped', pm.stopCalls === 1 && !hub.item());
-        check('browser: slow stop reported with its time', report && /^slow stop: 3\.\d s$/.test(report.body.Reason) && report.body.Events.some(e => e.includes('responded')), report && report.body.Reason);
-        w.close();
-    }
-
-    // ---------------- jellyfin-web never made DogEar's player: the server sends the book to Jellyfin's own, and it's reported
-    {
-        const meta = [], positions = [];
-        const { w, calls, doc } = await setup('#/home', { __noPlayer: true, __before: d => fakeMediaSession(d.defaultView, meta, positions) });
-        check('no player: nothing handed over', !w.__dogearPlayer.player && !w.__dogearPlayer.deps);
-        await wait(900);
-        await playFromLibrary(doc, 'book2');
-        await wait(600);
-        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
-        check('no player: the server delivers the book', play && play.query.deliver === undefined);
-        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('no player: reported to the server log', report && report.body.Reason === 'player not loaded' && report.body.Events.some(e => e.includes('DogEar player not loaded')),
-            report && JSON.stringify(report.body.Reason));
-        await wait(8200);
-        check('no player: not sent again (it plays in Jellyfin\'s own player, which DogEar can\'t follow)', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 1);
-        check('no player: the lock screen is jellyfin-web\'s', meta.length === 1 && positions.length === 0, meta.length + ' ' + positions.length);
-        w.close();
-    }
-
-    // ---------------- a book that doesn't start is retried once, then reported
-    {
-        const { w, calls, doc, pm } = await setup('#/home');
-        const plays = recordPlays(pm, true); // the play goes nowhere
-        await wait(900);
-        await playFromLibrary(doc, 'book2');
-        await wait(8600);
-        check('not started: retried once', plays.length === 2);
-        await wait(8300);
-        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('still not started: reported to the server log', report && report.body.Reason === 'book did not start' && report.body.Events.some(e => e.includes('play')) && report.body.Events.some(e => e.includes('not started')));
-        check('still not started: told the listener', /didn't start/.test(doc.body.textContent));
-        w.close();
-    }
-
-    // ---------------- casting: a book Jellyfin sent to the device this page controls is neither re-sent nor reported
-    {
-        const { w, calls, doc, pm } = await setup('#/home');
-        const plays = recordPlays(pm, true); // the book plays on the other device, never in this page
-        pm.getCurrentPlayer = () => ({ isLocalPlayer: false, name: 'Chrome' });
-        await wait(900);
-        await playFromLibrary(doc, 'book2');
-        await wait(400);
-        check('casting: sent once through Jellyfin', plays.length === 1 && plays[0].ids.length === 3);
-        await wait(8500); // past the re-send at 8 s, which the "didn't start" message and the report come after
-        check('casting: not sent again', plays.length === 1);
-        check('casting: nothing reported', !calls.some(c => c.path === 'Audiobooks/Diagnostics') && !/didn't start/.test(doc.body.textContent));
-        w.close();
-    }
-
-    // ---------------- Cast to device: DogEar on both ends talk through Jellyfin's SendKey commands, session to session
-    // A message as jellyfin-web 12 hands it out (ApiClient.subscribe), and those sent to a session, decoded. net.fail:
-    // the server refuses commands, with that status.
-    const castApi = (subs, device, session, net = {}) => calls => ({
-        deviceId: () => device,
-        getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session }] : []),
-        sendCommand: (id, cmd) => {
-            calls.push({ type: 'POST', path: 'Sessions/' + id + '/Command', body: cmd, failed: !!net.fail });
-            return net.fail ? Promise.reject(Object.assign(new Error('refused'), { status: net.fail })) : Promise.resolve();
-        },
-        subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; }
-    });
-    const castSend = (subs, from, to, op, data, user = 'user1') => subs.filter(s => s.types.includes('GeneralCommand')).forEach(s =>
-        s.fn({ MessageType: 'GeneralCommand', Data: { Name: 'SendKey', ControllingUserId: user, Arguments: { Abp: op, From: from, To: to, Json: JSON.stringify(data || {}) } } }));
-    const castSent = (calls, to) => posted(calls, 'Sessions/' + to + '/Command').filter(c => c.body.Name === 'SendKey' && !c.failed)
-        .map(c => Object.assign({ op: c.body.Arguments.Abp, from: c.body.Arguments.From }, JSON.parse(c.body.Arguments.Json)));
-    const A1 = single.Files[0].ItemId, [B1, B2, B3] = multiFiles.map(f => f.ItemId);
-
-    // ---------------- ... on the device that controls: its player and now-playing bar are the other device's
-    {
-        const subs = [], net = {};
-        const { w, calls, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA', net) });
-        // Jellyfin's own data on the other device's session, as its session player keeps it: what it last reported, and
-        // when (a new report each time, unless given: Jellyfin 12's server moves the position on between reports).
-        let session = {}, reportsThere = 0;
-        const playing = (item, seconds, checkIn = 'report ' + ++reportsThere) => {
-            session = { NowPlayingItem: { Id: item }, LastPlaybackCheckIn: checkIn, PlayState: { PositionTicks: seconds * TICKS, IsPaused: false } };
-        };
-        const away = { isLocalPlayer: false, id: 'remoteplayer', getPlayerState: () => session }, here = { isLocalPlayer: true }, cast = { isLocalPlayer: false, id: 'chromecast' };
-        let current = away;
-        // jellyfin-web's playbackManager controlling another device (its cast menu): its current player is that one. As
-        // it gives them: a session's commands come from the server, Chromecast's are its own.
-        pm.getCurrentPlayer = () => current;
-        pm.getPlayerInfo = () => current === away ? { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey', 'SendString', 'DisplayMessage'] }
-            : current === cast ? { id: 'Chromecast', name: 'Chromecast', supportedCommands: ['VolumeUp', 'SetVolume', 'SetRepeatMode'] } : { id: 'local', name: 'My device' };
-        const plays = recordPlays(pm);
-        const realNow = w.Date.now.bind(w.Date);
-        let shift = 0;
-        w.Date.now = () => realNow() + shift;
-        const sent = () => castSent(calls, 'sessB');
-        const hellos = () => sent().filter(m => m.op === 'hello').length;
-        const report = (r, from = 'sessB', user) => castSend(subs, from, 'sessA', 'state', Object.assign({ tab: 't1' }, r), user);
-        await wait(1300);
-        check('cast: a hello to the device Jellyfin controls, signed with this session', hellos() === 1 && sent()[0].from === 'sessA', JSON.stringify(sent()));
-        await openQueue(w);
-        check('cast: no answer, no player (Jellyfin\'s remote page stays)', !doc.querySelector('.abp-player'));
-        playing(A1, 12 * 60);
-        report({ book: 'book1', pos: 12 * MIN, paused: false, rate: 1.5, boost: false, boostOk: true, sleep: null });
-        await wait(300);
-        const q = sel => doc.querySelector('.abp-player ' + sel);
-        const el = () => q('.abp-t-el').textContent;
-        const paused = () => /play_circle_filled/.test(q('[data-act="play"] .material-icons').className);
-        check('cast: its book in the player', !!q('.abp-chapter-name') && q('.abp-chapter-name').textContent.startsWith('Chapter 2'));
-        check('cast: on which device', !!q('.abp-remote') && q('.abp-remote').textContent === 'Chrome' && !!q('.abp-remote .material-icons.cast') && q('.abp-remote').title === 'Playing on Chrome', q('.abp-remote') && q('.abp-remote').textContent);
-        check('cast: at its speed', q('.abp-speed-label').textContent === '1.5×' && /at 1\.5×/.test(q('.abp-book-left').textContent), q('.abp-book-left').textContent);
-        check('cast: where it is', el() === '2:00', el());
-        await wait(2100);
-        const moved = parseInt(el().split(':')[1], 10);
-        check('cast: and moves on at its speed between reports', moved >= 2 && moved <= 3, el());
-        q('[data-act="next"]').click();
-        await wait(50);
-        let m = sent().pop();
-        check('cast: next chapter is sent, for that book on that page there', m.op === 'chapter' && m.n === 2 && m.book === 'book1' && m.tab === 't1', JSON.stringify(m));
-        check('cast: and shown at once', q('.abp-chapter-name').textContent.startsWith('Chapter 3') && el() === '0:00', el());
-        q('[data-act="fwd"]').click();
-        await wait(50);
-        m = sent().pop();
-        check('cast: a skip is sent as one (from where it is there)', m.op === 'skip' && m.n === 30 && el() === '0:30', JSON.stringify(m) + ' ' + el());
-        q('[data-act="play"]').click();
-        await wait(50);
-        m = sent().pop();
-        check('cast: pause', m.op === 'playpause' && paused());
-        q('[data-act="speed"]').click();
-        await wait(30);
-        await pick(doc, '2');
-        m = sent().pop();
-        check('cast: speed', m.op === 'speed' && m.n === 2 && q('.abp-speed-label').textContent === '2×', JSON.stringify(m));
-        await setSleep(doc, '30');
-        m = sent().pop();
-        check('cast: sleep timer, to run there', m.op === 'sleep' && m.option === '30' && /^(30:00|29:5\d)$/.test(q('.abp-sleep-label').textContent), JSON.stringify(m) + ' ' + q('.abp-sleep-label').textContent);
-        check('cast: settings are saved there, not from here', !calls.some(c => /\/Settings$/.test(c.path)));
-        report({ book: 'book1', pos: 25 * MIN, paused: false, rate: 2, boost: false, boostOk: true, sleep: { mode: 'time', left: 50000, paused: false } });
-        await wait(1100);
-        check('cast: its timer\'s last minute offers +5', !q('[data-act="sleepmore"]').classList.contains('hide') && /^0:4\d$/.test(q('.abp-sleep-label').textContent), q('.abp-sleep-label').textContent);
-        q('[data-act="sleepmore"]').click();
-        await wait(50);
-        check('cast: +5 is sent', sent().pop().op === 'sleepmore' && /^5:4\d$/.test(q('.abp-sleep-label').textContent), q('.abp-sleep-label').textContent);
-        q('[data-act="boost"]').click();
-        await wait(50);
-        m = sent().pop();
-        check('cast: voice boost, switched there', m.op === 'boost' && m.on === true && q('[data-act="boost"]').classList.contains('buttonActive'), JSON.stringify(m));
-        // Jellyfin's bar moves only at the device's reports: DogEar writes the chapter's position each second.
-        const jf = jellyfinBar(w, pm, away);
-        jf.update(25 * 60, 30 * 60);
-        await wait(1100);
-        const v = parseFloat(jf.slider.value);
-        check('cast: the now-playing bar shows its chapter, moving', v > 50 && v < 56 && /^5:\d\d \/ 10:00$/.test(jf.time.textContent), v + ' ' + jf.time.textContent);
-        jf.drag(25);
-        await wait(50);
-        m = sent().pop();
-        check('cast: and seeks in it there', m.op === 'seek' && m.n === 22.5 * MIN, JSON.stringify(m));
-        // Jellyfin's session data (the device's progress reports): a position more than 3 s off is put right, once
-        // settled after the last action; data from right after one can be from before it.
-        shift += 4000;
-        playing(A1, 24 * 60);
-        await wait(1100);
-        check('cast: Jellyfin\'s session data puts the position right', /^4:0\d$/.test(el()), el());
-        shift += 4000;
-        playing(A1, 24 * 60 + 5, session.LastPlaybackCheckIn); // the server's own estimate, at 1× (the book plays at 2×)
-        await wait(1100);
-        check('cast: but not the server\'s own estimate between the device\'s reports', /^4:1\d$/.test(el()), el());
-        q('[data-act="fwd"]').click();
-        await wait(50);
-        playing(A1, 21 * 60);
-        await wait(1100);
-        check('cast: nor a report right after an action', /^4:4\d$/.test(el()), el());
-        // Messages only on changes: no more hellos, however long it plays.
-        shift += 60000;
-        await wait(1100);
-        check('cast: no hello again while it plays', hellos() === 1, hellos());
-        // Another book there: the last one stops showing at once, and isn't acted on while the new one loads.
-        const before = sent().length;
-        playing(B1, 5 * 60 - 2);
-        report({ book: 'book2', pos: 5 * MIN - 2 * TICKS, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
-        check('cast: another book there: the last one stops showing at once', paused() && !q('.abp-remote'));
-        q('[data-act="fwd"]').click();
-        q('[data-act="play"]').click();
-        await wait(20);
-        check('cast: and isn\'t acted on while the new one loads', sent().length === before, JSON.stringify(sent().slice(before)));
-        await wait(1080);
-        check('cast: then the new one is shown', q('.abp-title').textContent === 'The Final Empire' && q('.abp-chapter-name').textContent.startsWith('Part 1') && !paused(), q('.abp-chapter-name').textContent);
-        shift += 3000;
-        await wait(1100);
-        check('cast: moving on into its next file', q('.abp-chapter-name').textContent.startsWith('Part 2'), q('.abp-chapter-name').textContent);
-        playing(B3, 60);
-        await wait(1100);
-        check('cast: and Jellyfin\'s session data follows it to another file', q('.abp-chapter-name').textContent.startsWith('Part 3') && /^1:0\d$/.test(el()), q('.abp-chapter-name').textContent + ' ' + el());
-        // Another page open on that session, playing nothing: the one followed still plays.
-        report({ tab: 't2', book: null });
-        await wait(100);
-        check('cast: another page there doesn\'t stop it showing', q('.abp-title').textContent === 'The Final Empire' && !!q('.abp-remote') && !paused());
-        // An action that can't be sent is taken back.
-        net.fail = 500;
-        q('[data-act="play"]').click();
-        await wait(100);
-        net.fail = 0;
-        check('cast: an action that couldn\'t be sent is taken back, with a word', !paused() && /Couldn't reach Chrome/.test(doc.body.textContent));
-        // A report from a device controlled before (a page here that closed): told bye, once; not when another page here
-        // controls it. Another user's: ignored.
-        report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessOld');
-        report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessOld');
-        w.localStorage.setItem('abp.remote.sessOther', String(w.Date.now()));
-        report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessOther');
-        report({ book: 'book1', pos: 0, paused: false, rate: 1 }, 'sessB', 'someone-else');
-        await wait(200);
-        check('cast: other devices\' and users\' reports are ignored', q('.abp-title').textContent === 'The Final Empire');
-        check('cast: a device no longer controlled from here is told bye, once', castSent(calls, 'sessOld').map(m => m.op).join() === 'bye', JSON.stringify(castSent(calls, 'sessOld')));
-        check('cast: not one another page here controls', castSent(calls, 'sessOther').length === 0);
-        // Stopped there.
-        session = {};
-        report({ book: null });
-        await wait(100);
-        check('cast: stopped there, so nothing plays', paused() && !q('.abp-remote'));
-        net.fail = 500;
-        q('[data-act="play"]').click();
-        await wait(100);
-        net.fail = 0;
-        check('cast: Play that can\'t be sent says so', /Could not start playback on Chrome/.test(doc.body.textContent));
-        q('[data-act="play"]').click();
-        await wait(100);
-        m = sent().pop();
-        check('cast: Play starts it there, through DogEar there', m.op === 'play' && m.book === 'book2' && m.tab === 't1' && plays.length === 0 && !calls.some(c => /Books\/book2\/Play$/.test(c.path)), JSON.stringify(m));
-        // A book playing there that DogEar hasn't reported (its page reloaded and forgot this one): hello again, once.
-        playing(B1, 0);
-        await wait(1100);
-        shift += 9000;
-        await wait(1100);
-        check('cast: a book there that DogEar hasn\'t reported: hello again', hellos() === 2, hellos());
-        shift += 9000;
-        await wait(1100);
-        check('cast: once', hellos() === 2, hellos());
-        // Jellyfin shows nothing playing there for 10 s, and DogEar there didn't say (its page closed): stopped.
-        report({ book: 'book2', pos: 0, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
-        await wait(300);
-        check('cast: shown again', !paused() && !!q('.abp-remote'));
-        session = {};
-        await wait(1100);
-        shift += 11000;
-        await wait(1100);
-        check('cast: nothing playing there in Jellyfin\'s data for 10 s: stopped', paused() && !q('.abp-remote'));
-        // Back to this device in Jellyfin's cast menu.
-        current = here;
-        await wait(1100);
-        check('cast: back to this device, a goodbye there', sent().pop().op === 'bye');
-        // A Chromecast can't take SendKey: nothing is sent to it, and Jellyfin's remote page stays.
-        current = cast;
-        await wait(1100);
-        check('cast: no hello to a device that can\'t take one (Chromecast)', !calls.some(c => c.path === 'Sessions/Chromecast/Command'));
-        w.close();
-    }
-
-    // ---------------- ... on the playing device: DogEar does what the remote sends, and reports what changes
-    {
-        const subs = [];
-        const { w, calls, pm, pmOptions, media, hub } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
-        const a = await addAudio(w, A1, 12 * 60);
-        const plays = recordPlays(pm);
-        await wait(2700); // a start at a place is a seek: past its settling, the position is the element's
-        check('live updates through jellyfin-web 12\'s subscribe', subs.some(s => s.types.includes('UserDataChanged')));
-        const reports = () => castSent(calls, 'sessA');
-        const send = (op, data, user) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, data), user);
-        check('cast there: no reports before a remote says hello', reports().length === 0);
-        send('hello');
-        await wait(50);
-        let r = reports().pop();
-        const tab = r && r.tab;
-        check('cast there: a hello is answered at once, with the id the remote used and this page\'s', r && r.op === 'state' && r.from === 'sessB' && typeof tab === 'string' && tab.length > 4 && r.book === 'book1' && Math.abs(r.pos - 12 * MIN) < TICKS && r.paused === false && r.rate === 1, JSON.stringify(r));
-        send('seek', { n: 15 * MIN, tab });
-        await wait(500);
-        r = reports().pop();
-        check('cast there: a seek', a.currentTime === 15 * 60 && Math.abs(r.pos - 15 * MIN) < TICKS, a.currentTime + ' ' + JSON.stringify(r));
-        let n = reports().length;
-        send('seek', { n: 1 * MIN, book: 'book2' });
-        await wait(50);
-        check('cast there: an action for another book isn\'t done, and a report says what plays', a.currentTime === 15 * 60 && reports().length === n + 1 && reports().pop().book === 'book1', a.currentTime + ' ' + (reports().length - n));
-        n = reports().length;
-        send('seek', { n: 1 * MIN, tab: 'another' });
-        await wait(500);
-        check('cast there: nor one for another page on this session', a.currentTime === 15 * 60 && reports().length === n, a.currentTime + ' ' + (reports().length - n));
-        send('speed', { n: 1.5 });
-        await wait(500);
-        check('cast there: speed, set here and saved for the book', a.playbackRate === 1.5 && calls.some(c => /book1\/Settings$/.test(c.path) && c.body.Speed === 1.5) && reports().pop().rate === 1.5);
-        send('sleep', { option: '30' });
-        await wait(500);
-        r = reports().pop();
-        check('cast there: the sleep timer runs here', r.sleep && r.sleep.mode === 'time' && Math.abs(r.sleep.left - 30 * 60000) < 2000 && !r.sleep.paused, JSON.stringify(r.sleep));
-        send('chapter', { n: 2 });
-        await wait(500);
-        check('cast there: a chapter', a.currentTime === 20 * 60, a.currentTime);
-        send('skip', { n: -30 });
-        await wait(500);
-        check('cast there: a skip', a.currentTime === 19.5 * 60, a.currentTime);
-        send('seek', { n: 1 * MIN }, 'someone-else');
-        await wait(300);
-        check('cast there: another user\'s message is ignored', a.currentTime === 19.5 * 60, a.currentTime);
-        n = reports().length;
-        await wait(1200);
-        check('cast there: no report while nothing changes', reports().length === n, reports().length - n);
-        a.currentTime = 25 * 60; // a seek made here
-        await wait(300);
-        r = reports().pop();
-        check('cast there: a seek made here is reported (the position jumped)', reports().length === n + 1 && Math.abs(r.pos - 25 * MIN) < TICKS, (reports().length - n) + ' ' + JSON.stringify(r));
-        send('playpause');
-        await wait(500);
-        check('cast there: pause', a.paused && reports().pop().paused === true);
-        // No heartbeat: nothing changes for a minute, nothing is sent (the safety-net look comes meanwhile).
-        const realNow = w.Date.now.bind(w.Date);
-        w.Date.now = () => realNow() + 60000;
-        n = reports().length;
-        await wait(1500);
-        check('cast there: nothing changes for a minute: no report', reports().length === n, reports().length - n);
-        send('bye');
-        await wait(50);
-        n = reports().length;
-        a.currentTime = 100;
-        await wait(300);
-        check('cast there: no reports after a goodbye', reports().length === n);
-        send('stop');
-        await wait(500);
-        check('cast there: stop', pm.stopCalls === 1 && !hub.item());
-        n = reports().length;
-        pmOptions.delay = 600; // each of Jellyfin's round trips: the new book's file loads about 1.8 s after the play
-        send('play', { book: 'book2', opts: { fromStart: true } });
-        await wait(600);
-        const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
-        check('cast there: Play from the remote starts the book here', play && play.query.fromStart === 'true' && plays.length === 1 && plays[0].ids.length === 3, JSON.stringify(play && play.query));
-        check('cast there: no report while the book switches (the last file is still loaded)', reports().length === n, JSON.stringify(reports().slice(n)));
-        await wait(2400);
-        r = reports().pop();
-        // Its position: the start, moved on since the Play while that seek settles (the element took 1.8 s to load it).
-        check('cast there: once it has, a report names the new book', hub.item() && hub.item().Id === B1 && reports().length === n + 1 && r.book === 'book2' && r.pos < 2.5 * TICKS, JSON.stringify(reports().slice(n)));
-        // A new file of the same book isn't a change: no report.
-        pmOptions.delay = 0;
-        const b = hub.element();
-        b.currentTime = 5 * 60 - 1; // a seek here (reported), near the file's end
-        await wait(300);
-        n = reports().length;
-        media.finish(b);
-        await wait(800);
-        check('cast there: the next file of the book isn\'t reported', hub.item() && hub.item().Id === B2 && reports().length === n, JSON.stringify(reports().slice(n)));
-        w.close();
-    }
-
-    // ---------------- browser: a closed connection is reopened before the server sends Play (the server delivers only
-    // where DogEar's player isn't loaded: with it, the book starts on the device)
-    {
-        const order = [];
-        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
-        let open = false;
-        w.ApiClient.isWebSocketOpen = () => open;
-        w.ApiClient.ensureWebSocket = () => { order.push('reopen'); setTimeout(() => { open = true; }, 300); };
-        const ajax = w.ApiClient.ajax;
-        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push('play'); } return ajax(req); };
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(900);
-        check('browser: reconnects first, then plays', order.join(',') === 'reopen,play', order.join(','));
-        check('browser: server delivers', calls.find(c => c.path === 'Audiobooks/Books/book2/Play').query.deliver === undefined);
-        w.close();
-    }
-
-    // ---------------- the server says the device isn't connected: reconnect and send again
-    {
-        let attempts = 0;
-        const { w, calls, doc } = await setup('#/home', { __noPlayer: true, __play: plan => (++attempts === 1 ? Object.assign({}, plan, { Sent: false, Error: 'not-connected' }) : plan) });
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(600);
-        check('not connected: sent again', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 2);
-        w.close();
-    }
-
-    // ---------------- an audio error is reported
-    {
-        const { w, calls, media } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        media.fail(a, 3); // the element can't decode the file
-        await wait(50);
-        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('audio error reported', report && report.body.Reason === 'audio error: decode' && report.body.Events.some(e => e.includes('fake media error 3')), report && JSON.stringify(report.body.Reason));
-        w.close();
-    }
-
-    // ================================================================ 1.6.2
-    // ---------------- stopping within the first seconds doesn't bring the book back
-    {
-        const { w, calls, doc, pm, hub } = await setup('#/home');
-        const plays = recordPlays(pm);
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(1500);
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="stop"]').click();
-        await wait(9000);
-        check('stop from the player: not restarted', plays.length === 1 && !hub.item() && !calls.some(c => c.path === 'Audiobooks/Diagnostics'), plays.length);
-        w.close();
-    }
-    {
-        const { w, calls, doc, pm, hub } = await setup('#/home');
-        const plays = recordPlays(pm);
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(1500);
-        pm.stop(); // stopped from Jellyfin's bar or the notification
-        await wait(9000);
-        check('stop from elsewhere: not restarted', plays.length === 1 && !hub.item() && !calls.some(c => c.path === 'Audiobooks/Diagnostics'), plays.length);
-        w.close();
-    }
-
-    // ---------------- loaded but frozen after Play: wake the audio, don't send the book again
-    {
-        const { w, calls, doc, pm, media } = await setup('#/home', { __audio: true, __cfg: CFG16 });
-        media.audio.initialState = 'suspended';
-        w.AudioContext.prototype.resume = function () { return Promise.resolve(); }; // Android says yes but stays asleep
-        const plays = recordPlays(pm);
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(1500);
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="boost"]').click(); // the sound path, built asleep; the clock never moves
-        await wait(16000);
-        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('frozen: not sent again', plays.length === 1, plays.length);
-        check('frozen: reported with the context state', report && report.body.Reason === 'book loaded but not moving' && report.body.Events.some(e => e.includes('suspended')));
-        check('frozen: listener told', /stuck/.test(doc.body.textContent));
-        w.close();
-    }
-
-    // ================================================================ 1.8: the player's sound path is woken (player.js), never Web Client Fixes
-    {
-        // Play, and a start that looks frozen, ask DogEar's player to wake its sound path; Web Client Fixes is never asked.
-        const woken = [];
-        const { w, doc } = await setup('#/home', { __audio: true });
-        w.__webClientFixes = { wakeAudio() { throw new Error('Web Client Fixes asked'); }, contextStates() { throw new Error('Web Client Fixes asked'); } };
-        w.__dogearPlayer.wake = r => { woken.push(r); return false; };
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(9500);
-        check('wake: the player\'s sound path woken on Play', woken[0] === 'play pressed', woken.join(','));
-        check('wake: and again when the start looks frozen', woken.includes('not moving'), woken.join(','));
-        w.close();
-    }
-    {
-        // audiobooks.js wraps neither: DogEar's player wraps Events.trigger once, as it is made, and playbackManager.play
-        // at its first play.
-        const { w, pm } = await setup('#/home');
-        const play = pm.play;
-        const trigger = w.Events.trigger;
-        await wait(1500);
-        check('audiobooks.js leaves playbackManager.play and Events.trigger to player.js', pm.play === play && w.Events.trigger === trigger);
-        w.close();
-    }
-
-    // ================================================================ 1.8.1 review
-    // ---------------- the library's filter menu is in Jellyfin's language, whose words arrive after the script loads
-    {
-        const words = { Unplayed: 'Non lus', Played: 'Lus', Favorites: 'Favoris' };
-        const { w, doc, hub } = await setup('#/home', { __deps: { globalize: { translate: k => words[k] || k } } });
-        const plugin = hub.player;
-        await wait(600);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-act="filter"]').click();
-        await wait(80);
-        const names = Array.from(doc.querySelectorAll('.abp-menu .actionSheetItemText')).map(e => e.textContent);
-        check('filter menu: Jellyfin\'s words, handed over after the script loaded', !!plugin && names.includes('Non lus') && names.includes('Lus') && names.includes('Favoris'), names.join(','));
-        w.close();
-    }
-
-    // ---------------- someone else signs in without the page reloading: nothing of the last user's shows
-    {
-        const { w, calls, doc, routes } = await setup('#/home');
-        await wait(500);
-        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
-        await wait(800);
-        w.location.hash = '#/home';
-        await wait(3200); // the rows are over 3 s old now, so the next visit home asks for them again
-        const locates = () => calls.filter(c => c.path === 'Audiobooks/Locate/fedc0000000000000000000000000001').length;
-        check('user switch: the book page looked up once', locates() === 1, locates());
-        const getJSON = w.ApiClient.getJSON;
-        w.ApiClient.getJSON = url => { const r = getJSON(url); return url.includes('Audiobooks/Home') ? wait(1000).then(() => r) : r; };
-        w.location.hash = '#/home?r=1'; // the first user's rows are on their way (a second)
-        await wait(150);
-        w.ApiClient.getCurrentUserId = () => 'user2';
-        routes['Audiobooks/Home'] = { ContinueListening: [Object.assign({}, multi.Book, { Id: 'book7', Title: 'Second Listener Book', Progress: { IsStarted: true, IsFinished: false, Percent: 10 } })], RecentlyAdded: [] };
-        w.location.hash = '#/home?u=2';
-        await wait(60);
-        const cl = () => doc.querySelector('.abp-shelf-cl');
-        check('user switch: the last user\'s rows go at once', !/Project Hail Mary/.test(cl().textContent) && cl().style.display === 'none', cl().textContent.slice(0, 80));
-        await wait(1100);
-        check('user switch: rows that arrive for the last user are dropped', !/Project Hail Mary/.test(cl().textContent), cl().textContent.slice(0, 80));
-        await wait(2500);
-        check('user switch: the new user\'s rows', /Second Listener Book/.test(cl().textContent) && cl().style.display !== 'none', cl().textContent.slice(0, 80));
-        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
-        await wait(800);
-        check('user switch: where items lead is looked up again', locates() === 2, locates());
-        w.close();
-    }
-
-    // ================================================================ 1.8.2: the rows follow Jellyfin's home section order
-    {
-        // the order set in Settings › Home: Recently Added Media 2nd, Continue Listening 4th
-        const order = ['smalllibrarytiles', 'latestmedia', 'nextup', 'resumeaudio', 'resume', 'none', 'none', 'none', 'none', 'none'];
-        const { w, doc, routes } = await setup('#/home');
-        await wait(600);
-        routes['Audiobooks/Home'] = Object.assign({}, routes['Audiobooks/Home'], { Sections: order });
-        const container = doc.querySelector('.homeSectionsContainer');
-        container.innerHTML = homeSlots(order); // Jellyfin re-renders home with the new order
-        w.location.hash = '#/home?o=1';
-        await wait(3400);
-        w.location.hash = '#/home';
-        await wait(400);
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
-        check('order: continue listening above Jellyfin\'s Continue Listening (4th slot)', cl && cl.nextElementSibling === container.querySelector('.section3'), cl && cl.nextElementSibling && cl.nextElementSibling.className);
-        check('order: recently added above Jellyfin\'s Recently Added (2nd slot)', ra && ra.nextElementSibling === container.querySelector('.section1'), ra && ra.nextElementSibling && ra.nextElementSibling.className);
-        check('order: Jellyfin\'s sections untouched and in order', [...container.children].filter(c => /\bsection\d/.test(c.className)).map(c => c.className.match(/section(\d)/)[1]).join('') === '0123456789');
-        w.close();
-    }
-    {
-        // Continue Listening set to None: the plugin's row goes to the top; Recently Added stays with Jellyfin's
-        const order = ['smalllibrarytiles', 'resume', 'none', 'latestmedia', 'none', 'none', 'none', 'none', 'none', 'none'];
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': Object.assign({}, { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], Sections: order }) });
-        const container = doc.querySelector('.homeSectionsContainer');
-        container.innerHTML = homeSlots(order);
-        await wait(900);
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
-        check('none: continue listening at the top', container.firstElementChild === cl);
-        check('none: recently added above Jellyfin\'s Recently Added', ra.nextElementSibling === container.querySelector('.section3'));
-        w.close();
-    }
-    {
-        // Recently Added Media set to None: the plugin's Recently Added goes under its Continue Listening
-        const order = ['smalllibrarytiles', 'resume', 'resumeaudio', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], Sections: order } });
-        const container = doc.querySelector('.homeSectionsContainer');
-        container.innerHTML = homeSlots(order);
-        await wait(900);
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
-        check('no latest: continue listening above its slot, recently added right under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
-        w.close();
-    }
-    // ================================================================ listening history: Listen Again, times finished, stats
-    const finishedBook = Object.assign({}, multi.Book, { Id: 'book8', Title: 'The Hero of Ages', Progress: { IsStarted: true, IsFinished: true, Percent: 100 } });
-    const AGAIN = { 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], ListenAgain: [finishedBook], Sections: DEFAULT_SECTIONS }, __cfg: { ShowListenAgainShelf: true } };
-    {
-        const { w, doc } = await setup('#/home', AGAIN);
-        await wait(900);
-        const container = doc.querySelector('.homeSectionsContainer');
-        const ra = container.querySelector('.abp-shelf-ra'), la = container.querySelector('.abp-shelf-la');
-        check('listen again: right after Recently Added, both above Jellyfin\'s Recently Added', la && ra.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section6'),
-            la && la.nextElementSibling && la.nextElementSibling.className);
-        check('listen again: its title and finished books', la && /Listen Again/.test(la.textContent) && !!la.querySelector('.abp-card[data-book="book8"]'));
-        container.appendChild(doc.createElement('div')); // a DOM change: the rows are checked again
-        await wait(1500);
-        check('listen again: the rows stay put', ra.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section6') && container.querySelectorAll('.abp-shelf-la').length === 1);
-        la.querySelector('[data-act="browse"]').click();
-        await wait(150);
-        check('listen again: its title opens the library at finished books', !!doc.querySelector('.abp-browser') && doc.querySelectorAll('.abp-browser .abp-card').length === 0);
-        w.close();
-    }
-    {
-        // Recently Added Media set to None: Continue Listening above its slot, then Recently Added, then Listen Again
-        const order = ['smalllibrarytiles', 'resume', 'resumeaudio', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
-        const { w, doc } = await setup('#/home', Object.assign({}, AGAIN, { 'Audiobooks/Home': Object.assign({}, AGAIN['Audiobooks/Home'], { Sections: order }) }));
-        const container = doc.querySelector('.homeSectionsContainer');
-        container.innerHTML = homeSlots(order);
-        await wait(900);
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra'), la = container.querySelector('.abp-shelf-la');
-        check('no latest + listen again: the three rows together above Continue Listening\'s slot', cl.nextElementSibling === ra && ra.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section2'));
-        const moves = [];
-        new w.MutationObserver(m => moves.push(m.length)).observe(container, { childList: true });
-        await wait(1500);
-        check('no latest: the rows settle (no moving back and forth)', moves.length === 0 && cl.nextElementSibling === ra, moves.length);
-        w.close();
-    }
-    {
-        const NEWS = [{ Series: 'Mistborn', Author: 'Brandon Sanderson', Sequence: '4', Title: 'The Alloy of Law', Asin: 'B0ALLOY004', Year: 2011, CoverUrl: 'https://m.media-amazon.com/images/I/alloy.jpg', FoundUtc: '2026-12-01T00:00:00Z' }];
-        const { w, doc } = await setup('#/home', {
-            'Audiobooks/Home': Object.assign({}, AGAIN['Audiobooks/Home'], { NewInSeries: NEWS }),
-            'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }, { Sequence: '4', Title: 'The Alloy of Law', Asin: 'B0ALLOY004', Year: 2011, IsNew: true }],
-            'Audiobooks/Books': [multi.Book],
-            __cfg: { ShowListenAgainShelf: true, ShowNewInSeriesShelf: true }
         });
-        await wait(900);
-        const container = doc.querySelector('.homeSectionsContainer');
-        const ra = container.querySelector('.abp-shelf-ra'), ns = container.querySelector('.abp-shelf-ns'), la = container.querySelector('.abp-shelf-la');
-        check('new in series: after Recently Added, before Listen Again', ns && ra.nextElementSibling === ns && ns.nextElementSibling === la && la.nextElementSibling === container.querySelector('.section6'));
-        const card = ns && ns.querySelector('.abp-new-card');
-        check('new in series: a plain title (no library link), the card with Audible\'s cover and its place in the series',
-            ns && /New in Your Series/.test(ns.querySelector('.sectionTitle').textContent) && !ns.querySelector('[data-act="browse"]') && card &&
-            card.querySelector('img').getAttribute('src') === NEWS[0].CoverUrl && /The Alloy of Law/.test(card.textContent) && /Mistborn #4/.test(card.textContent));
-        card.click();
-        await wait(250);
-        check('new in series: the card opens the series page', !!doc.querySelector('.abp-series'));
-        const badge = [...doc.querySelectorAll('.abp-series .abp-missing-row')].filter(r => r.querySelector('.abp-new-badge')).map(r => r.textContent);
-        check('new in series: the book marked New on the series page, only that one', badge.length === 1 && /The Alloy of Law/.test(badge[0]), badge.join(' | '));
-        w.close();
-    }
-    {
-        const { w, doc } = await setup('#/home', Object.assign({}, AGAIN, { __cfg: { ShowListenAgainShelf: false } }));
-        await wait(900);
-        const la = doc.querySelector('.abp-shelf-la');
-        check('listen again off: no row', !la || la.style.display === 'none');
-        w.close();
-    }
-    {
-        const twice = JSON.parse(JSON.stringify(single));
-        twice.Book.TimesFinished = 2;
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': twice });
-        await wait(600);
-        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer').click();
-        await wait(200);
-        const info = [...doc.querySelectorAll('.abp-book .mediaInfoItem')].map(m => m.textContent);
-        check('times finished: "Finished twice" on the book page', info.includes('Finished twice'), info.join('|'));
-        w.close();
-    }
-    {
-        const today = new Date();
-        const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-        const days = Array.from({ length: 30 }, (_, i) => ({ Date: iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29 + i)), Seconds: i === 29 ? 5400 : i === 10 ? 2700 : i === 20 ? 47 : i === 21 ? 60 : 0 }));
-        const STATS = { TodaySeconds: 5400, WeekSeconds: 9000, MonthSeconds: 20000, YearSeconds: 360000, TotalSeconds: 400000, CurrentStreakDays: 1, LongestStreakDays: 12, Days: days,
-            FinishedPerYear: [{ Year: 2026, Count: 7 }, { Year: 2025, Count: 1 }], TopBooks: [{ Book: single.Book, Seconds: 7200 }, { Book: multi.Book, Seconds: 47 }] };
-        const { w, doc, calls } = await setup('#/home', { 'Audiobooks/Stats': STATS });
-        await wait(600);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-act="stats"]').click();
-        await wait(150);
-        const page = doc.querySelector('.abp-stats');
-        const asked = calls.find(c => c.path === 'Audiobooks/Stats');
-        check('stats: from the library page\'s toolbar, asked in the device\'s time zone', !!page && asked && asked.query.offset === String(-today.getTimezoneOffset()) && !!asked.query.timeZone, JSON.stringify(asked && asked.query));
-        const tiles = [...page.querySelectorAll('.abp-stat')].map(t => t.textContent);
-        check('stats: the tiles in words', tiles.join('|') === 'Today1h 30m|Last 7 days2h 30m|This month5h 33m|This year100h 0m|Current streak1 day|Longest streak12 days', tiles.join('|'));
-        const cols = page.querySelectorAll('.abp-day');
-        check('stats: 30 columns, the busiest day full height, a day without listening none', cols.length === 30 && cols[29].querySelector('.abp-day-bar').style.height === '100%' &&
-            cols[10].querySelector('.abp-day-bar').style.height === '50%' && !cols[0].querySelector('.abp-day-bar'));
-        check('stats: each column says its day and time to screen readers', /: 1h 30m$/.test(cols[29].getAttribute('aria-label')) && /: None$/.test(cols[0].getAttribute('aria-label')), cols[29].getAttribute('aria-label'));
-        check('stats: under a minute says so, not rounded up to the minute a streak needs', /: Under 1m$/.test(cols[20].getAttribute('aria-label')) && /: 1m$/.test(cols[21].getAttribute('aria-label')), cols[20].getAttribute('aria-label') + ' / ' + cols[21].getAttribute('aria-label'));
-        check('stats: the top line names the busiest day\'s time, the axis ends at today', page.querySelector('.abp-chart-max').textContent === '1h 30m' && /Today$/.test(page.querySelector('.abp-chart-axis').textContent));
-        cols[10].focus();
-        const tip = page.querySelector('.abp-tip');
-        check('stats: focus shows the column\'s time, then its day', !tip.classList.contains('hide') && tip.querySelector('.abp-tip-value').textContent === '45m' && tip.querySelector('.abp-tip-day').textContent === cols[10].getAttribute('data-day'));
-        cols[10].blur();
-        check('stats: and hides it again', tip.classList.contains('hide'));
-        check('stats: books finished per year', /2026\s*7 books/.test(page.querySelector('.abp-finished-years').textContent) && /2025\s*1 book\b/.test(page.querySelector('.abp-finished-years').textContent), page.querySelector('.abp-finished-years').textContent);
-        const top = page.querySelectorAll('.abp-top-books [data-open-book]');
-        check('stats: this month\'s most listened, with their time', top.length === 2 && /Project Hail Mary/.test(top[0].textContent) && /2h 0m/.test(top[0].textContent) && top[1].querySelector('.mediaInfoItem').textContent === 'Under 1m', top[1].textContent);
-        top[0].click();
-        await wait(200);
-        check('stats: a book opens its page', !!doc.querySelector('.abp-book:not(.hide)'));
-        w.close();
-    }
-    {
-        const empty = { TodaySeconds: 0, WeekSeconds: 0, MonthSeconds: 0, YearSeconds: 0, TotalSeconds: 0, CurrentStreakDays: 0, LongestStreakDays: 0, Days: [], FinishedPerYear: [], TopBooks: [] };
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Stats': empty });
-        await wait(600);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-act="stats"]').click();
-        await wait(150);
-        const page = doc.querySelector('.abp-stats');
-        check('stats: nothing yet says so, in words', /shows here from now on/.test(page.textContent) && /TodayNone/.test(page.textContent) && /None yet/.test(page.querySelector('.abp-finished-years').textContent) && !page.querySelector('.abp-top-books'));
-        w.close();
-    }
-    {
-        const { w, doc } = await setup('#/home');
-        await wait(600);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-act="stats"]').click();
-        await wait(150);
-        check('stats: a failed request says so', /Could not load your listening stats/.test(doc.querySelector('.abp-stats').textContent));
-        w.close();
-    }
-    {
-        // TV layout without a library section: Jellyfin puts library tiles in front, one slot more
-        const order = ['resumeaudio', 'latestmedia', 'none', 'none', 'none', 'none', 'none', 'none', 'none', 'none'];
-        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-tv', 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book], Sections: order } });
-        const container = doc.querySelector('.homeSectionsContainer');
-        container.innerHTML = homeSlots(['smalllibrarytiles'].concat(order));
-        await wait(900);
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
-        check('tv: rows follow the shifted slots', cl.nextElementSibling === container.querySelector('.section1') && ra.nextElementSibling === container.querySelector('.section2'));
-        w.close();
-    }
-    {
-        // order unknown (a server before 1.8.2's answer): Jellyfin's own Continue Listening still marks the spot
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [single.Book], RecentlyAdded: [multi.Book] } });
-        await wait(900);
-        const container = doc.querySelector('.homeSectionsContainer');
-        const cl = container.querySelector('.abp-shelf-cl'), ra = container.querySelector('.abp-shelf-ra');
-        check('unknown order: continue listening at Jellyfin\'s, recently added under it', cl.nextElementSibling === ra && ra.nextElementSibling === container.querySelector('.section2'));
-        w.close();
-    }
-    // ---------------- the rows go up in the same change that brings Jellyfin's sections, not after the page watcher's
-    // 50 ms wait (on a phone that wait, behind Jellyfin drawing its page, put them up to a quarter of a second late)
-    {
-        // Home before Jellyfin has its sections: the container without its name or slots. homesections.js
-        // loadSections fills it with the slots and names it in one step, once the libraries are known.
-        const bare = doc => { const c = doc.querySelector('.homeSectionsContainer'); c.className = 'sections'; c.innerHTML = ''; };
-        const { w, doc, calls } = await setup('#/home', { __before: bare });
-        const elem = doc.querySelector('.sections');
-        check('home sections not built yet: the rows have their books and wait off the page', calls.some(c => c.path === 'Audiobooks/Home') && !doc.querySelector('.abp-shelf'));
-        const build = () => { elem.innerHTML = HOME_SLOTS; elem.classList.add('homeSectionsContainer'); };
-        const inPlace = () => {
-            const cl = elem.querySelector('.abp-shelf-cl'), ra = elem.querySelector('.abp-shelf-ra');
-            return !!cl && cl.nextElementSibling === elem.querySelector('.section2') && !!ra && ra.nextElementSibling === elem.querySelector('.section6') &&
-                doc.querySelectorAll('.abp-shelf-cl, .abp-shelf-ra').length === 2;
-        };
-        // Pages Jellyfin keeps hidden, and a tab that isn't showing, with sections of their own: not where the rows go.
-        const hidden = doc.createElement('div');
-        hidden.className = 'page hide';
-        hidden.innerHTML = '<div class="homeSectionsContainer">' + HOME_SLOTS + '</div>';
-        const otherTab = doc.createElement('div');
-        otherTab.className = 'page';
-        otherTab.innerHTML = '<div class="tabContent pageTabContent"><div class="homeSectionsContainer">' + HOME_SLOTS + '</div></div>';
-        doc.body.insertBefore(otherTab, doc.body.firstChild);
-        doc.body.insertBefore(hidden, doc.body.firstChild);
-        build();
-        await Promise.resolve(); // the page watcher's turn comes in the same change (a microtask), before any timer
-        check('sections built: the rows go up in the same change, above their slots', inPlace(),
-            [...elem.children].map(c => c.className.split(' ').pop()).join(','));
-        check('sections built: not into a hidden page or a tab that isn\'t showing', !hidden.querySelector('.abp-shelf') && !otherTab.querySelector('.abp-shelf'));
-        hidden.remove();
-        otherTab.remove();
-        await wait(120);
-        elem.innerHTML = HOME_SLOTS; // Jellyfin rebuilds its sections (Settings › Home changed)
-        await Promise.resolve();
-        check('sections rebuilt: the rows are back in the same change', inPlace());
-        await wait(300);
-        check('and stay put', inPlace());
-        // Something that takes the rows off whenever they go up: they go back at most about every 50 ms, without a loop.
-        let removed = 0;
-        new w.MutationObserver(() => {
-            const rows = elem.querySelectorAll('.abp-shelf');
-            if (rows.length) {
-                removed++;
-                rows.forEach(r => r.remove());
-            }
-        }).observe(elem, { childList: true });
-        elem.appendChild(doc.createElement('div'));
-        await wait(500);
-        check('rows taken off again and again: put back at most about every 50 ms, no loop', removed > 0 && removed < 40, removed);
-        w.close();
-    }
-    {
-        // The rows have their books while another page shows: Jellyfin building home sections there doesn't bring them.
-        const bare = doc => { const c = doc.querySelector('.homeSectionsContainer'); c.className = 'sections'; c.innerHTML = ''; };
-        const { w, doc } = await setup('#/home', { __before: bare });
-        w.location.hash = '#/queue';
-        await wait(150);
-        const elem = doc.querySelector('.sections');
-        elem.innerHTML = HOME_SLOTS;
-        elem.classList.add('homeSectionsContainer');
-        await wait(150);
-        check('not on home: the rows stay off the page', !elem.querySelector('.abp-shelf'));
-        w.close();
+        t.media.finish(t.el());
+        await turns();
+        check('leftover: not let go between a file played to its end and the next', stops === 2 && t.hub.item() === B && t.pm.getCurrentPlayer() === t.player
+            && logged(t, 'let go of the leftover player').length === 0, { stops, item: t.hub.item() && t.hub.item().Id });
+        done(t, 'leftover next file');
     }
 
-    // ---------------- sleep timer: a fade cut short gives the volume back (Jellyfin saves the element's volume as the
-    // listener's own); the timer waits while the book is paused, and is over after a long pause
-    {
-        const { w, doc, deps } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        // The fade goes through the player's gain (a share of the listener's volume), on the element's volume.
-        await wait(1300);
-        await openQueue(w);
-        const player = doc.querySelector('.abp-player');
-        const realNow = w.Date.now.bind(w.Date);
-        let shift = 0;
-        w.Date.now = () => realNow() + shift;
-        const setTimer = minutes => setSleep(doc, String(minutes));
-        await setTimer(5);
-        shift = 5 * 60000 - 5000; // 5 s left: fading out
-        await wait(1100);
-        check('sleep timer fades out', a.volume < 0.9 && a.volume > 0, String(a.volume));
-        await setTimer(10);
-        check('a new timer during the fade gives the volume back', a.volume === 1, String(a.volume));
-        shift += 10 * 60000 - 5000;
-        await wait(1100);
-        check('fading out again', a.volume < 0.9, String(a.volume));
-        a.pause(); // the listener pauses during the fade
-        await wait(100);
-        shift += 60000;
-        await wait(1100);
-        const frozen = player.querySelector('.abp-sleep-label').textContent;
-        check('paused during the fade: the timer waits with the book, the volume back meanwhile', a.volume === 1 && /^0:0\d$/.test(frozen), String(a.volume) + ' ' + frozen);
-        shift += 16 * 60000; // paused past a break
-        await wait(1100);
-        check('paused past a break: the timer is over', !player.querySelector('.abp-sleep-label').textContent, player.querySelector('.abp-sleep-label').textContent);
-        check('the fades never touched the listener\'s saved volume', deps.appSettings.get('volume') === null, deps.appSettings.get('volume'));
-        const paused = pauses(w, a);
-        a.play();
-        await wait(1100);
-        check('the next play isn\'t paused by it', !a.paused && pauses(w, a) === paused);
-        await setTimer(10);
-        a.pause(); // paused, and the chapter menu (which reads the position) opened before the player was looked at
-        player.querySelector('.abp-chapter-list [data-chapter-menu="1"]').click();
-        await wait(100);
-        w.history.back();
-        await wait(250);
-        shift += 2 * 60000;
-        await wait(1100);
-        const held = player.querySelector('.abp-sleep-label').textContent;
-        check('a pause the chapter menu read first still holds the timer', /^(10:00|9:5\d)$/.test(held), held);
-        w.close();
+    // ---------------------------------------------------------------- Jellyfin's bugs: a stop during a stream change
+    // The seek's new stream waits for the profile (a promise the test releases): the stop lands before jellyfin-web sets
+    // isChangingStream, while it is set, or while the new stream's play() is pending.
+    function gatedProfile() {
+        let release;
+        const gate = new Promise(r => { release = r; });
+        return { gate, release: () => release(), profile: (item, options) => (options ? gate.then(() => browserProfile()) : browserProfile()) };
     }
-
-    // ---------------- a lookup that failed (server restarting) isn't remembered as "not a book"
+    const progressAfter = (t, n) => t.pm.reports.slice(n).filter(r => r.kind === 'progress');
     {
-        const { w, doc } = await setup('#/home');
-        const getJSON = w.ApiClient.getJSON;
-        let down = true;
-        w.ApiClient.getJSON = url => down && url.includes('/Resolve/') ? Promise.reject(new Error('network down')) : getJSON(url);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        const bar = doc.querySelector('.nowPlayingBarInfoContainer');
-        check('lookup failed: not shown as a book yet', bar.title !== 'Open the audiobook player');
-        down = false;
-        await wait(7000);
-        check('the server answers again: the book is picked up while it plays', bar.title === 'Open the audiobook player', bar.title);
-        w.close();
-    }
-
-    // ---------------- speed and voice boost come from the server, the same on every device
-    const withSettings = settings => ({ 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: settings }) });
-    const settingsPosts = calls => calls.filter(c => c.type === 'POST' && /\/Settings$/.test(c.path)).map(c => JSON.stringify(c.body));
-    {
-        // set on another device: this one (nothing stored locally) plays the book at that speed
-        const { w, calls } = await setup('#/home', withSettings({ Speed: 1.75, DefaultSpeed: 1.5 }));
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        check('settings: the book\'s speed from the server', a.playbackRate === 1.75 && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
-        w.close();
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        await t.pm.stop();
+        const n = t.pm.reports.length;
+        check('stop before the stream change: heard', reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1);
+        g.release();
+        await turns();
+        check('stop before the stream change: the new stream isn\'t played', t.pm.streamInfos.length === 2 && el.getAttribute('src') === null
+            && t.hub.item() === null && logged(t, 'stream change after a stop: not played').length === 1);
+        check('stop before the stream change: nothing reported after the stop', progressAfter(t, n).length === 0 && t.player.isChangingStream === false, progressAfter(t, n));
+        check('stop before the stream change: jellyfin-web holds no stream', t.player.streamInfo === null && t.pm.getCurrentPlayer() === null);
+        done(t, 'stop before change');
     }
     {
-        const { w, calls } = await setup('#/home', withSettings({ DefaultSpeed: 1.2 }));
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        check('settings: a book without its own plays at the default speed', a.playbackRate === 1.2 && !settingsPosts(calls).length, String(a.playbackRate));
-        w.close();
-    }
-    {
-        // Only the server's: what a browser kept for itself before 0.5.2.0 is neither used nor sent.
-        const { w, calls, hub } = await setup('#/home', Object.assign(withSettings({}), { __audio: true, __cfg: CFG16, __storage: { 'abp.speed.book1': '1.25', 'abp.speed.default': '1.5', 'abp.boost.book1': '1' } }));
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        check('settings: a browser\'s own old speed and boost aren\'t used or sent', a.playbackRate === 1 && !hub.boostOn() && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
-        w.close();
-    }
-    {
-        // Jellyfin's own speed controls (its menu, its speed keys, a remote's command) reach DogEar's player: the speed
-        // is the book's from then on, saved on the server as if picked in DogEar's player.
-        const { w, calls, doc, pm } = await setup('#/home', withSettings({ Speed: 1.25 }));
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        check('Jellyfin\'s speed menu: the book starts at its own speed', a.playbackRate === 1.25 && !settingsPosts(calls).length, a.playbackRate + ' ' + settingsPosts(calls));
-        pm.setPlaybackRate(1.75);
-        await wait(300);
-        check('Jellyfin\'s speed menu: plays at the speed picked there', a.playbackRate === 1.75, String(a.playbackRate));
-        check('Jellyfin\'s speed menu: saved as the book\'s speed (not the default)', settingsPosts(calls).join() === '{"Speed":1.75}', settingsPosts(calls).join());
-        await openQueue(w);
-        const label = doc.querySelector('.abp-player .abp-speed-label').textContent;
-        check('Jellyfin\'s speed menu: DogEar\'s player shows it', /1\.75/.test(label), label);
-        pm.setPlaybackRate(1.75);
-        await wait(300);
-        check('Jellyfin\'s speed menu: the same speed again isn\'t saved again', settingsPosts(calls).length === 1, settingsPosts(calls).join());
-        w.close();
-    }
-
-    // ---------------- another book on the same element, its first file too: its position isn't the last book's
-    {
-        const { w, doc } = await setup('#/home');
-        await addAudio(w, single.Files[0].ItemId, 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        // The next book, transcoded from 1 min in (the stream's time starts at 0 there).
-        await addAudio(w, multiFiles[0].ItemId, 60, { method: 'Transcode' });
-        await wait(800);
-        const t = doc.querySelector('.abp-player .abp-t-el').textContent;
-        check('another book: not shown at the last book\'s position', doc.querySelector('.abp-player .abp-title').textContent === 'The Final Empire' && t === '1:00', t);
-        w.close();
-    }
-
-    // ---------------- between two files the player has no source for a moment: not a stop
-    {
-        const { w, doc, calls, pmOptions, media, hub } = await setup('#/home');
-        const a = await addAudio(w, multiFiles[0].ItemId, 60);
-        await wait(1300);
-        await openQueue(w);
-        const player = doc.querySelector('.abp-player');
-        await setSleep(doc, '30');
-        const homes = calls.filter(c => c.path === 'Audiobooks/Home').length;
-        // The file's end: the player stops and clears the element, and jellyfin-web takes its time over the next file's
-        // playback info (a second for each round trip).
-        pmOptions.delay = 1000;
-        media.finish(a);
-        await wait(2200);
-        check('file change: the element has no source for a while', !hub.item() || hub.item().Id === multiFiles[0].ItemId, hub.item() && hub.item().Id);
-        await wait(2500);
-        check('file change: the next file plays', hub.item() && hub.item().Id === multiFiles[1].ItemId, hub.item() && hub.item().Id);
-        check('file change: the sleep timer keeps running', /\d+:\d\d/.test(player.querySelector('.abp-sleep-label').textContent), player.querySelector('.abp-sleep-label').textContent);
-        check('file change: no stop (no rows reloaded)', calls.filter(c => c.path === 'Audiobooks/Home').length === homes);
-        w.close();
-    }
-
-    // ---------------- after a book, an AudioBook file of no book DogEar knows (music never reaches DogEar's player: it
-    // plays in Jellyfin's own): plain speed and sound; the book's timer ends
-    {
-        const NO_BOOK = 'dddd4444dddd4444dddd4444dddd4444';
-        const { w, doc, calls, pm, hub, media, itemFor } = await setup('#/home', Object.assign(withSettings({ Speed: 2 }), { __audio: true, __cfg: CFG16, __items: { [NO_BOOK]: { Name: 'Not a book' } } }));
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="boost"]').click();
-        const src = media.audio.sourceNodes[0];
-        const route = () => media.audio.route(src).join(' > ');
-        await setSleep(doc, '30');
-        check('book: its speed and boost', a.playbackRate === 2 && hub.boostOn() && route().includes('compressor'), a.playbackRate + ' ' + route());
-        await pm.play({ items: [itemFor(NO_BOOK)] });
-        await wait(1300);
-        check('no book: plain speed', hub.item() && hub.item().Id === NO_BOOK && a.playbackRate === 1 && a.defaultPlaybackRate === 1, a.playbackRate + ' ' + a.defaultPlaybackRate);
-        check('no book: the book\'s speed isn\'t saved as the 1 put back for it', !calls.some(c => c.path === 'Audiobooks/Books/book1/Settings' && c.body && c.body.Speed === 1));
-        check('no book: no voice boost', !hub.boostOn() && route() === 'source > gain > gain > gain > destination', route());
-        const realNow = w.Date.now.bind(w.Date);
-        w.Date.now = () => realNow() + 31 * 60000; // the book again, long after the old timer would have run out
-        const paused = pauses(w, a);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1500);
-        check('the book later: not paused by the timer set before the other file', pauses(w, a) === paused && !a.paused);
-        check('the book later: its own speed again', a.playbackRate === 2, String(a.playbackRate));
-        w.close();
-    }
-
-    // ---------------- a change to the playing book (a favourite) reloads the player's copy, keeping this device's speed
-    {
-        const { w, doc, calls, media, hub } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 2 } }), __audio: true, __cfg: CFG16 });
-        const a = await addAudio(w, multiFiles[0].ItemId, 60);
-        await wait(1300);
-        await openQueue(w);
-        doc.querySelector('.abp-player [data-act="speed"]').click();
-        await wait(20);
-        [...doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '1.5×').click();
-        await wait(200);
-        const gets = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book2').length;
-        const before = gets();
-        doc.querySelector('.abp-player [data-act="favorite"]').click();
-        await wait(300);
-        check('favourite while playing: the player\'s copy of the book reloaded', calls.some(c => c.type === 'FAVORITE' && c.path === 'book2') && gets() > before);
-        media.finish(a); // the next file: its speed is the book's
-        await wait(800);
-        check('...with the speed set here, not the older one the server answered with', hub.item() && hub.item().Id === multiFiles[1].ItemId && a.playbackRate === 1.5, String(a.playbackRate));
-        w.close();
-    }
-
-    // ---------------- TV layout: a remote reaches the cards and the chapter rows
-    {
-        const { w, calls, doc } = await setup('#/home', { __htmlClass: 'layout-tv' });
-        await wait(900);
-        const card = doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"]');
-        check('tv: the card is a button, with no other control inside', card && card.tagName === 'BUTTON' && !card.querySelector('button, a'));
-        card.click();
-        await wait(200);
-        check('tv: pressing it opens the book', !!doc.querySelector('.abp-book'));
-        const row = doc.querySelector('.abp-book .abp-row[data-chapter="2"]');
-        check('tv: chapter rows take focus', row && row.getAttribute('tabindex') === '0' && row.classList.contains('focusable'));
-        if (row) row.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        await wait(200);
-        check('tv: OK on a chapter plays it', calls.some(c => c.path === 'Audiobooks/Books/book1/Play' && c.query.chapterIndex === '2'));
-        w.close();
-    }
-
-    // ---------------- a focused chapter row is focused again when the list redraws (where a TV remote was)
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        await openQueue(w);
-        const row = doc.querySelector('.abp-player .abp-row[data-chapter="2"]');
-        row.focus();
-        playTo(w, a, 10 * 60 + 5); // played on into the next chapter: the list redraws
-        await wait(1300);
-        const now = doc.activeElement;
-        check('a focused chapter row keeps focus through a redraw', row.isConnected === false && now && now.getAttribute('data-chapter') === '2', now && now.outerHTML.slice(0, 60));
-        w.close();
-    }
-
-    // ---------------- "end of chapter" follows the listener to another chapter
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        const player = doc.querySelector('.abp-player');
-        await setSleep(doc, 'chapter');
-        player.querySelector('[data-act="next"]').click(); // chapter 3, at 20:00
-        await wait(1300);
-        check('end of chapter, then Next: not paused at the new chapter\'s start', pauses(w, a) === 0 && !a.paused, String(pauses(w, a)));
-        playTo(w, a, 30 * 60 - 0.2);
-        await wait(1300);
-        check('...it pauses at the end of that chapter', pauses(w, a) >= 1);
-        w.close();
-    }
-
-    // ---------------- the playing book's page keeps its chapters heading
-    {
-        const { w, doc } = await setup('#/home');
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        const cover = doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer');
-        cover.querySelector('img').dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
-        await wait(1500);
-        const section = doc.querySelector('.abp-book .abp-chapters');
-        check('playing book\'s page: the chapters heading and list stay', section && !!section.querySelector('h2') && !!section.querySelector('.itemsContainer .abp-row'), section && section.innerHTML.slice(0, 80));
-        w.close();
-    }
-
-    // ---------------- Jellyfin's detail pages: an item that isn't a book is asked about once
-    {
-        const { w, calls } = await setup('#/details?id=movie1&serverId=s', { __cfg: { OpenLibrariesInBrowser: false } });
-        await wait(600);
-        w.location.hash = '#/home';
-        await wait(300);
-        w.location.hash = '#/details?id=movie1&serverId=s';
-        await wait(600);
-        const asked = calls.filter(c => c.path === 'Audiobooks/Resolve/movie1').length;
-        check('detail pages: a non-book is looked up once', asked === 1, String(asked));
-        w.close();
-    }
-
-    // ---------------- skipping opening credits into the next file: asked for once while the player switches
-    {
-        const credA = 'eeee0001eeee0001eeee0001eeee0001', credB = 'eeee0002eeee0002eeee0002eeee0002';
-        const credMulti = {
-            Book: { Id: 'bookC', Title: 'Credits First', Author: 'X', DurationTicks: 11 * MIN, FileCount: 2, Progress: { IsStarted: false } },
-            Overview: null, Genres: [], People: [], HasEmbeddedChapters: false, ProviderIds: {}, Bookmarks: [],
-            Files: [{ Index: 0, ItemId: credA, Name: 'Opening Credits', RuntimeTicks: 1 * MIN, BookStartTicks: 0 }, { Index: 1, ItemId: credB, Name: 'Chapter 1', RuntimeTicks: 10 * MIN, BookStartTicks: 1 * MIN }],
-            Chapters: [
-                { Index: 0, Title: 'Opening Credits', FileIndex: 0, ItemId: credA, StartTicks: 0, BookStartTicks: 0, DurationTicks: 1 * MIN, IsCredits: true },
-                { Index: 1, Title: 'Chapter 1', FileIndex: 1, ItemId: credB, StartTicks: 0, BookStartTicks: 1 * MIN, DurationTicks: 10 * MIN }
-            ]
-        };
-        const { w, calls } = await setup('#/home', { 'Audiobooks/Books/bookC': credMulti, ['Audiobooks/Resolve/' + credA]: credMulti.Book, __cfg: CFG16, __play: (plan, query) => Object.assign(plan, { StartIndex: query.chapterIndex === '1' ? 1 : 0 }) });
-        const { pm, pmOptions } = w.__t;
-        const plays = [], play = pm.play;
-        pm.play = function (o) {
-            plays.push(o);
-            if (plays.length > 1) {
-                pmOptions.delay = 3000; // the switch to the next file takes its time (each of Jellyfin's round trips)
-            }
-            return play.apply(pm, arguments);
-        };
-        await addAudio(w, credA, 5);
-        await wait(6000);
-        const asked = posted(calls, 'Audiobooks/Books/bookC/Play').length;
-        check('credits skip into another file: one Play while the player switches', asked === 1 && plays.length === 2 && plays[1].startIndex === 1, asked + ' ' + JSON.stringify(plays.slice(1)));
-        w.close();
-    }
-
-    // ---------------- "end of chapter", then Jellyfin's own slider past that end: the new chapter's end, not a pause
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        await setSleep(doc, 'chapter');
-        a.currentTime = 25 * 60; // Jellyfin's slider, to chapter 3 (a seek: seeking, then seeked)
-        await wait(3800);
-        check('jump past the end of chapter: not paused there', pauses(w, a) === 0 && !a.paused, String(pauses(w, a)));
-        playTo(w, a, 30 * 60 - 0.2);
-        await wait(1300);
-        check('...it pauses at the end of the chapter landed in', pauses(w, a) >= 1);
-        w.close();
-    }
-
-    // ---------------- "end of chapter", then a jump to just before that end, played past it within the seek's settling
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        await setSleep(doc, 'chapter');
-        a.currentTime = 20 * 60 - 1.5; // Jellyfin's slider, 1.5 s before the chapter's end
-        await wait(1300);
-        playTo(w, a, 20 * 60 + 0.5); // listened on past the end before the seek counted as settled
-        await wait(2600);
-        check('jump to just before the end of chapter: still pauses at that end', pauses(w, a) >= 1 && a.paused, String(pauses(w, a)));
-        w.close();
-    }
-
-    // ---------------- a tick that comes late (a page in the background is woken once a minute) still pauses
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        await openQueue(w);
-        await setSleep(doc, '5');
-        const realNow = w.Date.now.bind(w.Date);
-        w.Date.now = () => realNow() + 7 * 60000;
-        await wait(1300);
-        check('a timer found 2 minutes overdue while playing: pauses', pauses(w, a) >= 1 && a.paused, String(pauses(w, a)));
-        w.close();
-    }
-
-    // ---------------- the chapter editor (admins): rename, move a start, delete, add a chapter where the book plays
-    {
-        const { w, calls, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        const player = doc.querySelector('.abp-player');
-        const saved = () => calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Chapters').map(c => c.body.Chapters);
-        const ids = () => [...[...doc.querySelectorAll('.abp-menu')].pop().querySelectorAll('[data-id]')].map(b => b.getAttribute('data-id'));
-        const submit = async text => {
-            const form = doc.querySelector('.abp-prompt form');
-            form.querySelector('input').value = text;
-            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
-            await wait(150);
-        };
-        const menuOf = async index => { player.querySelector('.abp-chapter-list [data-chapter-menu="' + index + '"]').click(); await wait(50); };
-        await menuOf(1);
-        check('chapter editor: chapter 2 playing at 12:00: rename, move its start here, delete', ['rename', 'move', 'delete'].every(id => ids().includes(id)), ids().join(','));
-        await pick(doc, 'rename');
-        check('chapter editor: rename asks with the title filled in', doc.querySelector('.abp-prompt input').value === 'Chapter 2');
-        await submit('  The Petrova Line ');
-        const renamed = saved()[0];
-        check('chapter editor: rename sends the whole list, that title changed', renamed && renamed.length === 3 && renamed[1].Title === 'The Petrova Line'
-            && renamed[0].Title === 'Chapter 1' && renamed[2].StartTicks === 20 * MIN && renamed.every(c => c.FileIndex === 0), JSON.stringify(renamed));
-        check('chapter editor: the book is loaded again', calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length >= 2);
-        await menuOf(1);
-        playTo(w, a, 13 * 60); // played on while the menu was open
-        await wait(50);
-        await pick(doc, 'move');
-        const moved = saved()[1];
-        check('chapter editor: move sends the position the menu was opened at as the start', moved && moved[1].StartTicks === 12 * MIN, JSON.stringify(moved && moved[1]));
-        playTo(w, a, 12 * 60);
-        await wait(1100);
-        await menuOf(0);
-        check('chapter editor: the first chapter\'s start can\'t move', !ids().includes('move') && ids().includes('delete'), ids().join(','));
-        await pick(doc, 'delete');
-        const firstText = doc.querySelector('.abp-confirm').textContent;
-        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
-        await wait(150);
-        check('chapter editor: deleting a file\'s first chapter: its time joins the one after', /joins the chapter after it/.test(firstText) && saved().length === 2, firstText);
-        playTo(w, a, 5 * 60);
-        await wait(1100);
-        await menuOf(2);
-        check('chapter editor: not to a place outside the chapters around it', !ids().includes('move'), ids().join(','));
-        await pick(doc, 'delete');
-        const lastText = doc.querySelector('.abp-confirm').textContent;
-        doc.querySelector('.abp-confirm [data-id="ok"]').click();
-        await wait(150);
-        check('chapter editor: deleting a later chapter: its time joins the one before', /joins the chapter before it/.test(lastText), lastText);
-        const deleted = saved()[2];
-        check('chapter editor: delete sends the list without it', deleted && deleted.length === 2 && deleted.every(c => c.Title !== 'Chapter 3'), JSON.stringify(deleted));
-        playTo(w, a, 25 * 60);
-        await wait(1100);
-        player.querySelector('[data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'chapter');
-        check('chapter editor: add chapter here says where', /Starts at 25:00/.test(doc.querySelector('.abp-prompt').textContent), doc.querySelector('.abp-prompt').textContent);
-        playTo(w, a, 26 * 60); // played on while the title was typed
-        await submit('Epilogue');
-        const added = saved()[3];
-        check('chapter editor: added where it was asked for', added && added.length === 4 && added[3].StartTicks === 25 * MIN && added[3].Title === 'Epilogue', JSON.stringify(added && added[3]));
-        playTo(w, a, 20 * 60); // where chapter 3 starts
-        await wait(1100);
-        player.querySelector('[data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'chapter');
-        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
-        check('chapter editor: no second chapter where one starts', !doc.querySelector('.abp-prompt') && /A chapter already starts here/.test(toasts) && saved().length === 4, toasts);
-        playTo(w, a, 20 * 60 + 1); // a second into chapter 3
-        await wait(1100);
-        player.querySelector('[data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'chapter');
-        const nearToasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
-        check('chapter editor: no chapter under 2 seconds long: says which one it is too close to', !doc.querySelector('.abp-prompt')
-            && /Too close to "Chapter 3": a chapter is at least 2 seconds long/.test(nearToasts) && saved().length === 4, nearToasts);
-        playTo(w, a, 19 * 60 + 59); // a second before chapter 3
-        await wait(1100);
-        await menuOf(1);
-        await pick(doc, 'move');
-        const moveToasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
-        check('chapter editor: no moving a start to under 2 seconds from the next', (moveToasts.match(/Too close to "Chapter 3"/g) || []).length === 2 && saved().length === 4, moveToasts);
-        w.close();
-    }
-
-    // ---------------- the chapter editor: a book whose chapters are its files can only rename them; not for others
-    {
-        const { w, doc } = await setup('#/home');
-        doc.querySelector('.abp-shelf .abp-card[data-book="book2"] .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-chapter-menu="1"]').click();
-        await wait(50);
-        const ids = [...doc.querySelectorAll('.abp-menu [data-id]')].map(b => b.getAttribute('data-id'));
-        check('chapter editor: files as chapters: rename only', ids.includes('rename') && !ids.includes('move') && !ids.includes('delete'), ids.join(','));
-        w.close();
-        const other = await setup('#/home', { __cfg: { IsAdmin: false } });
-        other.doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        other.doc.querySelector('.abp-book [data-chapter-menu="1"]').click();
-        await wait(50);
-        const userIds = [...other.doc.querySelectorAll('.abp-menu [data-id]')].map(b => b.getAttribute('data-id'));
-        check('chapter editor: not for users who aren\'t admins', !userIds.includes('rename') && userIds.includes('bookmark'), userIds.join(','));
-        other.w.close();
-    }
-
-    // ---------------- events, not a 1 s tick: Jellyfin's own Stop ends the book at once; between two files it doesn't
-    {
-        const { w, doc, pm, pmOptions, media, hub } = await setup('#/home');
-        const a = await addAudio(w, multiFiles[0].ItemId, 60);
-        await wait(1300);
-        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
-        check('events: the book plays', bar() === 'Open the audiobook player', bar());
-        pmOptions.delay = 3000; // jellyfin-web takes its time over the next file (three round trips: 9 s)
-        media.finish(a); // between two files: Jellyfin's stop names the next one
-        await wait(5600);
-        check('events: a stop that names a next item waits for it, past the 5 s gap', bar() === 'Open the audiobook player' && pm.stops.length === 1 && !!pm.stops[0].nextItem, bar());
-        await wait(4000);
-        check('events: the next file plays', hub.item() && hub.item().Id === multiFiles[1].ItemId, hub.item() && hub.item().Id);
-        pmOptions.delay = 0;
-        pm.stop(); // Jellyfin's Stop: nothing next
-        await wait(300);
-        check('events: a stop with nothing next is a stop at once', !bar(), bar());
-        w.close();
-    }
-
-    // ---------------- chapter ticks follow the listening while the book plays, and stay after it stops
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // in chapter 2, as the progress was loaded
-        await wait(1300);
-        const ticks = root => doneMarks(root.querySelectorAll('[data-chapter]'));
-        await openQueue(w);
-        const list = () => doc.querySelector('.abp-player .abp-chapter-list');
-        check('chapter ticks: chapter 1 heard as the player opens', ticks(list()) === 'x--', ticks(list()));
-        playTo(w, a, 20 * 60 + 5); // played on into chapter 3
-        await wait(300);
-        check('chapter ticks: chapter 2 ticked once chapter 3 plays, without reloading the book', ticks(list()) === 'xx-', ticks(list()));
-        w.location.hash = '#/home';
-        await wait(300);
-        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer').click();
-        await wait(300);
-        const page = () => doc.querySelector('.abp-book:not(.hide) .abp-chapters');
-        check('chapter ticks: the book\'s page opened while it plays follows the player', !!page() && ticks(page()) === 'xx-', page() && ticks(page()));
-        await playToEnd(w, a); // played to the element's end
-        check('chapter ticks: played to the end, the open page ticks every chapter and stays so after the stop', ticks(page()) === 'xxx' && !page().querySelector('.abp-current'), ticks(page()));
-        w.close();
-    }
-    {
-        const done = JSON.parse(JSON.stringify(single));
-        done.Book.Progress = { IsStarted: true, IsFinished: true, FileIndex: 0, PositionTicks: 0, BookPositionTicks: 0, Percent: 100 };
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': done });
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60); // listening again from the start
-        await wait(1300);
-        await openQueue(w);
-        const rows = doneMarks(doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]'));
-        check('chapter ticks: listening to a finished book again ticks from where it plays', rows === '---', rows);
-        playTo(w, a, 10 * 60 + 1);
-        await wait(300);
-        const rows2 = doneMarks(doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]'));
-        check('chapter ticks: and on as it plays', rows2 === 'x--', rows2);
-        w.close();
-    }
-    {
-        // The next file starts. Its speed is set again as its position is read, and that redraws the player: the listener
-        // is at the new file's beginning by then, not as far into it as they were into the last one (which ticked the
-        // chapter they had only just started).
-        const { w, doc, media } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
-        const a = await addAudio(w, multiFiles[0].ItemId, 5 * 60 - 3);
-        await wait(1300);
-        await openQueue(w);
-        const rows = () => doneMarks(doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]'));
-        check('chapter ticks: none three seconds before the end of the first chapter', rows() === '---', rows());
-        playTo(w, a, 5 * 60 - 0.5);
-        await wait(300);
-        check('chapter ticks: its last second ticks it, though it is still the chapter playing', rows() === 'x--', rows());
-        const drawn = []; // every redraw of the list, not only the last
-        new w.MutationObserver(records => records.forEach(r => {
-            if (r.target.classList && r.target.classList.contains('abp-chapter-list') && r.addedNodes.length) {
-                drawn.push(doneMarks([...r.addedNodes].filter(n => n.nodeType === 1 && n.hasAttribute('data-chapter'))));
-            }
-        })).observe(doc.querySelector('.abp-player'), { childList: true, subtree: true });
-        // The file's end: the player clears the element, and jellyfin-web plays the next file (from 0; its metadata comes
-        // a moment after its source).
-        media.finish(a);
-        await wait(300);
-        const label = doc.querySelector('.abp-player .abp-chapter-name').textContent;
-        check('chapter ticks: the next file just started, only the first is ticked', rows() === 'x--' && label.includes('Part 2'), rows() + ' ' + label);
-        check('chapter ticks: and never more on the way there', drawn.length > 0 && drawn.every(t => t === 'x--'), drawn.join(' '));
-        playTo(w, a, 2);
-        await wait(300);
-        check('chapter ticks: and still once it plays on', rows() === 'x--', rows());
-        w.close();
-    }
-
-    // ---------------- Jellyfin's now-playing bar follows the chapter
-    {
-        const { w, doc, pm, player: here } = await setup('#/home');
-        const seeks = pm.percentSeeks; // the seeks that reached jellyfin-web's own seekPercent
-        const away = { isLocalPlayer: false };
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // 2 min into chapter 2 (10:00-20:00) of 30 min
-        const jf = jellyfinBar(w, pm, here);
-        await wait(1300);
-        jf.update(12 * 60, 30 * 60);
-        await wait(30);
-        check('now-playing bar: the slider is the chapter\'s', Math.abs(parseFloat(jf.slider.value) - 20) < 0.05, jf.slider.value);
-        check('now-playing bar: so is its time', jf.time.textContent === '2:00 / 10:00', jf.time.textContent);
-        check('now-playing bar: and the time while dragging', jf.slider.getBubbleText(50) === '5:00', jf.slider.getBubbleText(50));
-        const buf = jf.slider.__buffered || {};
-        check('now-playing bar: what is buffered, in the chapter', buf.runtime === 10 * MIN && buf.position === 2 * MIN && JSON.stringify(buf.ranges) === JSON.stringify([{ start: 0, end: 5 * MIN }]), JSON.stringify(buf));
-        jf.drag(75);
-        await wait(50);
-        check('now-playing bar: a drag seeks in the chapter', a.currentTime === 17.5 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        jf.update(17.5 * 60, 30 * 60);
-        jf.touch(74, 73, 72);
-        await wait(50);
-        check('now-playing bar: so does a touch drag on iOS', a.currentTime === 17.2 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        let pageClicks = 0;
-        w.document.addEventListener('click', () => { pageClicks++; }); // jellyfin-web's input (inputManager.notify)
-        jf.previous();
-        await wait(50);
-        check('now-playing bar: Previous restarts the chapter (not the file)', a.currentTime === 10 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        check('now-playing bar: and the click still reaches the page', pageClicks === 1, pageClicks);
-        playTo(w, a, 10 * 60 + 1);
-        await wait(50);
-        jf.previous();
-        await wait(50);
-        check('now-playing bar: and near its start goes to the one before', a.currentTime === 0 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        // Another device controlled from here: Jellyfin's bar is that device's.
-        pm.getCurrentPlayer = () => away;
-        jf.update(12 * 60, 30 * 60);
-        await wait(30);
-        check('now-playing bar: left to Jellyfin while another device is controlled', jf.slider.value === '40' && jf.time.textContent === '12:00 / 30:00' && jf.slider.getBubbleText(50) === 'file 15:00', jf.slider.value + ' ' + jf.time.textContent);
-        jf.drag(75);
-        check('now-playing bar: and so is its seeking', seeks.length === 1 && seeks[0] === 75, JSON.stringify(seeks));
-        w.close();
-    }
-    {
-        // The switch off: the bar is the file's, as in Jellyfin; Previous still goes by chapter.
-        const { w, pm, player: here } = await setup('#/home', { __cfg: { NowPlayingBarChapters: false } });
-        const seeks = pm.percentSeeks;
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        const jf = jellyfinBar(w, pm, here);
-        await wait(1300);
-        jf.update(12 * 60, 30 * 60);
-        await wait(30);
-        check('now-playing bar off: the file\'s position, as Jellyfin shows it', jf.slider.value === '40' && jf.time.textContent === '12:00 / 30:00', jf.slider.value + ' ' + jf.time.textContent);
-        jf.drag(75);
-        check('now-playing bar off: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 75 && a.currentTime === 22.5 * 60, JSON.stringify(seeks) + ' ' + a.currentTime);
-        await wait(1300);
-        jf.previous();
-        await wait(50);
-        // Jellyfin's seek took the book to 22:30, in chapter 3 (20:00-30:00): Previous restarts that one.
-        check('now-playing bar off: Previous still restarts the chapter', a.currentTime === 20 * 60 && seeks.length === 1, a.currentTime + ' ' + JSON.stringify(seeks));
-        w.close();
-    }
-
-    // ---------------- the lock screen (a browser's media session) follows the chapter too
-    {
-        const meta = [], positions = [];
-        const { w } = await setup('#/home', { __before: d => fakeMediaSession(d.defaultView, meta, positions) });
-        const { pm, seeks, here } = seekingPm(w);
-        const ms = w.navigator.mediaSession;
-        const last = () => positions[positions.length - 1], written = () => meta[meta.length - 1];
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60); // 2 min into chapter 2 (10:00-20:00) of 30 min
-        await wait(1300);
-        check('lock screen: the chapter\'s title, the book as album, the author and cover kept', written().title === 'Chapter 2' && written().album === 'Project Hail Mary'
-            && written().artist === 'Andy Weir' && written().artwork[0].src === 'cover', JSON.stringify(written()));
-        check('lock screen: jellyfin-web reads its own back (so it doesn\'t write again at each pause)', ms.metadata.title === 'Project Hail Mary (file)', ms.metadata.title);
-        check('lock screen: the chapter\'s length and position, at the book\'s speed', last() && last().duration === 600 && Math.abs(last().position - 120) < 1.5 && last().playbackRate === 1, JSON.stringify(last()));
-        ms.metadata = fileMeta(w); // jellyfin-web again, for a new item's text
-        check('lock screen: jellyfin-web\'s next write still shows the chapter', written().title === 'Chapter 2' && written().album === 'Project Hail Mary', written().title);
-        pm.seekMs(5 * 60 * 1000, here); // its seek bar at 5:00, through jellyfin-web's seekto handler
-        await wait(50);
-        check('lock screen: a seek there is within the chapter', a.currentTime === 15 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        await wait(100);
-        check('lock screen: the position after it', Math.abs(last().position - 300) < 1.5, JSON.stringify(last()));
-        const writes = positions.length;
-        await wait(1000);
-        w.__t.media.advance(a, 1); // played on a second, as the browser moves the lock screen on itself
-        a.dispatchEvent(new w.Event('playing'));
-        await wait(100);
-        check('lock screen: nothing written while it plays on as the browser moves it', positions.length === writes, JSON.stringify(positions.slice(writes)));
-        pm.setPlaybackRate(1.5); // jellyfin-web's speed menu
-        await wait(100);
-        check('lock screen: a new speed', last().playbackRate === 1.5, JSON.stringify(last()));
-        a.currentTime = 20 * 60 + 1;
-        await wait(100);
-        check('lock screen: the next chapter', written().title === 'Chapter 3' && Math.abs(last().position - 1) < 1.5, written().title + ' ' + JSON.stringify(last()));
-        // Stopped: jellyfin-web clears its metadata as it hears of the stop (mediaSessionSubscriber.ts); the position is
-        // the element's again.
-        w.Events.on(pm, 'playbackstop', () => { ms.metadata = null; });
-        pm.stop();
-        await wait(300);
-        check('lock screen: stopped: the position handed back, no title put back', last() === null && written() === null, JSON.stringify(last()));
-        pm.seekMs(1000, here);
-        check('lock screen: and a seek is Jellyfin\'s again', seeks.length === 1 && seeks[0] === 1000, JSON.stringify(seeks));
-        w.close();
-    }
-    {
-        // The switch off: jellyfin-web's title, the element's position, Jellyfin's seeks.
-        const meta = [], positions = [];
-        const { w } = await setup('#/home', { __cfg: { NowPlayingBarChapters: false }, __before: d => fakeMediaSession(d.defaultView, meta, positions) });
-        const { pm, seeks, here } = seekingPm(w);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        check('lock screen off: jellyfin-web\'s title and the element\'s position', meta.length === 1 && meta[0].title === 'Project Hail Mary (file)' && positions.length === 0, meta.length + ' ' + positions.length);
-        pm.seekMs(5 * 60 * 1000, here);
-        check('lock screen off: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 300000, JSON.stringify(seeks));
-        w.close();
-    }
-
-    {
-        // The Plasma Browser Integration's shim: metadata is the session's own accessor, made without configurable. That
-        // session keeps jellyfin-web's title and the element's position, Jellyfin's seeks, and nothing throws.
-        const meta = [], positions = [], errors = [];
-        const { w } = await setup('#/home', { __before: d => {
-            const win = d.defaultView;
-            win.addEventListener('error', e => errors.push(e.message));
-            fakeMediaSession(win, meta, positions);
-            let shown = win.navigator.mediaSession.metadata;
-            Object.defineProperty(win.navigator.mediaSession, 'metadata', { get: () => shown, set: m => { shown = m; meta.push(m); } });
-        } });
-        const { pm, seeks, here } = seekingPm(w);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        check('lock screen, Plasma\'s shim: no error, jellyfin-web\'s title, the element\'s position', errors.length === 0 && meta.length === 1 && positions.length === 0,
-            errors.join(' | ') + ' ' + meta.length + ' ' + positions.length);
-        pm.seekMs(5 * 60 * 1000, here);
-        check('lock screen, Plasma\'s shim: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 300000, JSON.stringify(seeks));
-        w.close();
-    }
-    {
-        // A shim whose own accessor can be redefined: the chapter goes through its setter.
-        const meta = [], positions = [], shim = [];
-        const { w } = await setup('#/home', { __before: d => {
-            const win = d.defaultView;
-            fakeMediaSession(win, meta, positions);
-            const ms = win.navigator.mediaSession;
-            let shown = ms.metadata;
-            Object.defineProperty(ms, 'metadata', { configurable: true, get: () => shown, set: m => { shown = m; shim.push(m); } });
-        } });
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        check('lock screen, a shim\'s own accessor: the chapter through it', shim.length > 0 && shim[shim.length - 1].title === 'Chapter 2', JSON.stringify(shim));
-        w.close();
-    }
-    {
-        // No setPositionState (Safari before 15): the browser shows the element's position and seek bar, so the title is
-        // the file's too.
-        const meta = [], positions = [];
-        const { w } = await setup('#/home', { __before: d => {
-            fakeMediaSession(d.defaultView, meta, positions);
-            delete Object.getPrototypeOf(d.defaultView.navigator.mediaSession).setPositionState;
-        } });
-        const { pm, seeks, here } = seekingPm(w);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        check('lock screen without setPositionState: jellyfin-web\'s title', meta.length === 1 && meta[0].title === 'Project Hail Mary (file)', meta.length + ' ' + JSON.stringify(meta[meta.length - 1]));
-        pm.seekMs(5 * 60 * 1000, here);
-        check('lock screen without setPositionState: Jellyfin seeks the file', seeks.length === 1 && seeks[0] === 300000, JSON.stringify(seeks));
-        w.close();
-    }
-
-    // ---------------- the Android app's notification follows the chapter, in listening time at the book's speed
-    {
-        const sent = [];
-        const { w } = await setup('#/home', { __before: d => { d.defaultView.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') }; } });
-        const { pm, seeks } = seekingPm(w);
-        const last = () => sent[sent.length - 1];
-        const jellyfin = over => w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
-            artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, imageUrl: 'cover', canSeek: true, isPaused: false }, over));
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        check('notification: nothing sent before jellyfin-web sends its own', sent.length === 0, JSON.stringify(sent));
-        jellyfin();
-        check('notification: the chapter\'s title, the book as album, its length and position', sent.length === 1 && last().title === 'Chapter 2' && last().album === 'Project Hail Mary'
-            && last().artist === 'Andy Weir' && last().imageUrl === 'cover' && last().duration === 600000 && Math.abs(last().position - 120000) < 1500 && last().isPaused === false
-            && last().canSeek === true, JSON.stringify(last()));
-        check('notification: under an id of the file, chapter and speed (the app takes a new title and length only with a new id)', last().itemId === 'aaaa1111aaaa1111aaaa1111aaaa1111#1@1', last().itemId);
-        pm.seekMs(5 * 60 * 1000); // its seek bar at 5:00
-        await wait(50);
-        check('notification: a seek there is within the chapter', a.currentTime === 15 * 60 && seeks.length === 0, a.currentTime + ' ' + JSON.stringify(seeks));
-        await wait(100);
-        check('notification: the position after it', Math.abs(last().position - 300000) < 1500, JSON.stringify(last()));
-        pm.setPlaybackRate(1.5); // jellyfin-web's speed menu
-        await wait(100);
-        check('notification: at 1.5x, the chapter in listening time (the app moves it on at 1x)', last().duration === 400000 && Math.abs(last().position - 200000) < 1500
-            && last().itemId === 'aaaa1111aaaa1111aaaa1111aaaa1111#1@1.5', JSON.stringify(last()));
-        pm.seekMs(100 * 1000);
-        await wait(50);
-        check('notification: and a seek there at that speed', a.currentTime === 10 * 60 + 150, a.currentTime);
-        a.currentTime = 20 * 60 + 1;
-        await wait(100);
-        check('notification: the next chapter', last().title === 'Chapter 3' && last().itemId === 'aaaa1111aaaa1111aaaa1111aaaa1111#2@1.5', JSON.stringify(last()));
-        jellyfin({ action: 'pause', isPaused: true, position: 1201000 });
-        check('notification: jellyfin-web\'s next write (a pause) still shows the chapter, paused', last().title === 'Chapter 3' && last().isPaused === true && Math.abs(last().position - 667) < 1500, JSON.stringify(last()));
-        const before = sent.length;
-        w.Events.on(pm, 'playbackstop', () => w.NativeShell.hideMediaSession()); // jellyfin-web, at the stop
-        pm.stop();
-        await wait(300);
-        check('notification: stopped: hidden, and not shown again', sent.length === before + 1 && sent[before] === 'hide', JSON.stringify(sent.slice(before)));
-        w.close();
-    }
-    {
-        // The switch off: the notification shows the file. At a speed other than 1x, in listening time under
-        // '<id>@<speed>' (the app moves its bar on at 1x); a seek from its bar multiplied back; and the position sent
-        // again after a seek or a change of speed here, which jellyfin-web doesn't do.
-        const sent = [];
-        const ID = 'aaaa1111aaaa1111aaaa1111aaaa1111';
-        const { w } = await setup('#/home', { __cfg: { NowPlayingBarChapters: false }, __before: d => { d.defaultView.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') }; } });
-        const { pm, seeks } = seekingPm(w);
-        const last = () => sent[sent.length - 1];
-        const jellyfin = over => w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: ID, title: 'Project Hail Mary (file)',
-            artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, imageUrl: 'cover', canSeek: true, isPaused: false }, over));
-        const a = await addAudio(w, ID, 12 * 60);
-        await wait(1300);
-        jellyfin();
-        check('notification (file): at 1x as jellyfin-web sent it', last().itemId === ID && last().title === 'Project Hail Mary (file)' && last().position === 720000 && last().duration === 1800000, JSON.stringify(last()));
-        let n = sent.length;
-        a.currentTime = 15 * 60;
-        await wait(100);
-        check('notification (file): the position again after a seek here', sent.length > n && last().itemId === ID && Math.abs(last().position - 900000) < 1500, JSON.stringify(sent.slice(n)));
-        pm.setPlaybackRate(1.5);
-        await wait(100);
-        check('notification (file): at 1.5x, in listening time under the id with the speed', last().itemId === ID + '@1.5' && last().duration === 1200000
-            && Math.abs(last().position - 600000) < 1500 && !('playbackRate' in last()), JSON.stringify(last()));
-        pm.seekMs(100 * 1000);
-        await wait(50);
-        check('notification (file): a seek from its bar is multiplied back', seeks[seeks.length - 1] === 150000 && a.currentTime === 150, a.currentTime + ' ' + JSON.stringify(seeks));
-        jellyfin({ action: 'pause', isPaused: true, position: 150000 });
-        check('notification (file): jellyfin-web\'s next write at that speed too', last().itemId === ID + '@1.5' && Math.abs(last().position - 100000) < 1500 && last().isPaused === true, JSON.stringify(last()));
-        pm.setPlaybackRate(1);
-        await wait(100);
-        check('notification (file): back at 1x, the file\'s own id again', last().itemId === ID && last().duration === 1800000 && Math.abs(last().position - 150000) < 1500, JSON.stringify(last()));
-        const before = seeks.length;
-        pm.seekMs(100 * 1000);
-        await wait(50);
-        check('notification (file): a seek at 1x goes as it is', seeks.length === before + 1 && seeks[before] === 100000 && a.currentTime === 100, a.currentTime + ' ' + JSON.stringify(seeks));
-        n = sent.length;
-        w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'cccc2222cccc2222cccc2222cccc2222', title: 'A song', duration: 200000, position: 0 });
-        check('notification (file): something else as jellyfin-web sent it', sent.length === n + 1 && last().itemId === 'cccc2222cccc2222cccc2222cccc2222' && last().duration === 200000, JSON.stringify(last()));
-        w.close();
-    }
-
-    {
-        // Something else starts in the app: jellyfin-web's own for it, not the book's file put back first.
-        const sent = [];
-        const { w } = await setup('#/home', { __before: d => { d.defaultView.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') }; } });
-        const { pm } = seekingPm(w);
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        const start = (itemId, title) => w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId, title, artist: 'Andy Weir', album: 'PHM',
-            duration: 1800000, position: 0, imageUrl: 'cover', canSeek: true, isPaused: false });
-        start('aaaa1111aaaa1111aaaa1111aaaa1111', 'Project Hail Mary (file)');
-        check('notification, then something else: the chapter', sent.length === 1 && sent[0].title === 'Chapter 2', JSON.stringify(sent));
-        pm.play({ items: [w.__t.itemFor('cccc2222cccc2222cccc2222cccc2222')] }); // a song: Jellyfin's own player plays it
-        await wait(300);
-        check('notification, then something else: the book\'s file not put back', sent.length === 1, JSON.stringify(sent.slice(1)));
-        start('cccc2222cccc2222cccc2222cccc2222', 'A song');
-        check('notification, then something else: jellyfin-web\'s own for it', sent.length === 2 && sent[1].title === 'A song' && sent[1].itemId === 'cccc2222cccc2222cccc2222cccc2222', JSON.stringify(sent[1]));
-        w.close();
-    }
-
-    // ---------------- the whole book's progress under the chapter's slider
-    {
-        const { w, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        const bar = doc.querySelector('.abp-player .abp-book-bar');
-        const fill = () => bar.querySelector('.itemProgressBarForeground').style.width;
-        check('book bar: shown under the chapter slider, at the book\'s progress', !!bar && !bar.classList.contains('hide') && fill() === '40%'
-            && bar.getAttribute('role') === 'progressbar' && bar.getAttribute('aria-valuenow') === '40' && /^40% · 18m left$/.test(bar.getAttribute('aria-valuetext')),
-            bar && [bar.className, fill(), bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuetext')].join(' | '));
-        check('book bar: not seekable (no slider, nothing to focus)', !bar.querySelector('input') && !bar.hasAttribute('tabindex'));
-        playTo(w, a, 20 * 60 + 5);
-        await wait(300);
-        check('book bar: follows the listening, to a tenth of a percent', fill() === '66.9%' && bar.getAttribute('aria-valuenow') === '67', fill() + ' ' + bar.getAttribute('aria-valuenow'));
-        w.close();
-    }
-    {
-        const one = JSON.parse(JSON.stringify(single));
-        one.Chapters = [Object.assign({}, one.Chapters[0], { Title: 'Project Hail Mary', DurationTicks: 30 * MIN })];
-        one.HasEmbeddedChapters = false;
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': one });
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        const bar = doc.querySelector('.abp-player .abp-book-bar');
-        check('book bar: none for a book of one chapter (its slider is the whole book)', !!bar && bar.classList.contains('hide'), bar && bar.className);
-        w.close();
-    }
-
-    // ---------------- events: a file switch lands at once; the book's speed is the element's playbackRate only
-    {
-        const { w, calls, doc, media } = await setup('#/home', { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Speed: 1.5 } }) });
-        const a = await addAudio(w, multiFiles[0].ItemId, 60);
-        await wait(1300);
-        check('speed: the book\'s, on its file', a.playbackRate === 1.5, String(a.playbackRate));
-        await openQueue(w);
-        media.finish(a); // jellyfin-web plays the next file
-        await wait(150);
-        const player = doc.querySelector('.abp-player');
-        check('events: the next file shows at once (loadedmetadata)', player.querySelector('.abp-chapter-name').textContent.includes('Part 2'), player.querySelector('.abp-chapter-name').textContent);
-        check('speed: set again on the next file', a.playbackRate === 1.5, String(a.playbackRate));
-        check('events: no settings saved by it', !calls.some(c => c.path === 'Audiobooks/Books/book2/Settings'));
-        w.close();
-    }
-
-    // ---------------- sleep timer: the last choice offered first and kept on the server; +5 min; a shake; bedtime
-    {
-        const { w, calls, doc } = await setup('#/home');
-        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(w);
-        const player = doc.querySelector('.abp-player');
-        const label = () => player.querySelector('.abp-sleep-label').textContent;
-        await setSleep(doc, '45');
-        const saved = calls.filter(c => c.path === 'Audiobooks/Books/book1/Settings').map(c => c.body);
-        check('sleep timer: the choice kept on the server', saved.some(b => b.SleepTimer === '45'), JSON.stringify(saved));
-        player.querySelector('[data-act="sleep"]').click();
-        await wait(50);
-        const items = [...[...doc.querySelectorAll('.abp-menu')].pop().querySelectorAll('[data-id]')];
-        check('sleep timer: the last choice first (after Off)', items[0].getAttribute('data-id') === 'off' && items[1].getAttribute('data-id') === '45'
-            && /Last used/.test(items[1].textContent) && items.filter(b => b.getAttribute('data-id') === '45').length === 1, items.map(b => b.getAttribute('data-id')).join(','));
-        await pick(doc, '5');
-        const realNow = w.Date.now.bind(w.Date);
-        let shift = 0;
-        w.Date.now = () => realNow() + shift;
-        const more = player.querySelector('[data-act="sleepmore"]');
-        check('sleep timer: no +5 before the last minute', more.classList.contains('hide'));
-        shift = 4 * 60000 + 30000;
-        playTo(w, a, 12 * 60 + 1);
-        await wait(1100);
-        check('sleep timer: +5 in the last minute', !more.classList.contains('hide'), label());
-        more.click();
-        await wait(50);
-        check('sleep timer: +5 adds five minutes', /^5:[23]\d$/.test(label()), label());
-        shift += 5 * 60000;
-        playTo(w, a, 12 * 60 + 2);
-        await wait(1100);
-        w.ondevicemotion = null; // a browser that passes on the phone's motion
-        playTo(w, a, 12 * 60 + 3);
-        await wait(1100);
-        for (let i = 0; i < 3; i++) {
-            w.dispatchEvent(Object.assign(new w.Event('devicemotion'), { acceleration: { x: 18, y: 2, z: 1 } }));
-            await wait(200);
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode', delay: 30 } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        for (let i = 0; i < 500 && !t.player.isChangingStream; i++) {
+            await new Promise(r => setTimeout(r, 0));
         }
-        check('sleep timer: a shake in the last minute adds five minutes too', /^5:\d\d$/.test(label()), label());
-        w.Date.now = realNow;
-        player.querySelector('[data-act="sleep"]').click();
-        await wait(50);
-        await pick(doc, 'bedtime');
-        await pick(doc, '22');
-        check('sleep timer: the bedtime hour kept on the server', calls.some(c => c.path === 'Audiobooks/Books/book1/Settings' && c.body.BedtimeHour === 22));
-        w.close();
+        const changing = t.player.isChangingStream === true && t.pm.streamInfos.length === 1;
+        t.media.finish(el);
+        check('stop during the stream change: an end of the old stream meanwhile is no end', changing && t.rec.ended.length === 0 && t.pm.errors.length === 0
+            && logged(t, 'end during a stream change').length === 1);
+        await t.pm.stop();
+        const n = t.pm.reports.length;
+        check('stop during the stream change: heard (jellyfin-web would ignore it)', reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1
+            && t.pm.getCurrentPlayer() === null && logged(t, 'stop during a stream change').length === 1, reportsOf(t, 'stopped', 'a1'));
+        await turns(100);
+        await new Promise(r => setTimeout(r, 100));
+        await turns();
+        check('stop during the stream change: the new stream isn\'t played', t.pm.streamInfos.length === 2 && el.getAttribute('src') === null && t.hub.item() === null);
+        check('stop during the stream change: nothing reported after the stop', progressAfter(t, n).length === 0 && t.pm.reports.length === n, t.pm.reports.slice(n));
+        done(t, 'stop during change');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' }, durationOf: url => (/StartTimeTicks=12000000000&/.test(url) ? null : undefined) });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        const pending = t.pm.streamInfos.length === 2 && t.player.isChangingStream === true && t.player.currentSrc() === t.pm.streamInfos[1].url;
+        await t.pm.stop();
+        const n = t.pm.reports.length;
+        await turns();
+        check('stop while the new stream starts: heard', pending && reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1 && t.pm.getCurrentPlayer() === null,
+            { pending, stops: reportsOf(t, 'stopped', 'a1').length });
+        check('stop while the new stream starts: it plays nothing more, reports nothing more', el.getAttribute('src') === null && t.hub.item() === null
+            && t.pm.reports.length === n && t.player.isChangingStream === false, t.pm.reports.slice(n));
+        done(t, 'stop while change starts');
+    }
+    {
+        // A seek's new stream that lands once another file plays (the next one started meanwhile).
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.pm.seek(20 * MIN);
+        await t.pm.play({ items: [B] });
+        await turns();
+        const bSrc = el.getAttribute('src'), bInfo = t.player.streamInfo;
+        g.release();
+        await turns();
+        check('a stream change for another file: not played', el.getAttribute('src') === bSrc && t.hub.item() === B && t.player.currentSrc() === bInfo.url);
+        check('a stream change for another file: jellyfin-web holds the file playing again', t.player.streamInfo === bInfo);
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 4.5);
+        check('a stream change for another file: the reports follow the file playing', lastProgress(t).ItemId === 'b2' && near(lastProgress(t).PositionTicks, 5 * S), lastProgress(t));
+        done(t, 'change for another file');
+    }
 
-        const hour = new Date().getHours(); // bedtime from now on
-        const bed = await setup('#/home', { 'Audiobooks/Books/book1': Object.assign({}, single, { Settings: { SleepTimer: '30', BedtimeHour: hour } }) });
-        await addAudio(bed.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
-        await openQueue(bed.w);
-        const bedLabel = bed.doc.querySelector('.abp-player .abp-sleep-label').textContent;
-        check('bedtime: starting a book starts the last timer', /^(30:00|29:5\d)$/.test(bedLabel), bedLabel);
-        bed.w.close();
+    // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener
+    const nowPlayingThrows = () => { throw new TypeError('Cannot read properties of undefined (reading \'Type\')'); };
+    // jellyfin-web's Stop, and what escaped from it (null: nothing).
+    const stopThrough = async t => {
+        try {
+            await t.pm.stop();
+            return null;
+        } catch (e) {
+            return e;
+        }
+    };
+    {
+        // Now Playing open on a phone: its playbackstop listener on the player throws (remotecontrol.js).
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let backs = 0, after = 0;
+        t.deps.appRouter.back = () => { backs++; };
+        t.deps.events.on(t.player, 'playbackstop', nowPlayingThrows);
+        t.deps.events.on(t.player, 'playbackstop', () => { after++; });
+        t.w.location.hash = '#/queue';
+        const escaped = await stopThrough(t);
+        await turns();
+        check('playbackstop listener failing: nothing escapes into jellyfin-web\'s stop handling', escaped === null, String(escaped));
+        check('playbackstop listener failing: the listeners after it still run', after === 1);
+        check('playbackstop listener failing: playbackManager\'s own playbackstop goes out, nothing stays current', t.pm.stops.length === 1 && t.pm.getCurrentPlayer() === null);
+        check('playbackstop listener failing: Now Playing\'s step back is taken', backs === 1);
+        check('playbackstop listener failing: the error still reaches the console', t.errors.length === 1 && /reading 'Type'/.test(t.errors[0]), t.errors);
+        t.errors.length = 0;
+        done(t, 'playbackstop guard');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let backs = 0;
+        t.deps.appRouter.back = () => { backs++; };
+        t.deps.events.on(t.player, 'playbackstop', () => { t.deps.appRouter.back(); });
+        t.deps.events.on(t.player, 'playbackstop', nowPlayingThrows);
+        t.w.location.hash = '#/queue';
+        await stopThrough(t);
+        await turns();
+        check('playbackstop listener failing: no second step back when one was taken', backs === 1 && t.pm.getCurrentPlayer() === null);
+        t.errors.length = 0;
+        done(t, 'playbackstop guard back taken');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let backs = 0;
+        t.deps.appRouter.back = () => { backs++; };
+        t.deps.events.on(t.player, 'playbackstop', nowPlayingThrows);
+        t.w.location.hash = '#/home';
+        await stopThrough(t);
+        await turns();
+        check('playbackstop listener failing: no step back away from Now Playing', backs === 0 && t.pm.getCurrentPlayer() === null);
+        t.errors.length = 0;
+        const other = {}, events = t.deps.events;
+        events.on(other, 'playbackstop', nowPlayingThrows);
+        let thrown = false;
+        try {
+            events.trigger(other, 'playbackstop', [{}]);
+        } catch (e) {
+            thrown = true;
+        }
+        check('playbackstop listener failing: another player\'s events go on as they are', thrown);
+        const trigger = events.trigger;
+        new t.Player(t.deps); // eslint-disable-line no-new
+        check('playbackstop guard: Events.trigger wrapped once', events.trigger === trigger);
+        done(t, 'playbackstop guard elsewhere');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.deps.events.on(t.player, 'stopped', () => { throw new Error('a stopped listener failing'); });
+        let failed = false;
+        try {
+            await t.pm.stop();
+        } catch (e) {
+            failed = true; // out of jellyfin-web's stop, as before
+        }
+        check('stopped listener failing: the player is still stopped', failed && t.hub.item() === null && t.player.currentSrc() === null);
+        done(t, 'stopped listener failing');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: the TV remote's Pause key
+    function pauseKey(w, init) {
+        const e = new w.KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init));
+        Object.defineProperty(e, 'keyCode', { value: 19 });
+        w.document.body.dispatchEvent(e);
+        return e;
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        pauseKey(t.w, { code: '' });
+        await turns();
+        check('pause key: LG\'s Pause (keyCode 19, no code) pauses the book', el.paused === true && logged(t, 'pause key').length === 1);
+        t.player.unpause();
+        await turns();
+        pauseKey(t.w, { code: 'Pause' });
+        await turns();
+        check('pause key: one with its name is jellyfin-web\'s', el.paused === false);
+        const handled = e => { if (e.keyCode === 19) { e.preventDefault(); } };
+        t.w.addEventListener('keydown', handled);
+        pauseKey(t.w, { code: '' });
+        await turns();
+        check('pause key: one jellyfin-web handled is left to it', el.paused === false);
+        t.w.removeEventListener('keydown', handled);
+        await t.pm.stop();
+        pauseKey(t.w, { code: '' });
+        await turns();
+        check('pause key: nothing with no book', logged(t, 'pause key').length === 1);
+        done(t, 'pause key');
+    }
+
+    // ---------------------------------------------------------------- Jellyfin's bugs: KDE Plasma's media controls
+    // The Plasma Browser Integration's page script, as it shims navigator.mediaSession (own setActionHandler, metadata
+    // and playbackState); its content script's pagehide listener on window.
+    function plasmaShim(w) {
+        const shim = { actions: [], metadataSets: [], callbacks: {}, metadata: null, playbackState: 'none' };
+        const session = {};
+        session.setActionHandler = (name, cb) => {
+            shim.actions.push([name, !!cb]);
+            if (cb) { shim.callbacks[name] = cb; } else { delete shim.callbacks[name]; }
+        };
+        Object.defineProperty(session, 'metadata', { get: () => shim.metadata, set: m => { shim.metadataSets.push(m); shim.metadata = m; } });
+        Object.defineProperty(session, 'playbackState', { get: () => shim.playbackState, set: s => { shim.playbackState = s; } });
+        Object.defineProperty(w.navigator, 'mediaSession', { value: session, configurable: true });
+        shim.session = session;
+        shim.gone = 0;
+        w.addEventListener('pagehide', () => { shim.gone++; });
+        return shim;
+    }
+    function pageChange(w) {
+        const view = w.document.createElement('div');
+        view.className = 'page';
+        w.document.body.appendChild(view);
+        view.dispatchEvent(new w.CustomEvent('pagehide', { bubbles: true, detail: {} }));
+        view.remove();
+    }
+    {
+        const A = book('a1', 30);
+        let shim = null;
+        const t = await setup({ items: { a1: A }, beforeLoad: w => { shim = plasmaShim(w); } });
+        let pages = 0;
+        t.w.document.addEventListener('pagehide', () => { pages++; }); // jellyfin-web's own page listeners (pageClassOn)
+        shim.session.setActionHandler('nexttrack', () => {});
+        shim.session.metadata = { title: 'File a1' };
+        pageChange(t.w);
+        check('plasma: with no book, a change of page reaches window as before', shim.gone === 1 && pages === 1);
+        const sets = shim.metadataSets.length;
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('plasma: when the book plays after that, the shim is told its actions again', shim.actions.some(a => a[0] === 'skipad' && a[1])
+            && last(shim.actions)[0] === 'skipad' && last(shim.actions)[1] === false && shim.callbacks.nexttrack && !shim.callbacks.skipad, shim.actions);
+        check('plasma: and the metadata again', shim.metadataSets.length === sets + 2 && shim.metadataSets[sets] === null && shim.metadata.title === 'File a1');
+        pageChange(t.w);
+        check('plasma: while the book is loaded, a change of page stops at the document', shim.gone === 1 && pages === 2);
+        t.player.pause();
+        await turns();
+        pageChange(t.w);
+        check('plasma: paused too', shim.gone === 1 && pages === 3);
+        const told = shim.actions.length;
+        t.player.unpause();
+        await turns();
+        check('plasma: nothing told again when nothing was lost', shim.actions.length === told);
+        t.w.dispatchEvent(new t.w.Event('pagehide'));
+        check('plasma: the browser\'s own pagehide still reaches window', shim.gone === 2);
+        await t.pm.stop();
+        pageChange(t.w);
+        check('plasma: stopped, a change of page reaches window again', shim.gone === 3);
+        check('plasma: no playbackState of the player\'s own', typeof Object.getOwnPropertyDescriptor(t.w.navigator.mediaSession, 'playbackState').get === 'function'
+            && shim.playbackState === 'none');
+        done(t, 'plasma');
+    }
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        let gone = 0;
+        t.w.addEventListener('pagehide', () => { gone++; });
+        await t.pm.play({ items: [A] });
+        await turns();
+        pageChange(t.w);
+        check('plasma: without the extension, a change of page goes on to window', gone === 1);
+        done(t, 'plasma none');
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);

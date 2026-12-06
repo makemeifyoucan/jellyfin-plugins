@@ -119,8 +119,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return "The book has no folder of its own.";
         }
 
-        var root = book.FolderPath.TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
-        if (book.Files.Any(f => string.IsNullOrEmpty(f.Path) || !f.Path.StartsWith(root, StringComparison.Ordinal)))
+        if (book.Files.Any(f => string.IsNullOrEmpty(f.Path) || !PathUtil.IsUnder(f.Path, book.FolderPath)))
         {
             return "Some files are outside the book folder.";
         }
@@ -330,11 +329,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
-            var checks = new ProbeInfo?[outputs.Count];
-            await Parallel.ForEachAsync(Enumerable.Range(0, outputs.Count), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, token) =>
-            {
-                checks[i] = await FfTools.ProbeAsync(_encoder.ProbePath, outputs[i].Partial, token).ConfigureAwait(false);
-            }).ConfigureAwait(false);
+            var checks = await ProbeEachAsync(outputs.Select(o => o.Partial).ToList(), (path, token) => FfTools.ProbeAsync(_encoder.ProbePath, path, token), ct).ConfigureAwait(false);
             for (var n = 0; n < outputs.Count; n++)
             {
                 var (o, check) = (outputs[n], checks[n]);
@@ -549,14 +544,16 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     }
 
     /// <summary>What ffprobe says about each of the book's files (null for one it can't read), remembered while a file is unchanged.</summary>
-    private async Task<ProbeInfo?[]> ProbeAllAsync(Book book, CancellationToken ct)
+    private Task<ProbeInfo?[]> ProbeAllAsync(Book book, CancellationToken ct) =>
+        ProbeEachAsync(book.Files.Select(f => f.Path).ToList(), ProbeAsync, ct);
+
+    /// <summary>Each file probed, in order, a few at a time: books can be hundreds of short files.</summary>
+    private static async Task<ProbeInfo?[]> ProbeEachAsync(IReadOnlyList<string> files, Func<string, CancellationToken, Task<ProbeInfo?>> probe, CancellationToken ct)
     {
-        var files = book.Files.Select(f => f.Path).ToList();
-        // Probed a few at a time: books can be hundreds of short files.
         var found = new ProbeInfo?[files.Count];
         await Parallel.ForEachAsync(Enumerable.Range(0, files.Count), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, token) =>
         {
-            found[i] = await ProbeAsync(files[i], token).ConfigureAwait(false);
+            found[i] = await probe(files[i], token).ConfigureAwait(false);
         }).ConfigureAwait(false);
         return found;
     }

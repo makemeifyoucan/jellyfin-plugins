@@ -34,6 +34,8 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
     /// <summary>The name jellyfin-web looks up on <c>window</c> (see its pluginManager.loadPlugin).</summary>
     public const string PlayerPluginName = "DogEarPlayer";
 
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
     private readonly ILogger<WebClientInjectionStartupFilter> _logger;
 
     public WebClientInjectionStartupFilter(ILogger<WebClientInjectionStartupFilter> logger)
@@ -115,7 +117,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             }
 
             plugins.Add(PlayerPluginName);
-            return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            return root.ToJsonString(Indented);
         }
         catch (JsonException)
         {
@@ -206,7 +208,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
                     && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+                    var version = Plugin.AssemblyVersion ?? "1";
                     edited = Encoding.UTF8.GetBytes(target == Target.Index ? Inject(text, version) : InjectConfig(text));
                 }
             }
