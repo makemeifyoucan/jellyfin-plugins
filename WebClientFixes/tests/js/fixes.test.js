@@ -4985,6 +4985,391 @@ function fakePm(extra = {}) {
         runs.forEach(p => p.w.close());
     });
 
+    // ================================================================ dashboard-live (jellyfin-web #7561)
+    // The dashboard home as jellyfin-web 12.4 has it, as far as its live lists go. The SDK's Api (@jellyfin/sdk 1.0.2):
+    // subscribe(types, fn) keeps each type's handlers in order, sending <type>Start to the server for a type's first
+    // (Sessions, ActivityLogEntry) and <type>Stop when its last goes; jellyfin-web's ApiClient.subscribe is that method
+    // bound as the ApiClient is made (ServerConnections' apiclientcreated), before window.ApiClient is set, which
+    // happens after this script starts. The query cache (TanStack Query 5): a query tells the cache's listeners of each
+    // change ('added', 'observerAdded', 'observerRemoved', 'updated' with the action: 'fetch' as a fetch starts,
+    // 'success', manual for setQueryData, 'error', 'invalidate'); a watched query without data is fetched;
+    // invalidateQueries marks what its filters pick stale and fetches the watched ones, starting each as it is called.
+    // The Devices widget (useLiveSessions): ['Sessions', { activeWithinSeconds: 960 }] fetched (the server's sessions
+    // active within 960 s), then each Sessions message's sessions that filterSessions keeps merged in by DeviceId
+    // (opts.fixed: a jellyfin-web taking the card list from them, cards in their order, as jellyfin-web #8893 would;
+    // opts.active: a jellyfin-web whose filter keeps sessions active within that many seconds, not 95; opts.updater: one
+    // handing setQueryData an updater instead of reading the list with getQueryData).
+    // The Activity and Alerts widgets (useLogEntries): fetched as they mount (opts.fixedActivity: a jellyfin-web that
+    // subscribes to ActivityLogEntry and marks them stale). The server: server.sessions, every session it has (each
+    // message has them all; push() sends one), and newEntry(), an activity entry and the message to those subscribed.
+    const SESSIONS_KEY = ['Sessions', { activeWithinSeconds: 960 }];
+    // An ISO date s seconds ago, with the server's seven-digit fraction.
+    const secondsAgo = s => new Date(Date.now() - s * 1000).toISOString().replace('Z', '4567Z');
+    const liveSession = (id, device, o = {}) => Object.assign({ Id: id, DeviceId: device, DeviceName: device, Client: 'Jellyfin Web', UserId: o.user || 'u1', LastActivityDate: secondsAgo(o.ago || 2) },
+        o.playing ? { NowPlayingItem: { Id: 'i' + id, Name: 'Movie ' + id } } : {});
+    function liveCache() {
+        const queries = new Map(), listeners = [], invalidations = [];
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const dispatch = (q, action) => {
+            const next = {
+                fetch: { fetchStatus: 'fetching' },
+                success: Object.assign({ data: action.data, dataUpdatedAt: Date.now(), status: 'success', isInvalidated: false }, action.manual ? {} : { fetchStatus: 'idle' }),
+                error: { status: 'error', fetchStatus: 'idle', error: action.error },
+                invalidate: { isInvalidated: true }
+            }[action.type];
+            q.state = Object.assign({}, q.state, next);
+            notify({ type: 'updated', query: q, action });
+        };
+        const build = key => {
+            const hash = hashKey(key);
+            let q = queries.get(hash);
+            if (!q) {
+                q = { queryKey: key, queryHash: hash, observers: [], fetches: 0, writes: 0, state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
+                q.getObserversCount = () => q.observers.length;
+                queries.set(hash, q);
+                notify({ type: 'added', query: q });
+            }
+            return q;
+        };
+        const fetch = q => {
+            if (q.state.fetchStatus === 'fetching') { return q.promise; }
+            q.fetches++;
+            dispatch(q, { type: 'fetch' });
+            q.promise = Promise.resolve().then(() => q.queryFn()).then(data => dispatch(q, { type: 'success', data }), error => dispatch(q, { type: 'error', error }));
+            return q.promise;
+        };
+        const cache = {
+            listeners,
+            get: hash => queries.get(hash),
+            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
+        };
+        return {
+            invalidations,
+            getQueryCache: () => cache,
+            fetchQuery: () => Promise.resolve(), // (findQueryClient knows the client by it)
+            getQueryData: key => { const q = queries.get(hashKey(key)); return q && q.state.data; },
+            setQueryData(key, data) {
+                if (typeof data === 'function') { const q = queries.get(hashKey(key)); data = data(q && q.state.data); }
+                if (data === undefined) { return undefined; }
+                const q = build(key);
+                q.writes++;
+                dispatch(q, { type: 'success', data, manual: true });
+                return data;
+            },
+            invalidateQueries(filters = {}) {
+                invalidations.push(filters);
+                const picked = cache.findAll(filters);
+                picked.forEach(q => dispatch(q, { type: 'invalidate' }));
+                return Promise.all(picked.filter(q => q.observers.length && q.queryFn).map(fetch)).then(() => {});
+            },
+            // A useQuery mounting: its query watched, and fetched if it has no data. Returns the unmount.
+            observe(key, queryFn) {
+                const q = build(key), ob = {};
+                q.queryFn = queryFn;
+                q.observers.push(ob);
+                notify({ type: 'observerAdded', query: q, observer: ob });
+                if (q.state.data === undefined) { fetch(q); }
+                return () => { q.observers.splice(q.observers.indexOf(ob), 1); notify({ type: 'observerRemoved', query: q, observer: ob }); };
+            },
+            cached: key => queries.get(hashKey(key))
+        };
+    }
+    function sdkApi() {
+        const handlers = new Map(), sent = [], STARTS = ['Sessions', 'ActivityLogEntry'];
+        class Api {
+            subscribe(types, onMessage) {
+                for (const t of types) {
+                    const isNew = !handlers.has(t);
+                    if (isNew) { handlers.set(t, []); }
+                    handlers.get(t).push(onMessage);
+                    if (isNew && STARTS.includes(t)) { sent.push(t + 'Start'); }
+                }
+                return () => {
+                    for (const t of types) {
+                        const h = handlers.get(t);
+                        if (!h) { continue; }
+                        if (h.indexOf(onMessage) !== -1) { h.splice(h.indexOf(onMessage), 1); }
+                        if (!h.length) { handlers.delete(t); if (STARTS.includes(t)) { sent.push(t + 'Stop'); } }
+                    }
+                };
+            }
+        }
+        return { Api, api: new Api(), handlers, sent, deliver: msg => (handlers.get(msg.MessageType) || []).forEach(h => h(msg)) };
+    }
+    async function dashboardHome(fixes, opts = {}) {
+        const server = {
+            sessions: opts.sessions || [liveSession('s1', 'tv', { playing: true }), liveSession('s2', 'phone', { playing: true }), liveSession('s3', 'laptop')],
+            entries: [{ Id: 1, Name: 'bob signed in', UserId: 'u1' }, { Id: 2, Name: 'a task failed' }], refuse: false
+        };
+        let entryId = 2;
+        const s = await setup(fixes, { hash: opts.hash || '#/dashboard', apiClient: false, before: win => { win.document.body.innerHTML = '<div id="reactRoot"></div>'; } });
+        const socket = sdkApi();
+        const original = socket.Api.prototype.subscribe;
+        const apiClient = {
+            accessToken: () => 'token', getUrl: p => 'http://srv/' + p,
+            ajax(req) { s.posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
+        };
+        const sdkLater = () => { apiClient._sdk = socket.api; apiClient.subscribe = socket.api.subscribe.bind(socket.api); };
+        if (!opts.sdkLater) { sdkLater(); }
+        s.w.ApiClient = apiClient;
+        if (opts.sdkLater) { sdkLater(); }
+        const client = liveCache();
+        renderReact(s.w, client);
+        await wait(20);
+        const copy = list => list.map(x => Object.assign({}, x));
+        const kept = list => list.filter(x => x.LastActivityDate && Date.parse(x.LastActivityDate) >= Date.now() - (opts.active || 95) * 1000 && (x.NowPlayingItem || x.UserId));
+        const updateSessions = (list, data) => {
+            const sessions = kept(list);
+            if (opts.fixed) {
+                const ids = (data || []).map(x => x.Id);
+                return sessions.filter(x => ids.includes(x.Id)).sort((a, b) => ids.indexOf(a.Id) - ids.indexOf(b.Id)).concat(sessions.filter(x => !ids.includes(x.Id)));
+            }
+            if (!data) { return sessions; }
+            const current = [...data];
+            for (const x of sessions) {
+                const i = current.findIndex(v => v.DeviceId === x.DeviceId);
+                if (i === -1) { current.push(x); } else { current[i] = x; }
+            }
+            return current;
+        };
+        const mounted = [];
+        const mountDevices = () => {
+            mounted.push(client.observe(SESSIONS_KEY, () => Promise.resolve(copy(server.sessions.filter(x => Date.now() - Date.parse(x.LastActivityDate) < 960000)))));
+            mounted.push(socket.api.subscribe(['Sessions'], ({ Data }) => {
+                client.setQueryData(SESSIONS_KEY, opts.updater ? data => updateSessions(Data ?? [], data) : updateSessions(Data ?? [], client.getQueryData(SESSIONS_KEY)));
+            }));
+        };
+        const ACTIVITY = ['ActivityLogEntries', { startIndex: 0, limit: 7, minDate: secondsAgo(86400), hasUserId: true }];
+        const ALERTS = ['ActivityLogEntries', { startIndex: 0, limit: 4, minDate: secondsAgo(604800), hasUserId: false }];
+        const logEntries = withUser => () => (server.refuse ? Promise.reject({ response: { status: 403 } }) : Promise.resolve({ Items: copy(server.entries.filter(e => !!e.UserId === withUser)) }));
+        const mountActivity = () => {
+            mounted.push(client.observe(ACTIVITY, logEntries(true)), client.observe(ALERTS, logEntries(false)));
+            if (opts.fixedActivity) { mounted.push(socket.api.subscribe(['ActivityLogEntry'], () => client.invalidateQueries({ queryKey: ['ActivityLogEntries'] }))); }
+        };
+        if (opts.mount !== false) {
+            mountDevices();
+            mountActivity();
+            await wait(20);
+        }
+        const push = (list = server.sessions) => socket.deliver({ MessageType: 'Sessions', Data: copy(list) });
+        const end = id => { server.sessions = server.sessions.filter(x => x.Id !== id); push(); }; // the server ends a session
+        const newEntry = (withUser = true) => {
+            server.entries.unshift(Object.assign({ Id: ++entryId, Name: 'entry ' + entryId }, withUser ? { UserId: 'u2' } : {}));
+            socket.deliver({ MessageType: 'ActivityLogEntry', Data: [] });
+        };
+        const leave = (hash = '#/dashboard/users') => { s.w.location.hash = hash; mounted.splice(0).forEach(f => f()); };
+        const cards = () => (client.getQueryData(SESSIONS_KEY) || []).map(x => x.Id).join(',');
+        const shown = key => { const data = client.getQueryData(key); return data ? data.Items.map(e => e.Id).join(',') : ''; };
+        const ours = () => client.invalidations.filter(f => f.predicate).length; // the fix's own refetches
+        return Object.assign(s, {
+            server, socket, original, client, apiClient, mountDevices, mountActivity, push, end, newEntry, leave, cards, ours, ACTIVITY, ALERTS,
+            activity: () => shown(ACTIVITY), alerts: () => shown(ALERTS), count: () => appliedCount(s.w, 'dashboard-live'), details: () => appliedDetails(s.w, 'dashboard-live')
+        });
+    }
+    const ACTIVITY_JUDGED = 1100; // a second after an ActivityLogEntry message
+    test('dashboard-live', async check => {
+        const d = await dashboardHome(['dashboard-live']);
+        check('dashboard-live: the SDK Api\'s subscribe wrapped once ApiClient is set; the cards as the page fetched them', d.socket.Api.prototype.subscribe !== d.original && d.w.__webClientFixes.found.sessionMessages === true && d.cards() === 's1,s2,s3', d.cards());
+        d.end('s2'); // the phone's page closed: the server ends its session
+        check('dashboard-live: a session the server ended: its card taken off, the others kept', d.cards() === 's1,s3' && d.count() === 1, d.cards());
+        check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Devices: took off 1 card of sessions that ended or went quiet', d.details().join());
+        d.server.sessions = [liveSession('s4', 'tablet', { playing: true }), liveSession('s3', 'laptop'), liveSession('s1', 'tv', { playing: true })];
+        d.push();
+        check('dashboard-live: a new session added after the cards there, which keep their order (by Id) whatever the server\'s', d.cards() === 's1,s3,s4' && d.count() === 1, d.cards());
+        d.server.sessions = [liveSession('s3', 'laptop')]; // the TV signed out, the tablet's app closed
+        d.push();
+        check('dashboard-live: a sign-out and a closed app: both cards taken off', d.cards() === 's3' && d.count() === 2, d.cards());
+        d.push([]);
+        check('dashboard-live: an empty list clears the cards', d.cards() === '' && d.count() === 3, d.cards());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        // A session last active 200 s ago: the page's fetch (960 s) lists it, jellyfin-web's filter (95 s) not; one with
+        // neither a user nor anything playing isn't kept either.
+        const quiet = [liveSession('s1', 'tv', { playing: true }), liveSession('s5', 'kodi', { ago: 200, playing: true })];
+        const d = await dashboardHome(['dashboard-live'], { sessions: quiet });
+        check('dashboard-live: the page\'s first list left as it is until a message comes', d.cards() === 's1,s5' && d.count() === 0, d.cards());
+        d.push();
+        check('dashboard-live: a session gone quiet (jellyfin-web\'s filter: 95 s) taken off at the first message', d.cards() === 's1' && d.count() === 1, d.cards());
+        d.push([liveSession('s1', 'tv', { playing: true }), Object.assign(liveSession('s6', 'anon'), { UserId: null })]);
+        check('dashboard-live: a session with no user and nothing playing gets no card', d.cards() === 's1' && d.count() === 1, d.cards());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        // Two sessions on one device id (two users of one browser, or two apps sharing an id): jellyfin-web's merge by
+        // DeviceId puts the second over the first, and the page's own copy of the second stays.
+        const shared = [liveSession('a', 'shared', { user: 'u1', playing: true }), liveSession('b', 'shared', { user: 'u2' }), liveSession('c', 'tv')];
+        const runs = await Promise.all([dashboardHome([], { sessions: shared }), dashboardHome(['dashboard-live'], { sessions: shared })]);
+        runs.forEach(d => d.push());
+        check('dashboard-live: off: two sessions sharing a device id end up as one, shown twice (the bug)', runs[0].cards() === 'b,b,c', runs[0].cards());
+        check('dashboard-live: on: each has its card, in their order', runs[1].cards() === 'a,b,c' && runs[1].count() === 1 && /^Devices: showed sessions sharing a device id apart$/.test(runs[1].details()[0]), runs[1].cards() + ' ' + runs[1].details());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        const d = await dashboardHome([]);
+        check('dashboard-live: off: the SDK left alone', d.socket.Api.prototype.subscribe === d.original && !d.w.__webClientFixes.found.sessionMessages);
+        d.end('s2');
+        check('dashboard-live: off: the ended session keeps its card (the bug the fix is for)', d.cards() === 's1,s2,s3', d.cards());
+        d.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live: off: no activity messages asked for, the Activity list stays as it was (the bug)', !d.socket.sent.includes('ActivityLogEntryStart') && d.activity() === '1', `${d.socket.sent} ${d.activity()}`);
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=&c=dashboard-live', { fixed: true })]);
+        const [buggy, fixed] = runs;
+        runs.forEach(d => d.push());
+        await wait(20);
+        check('dashboard-live check: a message with nothing to take off: nothing told', runs.every(d => !checks(d.posts).length && d.count() === 0), runs.map(d => checks(d.posts)).join(' | '));
+        runs.forEach(d => d.end('s2'));
+        await wait(20);
+        check('dashboard-live check: 12.4 keeping an ended session\'s card is the bug (and repaired)', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.cards() === 's1,s3' && buggy.count() === 1, checks(buggy.posts).join() + ' ' + buggy.cards());
+        check('dashboard-live check: jellyfin-web taking it off itself is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's1,s3' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
+        check('dashboard-live check: ...jellyfin-web\'s handler run again dry wrote nothing: the list written once a message', fixed.client.cached(SESSIONS_KEY).writes === 2, fixed.client.cached(SESSIONS_KEY).writes);
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // Another Sessions handler given to the SDK's Api ahead of the widget's (wrapped too): it writes no Devices list,
+        // so it runs once, as it is, and the list isn't looked at before jellyfin-web's own handler has run.
+        const d = await dashboardHome('f=&c=dashboard-live', { fixed: true, mount: false });
+        let heard = 0;
+        d.socket.api.subscribe(['Sessions'], () => { heard++; });
+        d.mountDevices();
+        await wait(20);
+        d.end('s2');
+        await wait(20);
+        check('dashboard-live check: a handler ahead of jellyfin-web\'s that writes no list: run once, only jellyfin-web\'s update judged (a clean pass)', heard === 1 && checks(d.posts).join() === 'dashboard-live:clean' && d.cards() === 's1,s3', checks(d.posts).join());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&w=dashboard-live'), dashboardHome('f=&w=dashboard-live', { fixed: true })]);
+        const [buggy, fixed] = runs;
+        runs.forEach(d => d.push());
+        check('dashboard-live watch: a message with nothing to take off: the list as Jellyfin left it', buggy.cards() === 's1,s2,s3' && buggy.count() === 0 && buggy.w.__webClientFixes.modes['dashboard-live'] === 'watch');
+        runs.forEach(d => d.end('s2'));
+        await wait(20);
+        check('dashboard-live watch: jellyfin-web without the bug: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['dashboard-live'] === 'watch' && fixed.cards() === 's1,s3' && fixed.count() === 0);
+        check('dashboard-live watch: 12.4: the bug reported, the fix back on, the card taken off', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.w.__webClientFixes.modes['dashboard-live'] === 'fix' && buggy.cards() === 's1,s3' && buggy.count() === 1, checks(buggy.posts).join());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        const d = await dashboardHome(['dashboard-live']);
+        check('dashboard-live: the home\'s Activity lists answered: the server\'s activity messages asked for, once', d.socket.sent.filter(m => m === 'ActivityLogEntryStart').length === 1 && d.activity() === '1' && d.alerts() === '2', d.socket.sent.join());
+        d.newEntry();
+        await wait(300);
+        check('dashboard-live: a new entry: not fetched at once (the entries of a second go together)', d.activity() === '1' && d.ours() === 0);
+        d.newEntry();
+        d.newEntry(false);
+        await wait(ACTIVITY_JUDGED);
+        const q = d.client.cached(d.ACTIVITY);
+        check('dashboard-live: ...a second on, the Activity and Alerts lists fetched again, once, those queries only', d.activity() === '4,3,1' && d.alerts() === '5,2' && q.fetches === 2 && d.ours() === 1 && d.count() === 1, `${d.activity()} ${d.alerts()} ${q.fetches} ${d.ours()}`);
+        check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Activity: fetched again after a new entry', d.details().join());
+        d.leave();
+        await wait(20);
+        check('dashboard-live: leaving the home stops the activity messages (and the Devices widget\'s own subscription ends as it did)', d.socket.sent.join() === 'SessionsStart,ActivityLogEntryStart,SessionsStop,ActivityLogEntryStop' && !d.socket.handlers.size, d.socket.sent.join());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=&c=dashboard-live', { fixedActivity: true })]);
+        const [buggy, fixed] = runs;
+        runs.forEach(d => d.newEntry());
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live check: 12.4 leaving the Activity list after a new entry is the bug (and it is fetched)', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.activity() === '3,1' && buggy.ours() === 1, checks(buggy.posts).join() + ' ' + buggy.activity());
+        check('dashboard-live check: jellyfin-web fetching it itself is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.activity() === '3,1' && fixed.ours() === 0, checks(fixed.posts).join() + ' ' + fixed.activity());
+        buggy.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live check: the fix\'s own fetch, a second before, isn\'t mistaken for Jellyfin\'s', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.activity() === '4,3,1' && buggy.ours() === 2, checks(buggy.posts).join());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // Checking: the page shown again within the second after a new entry, when TanStack fetches the lists shown
+        // again whatever the message (refetchOnWindowFocus): nothing judged (code review). And the fix's own fetch made
+        // through the client's own invalidateQueries, which the other fixes' hooks of it (home-rows' here) don't hear.
+        const [shown, own] = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=home-rows&c=dashboard-live')]);
+        shown.newEntry();
+        shown.w.document.dispatchEvent(new shown.w.Event('visibilitychange'));
+        const hooked = own.client.invalidateQueries;
+        let heard = 0;
+        own.client.invalidateQueries = function () { heard++; return hooked.apply(this, arguments); };
+        own.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live check: the page shown again within the second: nothing judged, nothing fetched', !checks(shown.posts).length && shown.ours() === 0, checks(shown.posts).join());
+        check('dashboard-live check: its own fetch through the client\'s own invalidateQueries, which other fixes don\'t hear', checks(own.posts).join() === 'dashboard-live:bug' && own.ours() === 1 && heard === 0, `${checks(own.posts)} ${own.ours()} ${heard}`);
+        [shown, own].forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        const runs = await Promise.all([dashboardHome('f=&w=dashboard-live'), dashboardHome('f=&w=dashboard-live', { fixedActivity: true })]);
+        const [buggy, fixed] = runs;
+        check('dashboard-live watch: the activity messages asked for, to hear them', runs.every(d => d.socket.sent.includes('ActivityLogEntryStart')));
+        runs.forEach(d => d.newEntry());
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live watch: jellyfin-web fetching the list itself: nothing told, the fix stays off', !fixed.posts.length && fixed.w.__webClientFixes.modes['dashboard-live'] === 'watch' && fixed.ours() === 0 && fixed.activity() === '3,1');
+        check('dashboard-live watch: 12.4: the bug reported, the fix back on, the list fetched', checks(buggy.posts).join() === 'dashboard-live:bug' && buggy.w.__webClientFixes.modes['dashboard-live'] === 'fix' && buggy.activity() === '3,1' && buggy.count() === 1, checks(buggy.posts).join());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // The Activity page (its own list, paged) and a user the server doesn't give the activity log to: no messages.
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/dashboard/activity' }), dashboardHome(['dashboard-live'], { mount: false })]);
+        const [page, refused] = runs;
+        refused.server.refuse = true;
+        refused.mountActivity();
+        await wait(50);
+        check('dashboard-live: the Activity page\'s list: no activity messages asked for', !page.socket.sent.includes('ActivityLogEntryStart'), page.socket.sent.join());
+        check('dashboard-live: the activity log refused (not an admin): no activity messages asked for', !refused.socket.sent.length, refused.socket.sent.join());
+        page.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        check('dashboard-live: ...nor anything fetched', page.ours() === 0 && page.count() === 0);
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // Off the dashboard (a page with the same list somewhere else): left as it is.
+        const d = await dashboardHome(['dashboard-live'], { hash: '#/home' });
+        d.end('s2');
+        check('dashboard-live: off the dashboard: nothing done', d.cards() === 's1,s2,s3' && d.count() === 0, d.cards());
+        d.w.close();
+    });
+    test('dashboard-live', async check => {
+        // Which sessions stay is jellyfin-web's own filter's call (its handler run dry): one keeping sessions active
+        // within 300 s keeps the one quiet for 200 s, with the bug and without it.
+        const quiet = () => [liveSession('s1', 'tv', { playing: true }), liveSession('s5', 'kodi', { ago: 200, playing: true })];
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { sessions: quiet(), active: 300 }), dashboardHome('f=&c=dashboard-live', { sessions: quiet(), active: 300, fixed: true })]);
+        const [on, fixed] = runs;
+        runs.forEach(d => d.push());
+        check('dashboard-live: a jellyfin-web keeping sessions longer: the quiet one kept, nothing done', on.cards() === 's1,s5' && on.count() === 0, on.cards());
+        runs.forEach(d => d.end('s1'));
+        check('dashboard-live: ...an ended one still taken off', on.cards() === 's5' && on.count() === 1, on.cards());
+        check('dashboard-live check: ...and such a jellyfin-web without the bug is a clean pass, nothing done', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's5' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // A handler giving setQueryData an updater (its dry run's updater given no list, as nothing is cached then).
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { updater: true }), dashboardHome('f=&c=dashboard-live', { updater: true, fixed: true })]);
+        const [on, fixed] = runs;
+        runs.forEach(d => d.end('s2'));
+        check('dashboard-live: a handler giving setQueryData an updater: the card taken off all the same', on.cards() === 's1,s3' && on.count() === 1, on.cards());
+        check('dashboard-live check: ...and one without the bug is a clean pass', checks(fixed.posts).join() === 'dashboard-live:clean' && fixed.cards() === 's1,s3' && fixed.count() === 0, checks(fixed.posts).join() + ' ' + fixed.cards());
+        runs.forEach(d => d.w.close());
+    });
+    test('dashboard-live', async check => {
+        // jellyfin-web making the SDK's Api just after setting ApiClient: found a moment later. The handlers given to
+        // ApiClient.subscribe (the copy bound before: the remote control's, serverNotifications') aren't wrapped, and
+        // jellyfin-web's own unsubscribe still removes the widget's wrapped handler.
+        const d = await dashboardHome(['dashboard-live'], { sdkLater: true, mount: false });
+        const remote = () => {};
+        d.apiClient.subscribe(['Sessions'], remote);
+        d.mountDevices();
+        await wait(20);
+        const handlers = d.socket.handlers.get('Sessions');
+        check('dashboard-live: the SDK\'s Api made after ApiClient: found a moment later', d.socket.Api.prototype.subscribe !== d.original && handlers.length === 2 && handlers[0] === remote && handlers[1] !== remote);
+        d.end('s2');
+        check('dashboard-live: ...and the card taken off', d.cards() === 's1,s3' && d.count() === 1, d.cards());
+        d.leave();
+        check('dashboard-live: the widget leaving removes its wrapped handler, the remote control\'s stays', d.socket.handlers.get('Sessions').length === 1 && d.socket.handlers.get('Sessions')[0] === remote);
+        d.w.close();
+    });
+
     // ================================================================ 0.15: home-rows (#8498, #8543)
     // jellyfin-web 12.x's query cache (TanStack Query 5's query-core) as far as the home rows go. A query keeps its
     // options as last fetched or watched (the client's defaults, jellyfin-web's staleTime of a minute, under its own)
@@ -5604,6 +5989,528 @@ function fakePm(extra = {}) {
         w.close();
     });
 
+    // ================================================================ 0.19: library-flash (#8489), random-sort (#8892)
+    // jellyfin-web 12.x's query cache (TanStack Query 5's query-core) as the modern library page uses it.
+    // defaultQueryOptions makes a new options object (the client's defaults under the query's own, with its hash, marked
+    // made), or hands back one made already. QueryCache.build(client, options, state) finds the query by its hash or
+    // makes it (with state: hydrate's saved state), telling the cache's listeners 'added'; remove(query) cancels its fetch
+    // and tells 'removed'. A query's observers come with 'observerAdded' and go with 'observerRemoved'; the last leaving
+    // while it fetches cancels the fetch (the query function took the abort signal), the query going back to its state
+    // from before. A query is stale with no data, or marked stale or older than its staleTime, unless that is 'static' (a
+    // function: called with the query). setData puts an answer in (setQueryData: now, valid). invalidateQueries marks
+    // what its filters pick stale and fetches again those an enabled observer watches, unless an observer's staleTime is
+    // 'static' (isStatic). hydrate(saved): the persister's restore, building each query not cached with its saved state.
+    // observe(render): useQuery's observer, made once: at each render optimistic(observer, options) makes the options and
+    // asks it for the result to show (getOptimisticResult, which builds that render's query and keeps what it shows:
+    // getCurrentResult); in the effect after it, setOptions makes the options, builds the query, moves onto it if it is
+    // another (getCurrentQuery: the one it is on; observerRemoved from the one before, observerAdded; the first:
+    // mounting) and fetches it there if stale and enabled; each change of its query renders again (render). shape
+    // 'other': a cache whose methods the script doesn't know (build, defaultQueryOptions and the observer's
+    // getOptimisticResult and getCurrentQuery under other names). invalidations: what invalidateQueries was called with;
+    // cancelled: the queries whose fetch was cancelled.
+    function libraryQueries(now, shape) {
+        const queries = new Map(), listeners = [], invalidations = [], cancelled = [];
+        const defaults = { queries: { staleTime: 60000, gcTime: 86400000 } };
+        const notify = event => listeners.slice().forEach(l => l(event));
+        const resolve = (t, q) => (typeof t === 'function' ? t(q) : t);
+        const isStale = (q, staleTime) => q.state.data === undefined || (resolve(staleTime, q) !== 'static' &&
+            (q.state.isInvalidated || !(now() - q.state.dataUpdatedAt < resolve(staleTime, q))));
+        const defaulted = o => (o._defaulted ? o : Object.assign({}, defaults.queries, o, { queryHash: hashKey(o.queryKey), _defaulted: true }));
+        const dispatch = (q, changes, action) => {
+            q.state = Object.assign({}, q.state, changes);
+            if (action.type !== 'fetch') { q.observers.slice().forEach(ob => ob.updated(q)); } // a fetch starting: React renders it with the render in progress
+            notify({ type: 'updated', query: q, action });
+        };
+        const makeQuery = (options, state) => {
+            const q = {
+                queryKey: options.queryKey, queryHash: options.queryHash, options, observers: [], run: null,
+                state: state || { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false },
+                getObserversCount: () => q.observers.length,
+                isDisabled: () => !q.observers.some(ob => ob.options.enabled !== false),
+                isStatic: () => q.observers.some(ob => resolve(ob.options.staleTime, q) === 'static'),
+                addObserver(ob) {
+                    if (!q.observers.includes(ob)) { q.observers.push(ob); notify({ type: 'observerAdded', query: q, observer: ob }); }
+                },
+                removeObserver(ob) {
+                    if (!q.observers.includes(ob)) { return; }
+                    q.observers = q.observers.filter(o => o !== ob);
+                    if (!q.observers.length) { q.cancel(); }
+                    notify({ type: 'observerRemoved', query: q, observer: ob });
+                },
+                invalidate() { if (!q.state.isInvalidated) { dispatch(q, { isInvalidated: true }, { type: 'invalidate' }); } },
+                setData(data, o = {}) {
+                    dispatch(q, Object.assign({ data, dataUpdatedAt: now(), status: 'success', isInvalidated: false }, o.manual ? {} : { fetchStatus: 'idle' }), { type: 'success', manual: o.manual });
+                    return data;
+                },
+                fetch() {
+                    if (q.run) { return; }
+                    const run = q.run = { revert: q.state };
+                    dispatch(q, { fetchStatus: 'fetching' }, { type: 'fetch' });
+                    Promise.resolve(q.options.queryFn({ signal: {} })).then(data => {
+                        if (q.run === run) {
+                            q.run = null;
+                            dispatch(q, { data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle', isInvalidated: false }, { type: 'success' });
+                        }
+                    });
+                },
+                cancel() {
+                    if (!q.run) { return; }
+                    const revert = q.run.revert;
+                    q.run = null;
+                    cancelled.push(q);
+                    dispatch(q, Object.assign({}, revert, { fetchStatus: 'idle' }), { type: 'setState' });
+                }
+            };
+            return q;
+        };
+        const cache = {
+            listeners, cancelled,
+            get: hash => queries.get(hash),
+            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
+            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
+            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; },
+            build(c, options, state) {
+                let q = queries.get(options.queryHash || hashKey(options.queryKey));
+                if (!q) {
+                    q = makeQuery(defaulted(options), state);
+                    queries.set(q.queryHash, q);
+                    notify({ type: 'added', query: q });
+                }
+                return q;
+            },
+            remove(q) {
+                if (queries.get(q.queryHash) === q) { q.cancel(); queries.delete(q.queryHash); notify({ type: 'removed', query: q }); }
+            }
+        };
+        const client = {
+            invalidations,
+            getQueryCache: () => cache,
+            getDefaultOptions: () => defaults,
+            defaultQueryOptions: defaulted,
+            fetchQuery: () => Promise.reject(new Error('not used by the library page')),
+            invalidateQueries(filters = {}) {
+                invalidations.push(filters);
+                const picked = cache.findAll(filters);
+                picked.forEach(q => q.invalidate());
+                picked.filter(q => q.observers.length && !q.isDisabled() && !q.isStatic()).forEach(q => q.fetch());
+                return Promise.resolve();
+            }
+        };
+        if (shape === 'other') {
+            cache.make = cache.build;
+            delete cache.build;
+            client.optionsOf = client.defaultQueryOptions;
+            delete client.defaultQueryOptions;
+        }
+        cache.jellyfinBuild = cache.build;
+        const make = o => (client.defaultQueryOptions || client.optionsOf).call(client, o);
+        const build = (o, state) => (cache.build || cache.make).call(cache, client, o, state);
+        client.hydrate = saved => saved.forEach(d => {
+            if (!queries.get(hashKey(d.queryKey))) { build({ queryKey: d.queryKey, queryHash: hashKey(d.queryKey) }, d.state); }
+        });
+        client.optimistic = (ob, o) => (ob.getOptimisticResult || ob.optimisticResult).call(ob, make(o));
+        client.observe = render => {
+            const ob = { options: {}, query: null, result: undefined };
+            ob.getOptimisticResult = o => {
+                const q = build(o);
+                ob.result = { data: q.state.data };
+                return q;
+            };
+            ob.getCurrentQuery = () => ob.query;
+            ob.getCurrentResult = () => ob.result;
+            ob.jellyfins = { getOptimisticResult: ob.getOptimisticResult };
+            if (shape === 'other') {
+                ob.optimisticResult = ob.getOptimisticResult;
+                ob.currentQuery = ob.getCurrentQuery;
+                delete ob.getOptimisticResult;
+                delete ob.getCurrentQuery;
+            }
+            ob.setOptions = o => {
+                ob.options = make(o);
+                const q = build(ob.options), prev = ob.query;
+                if (q !== prev) {
+                    ob.query = q;
+                    if (prev) { prev.removeObserver(ob); }
+                    q.addObserver(ob);
+                }
+                q.options = ob.options;
+                if (q !== prev && ob.options.enabled !== false && isStale(q, ob.options.staleTime)) { q.fetch(); }
+            };
+            ob.updated = q => { if (q === ob.query) { render(); } };
+            return ob;
+        };
+        return client;
+    }
+    // The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
+    // observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
+    // id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages; '<view type> - livetv' at an opts.hash
+    // with collectionType=livetv, Live TV from the menu). The page loads on the home screen (the
+    // view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
+    // there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
+    // has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
+    // that reads them in that render): it asks the cache for that query (getOptimisticResult) and useQuery's effect moves
+    // the observer onto it; then the saved settings (or the defaults) come and it renders again. sort(changes): the
+    // view's settings changed (the sort menu, the pager), saved and rendered. step(fn): fn, then a moment. Each step
+    // starts shows (what each render of a library view showed: the item ids, played ones marked *, or 'spinner') and
+    // fetches ('X SortName', 'X Random page 2', as asked) afresh. The server: the items a..f by name, f..a by date added,
+    // a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
+    // (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
+    // which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
+    // it does at REFRESH_NEEDED (refresh); handlers: those subscribed, in order. opts.jellyfinStatic: a Jellyfin whose
+    // library query has a staleTime 'static' of its own when sorted by Random. opts.saved: view settings saved before
+    // the page loaded. opts.late: the observer mounting before the script finds the query cache (React running its
+    // effects in the task that filled #reactRoot). restore(id, type, settings, ids, ago): an answer saved before the
+    // page loaded (ago ms before now), restored by the persister.
+    const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
+    const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
+    const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
+    const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
+    const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
+    async function libraryPage(fixes, opts = {}) {
+        let clock = 5000000, shuffles = 0;
+        const handlers = [], shows = [], fetches = [], played = {};
+        const s = await setup(fixes, {
+            hash: opts.hash,
+            before: win => {
+                win.document.body.innerHTML = '<div id="reactRoot"></div>';
+                win.Date.now = () => clock;
+                win.Events = jellyfinEvents();
+                win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
+                Object.keys(opts.saved || {}).forEach(k => win.localStorage.setItem(k, JSON.stringify(opts.saved[k])));
+            }
+        });
+        const w = s.w, client = libraryQueries(() => clock, opts.shape);
+        const items = ids => ({ Items: ids.map(i => ({ Id: i, UserData: { ItemId: i, Played: !!played[i], IsFavorite: false } })), TotalRecordCount: 6 });
+        const ask = (id, settings) => {
+            const by = settings.SortBy.join(',');
+            let ids = by === 'DateCreated' ? LIBRARY_ITEMS.slice().reverse() : LIBRARY_ITEMS.slice();
+            if (by === 'Random') {
+                const n = (shuffles++ % 5) + 1;
+                ids = ids.slice(n).concat(ids.slice(0, n));
+            }
+            fetches.push(id + ' ' + by + (settings.StartIndex ? ' page ' + (settings.StartIndex / 100 + 1) : ''));
+            const answer = items(ids);
+            return new Promise(r => setTimeout(() => r(answer), 1));
+        };
+        const storeKey = (id, type) => (type || 'movies') + ' - ' + (/[?&]collectionType=livetv(&|$)/.test(w.location.hash) ? 'livetv' : id);
+        const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
+        const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
+        let settings = read(page.id, page.type), observer = null;
+        const show = q => (q.state.data === undefined ? 'spinner' : q.state.data.Items.map(i => i.Id + (i.UserData && i.UserData.Played ? '*' : '')).join(''));
+        const render = next => {
+            settings = next || settings;
+            const id = page.id, type = page.type, these = settings;
+            const o = { queryKey: viewKey(id, type, these), queryFn: () => ask(id, these), refetchOnWindowFocus: false, enabled: !!type };
+            if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
+            const q = client.optimistic(observer, o);
+            if (type) { shows.push(show(q)); }
+            observer.setOptions(o);
+        };
+        const mount = () => {
+            observer = client.observe(() => render());
+            render(settings);
+        };
+        if (opts.late) {
+            mount();
+        }
+        renderReact(w, client);
+        await wait(20);
+        const jellyfin = () => client.invalidateQueries(opts.skipRandom
+            ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
+        handlers.push(jellyfin);
+        w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
+        if (!opts.late) {
+            mount();
+        }
+        await wait(20);
+        const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
+        const label = q => q.queryKey[3] + ' ' + q.queryKey[6].libraryViewSettings.SortBy.join(',');
+        return {
+            s, w, client, shows, fetches, step, page, handlers, observer: () => observer,
+            go: (id = null, type = undefined) => step(() => {
+                const changed = storeKey(id, type) !== storeKey(page.id, page.type);
+                page.id = id;
+                page.type = type;
+                if (changed && !opts.readsAtOnce) { render(settings); }
+                render(read(id, type));
+            }),
+            sort: changes => step(() => {
+                const next = Object.assign({}, settings, changes);
+                w.localStorage.setItem(storeKey(page.id, page.type), JSON.stringify(next));
+                render(next);
+            }),
+            userData: list => {
+                list.forEach(u => { played[u.ItemId] = u.Played; });
+                const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
+                handlers.slice().forEach(h => h(msg));
+            },
+            refresh: () => w.Events.trigger(w.document, 'REFRESH_NEEDED'),
+            restore: (id, type, these, ids, ago) => client.hydrate([{ queryKey: viewKey(id, type, these), state: { data: items(ids), dataUpdatedAt: clock - ago, status: 'success', fetchStatus: 'idle', isInvalidated: false } }]),
+            cached: (id, type, these) => client.getQueryCache().find({ queryKey: viewKey(id, type, these) }),
+            randomQueries: id => client.getQueryCache().findAll({ queryKey: ['User', 'u1', 'Items', id] }).filter(q => q.queryKey[6] && q.queryKey[6].libraryViewSettings.SortBy.includes('Random')),
+            cancelled: () => client.getQueryCache().cancelled.map(label),
+            last: () => shows[shows.length - 1],
+            tick: ms => { clock += ms; }
+        };
+    }
+    // A library sorted by date added, left for the home screen and entered again: the first render asks for its items
+    // by name (the home screen's settings), which it showed when first entered.
+    const backToSorted = async p => {
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['DateCreated'] });
+        await p.go();
+        await p.go('X', 'movies');
+    };
+    // Each page to library X's movies, sorted by Random there.
+    const toRandom = (...pages) => Promise.all(pages.map(async p => {
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['Random'] });
+    }));
+    test('library-flash', async check => {
+        const p = await libraryPage(['library-flash']);
+        check('0.19 library-flash: the query cache found from the React root; LibraryProvider\'s observer found, its getOptimisticResult hooked, the cache\'s build Jellyfin\'s',
+            p.w.__webClientFixes.found.queryClient === true && p.observer().getOptimisticResult !== p.observer().jellyfins.getOptimisticResult && p.client.getQueryCache().build === p.client.getQueryCache().jellyfinBuild);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: a library entered with nothing saved: the spinner, then its items by name, nothing dropped', p.shows.join() === 'spinner,spinner,abcdef' && p.fetches.join() === 'X SortName' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
+        await p.sort({ SortBy: ['DateCreated'] });
+        check('0.19 library-flash: sorted by date added: fetched', p.shows.join() === 'spinner,fedcba' && p.fetches.join() === 'X DateCreated', p.shows.join());
+        await p.go();
+        await p.go('X', 'movies');
+        check('0.19 library-flash: back from the home screen: the spinner, not its items by name, then by date added', p.shows.join() === 'spinner,fedcba', p.shows.join());
+        check('0.19 library-flash: ...the answer by name dropped (counted once), its new fetch cancelled as the page moved on; the one by date added shown from the cache', appliedCount(p.w, 'library-flash') === 1 &&
+            /^movies: dropped the items cached with the settings of the page before/.test(appliedDetails(p.w, 'library-flash')[0]) && p.fetches.join() === 'X SortName' && p.cancelled().join() === 'X SortName', `${p.fetches} ${p.cancelled()}`);
+        await p.sort({ StartIndex: 100 });
+        await p.sort({ StartIndex: 0 });
+        check('0.19 library-flash: another page and back: the first page shown from the cache, nothing dropped', p.shows.join() === 'fedcba' && !p.fetches.length && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        await p.go('Y', 'movies');
+        check('0.19 library-flash: a library with nothing saved: Jellyfin\'s defaults, left to Jellyfin', p.shows.join() === 'spinner,spinner,abcdef' && appliedCount(p.w, 'library-flash') === 1 && p.cancelled().join() === 'X SortName,Y DateCreated', `${p.shows} ${p.cancelled()}`);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: from it to the library sorted by date added (by name cached no more): its spinner, then by date added', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        check('0.19 library-flash: on: nothing reported', !checks(p.s.posts).length);
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        const p = await libraryPage([]);
+        await backToSorted(p);
+        check('0.19 library-flash: off: back to the library: its items by name first, then by date added (the bug the fix is for)', p.shows.join() === 'abcdef,fedcba' && !p.fetches.length, p.shows.join());
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // Checking: 12.4, and a Jellyfin that reads a view's saved settings in its first render.
+        const [buggy, fixed] = await Promise.all([libraryPage('f=&c=library-flash'), libraryPage('f=&c=library-flash', { readsAtOnce: true })]);
+        await Promise.all([backToSorted(buggy), backToSorted(fixed)]);
+        check('0.19 library-flash check: 12.4: the bug, reported once, repaired as when on (the spinner first)', checks(buggy.s.posts).join() === 'library-flash:bug' && buggy.shows.join() === 'spinner,fedcba' && appliedCount(buggy.w, 'library-flash') === 1, `${checks(buggy.s.posts)} ${buggy.shows}`);
+        check('0.19 library-flash check: a Jellyfin that reads the saved settings at once: a clean pass, nothing dropped', checks(fixed.s.posts).join() === 'library-flash:clean' && fixed.shows.join() === 'fedcba' && appliedCount(fixed.w, 'library-flash') === 0, `${checks(fixed.s.posts)} ${fixed.shows}`);
+        [buggy, fixed].forEach(p => p.w.close());
+    });
+    test('library-flash', async check => {
+        const [buggy, fixed] = await Promise.all([libraryPage('f=&w=library-flash'), libraryPage('f=&w=library-flash', { readsAtOnce: true })]);
+        await Promise.all([backToSorted(buggy), backToSorted(fixed)]);
+        check('0.19 library-flash watch: 12.4: the flash left as Jellyfin shows it, the bug reported, the fix back on', buggy.shows.join() === 'abcdef,fedcba' && checks(buggy.s.posts).join() === 'library-flash:bug' && buggy.w.__webClientFixes.modes['library-flash'] === 'fix' && appliedCount(buggy.w, 'library-flash') === 0, `${buggy.shows} ${checks(buggy.s.posts)}`);
+        await buggy.go();
+        await buggy.go('X', 'movies');
+        check('0.19 library-flash watch: ...and the next time repaired', buggy.shows.join() === 'spinner,fedcba' && appliedCount(buggy.w, 'library-flash') === 1, buggy.shows.join());
+        check('0.19 library-flash watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && fixed.w.__webClientFixes.modes['library-flash'] === 'watch' && fixed.shows.join() === 'fedcba');
+        [buggy, fixed].forEach(p => p.w.close());
+    });
+    test('library-flash', async check => {
+        // A reload on the library (a new observer reads the saved settings at once), then an answer the persister
+        // restores, then the library entered again from the home screen.
+        const p = await libraryPage('f=&c=library-flash', { saved: { 'movies - X': byDate }, start: ['X', 'movies'] });
+        check('0.19 library-flash check: a reload on the library: its saved settings at once, nothing told or dropped', p.last() === 'fedcba' && !checks(p.s.posts).length && appliedCount(p.w, 'library-flash') === 0, `${p.shows} ${checks(p.s.posts)}`);
+        await p.go();
+        p.restore('X', 'movies', viewDefaults(), LIBRARY_ITEMS, 30000);
+        check('0.19 library-flash: an answer by name restored as the page loads (hydrate) is not dropped as it is restored', p.cached('X', 'movies', viewDefaults()) && p.cached('X', 'movies', viewDefaults()).state.data && appliedCount(p.w, 'library-flash') === 0);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: ...but as the library is entered with the home screen\'s settings', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1 && checks(p.s.posts).join() === 'library-flash:bug', `${p.shows} ${checks(p.s.posts)}`);
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // LibraryProvider's observer subscribed before the script found the query cache: found among the cache's queries
+        // as the cache is found, so the page's first library visit, an answer by name restored, is repaired too.
+        const p = await libraryPage(['library-flash'], { saved: { 'movies - X': byDate }, late: true });
+        p.restore('X', 'movies', viewDefaults(), LIBRARY_ITEMS, 30000);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: the observer subscribed before the cache was found: the first library visit repaired', p.shows.join() === 'spinner,spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // Live TV from the menu (collectionType=livetv): its views' settings are kept under '<view type> - livetv'
+        // (useCurrentTab's settings key), not under the library id (none there).
+        const p = await libraryPage(['library-flash'], { hash: '#/livetv?collectionType=livetv', saved: { 'channels - livetv': byDate } });
+        p.restore(null, 'channels', viewDefaults(), LIBRARY_ITEMS, 30000);
+        await p.go(null, 'channels');
+        check('0.19 library-flash: Live TV\'s Channels, its settings saved under \'channels - livetv\': repaired', p.shows.join() === 'spinner,spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // A query cache whose methods the script doesn't know: both fixes stand aside, the page works as Jellyfin's.
+        const p = await libraryPage(['library-flash', 'random-sort'], { shape: 'other' });
+        await backToSorted(p);
+        check('0.19 library-flash: a query cache of another shape: nothing done, the page as Jellyfin shows it', p.w.__webClientFixes.found.queryClient === true && p.shows.join() === 'abcdef,fedcba' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
+        await p.sort({ SortBy: ['Random'] });
+        const first = p.last();
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: ...and a library sorted by Random fetched again as Jellyfin does', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*') && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        const p = await libraryPage(['random-sort']);
+        await toRandom(p);
+        const first = p.last(), firstC = first.replace('c', 'c*');
+        check('0.19 random-sort: sorted by Random: fetched, a shuffle', p.fetches.join() === 'X Random' && p.shows.join() === 'spinner,' + first && first !== 'abcdef', p.shows.join());
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: a track change (UserDataChanged): Jellyfin marks it stale, but it is not fetched again: the same order, c marked played in it', !p.fetches.length && p.last() === firstC && p.client.invalidations.length === 1, `${p.fetches} ${p.shows}`);
+        check('0.19 random-sort: ...counted once', appliedCount(p.w, 'random-sort') === 1 && appliedDetails(p.w, 'random-sort')[0] === 'movies: kept the random order Jellyfin would have fetched again', appliedDetails(p.w, 'random-sort').join());
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: a second mark within the second (Jellyfin\'s two handlers): kept, not counted again', !p.fetches.length && p.last() === firstC && appliedCount(p.w, 'random-sort') === 1);
+        p.tick(2000);
+        await p.step(() => p.client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }));
+        check('0.19 random-sort: the card\'s Favourite button marking it stale (again): kept', !p.fetches.length && appliedCount(p.w, 'random-sort') === 2, `${p.fetches} ${appliedCount(p.w, 'random-sort')}`);
+        await p.go();
+        p.tick(61000);
+        await p.go('X', 'movies');
+        check('0.19 random-sort: back to it over a minute later (Back from an item): the same order, not fetched', p.last() === firstC && !p.fetches.includes('X Random') && appliedCount(p.w, 'random-sort') === 3 &&
+            appliedDetails(p.w, 'random-sort')[2] === 'movies: kept the random order on coming back to it', `${p.fetches} ${p.shows}`);
+        await p.step(() => { p.refresh(); p.tick(100); });
+        const second = p.last();
+        check('0.19 random-sort: REFRESH_NEEDED (an item deleted or edited): fetched anew, a new shuffle, not counted', p.fetches.join() === 'X Random' && second !== firstC && second.includes('c*') && appliedCount(p.w, 'random-sort') === 3, `${p.fetches} ${p.shows}`);
+        p.tick(2000);
+        await p.step(() => p.userData([{ ItemId: 'a', Played: true, PlaybackPositionTicks: 0, Key: 'a' }]));
+        check('0.19 random-sort: ...and that shuffle kept in turn', !p.fetches.length && p.last() === second.replace('a', 'a*') && appliedCount(p.w, 'random-sort') === 4, `${p.fetches} ${p.shows}`);
+        await p.sort({ StartIndex: 100 });
+        check('0.19 random-sort: page 2: fetched', p.fetches.join() === 'X Random page 2');
+        await p.sort({ StartIndex: 0 });
+        check('0.19 random-sort: back to page 1: its order, from the cache', !p.fetches.length && p.last() === second.replace('a', 'a*'), p.shows.join());
+        await p.sort({ SortBy: ['SortName'] });
+        check('0.19 random-sort: sorted by name: fetched; the view\'s Random answers dropped', p.fetches.join() === 'X SortName' && p.last() === 'a*bc*def' && !p.randomQueries('X').length, `${p.fetches} ${p.shows} ${p.randomQueries('X').length}`);
+        await p.sort({ SortBy: ['Random'] });
+        check('0.19 random-sort: Random again: a new shuffle, as on a first visit', p.fetches.join() === 'X Random' && p.shows[0] === 'spinner' && p.last() !== second.replace('a', 'a*'), `${p.fetches} ${p.shows}`);
+        check('0.19 random-sort: on: nothing reported', !checks(p.s.posts).length);
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        const p = await libraryPage([]);
+        await toRandom(p);
+        const first = p.last();
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: off: a track change: fetched again, in a new order (the bug the fix is for)', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*'), `${p.fetches} ${p.shows}`);
+        await p.go();
+        p.tick(61000);
+        await p.go('X', 'movies');
+        check('0.19 random-sort: off: back to it over a minute later: fetched again', p.fetches.includes('X Random') && !checks(p.s.posts).length && appliedCount(p.w, 'random-sort') === 0, p.fetches.join());
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        // Checking 12.4: a track change, and (another page) coming back to it with no track change.
+        const [marked, back] = await Promise.all([libraryPage('f=&c=random-sort'), libraryPage('f=&c=random-sort')]);
+        await toRandom(marked, back);
+        const first = marked.last();
+        await marked.step(() => marked.userData(playedC));
+        check('0.19 random-sort check: a track change: the bug, reported once, and kept as when on', checks(marked.s.posts).join() === 'random-sort:bug' && !marked.fetches.length && marked.last() === first.replace('c', 'c*') && appliedCount(marked.w, 'random-sort') === 1, `${checks(marked.s.posts)} ${marked.fetches}`);
+        const order = back.last();
+        await back.go();
+        back.tick(61000);
+        await back.go('X', 'movies');
+        check('0.19 random-sort check: coming back over a minute later: the bug, and kept', checks(back.s.posts).join() === 'random-sort:bug' && !back.fetches.includes('X Random') && back.last() === order && appliedCount(back.w, 'random-sort') === 1, `${checks(back.s.posts)} ${back.fetches}`);
+        [marked, back].forEach(p => p.w.close());
+    });
+    test('random-sort', async check => {
+        // Checking a Jellyfin that keeps Random views itself (a staleTime 'static' of its own), and one whose handler
+        // leaves them alone: clean passes, nothing counted.
+        const [own, alone] = await Promise.all([libraryPage('f=&c=random-sort', { jellyfinStatic: true }), libraryPage('f=&c=random-sort', { skipRandom: true })]);
+        await toRandom(own, alone);
+        await Promise.all([own, alone].map(p => p.step(() => p.userData(playedC))));
+        check('0.19 random-sort check: a Jellyfin that keeps it with a staleTime \'static\' of its own: a clean pass', checks(own.s.posts).join() === 'random-sort:clean' && !own.fetches.length && appliedCount(own.w, 'random-sort') === 0, checks(own.s.posts).join());
+        check('0.19 random-sort check: one whose handler leaves it alone: nothing yet (1.5 s to mark it)', !checks(alone.s.posts).length);
+        await wait(1600);
+        check('0.19 random-sort check: ...then a clean pass', checks(alone.s.posts).join() === 'random-sort:clean' && !alone.fetches.length && appliedCount(alone.w, 'random-sort') === 0, checks(alone.s.posts).join());
+        [own, alone].forEach(p => p.w.close());
+    });
+    test('random-sort', async check => {
+        const [buggy, fixed] = await Promise.all([libraryPage('f=&w=random-sort'), libraryPage('f=&w=random-sort', { jellyfinStatic: true })]);
+        await toRandom(buggy, fixed);
+        await Promise.all([buggy, fixed].map(p => p.step(() => p.userData(playedC))));
+        check('0.19 random-sort watch: 12.4: fetched again as Jellyfin does, the bug reported, the fix back on', buggy.fetches.join() === 'X Random' && checks(buggy.s.posts).join() === 'random-sort:bug' && buggy.w.__webClientFixes.modes['random-sort'] === 'fix', `${buggy.fetches} ${checks(buggy.s.posts)}`);
+        const order = buggy.last();
+        buggy.tick(2000);
+        await buggy.step(() => buggy.userData([{ ItemId: 'a', Played: true, Key: 'a' }]));
+        check('0.19 random-sort watch: ...and that order kept from then on', !buggy.fetches.length && buggy.last() === order.replace('a', 'a*') && appliedCount(buggy.w, 'random-sort') === 1, `${buggy.fetches} ${buggy.shows}`);
+        check('0.19 random-sort watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && !fixed.fetches.length && fixed.w.__webClientFixes.modes['random-sort'] === 'watch');
+        [buggy, fixed].forEach(p => p.w.close());
+    });
+    test('random-sort', async check => {
+        // A Random answer saved before the page loaded (restored by the persister) is Jellyfin's: fetched again at the
+        // next track change, as without the fix; the new one is kept. With home-rows on too (both wrap invalidateQueries).
+        const p = await libraryPage(['home-rows', 'random-sort'], { saved: { 'movies - X': byRandom } });
+        p.restore('X', 'movies', byRandom, ['f', 'e', 'd', 'c', 'b', 'a'], 10000);
+        await p.go('X', 'movies');
+        check('0.19 random-sort: a restored Random answer younger than a minute: shown, not fetched (as Jellyfin does)', p.last() === 'fedcba' && !p.fetches.includes('X Random'), `${p.fetches} ${p.shows}`);
+        await p.step(() => p.userData(playedC));
+        const order = p.last();
+        check('0.19 random-sort: ...a track change fetches it again, not counted', p.fetches.join() === 'X Random' && order !== 'fedc*ba' && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
+        p.tick(2000);
+        await p.step(() => p.userData([{ ItemId: 'a', Played: true, Key: 'a' }]));
+        check('0.19 random-sort: ...and the answer fetched on this page kept, with home-rows wrapping invalidateQueries too', !p.fetches.length && p.last() === order.replace('a', 'a*') && appliedCount(p.w, 'random-sort') === 1, `${p.fetches} ${p.shows}`);
+        const options = key => p.client.defaultQueryOptions({ queryKey: key }).staleTime;
+        check('0.19 random-sort: other queries keep Jellyfin\'s staleTime (useGetItems\' Random, a library by name)', options(['Items', { SortBy: 'Random' }]) === 60000 && options(viewKey('X', 'movies', viewDefaults())) === 60000 &&
+            typeof options(viewKey('X', 'movies', byRandom)) === 'function');
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        // Until a Random view has been seen, a UserDataChanged message and Jellyfin's invalidateQueries leave the query
+        // cache to Jellyfin: its own invalidateQueries is the only one to look through it.
+        const p = await libraryPage(['random-sort']);
+        await p.go('X', 'movies');
+        const cache = p.client.getQueryCache(), findAll = cache.findAll;
+        let looks = 0;
+        cache.findAll = filters => { looks++; return findAll(filters); };
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: before a Random view, the cache is looked through by Jellyfin only', looks === 1 && p.fetches.join() === 'X SortName', `${looks} ${p.fetches}`);
+        await p.sort({ SortBy: ['Random'] });
+        looks = 0;
+        p.tick(2000);
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: ...then by the fix too, and the Random order kept', looks > 1 && !p.fetches.length && appliedCount(p.w, 'random-sort') === 1, `${looks} ${p.fetches}`);
+        const both = await libraryPage('f=random-sort&c=home-rows');
+        check('0.19 random-sort: with home-rows (checking) hearing UserDataChanged too, one subscription for both', both.handlers.length === 2, String(both.handlers.length));
+        [p, both].forEach(page => page.w.close());
+    });
+    test('random-sort', async check => {
+        // Checking: Jellyfin's handlers for a message running ahead of the fix's, the clock moving on between them: its
+        // mark of the view still counts as after the message, so no clean pass (code review).
+        const p = await libraryPage('f=&c=random-sort');
+        await toRandom(p);
+        const [fix, jellyfin] = p.handlers;
+        p.handlers.splice(0, 2, jellyfin, () => p.tick(1), fix);
+        await p.step(() => p.userData(playedC));
+        await wait(1600);
+        check('0.19 random-sort check: Jellyfin\'s handler ahead of the fix\'s, a millisecond between: the bug, no clean pass', checks(p.s.posts).join() === 'random-sort:bug', checks(p.s.posts).join());
+        p.w.close();
+    });
+    test('random-sort', async check => {
+        // A message naming part of an item's user data: the rest of the item's kept (code review). Then a switch to
+        // another server (a new window.ApiClient, ServerConnections.setLocalApiClient): the Random view shown again moves
+        // the subscription to its socket, whose messages still reach the kept answer.
+        const p = await libraryPage(['random-sort']);
+        await toRandom(p);
+        p.tick(2000);
+        await p.step(() => p.userData([{ ItemId: 'c', Played: true }]));
+        const c = () => p.randomQueries('X')[0].state.data.Items.find(i => i.Id === 'c').UserData;
+        check('0.19 random-sort: a message naming Played only: merged into the item\'s user data, IsFavorite kept', c().Played === true && c().IsFavorite === false && !p.fetches.length, JSON.stringify(c()));
+        const other = [];
+        p.w.ApiClient = Object.assign({}, p.w.ApiClient, { subscribe: (types, fn) => { if (types.includes('UserDataChanged')) { other.push(fn); } return () => {}; } });
+        await p.go();
+        await p.go('X', 'movies');
+        const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: [{ ItemId: 'a', Played: true, PlaybackPositionTicks: 0, IsFavorite: true, Key: 'a' }] } };
+        p.tick(2000);
+        await p.step(() => { other.forEach(h => h(msg)); p.client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }); });
+        const a = p.randomQueries('X')[0].state.data.Items.find(i => i.Id === 'a').UserData;
+        check('0.19 random-sort: another server\'s ApiClient: subscribed to as the Random view shows again, its messages kept in the answer', other.length === 1 && a.Played === true && a.IsFavorite === true && !p.fetches.length, `${other.length} ${JSON.stringify(a)} ${p.fetches}`);
+        p.w.close();
+    });
+
     // ================================================================ 0.15: stream-position (#8725)
     // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
     // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS).
@@ -5763,6 +6670,196 @@ function fakePm(extra = {}) {
         t.s.w.close();
     });
 
+    // ================================================================ stream-speed (not reported; jellyfin-android #1023 is the app's own player's)
+    // jellyfin-web's video player (htmlVideoPlayer): play(streamInfo) gives its <video> in .videoPlayerContainer a new
+    // source, which sets it back to defaultPlaybackRate (the HTML spec's load algorithm; jsdom doesn't, so play does), and
+    // answers a promise that resolves once the new source plays, as the element fires playing (playWithPromise), or
+    // rejects when it can't; its setPlaybackRate and getPlaybackRate are the element's. playbackManager announces
+    // playbackstart with the player (the video page then sets the speed its setPlaybackRate keeps in sessionStorage), and
+    // reloads the same item, whatever the cause (a quality, audio or subtitle change, a seek the stream can't make, the
+    // retry after an error), through changeStream: play with resetSubtitleOffset false, the server asked first. Its
+    // changes read the position as stream-position's tests' do, for the two fixes together.
+    async function speedChanges(fixes, opts = {}) {
+        const s = await setup(fixes, { before: win => {
+            win.Events = jellyfinEvents();
+            if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
+            win.document.body.innerHTML = '<div class="videoPlayerContainer"><video class="htmlvideoplayer"></video></div>';
+            if (opts.before) { opts.before(win); }
+        } });
+        const video = s.doc.querySelector('video');
+        const media = type => video.dispatchEvent(new s.w.Event(type));
+        const player = Object.assign({
+            id: 'htmlvideoplayer', isLocalPlayer: true, sets: [], loads: [], ms: 506000,
+            currentTime() { return this.ms; },
+            play(streamInfo) {
+                video.playbackRate = video.defaultPlaybackRate;
+                this.ms = 0; // the element back at 0 until the new stream plays
+                media('loadstart');
+                const load = { streamInfo };
+                load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
+                this.loads.push(load);
+                return load.promise;
+            },
+            setPlaybackRate(v) { this.sets.push(Number(v)); video.playbackRate = v; },
+            getPlaybackRate() { return video.playbackRate; }
+        }, opts.player);
+        const ownPlay = player.play;
+        const pm = fakePm({
+            item: 'film1', reads: [],
+            getCurrentPlayer: () => player,
+            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
+            setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+            setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+            setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
+        });
+        s.w.Events.on(pm, 'playerchange', () => {});
+        video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
+        s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
+        // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
+        const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
+        const plays = async (ok = true) => {
+            const load = player.loads.shift();
+            if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
+            await wait(20);
+        };
+        return { s, pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } };
+    }
+    test('stream-speed', async check => {
+        const t = await speedChanges(['stream-speed']);
+        const answer = t.reload();
+        check('stream-speed: the reload loads at 1x (as jellyfin-web 12.4 leaves it); Jellyfin\'s play had its stream and answers its own promise', t.video.playbackRate === 1 && t.player.loads.length === 1 && t.player.loads[0].streamInfo.item.Id === 'film1' && answer === t.player.loads[0].promise);
+        await t.plays();
+        check('stream-speed: once it plays, 1.5x again, through the player\'s own setPlaybackRate', t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5', t.player.sets.join());
+        check('stream-speed: counted', appliedCount(t.s.w, 'stream-speed') === 1 && appliedDetails(t.s.w, 'stream-speed')[0] === 'set 1.5x again after the video reloaded its stream', appliedDetails(t.s.w, 'stream-speed').join());
+        const wrapped = t.player.play;
+        t.s.w.Events.trigger(t.pm, 'playbackstart', [t.player, {}]); // the next item: the player wrapped once
+        await t.reloads();
+        await t.reloads();
+        check('stream-speed: and each reload after it', t.player.play === wrapped && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5,1.5' && appliedCount(t.s.w, 'stream-speed') === 3, t.player.sets.join());
+        t.s.w.close();
+    });
+    test('stream-speed', async check => {
+        const t = await speedChanges([]);
+        await t.reloads();
+        check('stream-speed: off: the reload plays on at 1x (the bug the fix is for), the player\'s play untouched', t.video.playbackRate === 1 && !t.player.sets.length && t.player.play === t.ownPlay);
+        t.s.w.close();
+    });
+    test('stream-speed', async check => {
+        // Checking: 12.4 (back at 1x), a Jellyfin that sets the speed again on the element's playing (after this fix's
+        // capturing listener), one that sets it half a second later, and 12.4 with a second reload within that second.
+        const runs = await Promise.all([1, 2, 3, 4].map(() => speedChanges('f=&c=stream-speed')));
+        const [buggy, onPlaying, later, again] = runs;
+        onPlaying.video.addEventListener('playing', () => { onPlaying.video.playbackRate = 1.5; });
+        later.video.addEventListener('playing', () => setTimeout(() => { later.video.playbackRate = 1.5; }, 500));
+        await Promise.all(runs.map(t => t.reloads()));
+        await again.reloads(); // at 1x: the first one's speed, judged once this one plays
+        check('stream-speed check: Jellyfin gets a second to set the speed again itself', buggy.video.playbackRate === 1 && !runs.some(t => checks(t.s.posts).length));
+        await wait(1100);
+        check('stream-speed check: 12.4: the bug, and 1.5x again (once, for two reloads in a row)', [buggy, again].every(t => checks(t.s.posts).join() === 'stream-speed:bug' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5'), [buggy, again].map(t => checks(t.s.posts).join() + ' ' + t.player.sets.join()).join(' | '));
+        check('stream-speed check: a Jellyfin setting it on the element\'s playing, or half a second later: clean passes, nothing set', [onPlaying, later].every(t => checks(t.s.posts).join() === 'stream-speed:clean' && t.video.playbackRate === 1.5 && !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed')), runs.map(t => checks(t.s.posts).join()).join(' | '));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        const runs = await Promise.all([speedChanges('f=&w=stream-speed'), speedChanges('f=&w=stream-speed')]);
+        const [buggy, fixed] = runs;
+        fixed.video.defaultPlaybackRate = 1.5; // a Jellyfin whose reloads keep the speed
+        await Promise.all(runs.map(t => t.reloads()));
+        await wait(1100);
+        check('stream-speed watch: 12.4: the bug reported, the fix back on, 1.5x again', checks(buggy.s.posts).join() === 'stream-speed:bug' && buggy.s.w.__webClientFixes.modes['stream-speed'] === 'fix' && buggy.video.playbackRate === 1.5, checks(buggy.s.posts).join());
+        check('stream-speed watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['stream-speed'] === 'watch' && fixed.video.playbackRate === 1.5 && !fixed.player.sets.length);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // Not the user's speed when the reload came: SyncPlay catching up (1.07x, the session keeping 1.5x), 1x picked,
+        // or no speed ever picked (nothing kept for the session).
+        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'], { speed: '1' }), speedChanges(['stream-speed'], { speed: null })]);
+        runs[0].video.playbackRate = 1.07;
+        await Promise.all(runs.map(t => t.reloads()));
+        check('stream-speed: a speed that wasn\'t the user\'s (SyncPlay\'s, 1x, none kept): the reload left at 1x', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed')));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // While it reloads: the user picks 1.25x (after the new source), or 1x; SyncPlay sets 1.07x.
+        const runs = await Promise.all([1, 2, 3].map(() => speedChanges('f=&c=stream-speed')));
+        runs.forEach(t => t.reload());
+        runs[0].pm.setPlaybackRate(1.25);
+        runs[1].pm.setPlaybackRate(1);
+        runs[2].player.setPlaybackRate(1.07);
+        await Promise.all(runs.map(t => t.plays()));
+        await wait(1100);
+        check('stream-speed: a speed picked while it reloads stays (1.25x, 1x), and so does SyncPlay\'s: nothing set, nothing judged', runs.map(t => t.video.playbackRate).join() === '1.25,1,1.07' && runs.every(t => t.player.sets.length === 1 && !checks(t.s.posts).length), runs.map(t => t.video.playbackRate + ' ' + checks(t.s.posts)).join(' | '));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // The next item (playbackManager's play of its first stream: its playbackstart sets the speed), also while a
+        // reload still loads.
+        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'])]);
+        const [next, during] = runs;
+        next.player.play({ item: { Id: 'film2' } });
+        await next.plays();
+        during.reload();
+        during.player.play({ item: { Id: 'film2' } });
+        await during.plays(); // the reload's play ends as the next item's source replaces it
+        await during.plays();
+        check('stream-speed: the next item, even with a reload still loading: left to Jellyfin', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // Reloads in a row: one begun once the one before plays (at 1.5x again), one begun while it still loads (at 1x:
+        // its new source took the speed), and the retry after a reload that failed (onPlaybackError, through changeStream).
+        const runs = await Promise.all([1, 2, 3].map(() => speedChanges(['stream-speed'])));
+        const [after, during, retry] = runs;
+        await after.reloads();
+        await after.reloads();
+        during.reload();
+        during.reload();
+        await during.plays(); // the first one's play ends as the second's source replaces it
+        check('stream-speed: a reload begun while another loads: nothing set as the first one\'s play ends', during.video.playbackRate === 1 && !during.player.sets.length);
+        await during.plays();
+        retry.reload();
+        await retry.plays(false);
+        await retry.reloads();
+        check('stream-speed: after another, during another, or retrying a failed one: 1.5x again, once for each that played', after.player.sets.join() === '1.5,1.5' && during.player.sets.join() === '1.5' && retry.player.sets.join() === '1.5' && runs.every(t => t.video.playbackRate === 1.5), runs.map(t => t.player.sets.join()).join(' | '));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // With stream-position, which wraps playbackManager's changes and the player's currentTime: each does its part.
+        const t = await speedChanges(['stream-position', 'stream-speed']);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.reload();
+        t.pm.setAudioStreamIndex(2); // during the reload: stream-position answers 8:26
+        await t.plays();
+        await t.reloads(); // the second change's
+        check('stream-speed with stream-position: both changes at 8:26, each reload playing at 1.5x', t.pm.reads.join() === '5060000000,5060000000' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5' && appliedCount(t.s.w, 'stream-position') === 1 && appliedCount(t.s.w, 'stream-speed') === 2, t.pm.reads.join());
+        t.s.w.close();
+    });
+    test('stream-speed', async check => {
+        // Other players, as playbackManager announces playbackstart with them: the audio player, a remote one, the Android
+        // app's own (ExoPlayer); and the app with its Web player, jellyfin-web's own.
+        const app = win => { win.NativeInterface = {}; };
+        const others = await Promise.all([{ id: 'htmlaudioplayer' }, { id: 'chromecast', isLocalPlayer: false }, { id: 'exoplayer' }].map(player => speedChanges(['stream-speed'], { player, before: player.id === 'exoplayer' ? app : null })));
+        const web = await speedChanges(['stream-speed'], { before: app });
+        await Promise.all(others.concat(web).map(t => t.reloads()));
+        check('stream-speed: the audio player, a remote one and the app\'s own: their play untouched, nothing set', others.every(t => t.player.play === t.ownPlay && t.video.playbackRate === 1 && !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed')));
+        check('stream-speed: the app with its Web player: 1.5x again', web.video.playbackRate === 1.5 && web.player.sets.join() === '1.5');
+        others.concat(web).forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // jellyfin-web's internals differing: a player without getPlaybackRate, one whose getPlaybackRate fails, a play
+        // answering no promise, playbackstart without a player.
+        const runs = await Promise.all([{ getPlaybackRate: undefined }, { getPlaybackRate() { throw new Error('no element'); } }, { play() { this.loads.push({}); } }].map(player => speedChanges(['stream-speed'], { player })));
+        const [none, failing, noPromise] = runs;
+        let heard = 0;
+        none.s.w.Events.on(none.pm, 'playbackstart', () => { heard++; });
+        none.s.w.Events.trigger(none.pm, 'playbackstart', []);
+        await none.reloads();
+        await failing.reloads();
+        const answer = noPromise.reload();
+        await wait(20);
+        check('stream-speed: jellyfin-web\'s internals differing: Jellyfin\'s play and listeners run as they are, nothing set', none.player.play === none.ownPlay && heard === 1 && failing.player.play !== failing.ownPlay && answer === undefined && noPromise.player.loads.length === 1 && runs.every(t => !t.player.sets.length));
+        runs.forEach(t => t.s.w.close());
+    });
+
     // ================================================================ playing-favorite (jellyfin #14981)
     // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.
     test('playing-favorite', async check => {
@@ -5770,6 +6867,216 @@ function fakePm(extra = {}) {
         const s = await setup('f=playing-favorite&c=&w=', { before: win => { stubs = fakeRequests(win, () => ({ ok: true, status: 204 })); } });
         check('0.17.1 playing-favorite: on the server alone: on, the script leaves fetch and XMLHttpRequest alone', s.w.__webClientFixes.fixes['playing-favorite'] === true && s.w.fetch === stubs.fetchStub && s.w.XMLHttpRequest.prototype.open === stubs.openStub);
         s.w.close();
+    });
+
+    // ================================================================ still-watching (jellyfin-web #8492)
+    // jellyfin-web 12.4's Still Watching Prompt as far as a skip goes. index.jsx sets window.Events after this script has
+    // started (opts.eventsFirst: before), then loads the plugins: pluginManager registers each with
+    // Events.trigger(pluginManager, 'registered', [plugin]). The plugin (plugins/stillWatching/plugin.ts, its methods on
+    // the prototype) starts its session over for a first item (isFirstItem); asks before an episode once the session has
+    // lasted the set time and the set number of episodes has played (or the user has been idle that long, opts.idle); on
+    // Continue starts over. Its setting is the device's '<user id>-stillWatchingPrompt' (opts.prompt; none: off).
+    // playbackManager (playbackmanager.js), found as a component subscribes to it (opts.unseen: never), reaches the
+    // interceptors in priority order through playInternal, which sets isFirstItem = playOptions.isFirstItem ||
+    // !prevSource and copies the options as the play starts: nextTrack and previousTrack pass the previous source,
+    // setCurrentPlaylistItem none. Once they have been through, a play replacing one stops it first
+    // (onPlaybackChanging: a 'playbackstop' naming the new item as nextItem only), then starts. At an episode's end
+    // (playOn, onPlaybackStopped) its 'playbackstop' names the next item in its state (NextItem) too, then, once it has
+    // the user (ApiClient.getCurrentUser), it calls nextTrack only with "Play next episode automatically" on (opts.autoplay
+    // false: off). heard: what each interceptor was given; asked: the episodes the plugin asked about. The page's clock
+    // is the test's (tick).
+    const PROMPTS = { short: [2, 1], default: [3, 1.5], long: [5, 2.5], veryLong: [8, 4] }; // [episodes, hours]: constants.ts
+    async function stillWatching(fixes, opts = {}) {
+        const HOUR = 3600000;
+        let clock = 1800000000000;
+        const now = () => clock;
+        const heard = [], asked = [], played = [];
+        const user = { Configuration: { EnableNextEpisodeAutoPlay: opts.autoplay !== false } };
+        const s = await setup(fixes, {
+            before: win => {
+                win.Date.now = now;
+                win.ApiClient.getCurrentUserId = () => 'user1';
+                win.ApiClient.getCurrentUser = opts.getCurrentUser || (() => Promise.resolve(user));
+                if (opts.prompt) { win.localStorage.setItem('user1-stillWatchingPrompt', opts.prompt); }
+                if (opts.eventsFirst) { win.Events = jellyfinEvents(); }
+            }
+        });
+        const { w } = s;
+        class StillWatchingPlugin {
+            constructor() { this.name = 'Still Watching'; this.id = 'still-watching'; this.type = 'preplayintercept'; this.priority = 10; this.playedItems = new Set(); }
+            resetSession() { this.sessionStartTime = new w.Date(now()); this.playedItems.clear(); }
+            intercept({ isFirstItem, item }) {
+                heard.push(item.Id + (isFirstItem ? ':first' : ''));
+                if (isFirstItem) { this.resetSession(); }
+                const option = w.localStorage.getItem('user1-stillWatchingPrompt') || 'disabled';
+                if (option === 'disabled' || item.Type !== 'Episode') { return Promise.resolve(); }
+                const duration = PROMPTS[option][1] * HOUR, session = this.sessionStartTime ? now() - this.sessionStartTime.getTime() : 0;
+                if (session >= duration && ((opts.idle || 0) >= duration || this.playedItems.size >= PROMPTS[option][0])) {
+                    asked.push(item.Id);
+                    return Promise.resolve().then(() => { this.resetSession(); this.playedItems.add(item.Id); });
+                }
+                this.playedItems.add(item.Id);
+                return Promise.resolve();
+            }
+        }
+        const plugin = new StillWatchingPlugin();
+        const validation = { name: 'Playback validation', type: 'preplayintercept', id: 'playaccessvalidation', priority: -2, intercept(o) { heard.push('validation' + (o.isFirstItem ? ':first' : '')); return Promise.resolve(); } };
+        const pluginManager = { pluginsList: [] };
+        if (!opts.eventsFirst) { w.Events = jellyfinEvents(); }
+        const ev = w.Events;
+        [validation, plugin, { name: 'Html Video Player', type: 'mediaplayer', id: 'htmlvideoplayer' }].forEach(p => {
+            pluginManager.pluginsList.push(p);
+            ev.trigger(pluginManager, 'registered', [p]);
+        });
+        const episodes = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ Id: 'e' + n, Type: opts.type || 'Episode', MediaType: 'Video', PlaylistItemId: 'p' + n }));
+        const player = { name: 'Html Video Player', id: 'htmlvideoplayer', isLocalPlayer: true };
+        let index = -1, current = null, lastOptions = null;
+        const playInternal = (i, playOptions, prevSource) => {
+            const item = episodes[i];
+            playOptions.fullscreen = playOptions.fullscreen !== false;
+            playOptions.isFirstItem = playOptions.isFirstItem || !prevSource;
+            lastOptions = playOptions;
+            const options = Object.assign({}, playOptions, { mediaType: item.MediaType, item });
+            pluginManager.pluginsList.filter(p => p.type === 'preplayintercept').sort((a, b) => (a.priority || 0) - (b.priority || 0))
+                .reduce((p, interceptor) => p.then(() => interceptor.intercept(options)), Promise.resolve())
+                .then(() => {
+                    if (current) { ev.trigger(pm, 'playbackstop', [{ player, state: { NowPlayingItem: episodes[index] }, nextItem: item, nextMediaType: item.MediaType }]); }
+                    current = player;
+                    index = i;
+                    played.push(item.Id);
+                    ev.trigger(pm, 'playbackstart', [player, { NowPlayingItem: item }]);
+                }, () => {});
+        };
+        const source = { Id: 'source' };
+        const pm = {
+            getCurrentPlayer() { return current; },
+            getPlayerState() { return {}; },
+            play() { episodes[0].playOptions = { fullscreen: true }; playInternal(0, episodes[0].playOptions); },
+            nextTrack() { if (episodes[index + 1]) { playInternal(index + 1, episodes[index + 1].playOptions || { fullscreen: true }, source); } },
+            previousTrack() { if (index > 0) { playInternal(index - 1, Object.assign(episodes[index - 1].playOptions || { fullscreen: true }, { startPositionTicks: 0 }), source); } },
+            setCurrentPlaylistItem(id) { const i = episodes.findIndex(e => e.PlaylistItemId === id); playInternal(i, episodes[i].playOptions || { fullscreen: true }); },
+            ended() {
+                const next = episodes[index + 1] || null;
+                const state = { NowPlayingItem: episodes[index], NextItem: next, NextMediaType: next ? next.MediaType : null };
+                ev.trigger(player, 'playbackstop', [state]);
+                ev.trigger(pm, 'playbackstop', [{ player, state, nextItem: next, nextMediaType: state.NextMediaType }]);
+                if (!next) { current = null; return; }
+                Promise.resolve(user).then(u => { if (u.Configuration.EnableNextEpisodeAutoPlay) { pm.nextTrack(); } });
+            }
+        };
+        if (!opts.unseen) { ev.on(pm, 'playbackstart', () => {}); } // the now-playing bar, as jellyfin-web starts
+        // n episodes played one after another (the first started, then each playing on at the end of the one before),
+        // then hours on into the last.
+        const watch = async (n, hours) => {
+            pm.play();
+            await wait(0);
+            for (let k = 1; k < n; k++) { pm.ended(); await wait(0); }
+            clock += hours * HOUR;
+        };
+        const playOn = async () => { pm.ended(); await wait(0); };
+        const skip = async (how = 'nextTrack', arg) => { pm[how](arg); await wait(0); };
+        const count = () => appliedCount(w, 'still-watching');
+        return Object.assign(s, { plugin, StillWatchingPlugin, pm, heard, asked, played, watch, playOn, skip, count, tick: ms => { clock += ms; }, lastOptions: () => lastOptions });
+    }
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        check('0.18.2 still-watching: the plugin taken as pluginManager registers it, its intercept wrapped on the instance', sw.plugin.intercept !== sw.StillWatchingPlugin.prototype.intercept && sw.w.__webClientFixes.found.stillWatching === true);
+        await sw.watch(3, 2);
+        check('0.18.2 still-watching: (Jellyfin: three episodes played on by themselves, no question yet)', sw.played.join() === 'e1,e2,e3' && !sw.asked.length && sw.heard.join() === 'validation:first,e1:first,validation,e2,validation,e3', sw.heard.join());
+        await sw.skip();
+        check('0.18.2 still-watching: Next asked for while an episode plays (a button, a key, a media key, the app\'s notification, a remote control alike): the plugin hears the episode as a new start and doesn\'t ask', sw.played.join() === 'e1,e2,e3,e4' && !sw.asked.length && sw.heard.slice(-1)[0] === 'e4:first', sw.heard.join());
+        check('0.18.2 still-watching: ...only the plugin\'s copy says so: Jellyfin\'s play options and the other interceptor keep it false', sw.lastOptions().isFirstItem === false && sw.heard.slice(-2)[0] === 'validation');
+        check('0.18.2 still-watching: counted, with what the plugin had counted', sw.count() === 1 && /^started Still Watching's count over at an episode the user chose, instead of asking \(it had counted 3 episodes in 120 min\)$/.test(appliedDetails(sw.w, 'still-watching')[0]), appliedDetails(sw.w, 'still-watching').join());
+        // From there, episodes playing on by themselves (each 40 minutes on) are counted, and asked about once due.
+        for (let k = 0; k < 3; k++) {
+            sw.tick(2400000);
+            await sw.playOn();
+        }
+        check('0.18.2 still-watching: from there, episodes playing on by themselves are counted, and asked about once due', sw.asked.join() === 'e7' && sw.heard.slice(-1)[0] === 'e7' && sw.count() === 1, sw.heard.join());
+        await wait(20);
+        check('0.18.2 still-watching: nothing told the server beyond the count (not checked)', !checks(sw.posts).length);
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        await sw.playOn();
+        check('0.18.2 still-watching: an episode playing on by itself once due: asked, as Jellyfin does', sw.asked.join() === 'e4' && sw.heard.slice(-1)[0] === 'e4' && sw.count() === 0, sw.heard.join());
+        await sw.playOn();
+        await sw.playOn();
+        sw.tick(2 * 3600000);
+        await sw.skip();
+        check('0.18.2 still-watching: ...and the user\'s Next once due again: not asked', sw.asked.join() === 'e4' && sw.heard.slice(-1)[0] === 'e7:first' && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        // "Play next episode automatically" off: an episode's end names the next one all the same, but nothing plays on;
+        // the user's Next on the ended episode's page is theirs.
+        const sw = await stillWatching(['still-watching'], { prompt: 'short', autoplay: false });
+        sw.pm.play();
+        await wait(0);
+        for (let k = 0; k < 3; k++) {
+            sw.tick(2400000);
+            await sw.playOn();
+            await sw.skip();
+        }
+        check('0.18.2 still-watching: autoplay off: each Next after an episode\'s end the user\'s, not asked', sw.played.join() === 'e1,e2,e3,e4' && sw.heard.filter(h => /^e/.test(h)).join() === 'e1:first,e2:first,e3:first,e4:first' && !sw.asked.length && sw.count() === 3, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(4, 2);
+        await sw.skip('previousTrack');
+        check('0.18.2 still-watching: Previous: not asked', sw.played.slice(-1)[0] === 'e3' && sw.heard.slice(-1)[0] === 'e3:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.tick(2 * 3600000);
+        await sw.skip('setCurrentPlaylistItem', 'p6');
+        check('0.18.2 still-watching: a pick from the queue is a first item already (no previous source): left to Jellyfin, not counted', sw.played.slice(-1)[0] === 'e6' && sw.heard.slice(-1)[0] === 'e6:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        // The prompt off (the default: no setting, or Disabled), an item the plugin doesn't ask about: nothing done.
+        const runs = await Promise.all([stillWatching(['still-watching']), stillWatching(['still-watching'], { prompt: 'disabled' }), stillWatching(['still-watching'], { prompt: 'default', type: 'Audio' })]);
+        for (const sw of runs) {
+            await sw.watch(3, 2);
+            await sw.skip();
+        }
+        check('0.18.2 still-watching: the prompt off, or not an episode: the plugin hears the play as Jellyfin sends it, nothing counted', runs.every(sw => sw.heard.slice(-1)[0] === 'e4' && !sw.asked.length && sw.count() === 0), runs.map(sw => sw.heard.join()).join(' | '));
+        runs.forEach(sw => sw.w.close());
+    });
+    test('still-watching', async check => {
+        const sw = await stillWatching(['still-watching'], { prompt: 'default', eventsFirst: true, idle: 2 * 3600000 });
+        await sw.watch(2, 2);
+        await sw.skip();
+        check('0.18.2 still-watching: window.Events set before this script: the plugin hooked all the same; and asked for having been idle: the user\'s Next not asked about either', sw.heard.slice(-1)[0] === 'e3:first' && !sw.asked.length && sw.count() === 1, sw.heard.join());
+        sw.w.close();
+    });
+    test('still-watching', async check => {
+        // Where the automatic advance can't be told: playbackManager never found (its stops unheard), or the user not
+        // to be had at a stop (the mark kept): Jellyfin's own judgement, and playbackManager goes on.
+        const [unseen, noUser] = await Promise.all([stillWatching(['still-watching'], { prompt: 'default', unseen: true }),
+            stillWatching(['still-watching'], { prompt: 'default', getCurrentUser: () => { throw new Error('no user'); } })]);
+        await unseen.watch(3, 2);
+        await unseen.skip();
+        await noUser.watch(3, 2);
+        await noUser.playOn();
+        check('0.18.2 still-watching: playbackManager not found: the user\'s Next left to Jellyfin (asked), nothing counted', unseen.asked.join() === 'e4' && unseen.count() === 0, unseen.heard.join());
+        check('0.18.2 still-watching: no user at a stop: the episode playing on still plays and is still asked about', noUser.played.join() === 'e1,e2,e3,e4' && noUser.asked.join() === 'e4' && noUser.count() === 0, noUser.heard.join());
+        [unseen, noUser].forEach(sw => sw.w.close());
+    });
+    test('still-watching', async check => {
+        // Off: the bug, left as Jellyfin has it. Checking and watching (modes the server never sends it in: not checked):
+        // checking repairs as always, watching leaves it; neither reports anything.
+        const runs = await Promise.all([stillWatching([], { prompt: 'default' }), stillWatching('f=&c=still-watching', { prompt: 'default' }), stillWatching('f=&w=still-watching', { prompt: 'default' })]);
+        for (const sw of runs) {
+            await sw.watch(3, 2);
+            await sw.skip();
+        }
+        await wait(20);
+        const [off, asked, watched] = runs;
+        check('0.18.2 still-watching: off: the plugin left alone, and it asks about the episode the user chose (the bug)', off.plugin.intercept === off.StillWatchingPlugin.prototype.intercept && off.asked.join() === 'e4' && !off.w.__webClientFixes.found.stillWatching);
+        check('0.18.2 still-watching: checking: repaired, nothing reported; watching: left as it is, nothing reported, still watching', asked.heard.slice(-1)[0] === 'e4:first' && !asked.asked.length && !checks(asked.posts).length &&
+            watched.asked.join() === 'e4' && !checks(watched.posts).length && watched.w.__webClientFixes.modes['still-watching'] === 'watch', checks(asked.posts).concat(checks(watched.posts)).join());
+        runs.forEach(sw => sw.w.close());
     });
 
     // ================================================================ 0.16: server-name (jellyfin-web #8753)
@@ -6254,6 +7561,212 @@ function fakePm(extra = {}) {
         p.w.close();
     });
 
+    // ================================================================ movie-posters (jellyfin-web #8485)
+    // The modern layout's library page (ItemsView.tsx) with LibraryProvider's one observer (libraryQueries, above):
+    // go(id, type, image) renders the provider on a library's view, as a tab, a library or the view's settings change
+    // (view type 'movies': a movies library's Movies tab; image: the image type in its settings, none by default; go():
+    // off the library pages). opts.view: its first render's view (the provider mounting; lib1's Movies tab by default);
+    // opts.noProvider: no LibraryProvider (Jellyfin's legacy app: the legacy and TV layouts). draw(shape, ratios) gives
+    // the provider those items as its query's answer (it renders them; o.noAnswer: it doesn't) and puts in the cards
+    // setCardData gave that shape (one per item, its id in data-id), sending each the animationstart the script's style
+    // animations would: jsdom runs no animations, so a card gets one where a rule of the script's with an animation
+    // matches it. card.scss's own sizes are on the page, so the padders' computed padding is the cascade's.
+    const moviesPage = async (fixes, opts = {}) => {
+        const s = await setup(fixes, {
+            hash: '#/movies?topParentId=lib1&collectionType=movies',
+            before: win => {
+                win.document.body.innerHTML = '<div id="reactRoot"></div><div class="itemsContainer vertical-wrap"></div>';
+                const st = win.document.createElement('style');
+                st.textContent = '.cardPadder-square { padding-bottom: 100%; } .cardPadder-portrait { padding-bottom: 150%; } .squareCard { width: 50%; } .portraitCard { width: 33.333333333333333%; }';
+                win.document.head.appendChild(st);
+                win.document.documentElement.classList.add('layout-desktop');
+            }
+        });
+        const { w, doc } = s;
+        const client = libraryQueries(() => Date.now());
+        renderReact(w, client);
+        await wait(20);
+        let view = opts.view || ['lib1', 'movies'], observer = null;
+        const render = () => {
+            const [id, type, image] = view;
+            const settings = Object.assign(viewDefaults(), image ? { ImageType: image } : {});
+            const o = { queryKey: ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }], queryFn: () => new Promise(() => {}), enabled: !!type };
+            client.optimistic(observer, o);
+            observer.setOptions(o);
+        };
+        if (!opts.noProvider) {
+            observer = client.observe(render);
+            render();
+        }
+        const grid = doc.querySelector('.itemsContainer');
+        const animate = card => {
+            const rules = [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)];
+            const rule = rules.find(r => card.matches(r[1]));
+            if (rule) {
+                const e = new w.Event('animationstart', { bubbles: true });
+                Object.defineProperty(e, 'animationName', { value: rule[2] });
+                card.dispatchEvent(e);
+            }
+        };
+        const draw = async (shape, ratios, o = {}) => {
+            const items = ratios.map((r, i) => ({ Id: 'm' + (i + 1), Type: 'Movie', PrimaryImageAspectRatio: r || undefined }));
+            if (observer && !o.noAnswer) {
+                observer.getCurrentQuery().setData({ Items: items, TotalRecordCount: items.length });
+            }
+            grid.innerHTML = items.map(it => '<div class="card ' + shape + 'Card card-hoverable card-withuserdata" data-id="' + it.Id + '" data-type="' + (o.type || 'Movie') + '">' +
+                '<div class="cardBox cardBox-bottompadded"><div class="cardScalable"><div class="cardPadder cardPadder-' + shape + '"></div></div></div></div>').join('');
+            grid.querySelectorAll('.card').forEach(animate);
+            await wait(5);
+        };
+        const go = (id = null, type = undefined, image = undefined) => {
+            view = [id, type, image];
+            render();
+        };
+        const html = () => doc.documentElement.classList;
+        const padding = () => w.getComputedStyle(grid.querySelector('.cardPadder')).paddingBottom;
+        const count = () => appliedCount(w, 'movie-posters');
+        return Object.assign(s, { client, grid, animate, draw, go, html, padding, count });
+    };
+    test('movie-posters', async check => {
+        const m = await moviesPage(['movie-posters']);
+        const st = fixStyles(m.doc).join('\n');
+        const squares = '.wcf-movie-posters.wcf-movies-tab .card.squareCard[data-type="Movie"]';
+        check('movie-posters: the rules: a poster\'s padder for square Movie cards on the tab, and under 31.25em a poster\'s width', st.includes(squares + ' .cardPadder-square { padding-bottom: 150%; }') &&
+            st.includes('@media not all and (min-width: 31.25em) { ' + squares + ' { width: 33.333333333333333%; } }'), st);
+        check('movie-posters: square Movie cards noticed through an animation of the tab\'s; poster cards only while checking', /\.wcf-movies-tab \.card\.squareCard\[data-type="Movie"\] \{ animation: wcf-movie-drawn 1ms; \}/.test(st) && !/portraitCard/.test(st), st);
+        check('movie-posters: LibraryProvider on a movies library\'s Movies tab, no image type in its settings (Primary): both classes on <html>, as its observer is found', m.html().contains('wcf-movie-posters') && m.html().contains('wcf-movies-tab'), m.html().value);
+        await m.draw('square', [1, 1, 0.667]);
+        check('movie-posters: Jellyfin\'s square cards get a poster\'s padder', m.padding() === '150%', m.padding());
+        check('movie-posters: counted once for the batch, nothing told (fix mode)', m.count() === 1 && appliedDetails(m.w, 'movie-posters')[0] === 'drew 3 movies on the Movies tab as posters, not squares' && !checks(m.posts).length, JSON.stringify(m.w.__webClientFixes.log));
+        await m.draw('square', [1]);
+        check('movie-posters: each batch counts (another page of the library)', m.count() === 2 && appliedDetails(m.w, 'movie-posters')[1] === 'drew 1 movie on the Movies tab as posters, not squares', appliedDetails(m.w, 'movie-posters').join('|'));
+        await m.draw('portrait', [0.667, 0.667]);
+        check('movie-posters: poster cards: nothing to do, nothing counted', m.padding() === '150%' && m.count() === 2);
+        await m.draw('square', [1, 1], { type: 'BoxSet' });
+        check('movie-posters: square cards of anything but movies are left alone', m.padding() === '100%' && m.count() === 2, m.padding());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Moving around: LibraryProvider renders each page's view, and the class follows it before React draws the cards.
+        const m = await moviesPage(['movie-posters'], { view: [null, undefined] });
+        check('movie-posters: elsewhere (home): the tab class off', !m.html().contains('wcf-movies-tab') && m.html().contains('wcf-movie-posters'));
+        m.go('lib1', 'movies');
+        check('movie-posters: the provider rendering the Movies tab puts it on, before the cards are drawn', m.html().contains('wcf-movies-tab'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: ...and its square cards get posters', m.padding() === '150%' && m.count() === 1, m.padding());
+        m.go('lib1', 'collections');
+        check('movie-posters: another tab (Collections): off', !m.html().contains('wcf-movies-tab'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: ...its square movie cards left alone, not counted', m.padding() === '100%' && m.count() === 1, m.padding());
+        m.go('lib1', 'movies');
+        check('movie-posters: the Movies tab again: on', m.html().contains('wcf-movies-tab'));
+        m.go('lib2', 'series');
+        check('movie-posters: a shows library\'s page: off', !m.html().contains('wcf-movies-tab'));
+        m.go('lib3', 'favorites');
+        check('movie-posters: a movies library\'s Favorites tab: off', !m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies', 'Disc');
+        check('movie-posters: into a Movies tab, a first render with the settings of the page before (Disc): off, as ItemsView draws that render', !m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies');
+        check('movie-posters: ...then with its own (Primary): on', m.html().contains('wcf-movies-tab'));
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // The image type in the view's settings: Auto only for Primary, or none in them.
+        const m = await moviesPage(['movie-posters'], { view: ['lib1', 'movies', 'Disc'] });
+        check('movie-posters: the Disc image type (squares on purpose): off', !m.html().contains('wcf-movies-tab'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: ...its squares left alone', m.padding() === '100%' && m.count() === 0, m.padding());
+        m.go('lib1', 'movies', 'Primary');
+        check('movie-posters: Primary chosen: on with the render that has it, before React draws it', m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies', 'Thumb');
+        check('movie-posters: Thumb: off', !m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies');
+        check('movie-posters: settings without an image type: on', m.html().contains('wcf-movies-tab'));
+        const stillOn = ['Banner', 'Logo'].filter(t => { m.go('lib1', 'movies', t); return m.html().contains('wcf-movies-tab'); });
+        check('movie-posters: Banner and Logo: off', !stillOn.length, stillOn.join());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Jellyfin's legacy app (the legacy and TV layouts, whose Movies grid is always posters) has no LibraryProvider.
+        const m = await moviesPage(['movie-posters'], { noProvider: true });
+        check('movie-posters: no LibraryProvider (the legacy and TV layouts), even at #/movies: the tab class never on', !m.html().contains('wcf-movies-tab') && m.html().contains('wcf-movie-posters'));
+        await m.draw('square', [1]);
+        check('movie-posters: ...square cards there left alone', m.padding() === '100%' && m.count() === 0, m.padding());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // With library-flash on too: one hook on LibraryProvider's renders serves both.
+        const p = await libraryPage(['library-flash', 'movie-posters']);
+        await backToSorted(p);
+        const tab = () => p.w.document.documentElement.classList.contains('wcf-movies-tab');
+        check('movie-posters: with library-flash on too, both hear LibraryProvider\'s renders: the flash repaired, the Movies tab noted', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1 && tab(), p.shows.join());
+        await p.go();
+        check('movie-posters: ...and the class off on the home screen', !tab());
+        p.w.close();
+        // The provider on the Movies tab, its observer subscribed before the query cache was found: told as each fix
+        // hooks it, the first or not.
+        const late = await libraryPage(['library-flash', 'movie-posters'], { start: ['X', 'movies'], late: true });
+        check('movie-posters: the provider on the Movies tab before the cache was found: the class on as it is found', late.w.document.documentElement.classList.contains('wcf-movies-tab'));
+        late.w.close();
+    });
+    test('movie-posters', async check => {
+        const m = await moviesPage(['letter-bar']);
+        check('movie-posters: off: no rules, no classes', !fixStyles(m.doc).join('\n').includes('movie') && !m.html().contains('wcf-movies-tab') && !m.html().contains('wcf-movie-posters'));
+        await m.draw('square', [1, 1]);
+        check('movie-posters: off: Jellyfin\'s squares stay', m.padding() === '100%' && m.count() === 0);
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Checking. The bug: square cards (reported, and drawn as posters as always).
+        const m = await moviesPage('f=&c=movie-posters');
+        const st = fixStyles(m.doc).join('\n');
+        check('movie-posters check: poster cards noticed too, under the same animation', /\.wcf-movies-tab \.card\.portraitCard\[data-type="Movie"\] \{ animation: wcf-movie-drawn 1ms; \}/.test(st) && st.match(/@keyframes/g).length === 1, st);
+        await m.draw('square', [1, 1, 0.667]);
+        check('movie-posters check: square cards are the bug, and repaired', checks(m.posts).join() === 'movie-posters:bug' && m.padding() === '150%' && m.count() === 1, checks(m.posts).join());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // Checking, Jellyfin drawing posters: a clean pass only where its Auto shape (setCardData, from the median of the
+        // items' ratios as getPrimaryImageAspectRatio snaps it) would have made squares.
+        const cases = [
+            ['median 1 (two square pictures, one poster)', [1, 1, 0.667], true],
+            ['no ratios at all (Auto falls back to squares)', [0, 0], true],
+            ['median 0.82, over 0.8', [0.82], true],
+            ['median 1.16, between the square and 4:3 snaps', [1.16], true],
+            ['an even count: the middle two averaged, 0.83', [0.667, 1], true],
+            ['median 2:3 (ordinary posters)', [0.667, 0.667, 1], false],
+            ['median 0.81, snapped to 2:3', [0.81], false],
+            ['median 1.2, snapped to 4:3 (backdrops)', [1.2], false]
+        ];
+        const runs = await Promise.all(cases.map(() => moviesPage('f=&c=movie-posters')));
+        await Promise.all(runs.map((m, i) => m.draw('portrait', cases[i][1])));
+        const wrong = cases.filter((c, i) => checks(runs[i].posts).join() !== (c[2] ? 'movie-posters:clean' : '') || runs[i].count() !== 0).map(c => c[0]);
+        check('movie-posters check: poster cards: a clean pass exactly where Auto gives squares', !wrong.length, wrong.join(' | '));
+        const other = await moviesPage('f=&c=movie-posters');
+        await other.draw('portrait', [1, 1], { noAnswer: true });
+        check('movie-posters check: poster cards that aren\'t the items LibraryProvider rendered: nothing told', !checks(other.posts).length);
+        runs.concat(other).forEach(m => m.w.close());
+    });
+    test('movie-posters', async check => {
+        // Checking, with a legacy page viewContainer keeps hidden (a collection's movies) in the document: its Movie
+        // cards tell nothing (code review).
+        const m = await moviesPage('f=&c=movie-posters');
+        m.doc.body.insertAdjacentHTML('beforeend', '<div class="page hide"><div class="card portraitCard" data-id="x9" data-type="Movie"></div><div class="card squareCard" data-id="x8" data-type="Movie"></div></div>');
+        await m.draw('portrait', [1, 1]);
+        check('movie-posters check: a hidden page\'s Movie cards left out: Jellyfin\'s posters a clean pass, its squares no bug', checks(m.posts).join() === 'movie-posters:clean' && m.count() === 0, checks(m.posts).join());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        const m = await moviesPage('f=&w=movie-posters');
+        check('movie-posters watch: the tab watched, the rule off', m.html().contains('wcf-movies-tab') && !m.html().contains('wcf-movie-posters') && !/portraitCard/.test(fixStyles(m.doc).join('\n')));
+        await m.draw('portrait', [0.667]);
+        check('movie-posters watch: poster cards tell nothing', !m.posts.length);
+        await m.draw('square', [1, 1]);
+        check('movie-posters watch: square cards: the bug reported, the rule on from then, counted', checks(m.posts).join() === 'movie-posters:bug' && m.w.__webClientFixes.modes['movie-posters'] === 'fix' &&
+            m.html().contains('wcf-movie-posters') && m.padding() === '150%' && m.count() === 1, checks(m.posts).join());
+        m.w.close();
+    });
+
     // ================================================================ 0.17: cast-repair (jellyfin-android #1842, jellyfin-web #35)
     // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app: picked, then something plays on
     // it; then Disconnect, and the Chromecast plays on (its progress still reaches Jellyfin's cast player).
@@ -6591,6 +8104,191 @@ function fakePm(extra = {}) {
         check('0.17 parental-refusal watch: a jellyfin-web without the bug: nothing reported, nothing done, still watching', !fixed.posts.length && fixed.w.__webClientFixes.modes['parental-refusal'] === 'watch' && fixed.count() === 0 && fixed.told === 1 && fixed.alerts.length === 1);
         check('0.17 parental-refusal watch: 12.4: the bug reported, the fix back on, signed out with the message', checks(buggy.posts).join() === 'parental-refusal:bug' && buggy.w.__webClientFixes.modes['parental-refusal'] === 'fix' && buggy.told === 1 && buggy.route() === '/login' && buggy.alerts.length === 1, checks(buggy.posts).join());
         runs.forEach(k => k.w.close());
+    });
+
+    // ================================================================ keep-sign-in (jellyfin-web #8905)
+    // jellyfin-web's check of the saved sign-in as it starts (connectionManager.js validateAuthentication, through
+    // utils/fetch.js ajax): a GET of <server>/System/Info with the SDK's Authorization header; ajax rejects for a status
+    // of 400 or more and for a body that isn't JSON, and the check's error handler clears the saved token, whatever the
+    // failure. Then the connection manager announces 'connected'.
+    const SIGNED_IN = 'MediaBrowser Client="Jellyfin%20Web", Device="Firefox", DeviceId="d1", Version="12.4.0", Token="tok"';
+    // A page whose fetch answers from answers, one a try (the last one repeating): { status, headers, body }, 'error' for
+    // a network failure, or a function giving the promise (one answered later). On a clock of its own: each wait of a
+    // second or more (the fix's) is held until advance() runs it, moving the clock on by all of it, then the next one it
+    // set, and so on; waits: those asked for. fetch is set before the script, as browsers have it, or after (late:
+    // jellyfin-web's polyfill on old TVs).
+    async function signInPage(fixes, answers, opts = {}) {
+        const tries = [], timers = [];
+        let offset = 0;
+        const fakeFetch = win => (url, init = {}) => {
+            tries.push({ url: String(url), init });
+            const a = answers.length > 1 ? answers.shift() : answers[0];
+            if (typeof a === 'function') { return a(); }
+            if (a === 'error') { return Promise.reject(new win.TypeError('NetworkError when attempting to fetch resource.')); }
+            const headers = a.headers || {};
+            return Promise.resolve({ status: a.status, ok: a.status >= 200 && a.status < 300, headers: { get: n => headers[n.toLowerCase()] || null },
+                json: () => Promise.resolve().then(() => JSON.parse(a.body === undefined ? '{"Id":"s1"}' : a.body)) });
+        };
+        const s = await setup(fixes, {
+            before: win => {
+                const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win), clock = win.Date.now.bind(win.Date);
+                win.Date.now = () => clock() + offset;
+                win.setTimeout = (fn, ms, ...a) => (ms >= 1000 && ms <= 30000 ? 1e6 + timers.push({ fn, ms, a }) : later(fn, ms, ...a));
+                win.clearTimeout = id => (id > 1e6 ? (timers[id - 1e6 - 1] || {}).cleared = true : unset(id));
+                if (!opts.late) { win.fetch = fakeFetch(win); }
+            }
+        });
+        if (opts.late) { s.w.fetch = fakeFetch(s.w); }
+        s.w.Events = jellyfinEvents(); // as jellyfin-web starts
+        const manager = { connectToServer() {} };
+        const server = { Id: 's1', UserId: 'u1', AccessToken: 'tok' };
+        const page = {
+            w: s.w, tries, server, manager,
+            get waits() { return timers.map(t => t.ms); },
+            async advance() {
+                for (let t; (t = timers.find(x => !x.ran && !x.cleared));) {
+                    t.ran = true;
+                    offset += t.ms;
+                    t.fn(...t.a);
+                    await wait(1);
+                }
+            },
+            count: () => appliedCount(s.w, 'keep-sign-in'),
+            // validateAuthentication as 12.4 has it; outcome() is its result once settled ('kept', 'erased'), null till then
+            check(url = 'http://srv/System/Info', init) {
+                let outcome = null;
+                s.w.fetch(url, init || { headers: { Authorization: SIGNED_IN, accept: 'application/json' }, method: 'GET', credentials: 'same-origin' })
+                    .then(r => (r.status < 400 ? r.json() : Promise.reject(r)))
+                    .then(() => { outcome = 'kept'; }, () => { server.UserId = null; server.AccessToken = null; outcome = 'erased'; });
+                return () => outcome;
+            },
+            connected: () => s.w.Events.trigger(manager, 'connected', [{ State: 3 }])
+        };
+        return page;
+    }
+
+    test('keep-sign-in', async check => {
+        const p = await signInPage(['keep-sign-in'], [{ status: 503 }, { status: 503 }, { status: 200 }]);
+        const outcome = p.check();
+        await wait(5);
+        check('keep-sign-in: a 503 to the check at start-up is held: jellyfin-web hasn\'t heard, the token is still there', p.tries.length === 1 && outcome() === null && p.server.AccessToken === 'tok', `${p.tries.length} ${outcome()}`);
+        await p.advance();
+        check('keep-sign-in: ...asked again after 1 s and 2 s; the 200 goes to jellyfin-web, which keeps the sign-in', p.tries.length === 3 && outcome() === 'kept' && p.server.AccessToken === 'tok' && p.waits.join() === '1000,2000', `${p.tries.length} ${outcome()} ${p.waits}`);
+        check('keep-sign-in: ...the same request each time', p.tries.every(t => t.url === 'http://srv/System/Info' && t.init === p.tries[0].init));
+        check('keep-sign-in: ...counted once, saying what failed', p.count() === 1 && /failed \(503\), and the server answered try 3/.test(appliedDetails(p.w, 'keep-sign-in')[0]), appliedDetails(p.w, 'keep-sign-in').join());
+        let heard = 0;
+        p.w.Events.on(p.manager, 'connected', () => heard++);
+        p.connected();
+        check('keep-sign-in: ...and the connection manager\'s connected still goes to jellyfin-web\'s listeners', heard === 1);
+        p.w.close();
+    });
+    test('keep-sign-in', async check => {
+        // Switched off, with another fix wrapping fetch: jellyfin-web hears the 503 at once and forgets the sign-in.
+        const p = await signInPage(['parental-refusal'], [{ status: 503 }, { status: 200 }]);
+        const outcome = p.check();
+        await wait(30);
+        check('keep-sign-in off: the 503 reaches jellyfin-web, which forgets the sign-in, as 12.4 does', p.tries.length === 1 && outcome() === 'erased' && p.server.AccessToken === null && p.count() === 0, `${p.tries.length} ${outcome()}`);
+        p.w.close();
+    });
+    test('keep-sign-in', async check => {
+        // Network failures (the connection dropping, a proxy closing it), and a healthy server.
+        const [p, healthy] = await Promise.all([signInPage(['keep-sign-in'], ['error', 'error', { status: 200 }]), signInPage(['keep-sign-in'], [{ status: 200 }])]);
+        const outcome = p.check(), fine = healthy.check();
+        await wait(5);
+        await Promise.all([p.advance(), healthy.advance()]);
+        check('keep-sign-in: network failures are asked again too, and the sign-in kept', p.tries.length === 3 && outcome() === 'kept' && p.waits.join() === '1000,2000' && p.count() === 1 &&
+            /NetworkError/.test(appliedDetails(p.w, 'keep-sign-in')[0]), `${p.tries.length} ${outcome()} ${p.waits}`);
+        check('keep-sign-in: a server that answers: once, at once, nothing counted', healthy.tries.length === 1 && fine() === 'kept' && !healthy.waits.length && healthy.count() === 0);
+        [p, healthy].forEach(x => x.w.close());
+    });
+    test('keep-sign-in', async check => {
+        // The server's own answers go to jellyfin-web as they come: a refused token, any other 4xx, a 200 that isn't JSON.
+        const answers = [{ status: 401 }, { status: 403 }, { status: 404 }, { status: 200, body: '<!doctype html><title>Sign in</title>' }];
+        const pages = await Promise.all(answers.map(a => signInPage(['keep-sign-in'], [a, { status: 200 }])));
+        const outcomes = pages.map(p => p.check());
+        await wait(30);
+        check('keep-sign-in: 401, 403, another 4xx and a 200 that isn\'t JSON reach jellyfin-web at once, as they came (it forgets the sign-in, as 12.4 does)',
+            pages.every((p, i) => p.tries.length === 1 && outcomes[i]() === 'erased' && !p.waits.length && p.count() === 0), pages.map((p, i) => p.tries.length + ':' + outcomes[i]()).join());
+        pages.forEach(p => p.w.close());
+    });
+    test('keep-sign-in', async check => {
+        // Retry-After: Jellyfin's start-up server sends "005"; a date; one shorter than the fix's own wait; one past 90 s.
+        const soon = new Date(Date.now() + 10000).toUTCString();
+        const [secs, date, short, past] = await Promise.all([
+            signInPage(['keep-sign-in'], [{ status: 503, headers: { 'retry-after': '005' } }, { status: 200 }]),
+            signInPage(['keep-sign-in'], [{ status: 503, headers: { 'retry-after': soon } }, { status: 200 }]),
+            signInPage(['keep-sign-in'], [{ status: 429, headers: { 'retry-after': '0' } }, { status: 200 }]),
+            signInPage(['keep-sign-in'], [{ status: 503, headers: { 'retry-after': '120' } }, { status: 200 }])]);
+        const outcomes = [secs, date, short, past].map(p => p.check());
+        await wait(5);
+        await Promise.all([secs, date, short, past].map(p => p.advance()));
+        check('keep-sign-in: Retry-After in seconds is waited for', secs.waits.join() === '5000' && outcomes[0]() === 'kept', secs.waits.join());
+        check('keep-sign-in: ...and as a date', date.waits.length === 1 && date.waits[0] > 8000 && date.waits[0] <= 10000 && outcomes[1]() === 'kept', date.waits.join());
+        check('keep-sign-in: ...one shorter than the fix\'s own wait (a 429) still waits 1 s', short.waits.join() === '1000' && outcomes[2]() === 'kept', short.waits.join());
+        check('keep-sign-in: ...one past 90 s: the answer goes to jellyfin-web at once', past.tries.length === 1 && !past.waits.length && outcomes[3]() === 'erased', `${past.tries.length} ${outcomes[3]()}`);
+        [secs, date, short, past].forEach(p => p.w.close());
+    });
+    test('keep-sign-in', async check => {
+        // A server that never answers: asked again for up to 90 s, then jellyfin-web gets the last answer, as 12.4 does.
+        const p = await signInPage(['keep-sign-in'], [{ status: 502 }]);
+        const outcome = p.check();
+        await wait(5);
+        await p.advance();
+        check('keep-sign-in: ...until the next try would come after 90 s: the last 502 goes to jellyfin-web, which forgets the sign-in', outcome() === 'erased' && p.tries.length === 9 &&
+            p.waits.join() === '1000,2000,4000,8000,16000,16000,16000,16000' && p.count() === 0, `${outcome()} ${p.tries.length} ${p.waits}`);
+        await wait(20);
+        check('keep-sign-in: ...and isn\'t asked again', p.tries.length === 9);
+        p.w.close();
+    });
+    test('keep-sign-in', async check => {
+        // The page going (a reload): a failure held or arriving after pagehide never reaches jellyfin-web.
+        let abort;
+        const [held, inFlight] = await Promise.all([signInPage(['keep-sign-in'], [{ status: 503 }, { status: 200 }]),
+            signInPage(['keep-sign-in'], [() => new Promise((resolve, reject) => { abort = reject; })])]);
+        const heldOutcome = held.check(), inFlightOutcome = inFlight.check();
+        await wait(5);
+        [held, inFlight].forEach(p => p.w.dispatchEvent(new p.w.PageTransitionEvent('pagehide', { persisted: false })));
+        abort(new inFlight.w.TypeError('NetworkError when attempting to fetch resource.')); // Firefox, as a reload aborts it
+        await wait(5);
+        await Promise.all([held.advance(), inFlight.advance()]);
+        check('keep-sign-in: after pagehide, a held 503 isn\'t asked again nor answered: the sign-in stays saved', held.tries.length === 1 && heldOutcome() === null && held.server.AccessToken === 'tok', `${held.tries.length} ${heldOutcome()}`);
+        check('keep-sign-in: ...nor a request aborted as the page goes', inFlight.tries.length === 1 && inFlightOutcome() === null && inFlight.server.AccessToken === 'tok' && !inFlight.waits.length, `${inFlight.tries.length} ${inFlightOutcome()}`);
+        // Back from the back-forward cache, it asks again at once.
+        held.w.dispatchEvent(new held.w.PageTransitionEvent('pageshow', { persisted: true }));
+        await wait(20);
+        check('keep-sign-in: ...back from the back-forward cache (pageshow, persisted), asked again at once and answered', held.tries.length === 2 && heldOutcome() === 'kept', `${held.tries.length} ${heldOutcome()}`);
+        [held, inFlight].forEach(p => p.w.close());
+    });
+    test('keep-sign-in', async check => {
+        // Only that check: once jellyfin-web is connected, other /System/Info requests (the dashboard's,
+        // apiClient.getSystemInfo) are its own; before it, requests without a saved token, other paths, other methods.
+        const p = await signInPage(['keep-sign-in'], [{ status: 503 }]);
+        const init = auth => ({ headers: { Authorization: auth, accept: 'application/json' }, method: 'GET', credentials: 'same-origin' });
+        const others = [p.check('http://srv/System/Info', init(SIGNED_IN.replace('Token="tok"', 'Token=""'))), p.check('http://srv/System/Info/Public'),
+            p.check('http://srv/System/Info', Object.assign(init(SIGNED_IN), { method: 'POST' })), p.check('http://srv/System/Info/Storage', init(SIGNED_IN)),
+            p.check(new p.w.URL('http://srv/System/Info'), init(SIGNED_IN))];
+        await wait(20);
+        check('keep-sign-in: before connected, a check without a token, /System/Info/Public, a POST, another path and a URL object go as they are', others.every(o => o() === 'erased') && p.tries.length === 5 && !p.waits.length, others.map(o => o()).join());
+        p.w.close();
+        const q = await signInPage(['keep-sign-in'], [{ status: 503 }]);
+        q.w.Events.trigger({}, 'connected', []); // another object's
+        const stillHeld = q.check();
+        await wait(5);
+        check('keep-sign-in: a connected from another object doesn\'t end it', stillHeld() === null && q.tries.length === 1);
+        q.connected();
+        const after = q.check('http://srv:8096/System/Info');
+        await wait(5);
+        check('keep-sign-in: once the connection manager announced connected, /System/Info with the token goes as it is', after() === 'erased' && q.tries.filter(t => t.url === 'http://srv:8096/System/Info').length === 1, after());
+        q.w.close();
+    });
+    test('keep-sign-in', async check => {
+        // jellyfin-web's fetch polyfill (old TVs' Chrome), set after the script: wrapped as it is set, and held all the same.
+        const p = await signInPage(['keep-sign-in'], ['error', { status: 200 }], { late: true });
+        const outcome = p.check();
+        await wait(5);
+        await p.advance();
+        check('keep-sign-in: fetch set after the script (the polyfill): the failure held, asked again, the sign-in kept', p.tries.length === 2 && outcome() === 'kept' && p.count() === 1, `${p.tries.length} ${outcome()}`);
+        p.w.close();
     });
     await Promise.all(tests.map(t => t.fn(checker(t.name)).catch(e => {
         fail++;
