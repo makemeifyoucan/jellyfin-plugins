@@ -391,16 +391,21 @@
         }
     }
 
-    // wrapper, put in place of original, given original's own enumerable properties it hasn't itself: the marks another
-    // script left on its wrapper of a shared method (to find it on top, or not to wrap twice) stay where it looks,
-    // whichever of the two wrapped first. Every wrapper a fix puts in place goes through here, at its assignment.
+    // wrapper, put in place of original, given original's marks it hasn't itself (its own enumerable properties holding
+    // a plain value: a flag, a name): the marks another script left on its wrapper of a shared method (to find it on
+    // top, or not to wrap twice) stay where it looks, whichever of the two wrapped first. Not an object or function it
+    // keeps there (the function it wrapped, say, for taking its wrapper off again): on WCF's wrapper that would take
+    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment.
     function keepMarks(wrapper, original) {
         if (typeof original === 'function') {
             try {
                 Object.keys(original).forEach(function (key) {
-                    if (!Object.prototype.hasOwnProperty.call(wrapper, key)) {
-                        Object.defineProperty(wrapper, key, Object.getOwnPropertyDescriptor(original, key));
+                    var mark = Object.getOwnPropertyDescriptor(original, key), value = mark.value;
+                    if (!('value' in mark) || (value !== null && (typeof value === 'object' || typeof value === 'function')) ||
+                        Object.prototype.hasOwnProperty.call(wrapper, key)) {
+                        return;
                     }
+                    Object.defineProperty(wrapper, key, mark);
                 });
             } catch (e) { /* the wrapper works without them */ }
         }
@@ -911,6 +916,29 @@
     // The item a stream plays (its Id), if it has one.
     function streamItem(streamInfo) {
         return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
+    }
+
+    // The tracks and bitrate playbackManager keeps on a player for its stream (getPlayerData returns the player
+    // itself): what changeStream asks the server for at the next change, and what the menus and progress reports show.
+    // setOnly: only those it holds (none for one left to the server, whose default plays).
+    var STREAM_CHOICES = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex', 'maxStreamingBitrate'];
+
+    function streamChoices(player, setOnly) {
+        var choices = {};
+        STREAM_CHOICES.forEach(function (key) {
+            if (!setOnly || (player[key] !== undefined && player[key] !== null)) {
+                choices[key] = player[key];
+            }
+        });
+        return choices;
+    }
+
+    function putStreamChoices(player, choices) {
+        if (choices) {
+            Object.keys(choices).forEach(function (key) {
+                player[key] = choices[key];
+            });
+        }
     }
 
     // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the items
@@ -3792,7 +3820,7 @@
             return result;
         };
         wrapped.__wcfOffset = true;
-        return wrapped;
+        return keepMarks(wrapped, update);
     }
 
     FIXES['subtitle-offset'] = function () {
@@ -5333,14 +5361,15 @@
     // new stream loads, the report is at where it starts (playerStartPositionTicks: Jellyfin reads 0 for an HLS one, which
     // the server would keep as the resume point), that play's answer is withheld from Jellyfin, and the player's own
     // destroy tears it down if it plays after all.
-    // Once a player is stopped, a reload reaching it before its next item's play is a change left over (stopped during
-    // the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream the stop cleared), and isn't
-    // started: its play never answers (an answer would have Jellyfin report the item playing again). So is a reload of
-    // another item than the stream the player last played (every change is of the item playing: changeStream takes
-    // currentItem): another item picked during the change, after a Stop or without one (onPlaybackChanging stops the
-    // player for it, and nothing ends the change), would otherwise have the old item's stream played over it. Its
-    // setSrcIntoPlayer has made it the player's stream and set the flag: the stream playing is put back, and the flag
-    // cleared (left set, Jellyfin would set aside the next item's own stop and end).
+    // Once Jellyfin has stopped a player (its playbackstop: a Stop, the item's end, or its own stop for something
+    // picked for another player, onPlaybackChanging's), a reload reaching it before its next item's play is a change
+    // left over (stopped during the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream
+    // the stop cleared), and isn't started: its play never answers (an answer would have Jellyfin report the item
+    // playing again). So is a reload of another item than the stream the player last played (every change is of the
+    // item playing: changeStream takes currentItem): another item picked for the same player during the change, after a
+    // Stop or without one (onPlaybackChanging stops the player for it, and nothing ends the change), would otherwise
+    // have the old item's stream played over it. A change left over has set its tracks and bitrate on the player and
+    // made itself the player's stream, with the flag set: all put back as the player had them (keepLeftOver).
     // Only Jellyfin's own players: another plugin's player that playbackManager drives the same way (a stream change
     // with isChangingStream) handles a stop during the change itself, so nothing is done or judged for it, and its play
     // isn't wrapped.
@@ -5373,7 +5402,6 @@
     function userStopped(player, changing, before, dispatch) {
         var reload = player.__wcfReload || null;
         if (stopsHeard > before) {
-            stoppedNow(player);
             if (changing) {
                 evidence('stream-stop', 'clean', 'Jellyfin stopped during a stream change');
             }
@@ -5400,7 +5428,6 @@
             }
         } finally { // a listener of Jellyfin's failing after the stop was carried out: still carried out
             if (stopsHeard > before) { // else something besides the flag held it back: the bug told, nothing counted
-                stoppedNow(player);
                 if (reload) {
                     reload.abandoned = true;
                     player.__wcfReload = null;
@@ -5410,8 +5437,9 @@
         }
     }
 
-    // A player Jellyfin has stopped: a reload reaching it before its next item's play is left over. Only once its play is
-    // wrapped (its first playbackstart): the wrapper is what an item's first stream clears it at.
+    // A player Jellyfin has stopped (its playbackstop: a Stop, the item's end, or its own stop for another item, picked
+    // during a change, onPlaybackChanging's): a reload reaching it before its next item's play is left over. Only once
+    // its play is wrapped (its first playbackstart): the wrapper is what an item's first stream clears it at.
     function stoppedNow(player) {
         if (player.__wcfStop) {
             player.__wcfStopped = true;
@@ -5426,19 +5454,16 @@
             player.__wcfStopped = false;
             player.__wcfReload = null;
         } else if (player.__wcfStopped) {
-            if (bug('stream-stop', 'a stream change went on after Stop: its new stream was about to play')) {
-                applied('stream-stop', 'kept a stream change from playing after Stop');
-                return new Promise(noop);
+            if (bug('stream-stop', 'a stream change went on after the player stopped: its new stream was about to play')) {
+                return keepLeftOver(player, streamInfo, 'kept a stream change from playing after the player stopped');
             }
         } else if (item && playing && item !== playing && bug('stream-stop', 'a stream change of the item before went on: its stream was about to play over the next one')) {
-            if (player.streamInfo === streamInfo) {
-                player.streamInfo = player.__wcfStream;
-            }
-            player.isChangingStream = false;
-            applied('stream-stop', 'kept a stream change of the item before from playing over the next one');
-            return new Promise(noop);
+            return keepLeftOver(player, streamInfo, 'kept a stream change of the item before from playing over the next one');
         }
         player.__wcfStream = streamInfo;
+        if (reloading) {
+            player.__wcfChoices = streamChoices(player); // as changeStream has just set them for it
+        }
         var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
         var result = play();
         if (!reloading || !result || typeof result.then !== 'function') {
@@ -5469,6 +5494,22 @@
         });
     }
 
+    // A change left over, not started: its play never answers (an answer would have Jellyfin report it playing). Its
+    // changeStream and setSrcIntoPlayer have set its tracks and bitrate on the player, made it the player's stream, and
+    // set the flag: put back as the player had them (after a stop, no stream; else the stream playing, with its tracks
+    // and bitrate), and the flag cleared (left set, Jellyfin would set aside the player's next stop).
+    function keepLeftOver(player, streamInfo, what) {
+        if (player.streamInfo === streamInfo) {
+            player.streamInfo = player.__wcfStopped ? null : player.__wcfStream;
+        }
+        if (!player.__wcfStopped) {
+            putStreamChoices(player, player.__wcfChoices);
+        }
+        player.isChangingStream = false;
+        applied('stream-stop', what);
+        return new Promise(noop);
+    }
+
     function hookStops(pm) {
         var stop = pm.stop;
         if (typeof stop !== 'function') {
@@ -5490,13 +5531,20 @@
                 }
             });
         }, stop);
-        onPlaybackEvent(pm, 'playbackstop', function () {
+        onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             stopsHeard++;
+            if (info && jellyfinPlayer(info.player)) {
+                stoppedNow(info.player);
+            }
         });
         onPlayerStart(function (player) {
-            if (jellyfinPlayer(player) && onPlay(player, '__wcfStop', stopPlay)) {
+            if (!jellyfinPlayer(player)) {
+                return;
+            }
+            if (onPlay(player, '__wcfStop', stopPlay)) {
                 player.__wcfStream = player.streamInfo || null; // its first stream, played before it was wrapped
             }
+            player.__wcfChoices = streamChoices(player); // as onPlaybackStarted has just set them
         });
         onTrigger('stopped', onStopped);
     }
@@ -5522,38 +5570,85 @@
     // Here, at the player's playbackstart (onPlaybackStarted's, before any listener): when what the player plays (its
     // currentSrc) is a reload of the item (its _currentPlayOptions) other than the stream Jellyfin has just made the
     // player's, that reload is made the player's stream again. The start report has gone out with the first stream's;
-    // the progress reports after it have the right one. The audio and subtitle tracks are left as onPlaybackStarted sets
-    // them, from the media source (the server's answer for the change has the same defaults, not the tracks it asked
-    // for). Where the first stream's source was set last (its player waited longer for it), it is the one that plays, and
-    // Jellyfin's books are right: left alone.
+    // the progress reports after it have the right one. Where the reload's source is set after the first stream started
+    // (the video player loads hls.js for it first, the first time a slow download), the first stream is what plays at
+    // playbackstart: the reload is looked at again as its play settles, the same way. The tracks and bitrate the change
+    // asked for (onPlaybackStarted sets the media source's defaults: the server's answer for the change has the same,
+    // not the tracks asked for) are put back too, as they were when the reload began to play (one it left to the server
+    // keeps the default); for that each of Jellyfin's own players' play is wrapped as it is registered (the first item
+    // included), and a reload begun while the item's first stream hadn't started (its streamInfo.started, set once
+    // onPlaybackStarted is done) noted. Where the first stream's source was set last (its player waited longer for it),
+    // it is the one that plays, and Jellyfin's books are right: left alone.
     // Only Jellyfin's own players with a source (jellyfin-web's audio and video players): another plugin's player is left
     // alone.
     // Checking: the first stream put back over a change that plays is the bug (and repaired); the change kept as the
-    // player's stream is a clean pass. Watching: the bug reported, and repaired from then on.
+    // player's stream at playbackstart is a clean pass. Watching: the bug reported, and repaired from then on.
     function onEarlyStart(player, args, dispatch) {
-        if (jellyfinPlayer(player)) {
-            keepEarlyChange(player); // a failure here goes on to Jellyfin's listeners (onTrigger) as if the fix weren't there
+        if (jellyfinPlayer(player)) { // a failure here goes on to Jellyfin's listeners (onTrigger) as if the fix weren't there
+            keepEarlyChange(player, false);
         }
         return dispatch();
     }
 
-    function keepEarlyChange(player) {
+    // At playbackstart, or (late) as a reload made before the first stream started has played.
+    function keepEarlyChange(player, late) {
         var playing = player._currentPlayOptions, kept = player.streamInfo, item = streamItem(playing);
         if (!isReload(playing) || !item || item !== streamItem(kept) || typeof player.currentSrc !== 'function' ||
             String(player.currentSrc() || '').indexOf(playing.url) !== 0) {
             return; // no change made before the first stream played, or its stream isn't the one that plays
         }
+        var early = player.__wcfEarly && player.__wcfEarly.stream === playing ? player.__wcfEarly : null;
         if (kept === playing) {
-            evidence('stream-early', 'clean', 'Jellyfin kept a stream change made before the first stream played');
+            if (!late) {
+                evidence('stream-early', 'clean', 'Jellyfin kept a stream change made before the first stream played');
+            }
         } else if (!isReload(kept) && bug('stream-early', 'Jellyfin put the first stream back over a change made before it played')) {
             playing.playbackStartTimeTicks = kept.playbackStartTimeTicks;
             player.streamInfo = playing;
+            putStreamChoices(player, early && early.choices);
             applied('stream-early', 'kept the stream of a change made before the first stream played (' + playing.playMethod + ', not the first stream\'s ' + kept.playMethod + ')');
+        }
+    }
+
+    // The play of one of Jellyfin's own players (onPlay): an item's first stream noted; a reload of it begun before
+    // that stream started noted with the tracks and bitrate changeStream has just set for it, and looked at again as it
+    // plays.
+    function earlyPlay(streamInfo, play, player) {
+        var first = player.__wcfFirst, early = null;
+        if (!isReload(streamInfo)) {
+            player.__wcfFirst = streamInfo;
+            player.__wcfEarly = null;
+        } else if (first && !first.started && streamItem(first) && streamItem(first) === streamItem(streamInfo)) {
+            early = player.__wcfEarly = { stream: streamInfo, choices: streamChoices(player, true) };
+        }
+        var result = play();
+        if (early && result && typeof result.then === 'function') {
+            result.then(function () {
+                if (player.__wcfEarly === early) {
+                    keepEarlyChange(player, true);
+                }
+            }, noop);
+        }
+        return result;
+    }
+
+    function watchEarlyPlays(player) {
+        if (jellyfinPlayer(player)) {
+            onPlay(player, '__wcfEarlyPlay', earlyPlay);
         }
     }
 
     FIXES['stream-early'] = function () {
         onTrigger('playbackstart', onEarlyStart);
+        // playbackManager makes a registered player local (initMediaPlayer, a listener): looked at after it
+        onTrigger('registered', function (obj, args, dispatch) {
+            var result = dispatch();
+            try {
+                watchEarlyPlays(args && args[0]);
+            } catch (e) { /* as Jellyfin has it */ }
+            return result;
+        });
+        onPlayerStart(watchEarlyPlays); // one registered before the fixes were (wrapped from its first item's start on)
     };
 
     // ================================================================== fix: audio-fade: not reported

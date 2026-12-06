@@ -311,6 +311,7 @@ function fakePm(extra = {}) {
                 const inner = obj[name];
                 obj[name] = function () { calls.push(name); return inner.apply(this, arguments); };
                 obj[name].__otherMark = true;
+                obj[name].__otherInner = inner; // what it wrapped, for taking its wrapper off: not a mark
                 return obj[name];
             });
             win.Events = events;
@@ -322,6 +323,8 @@ function fakePm(extra = {}) {
         check('wrappers: every one of those shared functions wrapped by a fix, on top of the other script\'s', now.every((f, i) => f !== marked[i]),
             names.filter((n, i) => now[i] === marked[i]).join());
         check('wrappers: ...and each keeps the other script\'s mark', now.every(f => f.__otherMark === true), names.filter((n, i) => now[i].__otherMark !== true).join());
+        check('wrappers: ...but not the function it keeps on its wrapper (taking that wrapper off mustn\'t take the fix\'s with it)', now.every(f => !Object.prototype.hasOwnProperty.call(f, '__otherInner')),
+            names.filter((n, i) => Object.prototype.hasOwnProperty.call(now[i], '__otherInner')).join());
         events.trigger({}, 'nothing', []);
         pm.seekMs(1000);
         pm.seek(1000);
@@ -7447,7 +7450,10 @@ function fakePm(extra = {}) {
             stop(p) { p = p || this._currentPlayer; return p ? p.stop(true, true) : Promise.resolve(); },
             changeStream(ticks = 5060000000) {
                 const p = this._currentPlayer, item = p.streamInfo.item;
-                deferred(this.infos).then(() => this.changeStreamToUrl(p, { item, resetSubtitleOffset: false, playerStartPositionTicks: ticks, offset: 0 }));
+                deferred(this.infos).then(() => {
+                    Object.assign(p, { audioStreamIndex: 3, subtitleStreamIndex: 5 }); // the tracks it asked for
+                    this.changeStreamToUrl(p, { item, resetSubtitleOffset: false, playerStartPositionTicks: ticks, offset: 0 });
+                });
             },
             changeStreamToUrl(p, streamInfo) {
                 p.isChangingStream = true;
@@ -7483,7 +7489,8 @@ function fakePm(extra = {}) {
                 this._currentPlayer = null;
             }
         };
-        ev.on(player, 'stopped', function () { pm.onPlaybackStopped(this); });
+        const onStopped = function () { pm.onPlaybackStopped(this); };
+        ev.on(player, 'stopped', onStopped);
         ev.on(pm, 'playbackstop', () => { pm.stops++; });
         const step = async fn => { fn(); await wait(10); };
         const announce = () => step(() => ev.trigger(pm, 'playbackstart', [player]));
@@ -7495,6 +7502,16 @@ function fakePm(extra = {}) {
                 Object.assign(player, { isChangingStream: false, streamInfo: { item: { Id: 'film2' } } });
                 Object.assign(pm, { _currentPlayer: player, queue: ['film2'] });
                 player.play({ item: { Id: 'film2' } });
+            }),
+            // Another item picked for another player (onPlaybackChanging): this one stopped with its 'stopped' unbound and
+            // its stream cleared, then playbackManager's playbackstop for it, naming the next item.
+            elsewhere: () => step(() => {
+                ev.off(player, 'stopped', onStopped);
+                player.stop(true);
+                player.streamInfo = null;
+                ev.on(player, 'stopped', onStopped);
+                pm._currentPlayer = { id: 'htmlaudioplayer', name: 'Html Audio Player', isLocalPlayer: true };
+                ev.trigger(pm, 'playbackstop', [{ player, state: {}, nextItem: { Id: 'song1' } }]);
             }),
             change: ticks => step(() => pm.changeStream(ticks)),
             info: () => step(() => pm.infos.shift().resolve()),
@@ -7518,7 +7535,7 @@ function fakePm(extra = {}) {
         check('stream-stop: a stop during the stopActiveEncodings wait: set aside by Jellyfin (as 12.4 does), then Jellyfin\'s own within that \'stopped\': one report at 8:26, playbackstop, the queue cleared', stoppedAt(t, 5060000000) && !t.player.isChangingStream, `${t.pm.stops} ${t.pm.stopReports} ${t.videos()}`);
         check('stream-stop: counted', appliedDetails(t.s.w, 'stream-stop').join() === 'carried out a Stop Jellyfin set aside during a stream change', appliedDetails(t.s.w, 'stream-stop').join());
         await t.encodings();
-        check('stream-stop: ...the change then left over: its new stream not started, nothing reported after the stop (counted too)', !t.loaded() && stoppedAt(t, 5060000000) && !t.pm.progress.length && appliedCount(t.s.w, 'stream-stop') === 2 && appliedDetails(t.s.w, 'stream-stop')[1] === 'kept a stream change from playing after Stop', `${t.loaded()} ${t.pm.stops} ${t.pm.stopReports} ${t.videos()}`);
+        check('stream-stop: ...the change then left over: its new stream not started, nothing reported after the stop (counted too)', !t.loaded() && stoppedAt(t, 5060000000) && !t.pm.progress.length && appliedCount(t.s.w, 'stream-stop') === 2 && appliedDetails(t.s.w, 'stream-stop')[1] === 'kept a stream change from playing after the player stopped', `${t.loaded()} ${t.pm.stops} ${t.pm.stopReports} ${t.videos()}`);
         await wait(50);
         check('stream-stop: ...and that once', t.pm.stops === 1 && t.pm.stopReports.length === 1 && appliedCount(t.s.w, 'stream-stop') === 2);
         t.s.w.close();
@@ -7783,13 +7800,17 @@ function fakePm(extra = {}) {
             if (t !== unstopped) { await t.stop(); }
             await t.next();
             await t.plays();
+            Object.assign(t.player, { audioStreamIndex: 1, subtitleStreamIndex: -1, maxStreamingBitrate: 8000000 }); // onPlaybackStarted: its media source's
+            await t.announce();
             await t.info();
             await t.encodings();
         }
         const item = t => (t.pm.getPlayerState(t.player).NowPlayingItem || {}).Id;
+        const tracks = t => `${t.player.audioStreamIndex} ${t.player.subtitleStreamIndex} ${t.player.maxStreamingBitrate}`;
         const fixed = [stopped, asked, unstopped];
         check('stream-stop: a change of the item before reaching the player after the next item\'s first play: not started, the next item left playing', fixed.every(t => t.loaded() === 1 && t.playing() && item(t) === 'film2'),
             fixed.map(t => `${t.loaded()} ${item(t)}`).join(' | '));
+        check('stream-stop: ...with the next item\'s tracks and bitrate, not the ones the old change asked for', fixed.every(t => tracks(t) === '1 -1 8000000'), fixed.map(tracks).join(' | '));
         check('stream-stop: ...the player\'s flag cleared, counted once (after a Stop or without one)', fixed.every(t => t.player.isChangingStream === false && appliedCount(t.s.w, 'stream-stop') === 1) &&
             /item before/.test(appliedDetails(unstopped.s.w, 'stream-stop')[0]), fixed.map(t => `${t.player.isChangingStream} ${appliedCount(t.s.w, 'stream-stop')}`).join(' | '));
         check('stream-stop check: ...judged the bug', checks(asked.s.posts).join() === 'stream-stop:bug', checks(asked.s.posts).join());
@@ -7797,6 +7818,24 @@ function fakePm(extra = {}) {
         await unstopped.stop();
         check('stream-stop: ...and the next item\'s own Stop then carried out by Jellyfin', unstopped.pm.stops === stops + 1 && unstopped.pm.stopReports.length === 1, `${unstopped.pm.stops}`);
         check('stream-stop: off: the old item\'s stream plays over the next one, which Jellyfin then has as playing (the bug the fix is for)', off.loaded() === 2 && item(off) === 'film1', `${off.loaded()} ${item(off)}`);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-stop', async check => {
+        // Another item picked for another player during a change (a song while a video's quality changes): Jellyfin stops
+        // the video player itself (onPlaybackChanging, no Stop), then the change's answer comes. Fixed and checked: not
+        // started, the player left stopped (no stream, the flag cleared); off, the old video plays over the song.
+        const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop', 'f='].map(f => streamStops(f)));
+        const [fixed, asked, off] = runs;
+        for (const t of runs) {
+            await t.change();
+            await t.elsewhere();
+            await t.info();
+        }
+        check('stream-stop: a change reaching a player Jellyfin stopped for another player\'s item: not started, the player left without a stream, its flag cleared', [fixed, asked].every(t => !t.loaded() && !t.videos() && t.player.streamInfo === null && t.player.isChangingStream === false),
+            [fixed, asked].map(t => `${t.loaded()} ${t.videos()} ${t.player.isChangingStream}`).join(' | '));
+        check('stream-stop: ...counted, and judged the bug while checking', appliedDetails(fixed.s.w, 'stream-stop').join() === 'kept a stream change from playing after the player stopped' && checks(asked.s.posts).join() === 'stream-stop:bug',
+            `${appliedDetails(fixed.s.w, 'stream-stop')} ${checks(asked.s.posts)}`);
+        check('stream-stop: off: the old video plays over the other player\'s item (the bug the fix is for)', off.loaded() === 1 && off.videos() === 1, `${off.loaded()} ${off.videos()}`);
         runs.forEach(t => t.s.w.close());
     });
     test('stream-stop', async check => {
@@ -7907,6 +7946,70 @@ function fakePm(extra = {}) {
         check('stream-early: the first stream\'s source set last: the first stream left as the player\'s, nothing judged', firstLast.player.streamInfo === firstLast.first && !checks(firstLast.posts).length && !appliedCount(firstLast.w, 'stream-early'), checks(firstLast.posts).join());
         check('stream-early: a reload of another item, another plugin\'s player, or an item\'s first play with no change: left alone', [otherItem, other, noChange].every(t => t.player.streamInfo === t.first && !checks(t.posts).length && !appliedCount(t.w, 'stream-early')),
             [otherItem, other, noChange].map(t => checks(t.posts).join()).join(' | '));
+        runs.forEach(t => t.w.close());
+    });
+
+    // As earlyChange, the player registered first (pluginManager's 'registered', playbackManager's listener making it
+    // local), so its play is the one the fixes wrapped then, from the first item on: playAfterBitrateDetect hands it the
+    // first stream; changeStream's answer sets the change's tracks and bitrate; setSrcIntoPlayer hands it the change,
+    // whose source it sets at once (opts.hlsLate: once the first stream has started, hls.js loading meanwhile); the first
+    // play settles, and onPlaybackStarted puts back the first stream and its media source's default tracks; then the
+    // change's play settles (setSrcIntoPlayer then reporting progress with the player's stream). opts.unasked: the change
+    // asks for no tracks (none on the player yet: the server's defaults play).
+    async function earlyPlays(fixes, opts = {}) {
+        const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); } });
+        const ev = s.w.Events, pm = fakePm(), pluginManager = {}, loads = [], reported = [];
+        ev.on(pluginManager, 'registered', (e, plugin) => { if (plugin.isLocalPlayer !== false) { plugin.isLocalPlayer = true; } });
+        const item = { Id: 'film1' }, mediaSource = { DefaultAudioStreamIndex: 1, DefaultSubtitleStreamIndex: -1, DefaultSecondarySubtitleStreamIndex: -1 };
+        const first = { item, mediaSource, url: 'http://srv/Videos/film1/stream.mkv?Static=true', playMethod: 'DirectPlay', playSessionId: 'p1' };
+        const change = { item, mediaSource, url: 'http://srv/videos/film1/master.m3u8?PlaySessionId=p2', playMethod: 'Transcode', playSessionId: 'p2', resetSubtitleOffset: false };
+        const player = Object.assign({
+            id: 'htmlvideoplayer', name: 'Html Video Player', src: null, currentSrc() { return this.src; },
+            play(si) {
+                this._currentPlayOptions = si;
+                if (!(opts.hlsLate && si === change)) { this.src = si.url; }
+                return new Promise(resolve => loads.push(resolve));
+            }
+        }, opts.player);
+        ev.trigger(pluginManager, 'registered', [player]);
+        Object.assign(player, { maxStreamingBitrate: 8000000, streamInfo: first });
+        const firstPlayed = player.play(first).then(() => {
+            player.streamInfo = first;
+            first.playbackStartTimeTicks = 123;
+            Object.assign(player, { audioStreamIndex: 1, subtitleStreamIndex: -1, secondarySubtitleStreamIndex: -1 });
+            ev.trigger(player, 'playbackstart', [{}]);
+            ev.trigger(pm, 'playbackstart', [player, {}]);
+            first.started = true;
+        });
+        Object.assign(player, opts.unasked ? { audioStreamIndex: undefined, subtitleStreamIndex: null, secondarySubtitleStreamIndex: undefined, maxStreamingBitrate: 3000000 }
+            : { audioStreamIndex: 2, subtitleStreamIndex: 4, secondarySubtitleStreamIndex: -1, maxStreamingBitrate: 3000000 });
+        player.streamInfo = change;
+        const changePlayed = player.play(change).then(() => { reported.push(player.streamInfo.playSessionId); });
+        loads[0]();
+        await firstPlayed;
+        const atStart = player.streamInfo;
+        if (opts.hlsLate) { player.src = change.url; }
+        loads[1]();
+        await changePlayed;
+        await wait(10);
+        return Object.assign(s, { player, first, change, atStart, reported });
+    }
+    test('stream-early', async check => {
+        // The player registered: the change's tracks and bitrate kept with its stream. Its source set after the first
+        // stream started (hls.js loading): left at playbackstart, the change made the player's stream as it plays, before
+        // Jellyfin's progress report. Another plugin's player registered: its play left alone.
+        const runs = await Promise.all([['f=stream-early', {}], ['f=&c=stream-early', { hlsLate: true }], ['f=', { hlsLate: true }],
+            ['f=stream-early', { player: { id: 'otherplayer', name: 'Other Player' } }], ['f=stream-early', { unasked: true }]].map(([f, o]) => earlyPlays(f, o)));
+        const [fixed, late, off, other, unasked] = runs;
+        const tracks = t => `${t.player.audioStreamIndex} ${t.player.subtitleStreamIndex} ${t.player.maxStreamingBitrate}`;
+        check('stream-early: registered: the change made the player\'s stream with the tracks and bitrate it asked for', fixed.player.streamInfo === fixed.change && tracks(fixed) === '2 4 3000000' && appliedCount(fixed.w, 'stream-early') === 1,
+            `${fixed.player.streamInfo.playSessionId} ${tracks(fixed)}`);
+        check('stream-early: the change\'s source set after the first stream started: left at playbackstart, then the change made the player\'s stream as it played, before the progress report', late.atStart === late.first && late.player.streamInfo === late.change && tracks(late) === '2 4 3000000' && late.reported.join() === 'p2',
+            `${late.atStart.playSessionId} ${late.player.streamInfo.playSessionId} ${tracks(late)} ${late.reported}`);
+        check('stream-early check: ...the bug, once', checks(late.posts).join() === 'stream-early:bug', checks(late.posts).join());
+        check('stream-early: off: the first stream and its default tracks kept over the change that plays (the bug the fix is for)', off.player.streamInfo === off.first && tracks(off) === '1 -1 3000000' && off.reported.join() === 'p1', `${tracks(off)} ${off.reported}`);
+        check('stream-early: a change that asked for no tracks: the defaults Jellyfin set kept, its bitrate put back', unasked.player.streamInfo === unasked.change && tracks(unasked) === '1 -1 3000000', tracks(unasked));
+        check('stream-early: another plugin\'s player: its play left as it is', !Object.prototype.hasOwnProperty.call(other.player, '__wcfEarlyPlay') && other.player.streamInfo === other.first && !appliedCount(other.w, 'stream-early'));
         runs.forEach(t => t.w.close());
     });
 
