@@ -136,6 +136,22 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
     public CombineStatusDto Status(Guid bookId) => _jobs.TryGetValue(bookId, out var s) ? s : new CombineStatusDto();
 
+    /// <summary>
+    /// The book's last job, as its screen shows it: a finished one only while its originals are kept. Once they are
+    /// deleted (or the folder is replaced) the book can be changed again, and a book converted file by file keeps its id.
+    /// </summary>
+    public CombineStatusDto Status(Book book)
+    {
+        var s = Status(book.Id);
+        if (s.State == "done" && Originals(book).Files == 0)
+        {
+            _jobs.TryRemove(KeyValuePair.Create(book.Id, s));
+            return new CombineStatusDto();
+        }
+
+        return s;
+    }
+
     public static (int Files, long Bytes) Originals(Book book)
     {
         var dir = OriginalsDir(book);

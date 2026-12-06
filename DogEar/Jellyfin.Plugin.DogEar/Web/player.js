@@ -679,9 +679,12 @@
 
     // ---- the device profile
 
-    // The device's profile (appHost's) for the files this player plays, with two changes:
+    // The device's profile (appHost's) for the files this player plays, with three changes:
     // - Without HLS for audio: a progressive stream plays in a plain element, and a seek in a transcode asks for a new
     //   stream from there (seekable() is false for them).
+    // - MP4 audio (m4b, m4a) in every codec the element plays there: jellyfin-web's own profile plays them only in AAC,
+    //   so an Opus m4b (what Combine or convert makes) or an MP3 or FLAC one would go to the server, which remuxes a
+    //   codec the profile names elsewhere into MPEG-TS, a stream an audio element can't play.
     // - Where the profile lets every audio file play as it is (the desktop app's, made for its mpv player, which plays
     //   anything), what this element can play instead: Qt's official Windows and macOS builds have no AAC, for one.
     function deviceProfile(base) {
@@ -695,6 +698,7 @@
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
             return p;
         }
+        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(elementProfiles().direct.filter(function (d) { return d.Container === MP4; }));
         p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) {
             return !(t.Type === 'Audio' && t.Protocol === 'hls');
         });
@@ -703,6 +707,8 @@
         }
         return p;
     }
+
+    var MP4 = 'mp4,m4a,m4b,mov';
 
     // What an audio element here can play, asked of the element itself.
     function elementProfiles() {
@@ -719,7 +725,7 @@
             .map(function (c) { return c[0]; });
         var direct = [];
         if (mp4.length) {
-            direct.push({ Container: 'mp4,m4a,m4b,mov', AudioCodec: mp4.join(','), Type: 'Audio' });
+            direct.push({ Container: MP4, AudioCodec: mp4.join(','), Type: 'Audio' });
         }
         if (can('audio/mpeg')) {
             direct.push({ Container: 'mp3', AudioCodec: 'mp3', Type: 'Audio' });

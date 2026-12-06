@@ -100,7 +100,7 @@ public sealed class ToolsController : AudiobooksControllerBase
 
     private async Task<CombineStatusDto> InfoAsync(Book book, CancellationToken ct)
     {
-        var s = _combiner.Status(book.Id);
+        var s = _combiner.Status(book);
         var (files, bytes) = M4bCombiner.Originals(book);
         var dto = new CombineStatusDto
         {

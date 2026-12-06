@@ -954,7 +954,8 @@ Check("convert each: position moved to the same place in the new file", store.Ge
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
-Check("convert each: originals of a book still in several files deleted", combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
+Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
+Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none" && combiner.Status(mxRep.Id).State == "none");
 
 // ---------- files already Opus: combined without re-encoding; converting them to Opus has nothing to do
 var opDir = Path.Combine(cvWork, "Author", "Already Opus");

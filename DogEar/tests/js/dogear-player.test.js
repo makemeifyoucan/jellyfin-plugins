@@ -180,7 +180,10 @@ function done(t, name) {
         t.deps.appHost.getDeviceProfile = () => Promise.resolve(base);
         const p = await t.player.getDeviceProfile(item);
         check('profile (browser): the base object is not changed', JSON.stringify(base) === before && p !== base);
-        check('profile (browser): DirectPlayProfiles kept as they are', JSON.stringify(p.DirectPlayProfiles) === JSON.stringify(base.DirectPlayProfiles));
+        check('profile (browser): the base\'s DirectPlayProfiles first, in order, then MP4 audio in every codec the element plays there',
+            JSON.stringify(p.DirectPlayProfiles.slice(0, base.DirectPlayProfiles.length)) === JSON.stringify(base.DirectPlayProfiles)
+            && JSON.stringify(p.DirectPlayProfiles.slice(base.DirectPlayProfiles.length)) === JSON.stringify([{ Container: 'mp4,m4a,m4b,mov', AudioCodec: 'aac,mp3,flac,opus', Type: 'Audio' }]),
+            p.DirectPlayProfiles.slice(base.DirectPlayProfiles.length));
         check('profile (browser): no HLS for audio', !p.TranscodingProfiles.some(x => x.Type === 'Audio' && x.Protocol === 'hls'));
         check('profile (browser): the http audio and every video transcoding profile kept, in order',
             JSON.stringify(p.TranscodingProfiles) === JSON.stringify(base.TranscodingProfiles.filter(x => !(x.Type === 'Audio' && x.Protocol === 'hls'))));
@@ -238,6 +241,16 @@ function done(t, name) {
         check('profile (browser): a file the browser can\'t play transcodes progressively, not as HLS',
             si.playMethod === 'Transcode' && /\/stream\.aac\?/.test(si.url) && !/m3u8/.test(si.url), si.url);
         done(t, 'profile end to end');
+    }
+    {
+        // An Opus m4b (what Combine or convert makes): jellyfin-web's profile takes m4b only in AAC.
+        const opus = book('o1', 30, { Container: 'm4b', AudioCodec: 'opus' });
+        const t = await setup({ items: { o1: opus } });
+        await t.pm.play({ items: [opus] });
+        await turns();
+        const si = t.pm.streamInfos[0];
+        check('profile (browser): an Opus m4b plays directly where the element plays Opus in MP4', si.playMethod === 'DirectPlay' && isStatic(si.url), si.url);
+        done(t, 'profile opus m4b');
     }
     {
         const aac = book('a1', 30);
@@ -560,6 +573,7 @@ function done(t, name) {
         check('NotAllowedError: a tap plays it', el.paused === false && lastProgress(t).event === 'unpause');
         t.media.fail(el, 2);
         check('NotAllowedError: element errors are reported after that', t.pm.errors.length === 1 && t.pm.errors[0].type === 'NETWORK_ERROR');
+        await turns(); // jellyfin-web's retry, before the page goes
         done(t, 'NotAllowedError');
     }
     {
