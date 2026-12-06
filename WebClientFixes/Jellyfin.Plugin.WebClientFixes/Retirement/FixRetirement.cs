@@ -323,6 +323,11 @@ public sealed class FixRetirement
         }
     }
 
+    /// <summary>
+    /// <see cref="ModeOf"/> for a server-side fix as it runs: with the plugin's settings and the retirement in place.
+    /// </summary>
+    public static FixMode? ModeNow(string id) => ModeOf(id, Plugin.Config, Current);
+
     /// <summary>A copy of every fix's state, for the settings page.</summary>
     public IReadOnlyDictionary<string, FixState> Snapshot()
     {

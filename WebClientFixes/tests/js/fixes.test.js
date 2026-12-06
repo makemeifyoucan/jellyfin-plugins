@@ -3254,7 +3254,7 @@ function fakePm(extra = {}) {
         await wait(10);
         h.answer(1);
         await wait(10);
-        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again', h.shown() === 'movies' && h.count() === 1 && h.client.getQueryCache().listeners.length === 2);
+        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again, through one query cache listener for both', h.shown() === 'movies' && h.count() === 1 && h.client.getQueryCache().listeners.length === 1);
         h.s.w.close();
     });
 
@@ -6810,7 +6810,7 @@ function fakePm(extra = {}) {
     // opts.videoClass: its element's class).
     async function streamChanges(fixes, startOffset = 0, opts = {}) {
         let clock = 7000000;
-        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } }, opts.player);
+        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; }, play: () => Promise.resolve() }, opts.player);
         const pm = fakePm({
             offset: startOffset, reads: [], item: 'film1',
             getCurrentPlayer: () => player,
@@ -6825,8 +6825,12 @@ function fakePm(extra = {}) {
         s.w.Events.on(pm, 'playerchange', () => {});
         const video = s.doc.querySelector('video');
         const media = type => video.dispatchEvent(new s.w.Event(type));
-        const reload = () => { media('loadstart'); player.ms = 0; }; // the new stream loading: the element back at 0
-        return { s, pm, player, media, reload, tick: ms => { clock += ms; } };
+        // setSrcIntoPlayer handing the player a stream: the item's new one (a change's reload: resetSubtitleOffset false), or
+        // a new item's first; then it loads, the element back at 0.
+        const play = streamInfo => { player.play(streamInfo); media('loadstart'); player.ms = 0; };
+        const reload = () => play({ resetSubtitleOffset: false });
+        const start = () => play({});
+        return { s, pm, player, media, reload, start, tick: ms => { clock += ms; } };
     }
     test('stream-position', async check => {
         const t = await streamChanges(['stream-position']);
@@ -6911,7 +6915,7 @@ function fakePm(extra = {}) {
         t.pm.setSubtitleStreamIndex(3);
         t.tick(3000);
         t.pm.item = 'film2';
-        t.reload();
+        t.start();
         t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
         check('0.15 stream-position: another video\'s reload doesn\'t take the kept position', t.pm.reads[1] === 0 && !appliedCount(t.s.w, 'stream-position'), t.pm.reads.join());
         t.s.w.close();
@@ -6924,6 +6928,17 @@ function fakePm(extra = {}) {
         t.reload();
         t.pm.setMaxStreamingBitrate({ maxBitrate: 1e6 });
         check('0.15 stream-position: a seek drops the kept position', t.pm.sought === 9000000000 && t.pm.reads[1] === 0 && !appliedCount(t.s.w, 'stream-position'), t.pm.reads.join());
+        t.s.w.close();
+    });
+    test('stream-position', async check => {
+        // A change on a stream that started at 5:00: playbackManager hands the player the new stream (offset 0, HLS)
+        // before the element lets go of the old one, still at 3:26.
+        const t = await streamChanges(['stream-position'], 3000000000);
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        t.pm.offset = 0;
+        t.player.play({ resetSubtitleOffset: false });
+        t.pm.setAudioStreamIndex(2);
+        check('stream-position: a change as the reload is handed its stream, the element not yet reset, reloads at 8:26, not 3:26', t.pm.reads[1] === 5060000000, t.pm.reads.join());
         t.s.w.close();
     });
     test('stream-position', async check => {
@@ -9051,9 +9066,9 @@ function fakePm(extra = {}) {
         k.sdkRequest('/Items?ParentId=films&Recursive=true');
         await wait(20);
         check('0.17 parental-refusal: an SDK request refused by the schedule (ParentalControl): told to jellyfin-web, which signs out to the sign-in page', k.told === 1 && k.shown.join() === 'srv1' && k.route() === '/login', `${k.told} ${k.shown} ${k.route()}`);
-        check('0.17 parental-refusal: ...the message not shown yet (the router\'s timer has had its turn)', k.alerts.length === 0);
+        check('0.17 parental-refusal: ...the router\'s message function wrapped on the router before it was told', k.w.Emby.Page.__wcfMessage === true);
         await wait(300);
-        check('0.17 parental-refusal: ...then jellyfin-web\'s message, through its own function', k.alerts.join() === ACCESS_RESTRICTED && k.w.Emby.Page.forcedLogoutMsg === null, k.alerts.join());
+        check('0.17 parental-refusal: ...then jellyfin-web\'s message, through its own function, as its timer fires', k.alerts.join() === ACCESS_RESTRICTED && k.w.Emby.Page.forcedLogoutMsg === null, k.alerts.join());
         check('0.17 parental-refusal: counted twice, saying what', k.count() === 2 && k.details()[0] === 'signed out: the access schedule refused GET /Items' && /message, which it never showed$/.test(k.details()[1]), JSON.stringify(k.details()));
         k.w.close();
     });

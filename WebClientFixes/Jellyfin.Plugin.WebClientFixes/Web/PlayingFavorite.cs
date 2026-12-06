@@ -142,7 +142,7 @@ public sealed class PlayingFavoriteService : IHostedService
     // A save that may set the favourite: the user's choice, remembered while sessions of theirs play the item.
     private void Chosen(Guid userId, BaseItem item, bool favorite)
     {
-        if (FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current) is null)
+        if (FixRetirement.ModeNow(FixId) is null)
         {
             Forget(); // retired
             return;
@@ -228,7 +228,7 @@ public sealed class PlayingFavoriteService : IHostedService
             }
         }
 
-        var mode = FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current);
+        var mode = FixRetirement.ModeNow(FixId);
         if (mode is null)
         {
             Forget(); // retired
