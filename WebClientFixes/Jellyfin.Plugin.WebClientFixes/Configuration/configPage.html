@@ -691,7 +691,22 @@
                                             <div class="fieldDescription checkboxFieldDescription">Pressing Stop while the video reloads for a quality, audio or subtitle change, or for a seek in a converted video, doesn't stop it: it plays on, or the player stays as if it were still playing.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>Each of these changes makes the player load the video again. Until the new stream has started, Jellyfin sets a Stop aside: it doesn't tell the server, doesn't close the player, and then starts the new stream anyway. The fix carries out a Stop pressed then at once: the new stream doesn't start, and the video stops as with any Stop, the server keeping where you were. A Stop pressed just before the reload begins is caught too. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                                <div>Each of these changes makes the player load the video again. Until the new stream has started, Jellyfin sets a Stop aside: it doesn't tell the server, doesn't close the player, and then starts the new stream anyway. The fix carries out a Stop pressed then at once: the new stream doesn't start, and the video stops as with any Stop, the server keeping where you were. A Stop pressed just before the reload begins is caught too, and so is another video picked straight after such a change, with or without a Stop: the old video no longer plays over it. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="stream-early">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamEarly"><span>A change made as playback starts forgotten</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A quality, audio or subtitle change, a seek in a converted video, or the retry after a video fails to play, made before the video (or song) has started, plays, but Jellyfin goes back to the first stream's details: the dashboard shows the wrong playback method, and the next change leaves the server converting the old stream for a while.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin notes the stream it started once that stream begins to play. A change made before then plays its own stream, which cuts the first one short, and Jellyfin notes the first one anyway, over the change. From then on it reports the first stream's playback method and session, at the next change stops the first stream's conversion instead of the one playing, and in a conversion that starts where it was asked to, shows and saves positions off by the gap between the two. The fix keeps the change's stream as the one playing. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>

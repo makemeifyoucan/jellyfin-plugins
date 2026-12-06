@@ -391,11 +391,28 @@
         }
     }
 
+    // wrapper, a fix's function put in place of original, given original's own enumerable properties that it hasn't
+    // itself: the marks another script left on the function it put there (one wrapping a shared method before this
+    // one, marking its wrapper so it can find it on top, or so it won't wrap twice) stay where that script looks,
+    // whichever of the two wrapped first. Every wrapper a fix puts in place goes through here.
+    function keepMarks(wrapper, original) {
+        if (typeof original === 'function') {
+            try {
+                Object.keys(original).forEach(function (key) {
+                    if (!Object.prototype.hasOwnProperty.call(wrapper, key)) {
+                        Object.defineProperty(wrapper, key, Object.getOwnPropertyDescriptor(original, key));
+                    }
+                });
+            } catch (e) { /* the wrapper works without them */ }
+        }
+        return wrapper;
+    }
+
     // fn's result, with obj[name] answered by make(the method it had) while fn runs, put back as it was (obj's own, or
     // the one it inherits) when fn returns or throws.
     function whileSwapped(obj, name, make, fn) {
         var hadOwn = Object.prototype.hasOwnProperty.call(obj, name), original = obj[name];
-        obj[name] = make(original);
+        obj[name] = keepMarks(make(original), original);
         try {
             return fn();
         } finally {
@@ -428,7 +445,7 @@
         if (mark) {
             wrapped[mark] = true;
         }
-        obj[name] = wrapped;
+        obj[name] = keepMarks(wrapped, original);
         return true;
     }
 
@@ -445,6 +462,7 @@
             } catch (e) { /* the original runs all the same */ }
             return original.apply(this, arguments);
         };
+        keepMarks(obj[name], original);
         return true;
     }
 
@@ -518,6 +536,7 @@
                 }
                 return open.apply(this, arguments);
             };
+            keepMarks(proto.open, open);
         }
         xhrOpenFns.push(fn);
     }
@@ -611,6 +630,7 @@
             }
             return result;
         };
+        keepMarks(window.fetch, f);
     }
 
     function noteFetch(result, input, init) {
@@ -897,6 +917,11 @@
         return !!streamInfo && streamInfo.resetSubtitleOffset === false;
     }
 
+    // The item a stream plays (its Id), if it has one.
+    function streamItem(streamInfo) {
+        return (streamInfo && streamInfo.item && streamInfo.item.Id) || null;
+    }
+
     // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the items
     // it plays itself): each fix that steps into it wraps it once per player (mark: set on the player).
     // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
@@ -923,6 +948,7 @@
                 return play();
             }
         };
+        keepMarks(player.play, before);
     }
 
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
@@ -972,6 +998,7 @@
                     return dispatch();
                 }
             };
+            keepMarks(triggerWrapper, original);
         }
         var before = triggerHandlers[type];
         triggerHandlers[type] = !before ? handler : function (obj, args, dispatch) {
@@ -1079,6 +1106,7 @@
                 callEach(afters.filter(function (after) { return typeof after === 'function'; }), []);
                 return result;
             };
+            keepMarks(client.invalidateQueries, clientInvalidate);
         }
         invalidateFns.push(fn);
     }
@@ -1264,6 +1292,7 @@
                     } catch (e) { /* as jellyfin-web renders it */ }
                     return optimistic.apply(this, arguments);
                 };
+                keepMarks(observer.getOptimisticResult, optimistic);
                 libraryObserver = observer;
                 callEach(viewRenderFns, [view, null, observer, observer.options]);
             };
@@ -1349,6 +1378,7 @@
                 callEach(routeFns, [this, el, first]);
                 return source;
             };
+            keepMarks(AC.prototype.createMediaElementSource, orig);
         });
     }
 
@@ -1495,6 +1525,7 @@
                 return play.apply(self, args);
             }, settled);
         };
+        keepMarks(pm.play, play);
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
         // asynchronous bitrate detection), and it announces that stop: look then. Played by id, the item wasn't at hand
         // in play(): the stop also says what plays next. A stop that names a next item starts a change of item.
@@ -2436,6 +2467,7 @@
                 lastId = id;
                 return again ? rejoinSession(this, connect, arguments) : connect.apply(this, arguments);
             };
+            keepMarks(cast.onSessionConnected, connect);
             // The receiver started playing, while checking: no reconnect 10 s later, still in the session the cast player
             // was last handed, is a clean pass (one clears this look; a cast stopped and a new one started meanwhile
             // says nothing).
@@ -2465,6 +2497,7 @@
                 }
                 return seek.apply(this, arguments);
             };
+            keepMarks(player.seek, seek);
         }
     }
 
@@ -2545,6 +2578,7 @@
             notifyShown = info;
             return send.call(shell, sent);
         };
+        keepMarks(shell.updateMediaSession, send);
         afterMethod(shell, 'hideMediaSession', null, function () {
             notifyShown = null;
         });
@@ -2583,6 +2617,7 @@
             }
             return seekMs.apply(pm, arguments);
         };
+        keepMarks(pm.seekMs, seekMs);
     }
 
     FIXES['app-notification'] = function () {
@@ -4208,6 +4243,7 @@
                 }
                 return subscribe.apply(this, args);
             };
+            keepMarks(proto.subscribe, subscribe);
             proto.subscribe.__wcfSessions = true;
             W.found.sessionMessages = true;
         }
@@ -5324,7 +5360,12 @@
     // destroy tears it down if it plays after all.
     // Once a player is stopped, a reload reaching it before its next item's play is a change left over (stopped during
     // the stopActiveEncodings wait or the PlaybackInfo request: changeStream needs the stream the stop cleared), and isn't
-    // started: its play never answers (an answer would have Jellyfin report the item playing again).
+    // started: its play never answers (an answer would have Jellyfin report the item playing again). So is a reload of
+    // another item than the stream the player last played (every change is of the item playing: changeStream takes
+    // currentItem): another item picked during the change, after a Stop or without one (onPlaybackChanging stops the
+    // player for it, and nothing ends the change), would otherwise have the old item's stream played over it. Its
+    // setSrcIntoPlayer has made it the player's stream and set the flag: the stream playing is put back, and the flag
+    // cleared (left set, Jellyfin would set aside the next item's own stop and end).
     // Only Jellyfin's own players: another plugin's player that playbackManager drives the same way (a stream change
     // with isChangingStream) handles a stop during the change itself, so nothing is done or judged for it, and its play
     // isn't wrapped.
@@ -5403,16 +5444,26 @@
     }
 
     // The play of one of Jellyfin's own players (onPlay): an item's first stream ends what a stop left; a reload after a
-    // stop isn't started.
+    // stop, or of another item than the stream the player last played (__wcfStream), isn't started.
     function stopPlay(streamInfo, play, player) {
-        var reloading = isReload(streamInfo);
+        var reloading = isReload(streamInfo), item = streamItem(streamInfo), playing = streamItem(player.__wcfStream);
         if (!reloading) {
             player.__wcfStopped = false;
             player.__wcfReload = null;
-        } else if (player.__wcfStopped && bug('stream-stop', 'a stream change went on after Stop: its new stream was about to play')) {
-            applied('stream-stop', 'kept a stream change from playing after Stop');
+        } else if (player.__wcfStopped) {
+            if (bug('stream-stop', 'a stream change went on after Stop: its new stream was about to play')) {
+                applied('stream-stop', 'kept a stream change from playing after Stop');
+                return new Promise(noop);
+            }
+        } else if (item && playing && item !== playing && bug('stream-stop', 'a stream change of the item before went on: its stream was about to play over the next one')) {
+            if (player.streamInfo === streamInfo) {
+                player.streamInfo = player.__wcfStream;
+            }
+            player.isChangingStream = false;
+            applied('stream-stop', 'kept a stream change of the item before from playing over the next one');
             return new Promise(noop);
         }
+        player.__wcfStream = streamInfo;
         var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
         var result = play();
         if (!reloading || !result || typeof result.then !== 'function') {
@@ -5464,11 +5515,13 @@
                 }
             });
         };
+        keepMarks(pm.stop, stop);
         onPlaybackEvent(pm, 'playbackstop', function () {
             stopsHeard++;
         });
         onPlayerStart(function (player) {
-            if (jellyfinPlayer(player)) {
+            if (jellyfinPlayer(player) && !player.__wcfStop) {
+                player.__wcfStream = player.streamInfo || null; // its first stream, played before it was wrapped
                 onPlay(player, '__wcfStop', stopPlay);
             }
         });
@@ -5477,6 +5530,57 @@
 
     FIXES['stream-stop'] = function () {
         withPlaybackManager(hookStops);
+    };
+
+    // ================================================================== fix: stream-early: not reported
+    //
+    // Every web player: a stream change made before the item's first stream plays (a quality, audio or subtitle change, a
+    // seek in a transcode that can't seek in place, or the retry after the first stream failed, right as it starts) plays,
+    // but playbackManager goes back to the first stream. playAfterBitrateDetect hands the first stream to player.play,
+    // and once that play settles onPlaybackStarted makes it the player's stream (playerData.streamInfo, which is the player
+    // itself). A changeStream before then makes its new stream the player's and plays it (setSrcIntoPlayer); the new
+    // source aborts the first play, which jellyfin-web's own players answer as played (htmlMediaHelper takes an AbortError
+    // for success), and a first play that failed is answered there too: either way onPlaybackStarted comes after the
+    // change, and puts the first stream back. From then on playbackManager has the first stream's play session (the next
+    // change's stopActiveEncodings stops that one's transcode, leaving the playing one running on the server), address,
+    // play method (the dashboard shows Direct Play for a transcode) and media source, and, where a stream has a
+    // transcoding offset (a transcode that isn't HLS, started where it was asked for), every position after is off by
+    // the difference between the two streams' starts.
+    // Here, at the player's playbackstart (onPlaybackStarted's, before any listener): when what the player plays (its
+    // currentSrc) is a reload of the item (its _currentPlayOptions) other than the stream Jellyfin has just made the
+    // player's, that reload is made the player's stream again. The start report has gone out with the first stream's;
+    // the progress reports after it have the right one. The audio and subtitle tracks are left as onPlaybackStarted sets
+    // them, from the media source (the server's answer for the change has the same defaults, not the tracks it asked
+    // for). Where the first stream's source was set last (its player waited longer for it), it is the one that plays, and
+    // Jellyfin's books are right: left alone.
+    // Only Jellyfin's own players with a source (jellyfin-web's audio and video players): another plugin's player is left
+    // alone.
+    // Checking: the first stream put back over a change that plays is the bug (and repaired); the change kept as the
+    // player's stream is a clean pass. Watching: the bug reported, and repaired from then on.
+    function onEarlyStart(player, args, dispatch) {
+        try {
+            keepEarlyChange(player);
+        } catch (e) { /* as Jellyfin left it */ }
+        return dispatch();
+    }
+
+    function keepEarlyChange(player) {
+        var playing = player && player._currentPlayOptions, kept = player && player.streamInfo;
+        if (!jellyfinPlayer(player) || !isReload(playing) || !kept || !streamItem(playing) || streamItem(playing) !== streamItem(kept) ||
+            typeof player.currentSrc !== 'function' || String(player.currentSrc() || '').indexOf(playing.url) !== 0) {
+            return; // no change made before the first stream played, or its stream isn't the one that plays
+        }
+        if (kept === playing) {
+            evidence('stream-early', 'clean', 'Jellyfin kept a stream change made before the first stream played');
+        } else if (!isReload(kept) && bug('stream-early', 'Jellyfin put the first stream back over a change made before it played')) {
+            playing.playbackStartTimeTicks = kept.playbackStartTimeTicks;
+            player.streamInfo = playing;
+            applied('stream-early', 'kept the stream of a change made before the first stream played (' + playing.playMethod + ', not the first stream\'s ' + kept.playMethod + ')');
+        }
+    }
+
+    FIXES['stream-early'] = function () {
+        onTrigger('playbackstart', onEarlyStart);
     };
 
     // ================================================================== fix: audio-fade: not reported
@@ -5561,6 +5665,7 @@
             } catch (e) { /* as Jellyfin left it */ }
             return result;
         };
+        keepMarks(player.stop, stop);
     }
 
     FIXES['audio-fade'] = function () {
@@ -6109,6 +6214,7 @@
                 return repairPair(self, cast, pair, args, e);
             });
         };
+        keepMarks(player.tryPair, pair);
     }
 
     FIXES['cast-repair'] = function () {

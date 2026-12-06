@@ -296,6 +296,44 @@ function fakePm(extra = {}) {
         w.close();
     });
     test('set-up', async check => {
+        // Another script wrapping shared functions before the fixes do, and marking its wrappers: as DogEar marks its
+        // playbackManager.seekMs (__abpChapters, read from whatever function is on top) and its Events.trigger
+        // (__dogearStop, so it never wraps twice). The fixes' wrappers on top keep those marks, and still call it.
+        const events = jellyfinEvents(), calls = [];
+        const pm = fakePm({ seekMs() {}, seek() {}, stop() {} });
+        const mark = (obj, name) => {
+            const inner = obj[name];
+            obj[name] = function () { calls.push(name); return inner.apply(this, arguments); };
+            obj[name].__otherMark = true;
+            return obj[name];
+        };
+        let marked;
+        const shell = { updateMediaSession() {}, hideMediaSession() {} };
+        const { w } = await setup(['app-notification', 'nowplaying-stop', 'stream-stop', 'stream-position', 'wake-audio'], { before: win => {
+            win.NativeInterface = {};
+            marked = { trigger: mark(events, 'trigger'), seekMs: mark(pm, 'seekMs'), seek: mark(pm, 'seek'), stop: mark(pm, 'stop'),
+                update: mark(shell, 'updateMediaSession'), hide: mark(shell, 'hideMediaSession'), source: mark(win.AudioContext.prototype, 'createMediaElementSource') };
+            win.Events = events;
+            win.NativeShell = shell;
+            win.NavigationHelper = { playbackManager: pm };
+        } });
+        await wait(50);
+        const now = { trigger: w.Events.trigger, seekMs: pm.seekMs, seek: pm.seek, stop: pm.stop, update: shell.updateMediaSession,
+            hide: shell.hideMediaSession, source: w.AudioContext.prototype.createMediaElementSource };
+        const names = Object.keys(marked);
+        check('wrappers: every one of those shared functions wrapped by a fix, on top of the other script\'s', names.every(n => now[n] !== marked[n]),
+            names.filter(n => now[n] === marked[n]).join());
+        check('wrappers: ...and each keeps the other script\'s mark', names.every(n => now[n].__otherMark === true), names.filter(n => now[n].__otherMark !== true).join());
+        w.Events.trigger({}, 'nothing', []);
+        pm.seekMs(1000);
+        pm.seek(1000);
+        pm.stop();
+        shell.updateMediaSession({ action: 'timeupdate' });
+        shell.hideMediaSession();
+        check('wrappers: ...and still calls it', ['trigger', 'seekMs', 'seek', 'stop', 'updateMediaSession', 'hideMediaSession'].every(n => calls.indexOf(n) >= 0), calls.join());
+        w.close();
+    });
+    test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
         // first, the earlier fix then calling the later one's (audio-route's first draft did that to stale-player's).
         const names = [...SCRIPT.matchAll(/^ {4}(?:function (\w+)|var (\w+)\b)/gm)].map(m => m[1] || m[2]);
@@ -7736,6 +7774,34 @@ function fakePm(extra = {}) {
     });
 
     test('stream-stop', async check => {
+        // Another item picked at once during a change, after a Stop during its PlaybackInfo request (which 12.4 handles)
+        // or without one: the change goes on, its old item's stream reaching the player after the next item's first play.
+        // Fixed and checked: not started, the next item left playing and the player's stream and flag as that item has
+        // them (its own Stop then carried out by Jellyfin); off, the old item's stream plays over the next one.
+        const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop', 'f=stream-stop', 'f='].map(f => streamStops(f)));
+        const [stopped, asked, unstopped, off] = runs;
+        for (const t of runs) {
+            await t.change();
+            if (t !== unstopped) { await t.stop(); }
+            await t.next();
+            await t.plays();
+            await t.info();
+            await t.encodings();
+        }
+        const item = t => (t.pm.getPlayerState(t.player).NowPlayingItem || {}).Id;
+        const fixed = [stopped, asked, unstopped];
+        check('stream-stop: a change of the item before reaching the player after the next item\'s first play: not started, the next item left playing', fixed.every(t => t.loaded() === 1 && t.playing() && item(t) === 'film2'),
+            fixed.map(t => `${t.loaded()} ${item(t)}`).join(' | '));
+        check('stream-stop: ...the player\'s flag cleared, counted once (after a Stop or without one)', fixed.every(t => t.player.isChangingStream === false && appliedCount(t.s.w, 'stream-stop') === 1) &&
+            /item before/.test(appliedDetails(unstopped.s.w, 'stream-stop')[0]), fixed.map(t => `${t.player.isChangingStream} ${appliedCount(t.s.w, 'stream-stop')}`).join(' | '));
+        check('stream-stop check: ...judged the bug', checks(asked.s.posts).join() === 'stream-stop:bug', checks(asked.s.posts).join());
+        const stops = unstopped.pm.stops;
+        await unstopped.stop();
+        check('stream-stop: ...and the next item\'s own Stop then carried out by Jellyfin', unstopped.pm.stops === stops + 1 && unstopped.pm.stopReports.length === 1, `${unstopped.pm.stops}`);
+        check('stream-stop: off: the old item\'s stream plays over the next one, which Jellyfin then has as playing (the bug the fix is for)', off.loaded() === 2 && item(off) === 'film1', `${off.loaded()} ${item(off)}`);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-stop', async check => {
         // A player stopped before its first playbackstart (a first load stopped while it loads), so before its play is
         // wrapped: then its next item, and a change in it.
         const t = await streamStops('f=&c=stream-stop', { unannounced: true });
@@ -7784,6 +7850,68 @@ function fakePm(extra = {}) {
         await t.plays(); // the load ended by the stop plays after all
         check('stream-stop: a playbackstop listener failing in the stop carried out: counted, the ended load\'s answer withheld', t.pm.stops === 1 && t.pm.stopReports.join() === '5060000000' && !t.pm.progress.length && !t.playing() && appliedCount(t.s.w, 'stream-stop') === 1, `${t.pm.stops} ${t.pm.progress} ${t.playing()} ${appliedCount(t.s.w, 'stream-stop')}`);
         t.s.w.close();
+    });
+
+    // ================================================================ stream-early (not reported)
+    // jellyfin-web 12.4's playAfterBitrateDetect and changeStream, for an item whose first stream (first: Direct Play)
+    // hasn't played yet when a change (a transcode) is made: setSrcIntoPlayer makes the change's stream the player's and
+    // hands it to the player, which sets its source (_currentPlayOptions, currentSrc: the change's, or with opts.firstLast
+    // the first's, its source set after); then the first play settles and onPlaybackStarted puts the first stream back
+    // (unless opts.kept: a Jellyfin that keeps the change), stamps its start, and fires the player's playbackstart and
+    // playbackManager's. Jellyfin's own listener on the player's playbackstart notes the stream it sees.
+    async function earlyChange(fixes, opts = {}) {
+        const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); } });
+        const ev = s.w.Events, pm = fakePm(), seen = [];
+        const item = { Id: 'film1' };
+        const first = { item, url: 'http://srv/Videos/film1/stream.mkv?Static=true', playMethod: 'DirectPlay', playSessionId: 'p1' };
+        const change = { item: opts.otherItem ? { Id: 'film0' } : item, url: 'http://srv/videos/film1/master.m3u8?PlaySessionId=p2', playMethod: 'Transcode', playSessionId: 'p2', resetSubtitleOffset: false };
+        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, src: null, currentSrc() { return this.src; } }, opts.player);
+        ev.on(player, 'playbackstart', () => seen.push(player.streamInfo));
+        const setSource = si => { player._currentPlayOptions = si; player.src = si.url + (si === first ? '#t=60' : ''); };
+        // playAfterBitrateDetect: the first stream the player's, its play begun
+        player.streamInfo = first;
+        setSource(first);
+        // changeStream before it settles: setSrcIntoPlayer
+        player.streamInfo = change;
+        setSource(change);
+        if (opts.firstLast) { setSource(first); }
+        // the first play settles: onPlaybackStarted
+        if (!opts.kept) { player.streamInfo = first; }
+        first.playbackStartTimeTicks = 123;
+        ev.trigger(player, 'playbackstart', [{}]);
+        ev.trigger(pm, 'playbackstart', [player, {}]);
+        await wait(10);
+        return Object.assign(s, { player, first, change, seen });
+    }
+    test('stream-early', async check => {
+        const runs = await Promise.all(['f=stream-early', 'f=&c=stream-early', 'f=&w=stream-early', 'f='].map(f => earlyChange(f)));
+        const [fixed, asked, watched, off] = runs;
+        check('stream-early: the first stream put back over a change that plays: the change made the player\'s stream again, before Jellyfin\'s listeners', [fixed, asked].every(t => t.player.streamInfo === t.change && t.seen[0] === t.change),
+            [fixed, asked].map(t => `${t.player.streamInfo.playSessionId} ${t.seen[0] && t.seen[0].playSessionId}`).join(' | '));
+        check('stream-early: ...with the start stamped on the first stream, counted once', fixed.change.playbackStartTimeTicks === 123 && appliedCount(fixed.w, 'stream-early') === 1 &&
+            /Transcode, not the first stream's DirectPlay/.test(appliedDetails(fixed.w, 'stream-early')[0]), appliedDetails(fixed.w, 'stream-early').join());
+        check('stream-early check: ...the bug', checks(asked.posts).join() === 'stream-early:bug', checks(asked.posts).join());
+        check('stream-early watch: the bug reported, and the fix back on (repaired)', checks(watched.posts).join() === 'stream-early:bug' && watched.player.streamInfo === watched.change && watched.w.__webClientFixes.modes['stream-early'] === 'fix',
+            checks(watched.posts).join());
+        check('stream-early: off: Jellyfin goes back to the first stream (the bug the fix is for)', off.player.streamInfo === off.first && off.seen[0] === off.first);
+        runs.forEach(t => t.w.close());
+    });
+    test('stream-early', async check => {
+        // A Jellyfin that keeps the change: a clean pass. The first stream's source set last (its player waited longer for
+        // it): the first stream plays, and Jellyfin's books are right. A reload of another item; another plugin's player;
+        // an item's first play with no change: all left as Jellyfin has them, nothing counted or judged.
+        const runs = await Promise.all([{ kept: true }, { firstLast: true }, { otherItem: true }, { player: { id: 'otherplayer', name: 'Other Player' } }].map(o => earlyChange('f=&c=stream-early', o)));
+        const [kept, firstLast, otherItem, other] = runs;
+        check('stream-early check: Jellyfin keeping the change: a clean pass', kept.player.streamInfo === kept.change && checks(kept.posts).join() === 'stream-early:clean' && !appliedCount(kept.w, 'stream-early'), checks(kept.posts).join());
+        check('stream-early: the first stream\'s source set last: the first stream left as the player\'s, nothing judged', firstLast.player.streamInfo === firstLast.first && !checks(firstLast.posts).length && !appliedCount(firstLast.w, 'stream-early'), checks(firstLast.posts).join());
+        check('stream-early: a reload of another item, or another plugin\'s player: left alone', [otherItem, other].every(t => t.player.streamInfo === t.first && !checks(t.posts).length && !appliedCount(t.w, 'stream-early')),
+            [otherItem, other].map(t => checks(t.posts).join()).join(' | '));
+        const s = await setup('f=stream-early', { before: win => { win.Events = jellyfinEvents(); } });
+        const first = { item: { Id: 'film1' }, url: 'http://srv/Videos/film1/stream.mkv?Static=true' };
+        const player = { id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, streamInfo: first, _currentPlayOptions: first, currentSrc: () => first.url };
+        s.w.Events.trigger(player, 'playbackstart', [{}]);
+        check('stream-early: an item\'s first play with no change: left alone', player.streamInfo === first && !appliedCount(s.w, 'stream-early'));
+        runs.concat([s]).forEach(t => t.w.close());
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)
