@@ -433,6 +433,13 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
+    // The signed-in user's id, as jellyfin-web's ApiClient has it (the prefix of userSettings' localStorage names); null
+    // before anyone signs in.
+    function currentUserId() {
+        var api = window.ApiClient;
+        return (api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId()) || null;
+    }
+
     // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which also has a
     // NativeShell, has none).
     function androidApp() {
@@ -789,6 +796,22 @@
     var RELOAD_STARTS = 15000; // a change that reloads sets the new stream within this (playbackManager asks the server first)
     var streamChangeFns = null;
 
+    // A change waiting for its reload (stream-position's, stream-speed's): { since, reloading, expected }. It lapses
+    // when its reload hasn't started within RELOAD_STARTS of the last change, or has run for a minute.
+    function reloadLapsed(p) {
+        return Date.now() - p.since > (p.reloading ? 60000 : RELOAD_STARTS);
+    }
+
+    // The video's loadstart: the awaited reload starting, or false when it came too late (the change reloaded nothing).
+    function reloadStarts(p) {
+        if (!p.reloading && reloadLapsed(p)) {
+            return false;
+        }
+        p.reloading = true;
+        p.expected = Math.max(0, p.expected - 1);
+        return true;
+    }
+
     function onStreamChange(pm, fn) {
         if (!streamChangeFns) {
             var fns = streamChangeFns = [];
@@ -912,6 +935,16 @@
         return hash !== undefined && typeof cache.get === 'function' ? cache.get(hash) : cache.find({ queryKey: key, exact: true });
     }
 
+    // The query the cache holds under a query's key now (itself, another made since it was removed, or none).
+    function cachedNow(cache, query) {
+        return cachedQuery(cache, query.queryHash, query.queryKey);
+    }
+
+    // Whether a page shows a query: something of jellyfin-web's (a useQuery's observer) watches it.
+    function watched(q) {
+        return typeof q.getObserversCount === 'function' && q.getObserversCount() > 0;
+    }
+
     // The user-scoped queries (['User', id, ...]) with an answer cached that test(key) picks: of one user, given their id.
     function userQueries(client, userId, test) {
         var user = userId === undefined ? null : idOf(userId);
@@ -958,9 +991,9 @@
         return !!view && Array.isArray(by) && by.indexOf('Random') >= 0;
     }
 
-    // fn(query, view, before, beforeView, observer) each time a library view's query gets an observer: LibraryProvider's
-    // one observer moving to it as the provider's key changes (before: the library view's query it was on), or a new
-    // observer's first query (before: null; the provider mounting reads the view's saved settings at once). Heard on the
+    // fn(query, view, beforeView, observer) each time a library view's query gets an observer: LibraryProvider's one
+    // observer moving to it as the provider's key changes (beforeView: the library view it was on), or a new observer's
+    // first query (beforeView: null; the provider mounting reads the view's saved settings at once). Heard on the
     // query cache's observerAdded, through one listener for every fix.
     var viewMoveFns = null;
 
@@ -976,7 +1009,7 @@
                         return; // another query's, or the same observer subscribing again
                     }
                     observer.__wcfLibraryQuery = event.query;
-                    callEach(viewMoveFns, [event.query, view, before, before && libraryView(before.queryKey), observer]);
+                    callEach(viewMoveFns, [event.query, view, before && libraryView(before.queryKey), observer]);
                 } catch (e) { /* jellyfin-web's own handling goes on */ }
             });
         }
@@ -1431,7 +1464,7 @@
     // false where it can't be read.
     function normalizationOff() {
         try {
-            var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+            var user = currentUserId();
             var value = user && (window.localStorage.getItem(user + NORMALIZATION_KEY) || 'TrackGain');
             return !!value && value !== 'TrackGain' && value !== 'AlbumGain';
         } catch (e) {
@@ -3793,8 +3826,7 @@
     var liveClient = null; // jellyfin-web's query cache, once found
     var sessionWrites = 0; // writes to a Devices list (setQueryData), counted on the cache's events
     var activityStop = null, activityLook = null, activityJudge = null; // the messages' unsubscribe; a look due; a judgement due
-    var activityRefetching = false; // the fix's own invalidateQueries is starting fetches (not Jellyfin's)
-    var fetchesNow = null; // the Activity lists Jellyfin started fetching in this task, once a fetch (null: none yet)
+    var fetchesNow = null; // the Activity lists whose fetch started in this task, once a fetch (null: none yet)
 
     // The dashboard's pages (#/dashboard...), or its home alone.
     function dashboardShown(home) {
@@ -3806,7 +3838,7 @@
     function shownSessionLists(client) {
         try {
             return client.getQueryCache().findAll({ queryKey: ['Sessions'] }).filter(function (q) {
-                return q.getObserversCount() > 0 && Array.isArray(q.state.data);
+                return watched(q) && Array.isArray(q.state.data);
             }).map(function (q) {
                 return { query: q, cards: q.state.data };
             });
@@ -3891,7 +3923,7 @@
         var cache = client.getQueryCache();
         before.forEach(function (b) {
             var q = b.query, cards = q.state.data;
-            if (!Array.isArray(cards) || !Array.isArray(b.cards) || cachedQuery(cache, q.queryHash, q.queryKey) !== q) {
+            if (!Array.isArray(cards) || !Array.isArray(b.cards) || cachedNow(cache, q) !== q) {
                 return;
             }
             if (sameSessions(cards, sessions)) {
@@ -3948,9 +3980,7 @@
             return [];
         }
         try {
-            return client.getQueryCache().findAll({ queryKey: ['ActivityLogEntries'] }).filter(function (q) {
-                return q.getObserversCount() > 0;
-            });
+            return client.getQueryCache().findAll({ queryKey: ['ActivityLogEntries'] }).filter(watched);
         } catch (e) {
             return [];
         }
@@ -3988,9 +4018,9 @@
         }
     }
 
-    // A fetch of an Activity list that Jellyfin started: counted (q.__wcfFetches), and noted for the rest of this task,
-    // which runs the other handlers of the same message: a handler of Jellyfin's ahead of this fix's starts its fetch
-    // before the fix hears the message.
+    // A fetch of an Activity list starting (Jellyfin's or the fix's): counted (q.__wcfFetches), and noted for the rest
+    // of this task, which runs the other handlers of the same message: a handler of Jellyfin's ahead of this fix's starts
+    // its fetch before the fix hears the message.
     function activityFetchStarted(q) {
         q.__wcfFetches = (q.__wcfFetches || 0) + 1;
         if (!fetchesNow) {
@@ -4018,7 +4048,7 @@
 
     function judgeActivity(client, shown, fetches) {
         var cache = client.getQueryCache(), still = dashboardShown(true) ? shown.filter(function (q) {
-            return cachedQuery(cache, q.queryHash, q.queryKey) === q && q.getObserversCount() > 0;
+            return cachedNow(cache, q) === q && watched(q);
         }) : [];
         if (!still.length) {
             return; // the lists left (another page, signed out): nothing to tell
@@ -4030,20 +4060,17 @@
         if (!bug('dashboard-live', 'a new activity entry left the dashboard\'s Activity as it was')) {
             return;
         }
-        activityRefetching = true;
         try {
             ignoreFailure(client.invalidateQueries({ queryKey: ['ActivityLogEntries'], predicate: function (q) { return still.indexOf(q) >= 0; } }));
         } catch (e) {
             return;
-        } finally {
-            activityRefetching = false;
         }
         applied('dashboard-live', 'Activity: fetched again after a new entry');
     }
 
-    // The query cache's events: writes to a Devices list counted; for an Activity list, each fetch Jellyfin starts
-    // (invalidateQueries starts them as it is called, so the fix's own are told apart), and the messages followed again
-    // a moment after a list is watched, left, answered or removed.
+    // The query cache's events: writes to a Devices list counted; for an Activity list, each fetch started (the fix's
+    // own too: a message's count before it is taken as the message comes), and the messages followed again a moment
+    // after a list is watched, left, answered or removed.
     function hookLiveLists(client) {
         var cache = client.getQueryCache();
         liveClient = client;
@@ -4059,7 +4086,7 @@
                 if (key[0] === 'Sessions' && action && action.type === 'success' && action.manual) {
                     sessionWrites++;
                 } else if (key[0] === 'ActivityLogEntries') {
-                    if (action && action.type === 'fetch' && !activityRefetching) {
+                    if (action && action.type === 'fetch') {
                         activityFetchStarted(q);
                     }
                     if (/^observer(Added|Removed)$|^removed$/.test(event.type) || (action && action.type === 'success')) {
@@ -4370,7 +4397,7 @@
     function judgeHomeRows(client, invalidate, rows, answers) {
         var cache = client.getQueryCache(), judged = [], kept = [];
         rows.forEach(function (q, i) {
-            if (cachedQuery(cache, q.queryHash, q.queryKey) !== q) {
+            if (cachedNow(cache, q) !== q) {
                 return;
             }
             judged.push(q);
@@ -4575,7 +4602,7 @@
     // Checking or watching: LibraryProvider's observer moved to a library view's query (onLibraryViewMove). Into another
     // view with the settings of the one before, noted; then within FLASH_FOLLOWS to that view's saved settings: the bug.
     // Into another view with its saved settings at once, where the view before had others: a clean pass.
-    function judgeLibraryFlash(query, view, before, beforeView, observer) {
+    function judgeLibraryFlash(query, view, beforeView, observer) {
         var noted = observer.__wcfFlash;
         observer.__wcfFlash = null;
         var saved = view.type && beforeView ? savedSettings(view.view) : null;
@@ -4587,7 +4614,7 @@
                 if (!sameSettings(beforeView.settings, saved)) {
                     evidence('library-flash', 'clean', view.type + ': entered with its saved settings at once');
                 }
-            } else if (staleFirstRender(view, beforeView)) {
+            } else if (sameSettings(view.settings, beforeView.settings)) {
                 observer.__wcfFlash = { view: view.view, at: Date.now() };
             }
         } else if (noted && noted.view === view.view && Date.now() - noted.at <= FLASH_FOLLOWS && sameSettings(view.settings, saved)) {
@@ -4672,7 +4699,7 @@
 
     // A Random view a page shows, with an answer.
     function shownRandom(q) {
-        return randomView(libraryView(q.queryKey)) && q.state.data !== undefined && typeof q.getObserversCount === 'function' && q.getObserversCount() > 0;
+        return randomView(libraryView(q.queryKey)) && q.state.data !== undefined && watched(q);
     }
 
     // Whether Jellyfin's own options keep a query's answer: a staleTime 'static' of its own (under keepRandom, Jellyfin
@@ -4826,7 +4853,7 @@
             });
             return result;
         };
-        onLibraryViewMove(client, function (query, view, before, beforeView, observer) {
+        onLibraryViewMove(client, function (query, view, beforeView, observer) {
             randomMoved(client, query, view, beforeView, observer);
         });
         whenSet('ApiClient', function (apiClient) {
@@ -4886,7 +4913,7 @@
     // (once started, for a minute at most).
     function pendingFor(player, item) {
         var p = reloadPending;
-        if (p && (p.player !== player || p.item !== item || Date.now() - p.since > (p.reloading ? 60000 : RELOAD_STARTS))) {
+        if (p && (p.player !== player || p.item !== item || reloadLapsed(p))) {
             endReload();
             return null;
         }
@@ -4951,9 +4978,7 @@
         document.addEventListener('loadstart', function (e) {
             var p = reloadPending;
             if (p && e.target && e.target.tagName === 'VIDEO') {
-                if (p.reloading || Date.now() - p.since <= RELOAD_STARTS) {
-                    p.reloading = true;
-                    p.expected = Math.max(0, p.expected - 1);
+                if (reloadStarts(p)) {
                     p.answerMs = undefined; // a new stream (its own offset): Jellyfin's position is looked at afresh
                 } else {
                     endReload(); // not the change's reload: that change reloaded nothing
@@ -5029,7 +5054,7 @@
             return;
         }
         var p = speedPending, speed = chosenSpeed(), theirs = speed !== null && speed !== 1 && el.playbackRate === speed;
-        if (p && (p.el !== el || p.item !== now.item || Date.now() - p.since > (p.reloading ? 60000 : RELOAD_STARTS))) {
+        if (p && (p.el !== el || p.item !== now.item || reloadLapsed(p))) {
             p = speedPending = null;
         }
         if (p) {
@@ -5078,10 +5103,8 @@
         document.addEventListener('loadstart', function (e) {
             var p = speedPending;
             if (p && e.target === p.el) {
-                if (p.reloading || Date.now() - p.since <= RELOAD_STARTS) {
-                    p.reloading = true;
+                if (reloadStarts(p)) {
                     p.loads++;
-                    p.expected = Math.max(0, p.expected - 1);
                 } else {
                     speedPending = null; // not the change's reload: that change reloaded nothing
                 }
@@ -5163,7 +5186,7 @@
     // Whether the prompt is on for the user (userSettings.stillWatchingPrompt: missing or 'disabled' when it's off).
     function stillWatchingOn() {
         try {
-            var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+            var user = currentUserId();
             var value = user && window.localStorage.getItem(user + STILL_WATCHING_KEY);
             return !!value && value !== 'disabled';
         } catch (e) {
@@ -5273,11 +5296,6 @@
     function answeredFresh(q, refusedAt) {
         var st = q && q.state;
         return !!st && st.status === 'success' && !st.isInvalidated && st.dataUpdatedAt >= refusedAt;
-    }
-
-    // The query the cache holds under the refused one's key now, if any.
-    function cachedNow(cache, query) {
-        return cachedQuery(cache, query.queryHash, query.queryKey);
     }
 
     function judgeRefused(cache, query, refusedAt, wasCached) {
@@ -5539,7 +5557,7 @@
 
     // The library opens on its Movies tab: the user's landing tab for it unset (the default) or Movies.
     function landsOnMovies(library) {
-        var api = window.ApiClient, user = api && typeof api.getCurrentUserId === 'function' && api.getCurrentUserId();
+        var user = currentUserId();
         var landing = window.localStorage.getItem((user ? user + '-' : '') + 'landing-' + library);
         return !landing || landing === 'movies';
     }
@@ -5873,10 +5891,14 @@
             /\bToken="[^"]+"/.test(headerOf(init.headers, 'authorization') || '');
     }
 
-    // A try's outcome ({ value } or { failed, value }) the server may answer otherwise in a moment: a failed request
-    // (the network, an abort), or 0, 408, 429 or 5xx.
+    // A try's outcome ({ value } or { failed, value }): its HTTP status, 0 for a failed request (the network, an abort).
+    function statusOf(outcome) {
+        return outcome.failed ? 0 : Number(outcome.value && outcome.value.status);
+    }
+
+    // A try's outcome the server may answer otherwise in a moment: a failed request, or 0, 408, 429 or 5xx.
     function serverBusy(outcome) {
-        var status = outcome.failed ? 0 : Number(outcome.value && outcome.value.status);
+        var status = statusOf(outcome);
         return status === 0 || status === 408 || status === 429 || status >= 500;
     }
 
@@ -5901,7 +5923,7 @@
             var settle = function (outcome) {
                 window.removeEventListener('pagehide', hidden);
                 window.removeEventListener('pageshow', shown);
-                var status = outcome.failed ? 0 : Number(outcome.value && outcome.value.status);
+                var status = statusOf(outcome);
                 if (failure && status >= 200 && status < 300) {
                     applied('keep-sign-in', 'kept the saved sign-in: its check at start-up failed (' + failure + '), and the server answered try ' + tries);
                 } else if (failure && serverBusy(outcome)) {
@@ -5918,7 +5940,7 @@
                     settle(outcome);
                     return;
                 }
-                failure = failure || (outcome.failed ? message(outcome.value) : String(outcome.value.status));
+                failure = failure || (outcome.failed ? message(outcome.value) : String(statusOf(outcome)));
                 timer = setTimeout(again, wait);
             };
             var listen = function (p) {
