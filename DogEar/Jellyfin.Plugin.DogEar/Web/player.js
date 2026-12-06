@@ -63,13 +63,14 @@
         var el = null;
         var opts = null;          // the stream playing (jellyfin-web's streamInfo); null when nothing plays
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
-        var offsetMs = 0;         // what jellyfin-web adds to currentTime() (transcodingOffsetTicks)
+        var offsetMs = 0;         // the stream's transcodingOffsetTicks, in ms (see addedMs)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
-        var finalMs = null;       // stopped: the position it stopped at (currentTime()), until the next file plays
+        var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
+        var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // {id, ms}: where the last stream cut short ended (see ended)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
@@ -102,6 +103,9 @@
         function fileMs() {
             if (!opts) {
                 return null;
+            }
+            if (stopping) {
+                return finalAt; // the element is emptied while jellyfin-web hears of the stop
             }
             if (pendingStartS != null) {
                 return pendingStartS * 1000;
@@ -221,10 +225,10 @@
         }
 
         // jellyfin-web reads currentTime() for the stop report in its 'stopped' handler, and again when it starts the
-        // next file (onPlaybackChanging reports the stop a second time): both get where it stopped (finalMs).
+        // next file (onPlaybackChanging reports the stop a second time): both get where it stopped (finalAt).
         function stopped(atMs) {
             var src = opts.url;
-            finalMs = (atMs != null ? atMs : fileMs()) - offsetMs;
+            finalAt = atMs != null ? atMs : fileMs();
             stopping = true;
             pausedAt = 0;
             el.pause();
@@ -236,6 +240,7 @@
 
         function clearElement() {
             errorsLive = false;
+            failStart = null;
             pendingStartS = null;
             el.removeAttribute('src');
             el.load();
@@ -243,8 +248,17 @@
 
         function onError() {
             var code = el.error ? el.error.code : 0;
-            if (!opts || !errorsLive || code === 1 || !code) {
-                return; // nothing plays, play() reports it (not started), aborted for a new source, or no code
+            if (!opts || code === 1 || !code) {
+                return; // nothing plays, aborted for a new source, or no code
+            }
+            if (!errorsLive) {
+                // Not started: the element's play() can stay pending for good (a decode or network error once the
+                // metadata is in), so the stream's play() rejects, and jellyfin-web tries a transcode or gives up.
+                if (failStart) {
+                    log('error before playing', { code: code, msg: el.error && el.error.message });
+                    failStart(code);
+                }
+                return;
             }
             log('error', { code: code, msg: el.error && el.error.message });
             fire('error', [{ type: code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED' }]);
@@ -312,7 +326,7 @@
             offsetMs = (streamInfo.transcodingOffsetTicks || 0) / 10000;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
-            finalMs = null;
+            finalAt = null;
             pausedAt = 0;
             errorsLive = false;
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
@@ -334,17 +348,27 @@
             applyRate();
             applyVolume();
             var p = a.play();
-            return (p && p.then ? p : Promise.resolve()).then(function () {
+            var failed = new Promise(function (resolve, reject) {
+                failStart = function (code) {
+                    var e = new Error('media error ' + code);
+                    e.name = code === 4 ? 'NotSupportedError' : code === 3 ? 'MediaDecodeError' : 'NetworkError';
+                    reject(e);
+                };
+            });
+            var started = function () {
                 if (opts === streamInfo) {
                     errorsLive = true;
+                    failStart = null;
                 }
-            }, function (e) {
+            };
+            return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(started, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
-                    if (opts === streamInfo) {
-                        errorsLive = true;
-                    }
+                    started();
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
+                }
+                if (opts === streamInfo) {
+                    failStart = null;
                 }
                 throw e;
             });
@@ -379,14 +403,21 @@
                 }
                 return undefined;
             }
-            if (!opts) {
-                return finalMs != null ? finalMs : 0;
-            }
-            if (stopping) {
-                return finalMs;
-            }
-            return fileMs() - offsetMs;
+            var at = opts ? fileMs() : finalAt;
+            return at != null ? at - addedMs() : 0;
         };
+
+        // What jellyfin-web adds to currentTime() (its getCurrentTicks): the transcodingOffsetTicks of the stream it
+        // holds, kept on the player (its getPlayerData), and nothing once it has let go of it. Usually that is the
+        // stream playing; but after a seek before the first stream plays, jellyfin-web goes back to the first one (its
+        // start handler runs when that play() settles, replaced), and its offset would put every report off.
+        function addedMs() {
+            if (!('streamInfo' in self)) {
+                return offsetMs;
+            }
+            var held = self.streamInfo;
+            return held ? (held.transcodingOffsetTicks || 0) / 10000 : 0;
+        }
 
         self.duration = function () {
             var rt = runtimeMs();
