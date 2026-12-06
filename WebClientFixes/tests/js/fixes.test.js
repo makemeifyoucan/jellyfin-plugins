@@ -6529,87 +6529,91 @@ function fakePm(extra = {}) {
     });
 
     // ================================================================ stream-speed (not reported; jellyfin-android #1023 is the app's own player's)
-    // jellyfin-web's video player (htmlVideoPlayer): its <video> in .videoPlayerContainer, which a new source sets back
-    // to defaultPlaybackRate (the HTML spec's load algorithm; jsdom doesn't, so reload() does), and its setPlaybackRate.
-    // playbackManager's stream changes reload it (changeStream reads the position as stream-position's tests do), and
-    // its setPlaybackRate keeps the speed in sessionStorage, which the video page set at playbackstart.
+    // jellyfin-web's video player (htmlVideoPlayer): play(streamInfo) gives its <video> in .videoPlayerContainer a new
+    // source, which sets it back to defaultPlaybackRate (the HTML spec's load algorithm; jsdom doesn't, so play does), and
+    // answers a promise that resolves once the new source plays, as the element fires playing (playWithPromise), or
+    // rejects when it can't; its setPlaybackRate and getPlaybackRate are the element's. playbackManager announces
+    // playbackstart with the player (the video page then sets the speed its setPlaybackRate keeps in sessionStorage), and
+    // reloads the same item, whatever the cause (a quality, audio or subtitle change, a seek the stream can't make, the
+    // retry after an error), through changeStream: play with resetSubtitleOffset false, the server asked first. Its
+    // changes read the position as stream-position's tests' do, for the two fixes together.
     async function speedChanges(fixes, opts = {}) {
-        let clock = 7000000;
         const s = await setup(fixes, { before: win => {
-            win.Date.now = () => clock;
             win.Events = jellyfinEvents();
             if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
             win.document.body.innerHTML = '<div class="videoPlayerContainer"><video class="htmlvideoplayer"></video></div>';
             if (opts.before) { opts.before(win); }
         } });
         const video = s.doc.querySelector('video');
-        const player = {
-            id: 'htmlvideoplayer', isLocalPlayer: true, sets: [], ms: 506000,
+        const media = type => video.dispatchEvent(new s.w.Event(type));
+        const player = Object.assign({
+            id: 'htmlvideoplayer', isLocalPlayer: true, sets: [], loads: [], ms: 506000,
             currentTime() { return this.ms; },
+            play(streamInfo) {
+                video.playbackRate = video.defaultPlaybackRate;
+                this.ms = 0; // the element back at 0 until the new stream plays
+                media('loadstart');
+                const load = { streamInfo };
+                load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
+                this.loads.push(load);
+                return load.promise;
+            },
             setPlaybackRate(v) { this.sets.push(Number(v)); video.playbackRate = v; },
             getPlaybackRate() { return video.playbackRate; }
-        };
+        }, opts.player);
+        const ownPlay = player.play;
         const pm = fakePm({
-            item: 'film1', offset: 0, reads: [], changes: [],
+            item: 'film1', reads: [],
             getCurrentPlayer: () => player,
-            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) + this.offset } }; },
-            changeStream(name, p) { this.changes.push(name); this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-            setMaxStreamingBitrate(o, p) { this.changeStream('quality', p); },
-            setAudioStreamIndex(i, p) { this.changeStream('audio', p); },
-            setSubtitleStreamIndex(i, p) { this.changeStream('subtitle', p); },
-            seek(ticks) { this.changes.push('seek'); },
+            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
+            setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+            setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
             setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
         });
         s.w.Events.on(pm, 'playerchange', () => {});
         video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
-        const media = type => video.dispatchEvent(new s.w.Event(type));
-        // A reload: the new source (the element back at 0, its speed at the default), its loadstart; plays() once it plays.
-        const reload = () => { video.playbackRate = video.defaultPlaybackRate; player.ms = 0; media('loadstart'); };
-        return { s, pm, player, video, media, reload, plays: () => media('playing'), tick: ms => { clock += ms; } };
+        s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
+        // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
+        const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
+        const plays = async (ok = true) => {
+            const load = player.loads.shift();
+            if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
+            await wait(20);
+        };
+        return { s, pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } };
     }
     test('stream-speed', async check => {
         const t = await speedChanges(['stream-speed']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        check('stream-speed: the reload loads at 1x (as jellyfin-web 12.4 leaves it)', t.video.playbackRate === 1);
-        t.plays();
-        await wait(20);
+        const answer = t.reload();
+        check('stream-speed: the reload loads at 1x (as jellyfin-web 12.4 leaves it); Jellyfin\'s play had its stream and answers its own promise', t.video.playbackRate === 1 && t.player.loads.length === 1 && t.player.loads[0].streamInfo.item.Id === 'film1' && answer === t.player.loads[0].promise);
+        await t.plays();
         check('stream-speed: once it plays, 1.5x again, through the player\'s own setPlaybackRate', t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5', t.player.sets.join());
-        check('stream-speed: counted, with what reloaded it', appliedCount(t.s.w, 'stream-speed') === 1 && appliedDetails(t.s.w, 'stream-speed')[0] === 'set 1.5x again after the video reloaded (a quality change)', appliedDetails(t.s.w, 'stream-speed').join());
-        t.pm.setAudioStreamIndex(2);
-        t.reload();
-        t.plays();
-        await wait(20);
-        t.pm.setSubtitleStreamIndex(-1); // a burned-in subtitle off
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: an audio track change and a burned-in subtitle\'s too', t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5,1.5' && /an audio track change.*a subtitle change/.test(appliedDetails(t.s.w, 'stream-speed').join()), appliedDetails(t.s.w, 'stream-speed').join());
-        check('stream-speed: each of Jellyfin\'s changes ran, once', t.pm.changes.join() === 'quality,audio,subtitle', t.pm.changes.join());
+        check('stream-speed: counted', appliedCount(t.s.w, 'stream-speed') === 1 && appliedDetails(t.s.w, 'stream-speed')[0] === 'set 1.5x again after the video reloaded its stream', appliedDetails(t.s.w, 'stream-speed').join());
+        const wrapped = t.player.play;
+        t.s.w.Events.trigger(t.pm, 'playbackstart', [t.player, {}]); // the next item: the player wrapped once
+        await t.reloads();
+        await t.reloads();
+        check('stream-speed: and each reload after it', t.player.play === wrapped && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5,1.5' && appliedCount(t.s.w, 'stream-speed') === 3, t.player.sets.join());
         t.s.w.close();
     });
     test('stream-speed', async check => {
         const t = await speedChanges([]);
-        const original = t.pm.setMaxStreamingBitrate;
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: off: the reload plays on at 1x (the bug the fix is for), playbackManager untouched', t.video.playbackRate === 1 && !t.player.sets.length && t.pm.setMaxStreamingBitrate === original);
+        await t.reloads();
+        check('stream-speed: off: the reload plays on at 1x (the bug the fix is for), the player\'s play untouched', t.video.playbackRate === 1 && !t.player.sets.length && t.player.play === t.ownPlay);
         t.s.w.close();
     });
     test('stream-speed', async check => {
         // Checking: 12.4 (back at 1x), a Jellyfin that sets the speed again on the element's playing (after this fix's
-        // capturing listener), and one that sets it half a second later.
-        const runs = await Promise.all(['', 'playing', 'later'].map(() => speedChanges('f=&c=stream-speed')));
-        const [buggy, onPlaying, later] = runs;
+        // capturing listener), one that sets it half a second later, and 12.4 with a second reload within that second.
+        const runs = await Promise.all([1, 2, 3, 4].map(() => speedChanges('f=&c=stream-speed')));
+        const [buggy, onPlaying, later, again] = runs;
         onPlaying.video.addEventListener('playing', () => { onPlaying.video.playbackRate = 1.5; });
         later.video.addEventListener('playing', () => setTimeout(() => { later.video.playbackRate = 1.5; }, 500));
-        runs.forEach(t => { t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); t.reload(); t.plays(); });
-        await wait(20);
+        await Promise.all(runs.map(t => t.reloads()));
+        await again.reloads(); // at 1x: the first one's speed, judged once this one plays
         check('stream-speed check: Jellyfin gets a second to set the speed again itself', buggy.video.playbackRate === 1 && !runs.some(t => checks(t.s.posts).length));
         await wait(1100);
-        check('stream-speed check: 12.4: the bug, and 1.5x again', checks(buggy.s.posts).join() === 'stream-speed:bug' && buggy.video.playbackRate === 1.5 && buggy.player.sets.join() === '1.5', checks(buggy.s.posts).join());
+        check('stream-speed check: 12.4: the bug, and 1.5x again (once, for two reloads in a row)', [buggy, again].every(t => checks(t.s.posts).join() === 'stream-speed:bug' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5'), [buggy, again].map(t => checks(t.s.posts).join() + ' ' + t.player.sets.join()).join(' | '));
         check('stream-speed check: a Jellyfin setting it on the element\'s playing, or half a second later: clean passes, nothing set', [onPlaying, later].every(t => checks(t.s.posts).join() === 'stream-speed:clean' && t.video.playbackRate === 1.5 && !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed')), runs.map(t => checks(t.s.posts).join()).join(' | '));
         runs.forEach(t => t.s.w.close());
     });
@@ -6617,141 +6621,101 @@ function fakePm(extra = {}) {
         const runs = await Promise.all([speedChanges('f=&w=stream-speed'), speedChanges('f=&w=stream-speed')]);
         const [buggy, fixed] = runs;
         fixed.video.defaultPlaybackRate = 1.5; // a Jellyfin whose reloads keep the speed
-        runs.forEach(t => { t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); t.reload(); t.plays(); });
+        await Promise.all(runs.map(t => t.reloads()));
         await wait(1100);
         check('stream-speed watch: 12.4: the bug reported, the fix back on, 1.5x again', checks(buggy.s.posts).join() === 'stream-speed:bug' && buggy.s.w.__webClientFixes.modes['stream-speed'] === 'fix' && buggy.video.playbackRate === 1.5, checks(buggy.s.posts).join());
         check('stream-speed watch: a Jellyfin without the bug: nothing reported, still watching', !fixed.s.posts.length && fixed.s.w.__webClientFixes.modes['stream-speed'] === 'watch' && fixed.video.playbackRate === 1.5 && !fixed.player.sets.length);
         runs.forEach(t => t.s.w.close());
     });
     test('stream-speed', async check => {
-        // Not the user's speed when the change came: SyncPlay catching up (1.07x, the session keeping 1.5x), 1x picked,
+        // Not the user's speed when the reload came: SyncPlay catching up (1.07x, the session keeping 1.5x), 1x picked,
         // or no speed ever picked (nothing kept for the session).
         const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'], { speed: '1' }), speedChanges(['stream-speed'], { speed: null })]);
         runs[0].video.playbackRate = 1.07;
-        runs.forEach(t => { t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); t.reload(); t.plays(); });
-        await wait(20);
+        await Promise.all(runs.map(t => t.reloads()));
         check('stream-speed: a speed that wasn\'t the user\'s (SyncPlay\'s, 1x, none kept): the reload left at 1x', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed')));
         runs.forEach(t => t.s.w.close());
     });
     test('stream-speed', async check => {
         // While it reloads: the user picks 1.25x (after the new source), or 1x; SyncPlay sets 1.07x.
         const runs = await Promise.all([1, 2, 3].map(() => speedChanges('f=&c=stream-speed')));
-        runs.forEach(t => { t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); t.reload(); });
+        runs.forEach(t => t.reload());
         runs[0].pm.setPlaybackRate(1.25);
         runs[1].pm.setPlaybackRate(1);
         runs[2].player.setPlaybackRate(1.07);
-        runs.forEach(t => t.plays());
+        await Promise.all(runs.map(t => t.plays()));
         await wait(1100);
         check('stream-speed: a speed picked while it reloads stays (1.25x, 1x), and so does SyncPlay\'s: nothing set, nothing judged', runs.map(t => t.video.playbackRate).join() === '1.25,1,1.07' && runs.every(t => t.player.sets.length === 1 && !checks(t.s.posts).length), runs.map(t => t.video.playbackRate + ' ' + checks(t.s.posts)).join(' | '));
         runs.forEach(t => t.s.w.close());
     });
     test('stream-speed', async check => {
-        // A change, then the next item starts (its own playbackstart sets the speed); a change that reloads nothing (the
-        // browser switching audio tracks itself, an HLS seek), then a reload 20 s later.
+        // The next item (playbackManager's play of its first stream: its playbackstart sets the speed), also while a
+        // reload still loads.
         const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed'])]);
-        const [next, nothing] = runs;
-        next.pm.setSubtitleStreamIndex(3);
-        next.pm.item = 'film2';
-        next.reload();
-        next.plays();
-        nothing.pm.seek(9000000000);
-        nothing.tick(20000);
-        nothing.reload();
-        nothing.plays();
-        await wait(20);
-        check('stream-speed: another item\'s start, or a reload 20 s after a change that reloaded nothing: left to Jellyfin', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length));
+        const [next, during] = runs;
+        next.player.play({ item: { Id: 'film2' } });
+        await next.plays();
+        during.reload();
+        during.player.play({ item: { Id: 'film2' } });
+        await during.plays(); // the reload's play ends as the next item's source replaces it
+        await during.plays();
+        check('stream-speed: the next item, even with a reload still loading: left to Jellyfin', runs.every(t => t.video.playbackRate === 1 && !t.player.sets.length));
         runs.forEach(t => t.s.w.close());
     });
     test('stream-speed', async check => {
-        // A second change during the first reload: each reload playing gets the speed again; then it is let go.
-        const t = await speedChanges(['stream-speed']);
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.reload();
-        t.pm.setAudioStreamIndex(2); // during the first reload, at 1x
-        t.plays(); // the first reload plays before the second has started
-        await wait(20);
-        check('stream-speed: the first reload playing gets 1.5x', t.video.playbackRate === 1.5 && t.player.sets.length === 1);
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: ...and the second change\'s reload too', t.video.playbackRate === 1.5 && t.player.sets.length === 2 && /an audio track change/.test(appliedDetails(t.s.w, 'stream-speed')[1]), appliedDetails(t.s.w, 'stream-speed').join());
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: ...then let go: a reload no change asked for is left alone', t.video.playbackRate === 1 && t.player.sets.length === 2);
-        t.s.w.close();
+        // Reloads in a row: one begun once the one before plays (at 1.5x again), one begun while it still loads (at 1x:
+        // its new source took the speed), and the retry after a reload that failed (onPlaybackError, through changeStream).
+        const runs = await Promise.all([1, 2, 3].map(() => speedChanges(['stream-speed'])));
+        const [after, during, retry] = runs;
+        await after.reloads();
+        await after.reloads();
+        during.reload();
+        during.reload();
+        await during.plays(); // the first one's play ends as the second's source replaces it
+        check('stream-speed: a reload begun while another loads: nothing set as the first one\'s play ends', during.video.playbackRate === 1 && !during.player.sets.length);
+        await during.plays();
+        retry.reload();
+        await retry.plays(false);
+        await retry.reloads();
+        check('stream-speed: after another, during another, or retrying a failed one: 1.5x again, once for each that played', after.player.sets.join() === '1.5,1.5' && during.player.sets.join() === '1.5' && retry.player.sets.join() === '1.5' && runs.every(t => t.video.playbackRate === 1.5), runs.map(t => t.player.sets.join()).join(' | '));
+        runs.forEach(t => t.s.w.close());
     });
     test('stream-speed', async check => {
-        // The player's error, which playbackManager retries with a transcode; an error of another object's.
-        const t = await speedChanges(['stream-speed']);
-        let heard = 0;
-        t.s.w.Events.on(t.player, 'error', () => { heard++; });
-        t.s.w.Events.trigger(t.s.w.ApiClient, 'error', [{}]);
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: another object\'s error: nothing kept', t.video.playbackRate === 1 && !t.player.sets.length);
-        t.video.playbackRate = 1.5;
-        t.s.w.Events.trigger(t.player, 'error', [{ type: 'mediadecodeerror' }]);
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: the retry after the player\'s error gets 1.5x again, and Jellyfin heard of the error', t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5' && heard === 1 && /a playback error/.test(appliedDetails(t.s.w, 'stream-speed')[0]), String(heard));
-        t.s.w.close();
-    });
-    test('stream-speed', async check => {
-        // With stream-position: one wrapper of each change, each fix with its own state (a seek drops only stream-position's).
+        // With stream-position, which wraps playbackManager's changes and the player's currentTime: each does its part.
         const t = await speedChanges(['stream-position', 'stream-speed']);
         t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
         t.reload();
         t.pm.setAudioStreamIndex(2); // during the reload: stream-position answers 8:26
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed with stream-position: each change ran once, at 8:26, and the reload plays at 1.5x', t.pm.changes.join() === 'quality,audio' && t.pm.reads.join() === '5060000000,5060000000' && t.video.playbackRate === 1.5 && appliedCount(t.s.w, 'stream-position') === 1 && appliedCount(t.s.w, 'stream-speed') === 1, t.pm.reads.join());
-        t.player.ms = 526000;
-        t.pm.setSubtitleStreamIndex(3);
-        t.pm.seek(9000000000);
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed with stream-position: a seek ends stream-position\'s kept position, not the speed kept for the reload', t.pm.changes.join() === 'quality,audio,subtitle,seek' && !t.player.__wcfCurrentTime && t.video.playbackRate === 1.5 && appliedCount(t.s.w, 'stream-speed') === 2);
+        await t.plays();
+        await t.reloads(); // the second change's
+        check('stream-speed with stream-position: both changes at 8:26, each reload playing at 1.5x', t.pm.reads.join() === '5060000000,5060000000' && t.video.playbackRate === 1.5 && t.player.sets.join() === '1.5,1.5' && appliedCount(t.s.w, 'stream-position') === 1 && appliedCount(t.s.w, 'stream-speed') === 2, t.pm.reads.join());
         t.s.w.close();
     });
     test('stream-speed', async check => {
-        // The audio player (an <audio>, no .videoPlayerContainer), a remote player, and the Android app's own player
-        // (ExoPlayer: no setPlaybackRate, no element): left alone, Jellyfin's change still made.
-        const runs = await Promise.all([speedChanges(['stream-speed']), speedChanges(['stream-speed']), speedChanges(['stream-speed'], { before: win => { win.NativeInterface = {}; } })]);
-        const [audio, remote, exo] = runs;
-        audio.s.doc.body.innerHTML = '<audio class="mediaPlayerAudio"></audio>';
-        const a = audio.s.doc.querySelector('audio');
-        a.playbackRate = 1.5;
-        audio.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        a.playbackRate = 1;
-        a.dispatchEvent(new audio.s.w.Event('loadstart'));
-        a.dispatchEvent(new audio.s.w.Event('playing'));
-        remote.player.isLocalPlayer = false;
-        const exoPlayer = { id: 'exoplayer', isLocalPlayer: true };
-        exo.pm.getCurrentPlayer = () => exoPlayer;
-        exo.s.doc.body.innerHTML = '';
-        [remote, exo].forEach(t => { t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 }); t.reload(); t.plays(); });
+        // Other players, as playbackManager announces playbackstart with them: the audio player, a remote one, the Android
+        // app's own (ExoPlayer); and the app with its Web player, jellyfin-web's own.
+        const app = win => { win.NativeInterface = {}; };
+        const others = await Promise.all([{ id: 'htmlaudioplayer' }, { id: 'chromecast', isLocalPlayer: false }, { id: 'exoplayer' }].map(player => speedChanges(['stream-speed'], { player, before: player.id === 'exoplayer' ? app : null })));
+        const web = await speedChanges(['stream-speed'], { before: app });
+        await Promise.all(others.concat(web).map(t => t.reloads()));
+        check('stream-speed: the audio player, a remote one and the app\'s own: their play untouched, nothing set', others.every(t => t.player.play === t.ownPlay && t.video.playbackRate === 1 && !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed')));
+        check('stream-speed: the app with its Web player: 1.5x again', web.video.playbackRate === 1.5 && web.player.sets.join() === '1.5');
+        others.concat(web).forEach(t => t.s.w.close());
+    });
+    test('stream-speed', async check => {
+        // jellyfin-web's internals differing: a player without getPlaybackRate, one whose getPlaybackRate fails, a play
+        // answering no promise, playbackstart without a player.
+        const runs = await Promise.all([{ getPlaybackRate: undefined }, { getPlaybackRate() { throw new Error('no element'); } }, { play() { this.loads.push({}); } }].map(player => speedChanges(['stream-speed'], { player })));
+        const [none, failing, noPromise] = runs;
+        let heard = 0;
+        none.s.w.Events.on(none.pm, 'playbackstart', () => { heard++; });
+        none.s.w.Events.trigger(none.pm, 'playbackstart', []);
+        await none.reloads();
+        await failing.reloads();
+        const answer = noPromise.reload();
         await wait(20);
-        check('stream-speed: the audio player, a remote player and the app\'s own player: nothing set, Jellyfin\'s change made', a.playbackRate === 1 && remote.video.playbackRate === 1 && runs.every(t => !t.player.sets.length && !appliedCount(t.s.w, 'stream-speed') && t.pm.changes.join() === 'quality'));
+        check('stream-speed: jellyfin-web\'s internals differing: Jellyfin\'s play and listeners run as they are, nothing set', none.player.play === none.ownPlay && heard === 1 && failing.player.play !== failing.ownPlay && answer === undefined && noPromise.player.loads.length === 1 && runs.every(t => !t.player.sets.length));
         runs.forEach(t => t.s.w.close());
-    });
-    test('stream-speed', async check => {
-        // jellyfin-web's internals differing: getPlayerState failing, no getCurrentPlayer answer.
-        const t = await speedChanges(['stream-speed']);
-        t.pm.getPlayerState = () => { throw new Error('no state'); };
-        t.pm.changeStream = function (name) { this.changes.push(name); };
-        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
-        t.pm.getCurrentPlayer = () => null;
-        t.pm.setAudioStreamIndex(1);
-        t.reload();
-        t.plays();
-        await wait(20);
-        check('stream-speed: playbackManager failing to answer: Jellyfin\'s changes made, nothing set', t.pm.changes.join() === 'quality,audio' && !t.player.sets.length);
-        t.s.w.close();
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)
