@@ -687,7 +687,7 @@
                                 <tr class="wcfFix" data-fix="stream-stop">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
-                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamStop"><span>Stop ignored right after a quality or audio change, or a seek</span></label>
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamStop"><span>Stop ignored during a quality, audio or subtitle change</span></label>
                                             <div class="fieldDescription checkboxFieldDescription">Pressing Stop while the video reloads for a quality, audio or subtitle change, or for a seek in a converted video, doesn't stop it: it plays on, or the player stays as if it were still playing.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
@@ -723,7 +723,7 @@
                                             <div class="fieldDescription checkboxFieldDescription">After stopping a song or book and playing something else within a second, the time stops moving, stopping later saves your place as the very start, and the volume may stay lower, until the page is reloaded.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>When music or a book stops, Jellyfin's player turns the volume down gently for under a second. If something else starts playing before that ends, the player is left thinking it is still stopping: it stops showing the time, saves your place as 0:00 whenever playback stops (a book loses its place), doesn't keep volume changes, and leaves the volume where it was cut. The fix finishes the stop for it and puts the volume back. Every browser, and the Android app with its Web player. Not reported to Jellyfin.</div>
+                                                <div>When music or a book stops, Jellyfin's player turns the volume down gently for under a second. If something else starts playing before that ends, the player is left thinking it is still stopping: it stops showing the time, saves your place as 0:00 whenever playback stops (a book loses its place), doesn't keep volume changes, and leaves the volume where it was cut. Pressing Stop again before it ends leaves the volume lower too. The fix finishes the stop for it and puts the volume back. Every browser, and the Android app with its Web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>
