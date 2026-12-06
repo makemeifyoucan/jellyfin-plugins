@@ -10,10 +10,11 @@
  *   data-w  the fix is off and Jellyfin runs as it is; when the bug shows up anyway it is reported, and the fix switches
  *           back on, on this device at once and on the server for every device.
  *
- * Layout: set-up; shared helpers (modes and the console, telling the server, the page, jellyfin-web's objects, Web
- * Audio); then one section per fix, in the settings page's order (Android, phones, TVs, computers, every device), each
- * ending with FIXES['<id>'], the function that installs its hooks; then the start, which calls those for the fixes that
- * are on, each on its own so one failing can't stop the others. playing-favorite and app-script-cache have no section:
+ * Layout: set-up; shared helpers (modes and the console, telling the server, the page, requests, waiting for
+ * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in the
+ * settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the function
+ * that installs its hooks; then the start, which calls those for the fixes that are on, each on its own so one failing
+ * can't stop the others. playing-favorite and app-script-cache have no section:
  * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
@@ -260,37 +261,6 @@
 
     // ================================================================== shared: the page
 
-    // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
-    // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
-    // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
-    // fails before a new one is chosen), with nothing loaded (networkState empty or no source).
-    function hasSource(el) {
-        if (!el) {
-            return false;
-        }
-        if (el.getAttribute && el.getAttribute('src')) {
-            return true;
-        }
-        return !!el.currentSrc && (el.networkState === 1 || el.networkState === 2); // NETWORK_IDLE, NETWORK_LOADING
-    }
-
-    // Whether it plays: media loaded, neither paused nor ended.
-    function elementPlays(el) {
-        return hasSource(el) && !el.paused && !el.ended;
-    }
-
-    // Whether an audio or video element on the page passes test (hasSource, elementPlays).
-    function anyMedia(test) {
-        return Array.prototype.some.call(document.querySelectorAll('audio, video'), test);
-    }
-
-    // Whether el is one of Jellyfin's own media elements: jellyfin-web's audio player's <audio class="mediaPlayerAudio">
-    // (htmlAudioPlayer createMediaElement) or its video player's <video class="htmlvideoplayer">. Another plugin's
-    // player plays in an element of its own, which the fixes leave alone.
-    function jellyfinMedia(el) {
-        return !!el && typeof el.matches === 'function' && el.matches('audio.mediaPlayerAudio, video.htmlvideoplayer');
-    }
-
     // One listener for the page coming back to the front (from another app, the app's own player, the lock screen).
     var visibleFns = null;
 
@@ -472,7 +442,7 @@
         return String(hash || '').replace(/^#!?/, '').split('?')[0];
     }
 
-    // ================================================================== shared: jellyfin-web's objects
+    // ================================================================== shared: requests
     // Requests made with XMLHttpRequest (jellyfin-web's SDK, and the dashboard's own): each fn(xhr, method, url) hears
     // of every request as it is opened, all through one wrapper of open().
     var xhrOpenFns = null;
@@ -686,6 +656,7 @@
         });
     }
 
+    // ================================================================== shared: waiting for jellyfin-web's objects
     // Calls fn as soon as window[name] is set: at once if it already is, else from the assignment itself (a one-off
     // setter that turns back into a plain property). Saves polling for globals jellyfin-web and the app set as they start.
     var waiting = {}; // name -> callbacks waiting for it (several fixes may wait for the same global)
@@ -742,6 +713,7 @@
         };
     }
 
+    // ================================================================== shared: playback: playbackManager, its players, media elements
     // jellyfin-web's playbackManager (foundPm, once found). The Android app hands it out as
     // NavigationHelper.playbackManager. Browsers don't expose it, but jellyfin-web's own components subscribe to its
     // events through window.Events (library pages, the header) before anyone can press play: the first object
@@ -805,6 +777,37 @@
 
     function jellyfinPlayer(player) {
         return !!player && !!player.isLocalPlayer && JELLYFIN_PLAYERS.indexOf(player.id) >= 0;
+    }
+
+    // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
+    // and still holds. currentSrc alone doesn't say: jellyfin-web empties an element by setting src to '' and removing the
+    // attribute (htmlMediaHelper's resetSrc, at every stop), and Chromium keeps the old address in currentSrc (an empty src
+    // fails before a new one is chosen), with nothing loaded (networkState empty or no source).
+    function hasSource(el) {
+        if (!el) {
+            return false;
+        }
+        if (el.getAttribute && el.getAttribute('src')) {
+            return true;
+        }
+        return !!el.currentSrc && (el.networkState === 1 || el.networkState === 2); // NETWORK_IDLE, NETWORK_LOADING
+    }
+
+    // Whether it plays: media loaded, neither paused nor ended.
+    function elementPlays(el) {
+        return hasSource(el) && !el.paused && !el.ended;
+    }
+
+    // Whether an audio or video element on the page passes test (hasSource, elementPlays).
+    function anyMedia(test) {
+        return Array.prototype.some.call(document.querySelectorAll('audio, video'), test);
+    }
+
+    // Whether el is one of Jellyfin's own media elements: jellyfin-web's audio player's <audio class="mediaPlayerAudio">
+    // (htmlAudioPlayer createMediaElement) or its video player's <video class="htmlvideoplayer">. Another plugin's
+    // player plays in an element of its own, which the fixes leave alone.
+    function jellyfinMedia(el) {
+        return !!el && typeof el.matches === 'function' && el.matches('audio.mediaPlayerAudio, video.htmlvideoplayer');
     }
 
     // Where playbackManager reads the player to be, in which item, and whether paused.
@@ -902,6 +905,7 @@
         return triggerWrapper;
     }
 
+    // ================================================================== shared: the query cache
     // jellyfin-web's query cache (TanStack Query, 12.x). Not a global: it is the `client` prop of the provider at the top
     // of the React tree rendered into #reactRoot. The container keeps the root fiber React made it with; the tree on
     // screen hangs off that fiber's FiberRoot (stateNode.current, which every render swaps), so the provider is found
@@ -1087,10 +1091,6 @@
         }
     }
 
-    function anyKey() {
-        return true;
-    }
-
     // Jellyfin is getting the query anew, or has marked it stale for that.
     function refreshing(q) {
         return q.state.isInvalidated || q.state.fetchStatus === 'fetching';
@@ -1119,12 +1119,6 @@
         }
         var place = /[?&]collectionType=livetv(&|$)/.test(window.location.hash) ? 'livetv' : key[3];
         return { view: (key[5] || 'movies') + ' - ' + place, type: key[5], settings: settings };
-    }
-
-    // Whether a library view is sorted by Random (its SortBy, as useGetItems tests it).
-    function randomView(view) {
-        var by = view && view.settings.SortBy;
-        return !!view && Array.isArray(by) && by.indexOf('Random') >= 0;
     }
 
     // fn(query, view, beforeView, observer) each time a library view's query gets an observer: LibraryProvider's one
@@ -1199,6 +1193,7 @@
         }
     }
 
+    // ================================================================== shared: the Chromecast player
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
     // the Android app). Not a global: it announces each CastPlayer it makes (one for each sign-in) with a
     // 'chromecastloaded' event on document, whose detail.player is the ChromecastPlayer that playbackManager knows and
@@ -4507,6 +4502,11 @@
         return (userData && userData.Played ? 1 : 0) + ':' + ((userData && userData.PlaybackPositionTicks) || 0);
     }
 
+    // userQueries' test for every query.
+    function anyKey() {
+        return true;
+    }
+
     // Each wanted item's watch state in the freshest of the user's cached answers that has it: id -> { state, at }.
     // wanted: keyed by their ids. The cache is gone through once for them all (marking a series played names every
     // episode).
@@ -4842,6 +4842,12 @@
     var randomSeen = false; // a Random view's options were made: before, no query is one this fix keeps or judges
     var randomRefreshing = false; // Jellyfin is handling a REFRESH_NEEDED
     var randomMarks = 0, randomMarksNow = 0; // Jellyfin's marks of a shown Random view: all of them; those of this task
+
+    // Whether a library view is sorted by Random (its SortBy, as useGetItems tests it).
+    function randomView(view) {
+        var by = view && view.settings.SortBy;
+        return !!view && Array.isArray(by) && by.indexOf('Random') >= 0;
+    }
 
     // A Random view's answer this fix keeps: fetched on this page since the last refresh asked for.
     function keptRandom(q) {
