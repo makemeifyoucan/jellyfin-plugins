@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -14,7 +15,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>What ffprobe says about one audio file.</summary>
 public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount);
 
-/// <summary>One chapter of the combined file, in milliseconds from its start.</summary>
+/// <summary>One chapter of a new file, in milliseconds from its start.</summary>
 public sealed record OutChapter(string Title, long StartMs, long EndMs);
 
 /// <summary>
@@ -22,6 +23,34 @@ public sealed record OutChapter(string Title, long StartMs, long EndMs);
 /// </summary>
 public static class FfTools
 {
+    // The encoders each ffmpeg has, by its path: asked once, as they only change with a new ffmpeg.
+    private static readonly ConcurrentDictionary<string, HashSet<string>> Encoders = new(StringComparer.Ordinal);
+
+    /// <summary>Whether the ffmpeg at <paramref name="ffmpeg"/> has the named encoder (libopus, libmp3lame, aac).</summary>
+    public static async Task<bool> HasEncoderAsync(string ffmpeg, string encoder, CancellationToken ct)
+    {
+        if (!Encoders.TryGetValue(ffmpeg, out var names))
+        {
+            var (code, stdout, _) = await RunAsync(ffmpeg, new[] { "-hide_banner", "-encoders" }, null, ct).ConfigureAwait(false);
+            if (code != 0)
+            {
+                return false;
+            }
+
+            // After the legend, one line per encoder: " A....D libopus    libopus Opus (codec opus)".
+            names = stdout.Split('\n')
+                .SkipWhile(l => !l.TrimStart().StartsWith("---", StringComparison.Ordinal))
+                .Skip(1)
+                .Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .Where(p => p.Length > 1)
+                .Select(p => p[1])
+                .ToHashSet(StringComparer.Ordinal);
+            Encoders[ffmpeg] = names;
+        }
+
+        return names.Contains(encoder);
+    }
+
     public static async Task<ProbeInfo?> ProbeAsync(string ffprobe, string file, CancellationToken ct)
     {
         var (code, stdout, _) = await RunAsync(

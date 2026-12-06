@@ -3282,9 +3282,7 @@
             items.push({ divider: true });
             items.push({ id: 'edit', name: L('EditMetadata', 'Edit metadata'), icon: 'edit' });
             items.push({ id: 'match', name: L('Identify', 'Identify'), icon: 'travel_explore' });
-            if (b.FileCount > 1) {
-                items.push({ id: 'combine', name: 'Combine into one file', icon: 'merge' });
-            }
+            items.push({ id: 'combine', name: combineTitle(b), icon: b.FileCount > 1 ? 'merge' : 'sync_alt' });
             items.push({ id: 'native', name: 'Open in Jellyfin', icon: 'open_in_new' });
         }
         return actionSheet({ items: items, anchor: anchor }).then(function (id) {
@@ -5419,18 +5417,82 @@
         return d;
     }
 
-    // ------------------------------------------------------------------ combine a multi-file book into one m4b (admins)
+    // ------------------------------------------------------------------ combine or convert a book's files (admins)
 
+    // The formats the server makes (its AudioFormat), each with what it means for the people listening.
+    var COMBINE_FORMATS = [
+        { id: 'aac', name: 'AAC (m4b)', short: 'AAC', file: 'm4b',
+            text: 'Plays on almost every device. The official Windows and macOS apps of Jellyfin Desktop can\'t play it, so the server converts it as it plays there.' },
+        { id: 'opus', name: 'Opus (m4b)', short: 'Opus', file: 'Opus m4b',
+            text: 'The smallest files for the same quality. Plays in browsers, the Android app and every Jellyfin Desktop app. Older iPhones, iPads and Macs (before iOS 17, or Safari 17 on a Mac) may need the server to convert it as it plays.' },
+        { id: 'mp3', name: 'MP3', short: 'MP3', file: 'MP3',
+            text: 'Plays everywhere, old devices included, but takes about 1.5 to 2 times the space of Opus for the same quality. Chapters are kept as MP3 chapter tags.' }
+    ];
+
+    function combineTitle(book) {
+        return book.FileCount > 1 ? 'Combine or convert' : 'Convert format';
+    }
+
+    // One option of a choice of one: Jellyfin's list item, with its radio icons.
+    function choiceRow(attr, value, on, label, text, aside, disabled) {
+        return '<button type="button" class="listItem listItem-button abp-choice" role="radio" aria-checked="' + !!on + '" ' + attr + '="' + esc(value) + '"' + (disabled ? ' disabled' : '') + '>' +
+            icon(on ? 'radio_button_checked' : 'radio_button_unchecked', 'listItemIcon listItemIcon-transparent') +
+            '<div class="listItemBody"><div class="listItemBodyText">' + esc(label) + '</div><div class="listItemBodyText secondary">' + esc(text) + '</div></div>' +
+            (aside ? '<div class="listItemAside secondary">' + esc(aside) + '</div>' : '') + '</button>';
+    }
+
+    // A book in several files can become one file, have each file converted, or both (one file in another format);
+    // a one-file book can be converted. Combining starts in the files' own format where they share Opus (copied, not
+    // re-encoded) and in AAC otherwise, as Combine always made; converting starts with no format picked.
     function openCombine(book) {
-        var d = formDialog('Combine into one file', '<div class="abp-combine"><div class="fieldDescription">Loading…</div></div>', 'abp-combine-dialog');
+        var title = combineTitle(book);
+        var d = formDialog(title, '<div class="abp-combine"><div class="fieldDescription">Loading…</div></div>', 'abp-combine-dialog');
         var box = d.el.querySelector('.abp-combine');
         var poll = null;
+        var last = null; // the server's last answer
+        var oneFile = null; // set from the first answer
+        var format = null;
+        var picked = false; // the admin picked the format (else it is the default)
+        var formatOf = function (id) { return COMBINE_FORMATS.filter(function (f) { return f.id === id; })[0] || null; };
+        var codecs = function () { return (last && last.Codecs) || []; };
+        var allIn = function (id) { return codecs().length > 0 && codecs().every(function (c) { return c === id; }); };
+        var usable = function (id) { return oneFile || !allIn(id); }; // converting files already in the format does nothing
+        var fallback = function () { return oneFile ? (allIn('opus') ? 'opus' : 'aac') : null; };
+        var form = function (s) {
+            var many = s.FileCount > 1;
+            var named = codecs().map(function (c) { var f = formatOf(c); return f ? f.short : c.toUpperCase(); }).join(' and ');
+            var html = '<p>This book is ' + (many ? s.FileCount + ' files' : 'one file') + (named ? ' (' + esc(named) + ')' : '') + '.</p>';
+            if (many && !s.CannotCombine) {
+                html += '<h2 class="sectionTitle">Files</h2><div class="itemsContainer vertical-list abp-choices" role="radiogroup" aria-label="Files">' +
+                    choiceRow('data-one', 'true', oneFile, 'One file', 'Combines the files into one, with chapters, tags and cover, so the book resumes and skips like a single file everywhere.') +
+                    choiceRow('data-one', 'false', !oneFile, 'Keep the files', 'Converts each file on its own. Files already in the format stay as they are.') +
+                    '</div>';
+            }
+            html += '<h2 class="sectionTitle">Format</h2><div class="itemsContainer vertical-list abp-choices" role="radiogroup" aria-label="Format">' +
+                COMBINE_FORMATS.map(function (f) {
+                    return choiceRow('data-format', f.id, format === f.id, f.name, f.text, allIn(f.id) ? 'Current' : '', !usable(f.id));
+                }).join('') + '</div>';
+            var f = formatOf(format);
+            html += '<p class="fieldDescription">' + (oneFile ? 'Files all in that format already are joined without re-encoding. ' : '') +
+                (many ? 'The originals are kept in a hidden folder until you delete them, and everyone\'s progress, bookmarks, speed and voice boost move to the new ' + (oneFile ? 'file.' : 'files.')
+                    : 'The original is kept in a hidden folder until you delete it, and everyone\'s progress, bookmarks, speed and voice boost move to the new file.') + '</p>' +
+                '<button type="button" class="raised button-submit block emby-button" data-act="combine"' + (f ? '' : ' disabled') + '>' +
+                    esc(!f ? 'Pick a format' : oneFile ? 'Combine into one ' + f.file : 'Convert to ' + f.short) + '</button>';
+            return html;
+        };
         var show = function (s) {
             if (d.closed) {
                 clearInterval(poll);
                 return;
             }
+            last = s;
             var busy = s.State === 'queued' || s.State === 'running' || s.State === 'verifying';
+            if (oneFile === null) {
+                oneFile = s.FileCount > 1 && !s.CannotCombine;
+            }
+            if (!picked) {
+                format = fallback();
+            }
             var html = '';
             if (busy) {
                 html += '<p>' + esc(s.Message || 'Working…') + '</p>' +
@@ -5439,13 +5501,11 @@
             } else if (s.State === 'done' || s.State === 'failed') {
                 html += '<p' + (s.State === 'failed' ? ' class="abp-error"' : '') + '>' + esc(s.Message || '') + '</p>';
             }
-            if (!busy && s.CannotCombine) {
-                html += '<p class="fieldDescription">' + esc(s.CannotCombine) + '</p>';
+            if (!busy && s.CannotConvert) {
+                html += '<p class="fieldDescription">' + esc(s.CannotConvert) + '</p>';
             }
-            if (!busy && !s.CannotCombine && s.State !== 'done') {
-                html += '<p>This book is ' + s.FileCount + ' files. Combining makes one m4b with chapters, tags and cover, so it resumes and skips like a single file everywhere.</p>' +
-                    '<p class="fieldDescription">AAC files are joined without re-encoding; MP3s are converted to AAC. The originals are kept in a hidden folder until you delete them, and everyone\'s progress and bookmarks move to the new file.</p>' +
-                    '<button type="button" class="raised button-submit block emby-button" data-act="combine">Combine into one m4b</button>';
+            if (!busy && !s.CannotConvert && s.State !== 'done') {
+                html += form(s);
             }
             if (s.OriginalFiles > 0) {
                 html += '<p class="fieldDescription" style="margin-top:2em;">Original files kept: ' + s.OriginalFiles + ' (' + (s.OriginalBytes / 1073741824).toFixed(2) + ' GB).</p>' +
@@ -5458,25 +5518,54 @@
                 clearInterval(poll);
                 poll = null;
                 if (s.State === 'done') {
-                    toast('Combined. Jellyfin will pick up the new file shortly.');
+                    toast(oneFile ? 'Combined. Jellyfin will pick up the new file shortly.' : 'Converted. Jellyfin will pick up the change shortly.');
                 }
             }
         };
         d.onClose = function () { clearInterval(poll); };
         box.addEventListener('click', function (e) {
+            var row = e.target.closest('.abp-choice');
+            if (row) {
+                var which = row.hasAttribute('data-one') ? 'data-one' : 'data-format';
+                var value = row.getAttribute(which);
+                if (which === 'data-one') {
+                    oneFile = value === 'true';
+                    picked = picked && usable(format);
+                } else {
+                    format = value;
+                    picked = true;
+                }
+                show(last);
+                var again = box.querySelector('[' + which + '="' + value + '"]'); // the list is drawn anew: keep the keyboard's place
+                if (again) {
+                    again.focus();
+                }
+                return;
+            }
             var act = e.target.closest('[data-act]');
             if (!act) {
                 return;
             }
             if (act.getAttribute('data-act') === 'combine') {
-                confirmDialog({ title: 'Combine into one file', text: 'Combine the files of "' + book.Title + '" into one m4b? This can take a few minutes for MP3 books.', confirmText: 'Combine' }).then(function (ok) {
+                var f = formatOf(format);
+                var many = last.FileCount > 1;
+                if (!f) {
+                    return;
+                }
+                var text = oneFile ? 'Combine the files of "' + book.Title + '" into one ' + f.file + '?'
+                    : 'Convert ' + (many ? 'the files of "' + book.Title + '"' : '"' + book.Title + '"') + ' to ' + f.short + '?';
+                confirmDialog({ title: title, text: text + (oneFile && allIn(f.id) ? '' : ' This can take a few minutes.'), confirmText: oneFile ? 'Combine' : 'Convert' }).then(function (ok) {
                     if (!ok) {
                         return;
                     }
                     act.disabled = true;
-                    api.post('Books/' + book.Id + '/Combine').then(show, function () {
-                        toast('Could not start (is the book playing?)');
-                        act.disabled = false;
+                    api.post('Books/' + book.Id + '/Combine', null, { OneFile: oneFile, Format: f.id }, true).then(show, function (r) {
+                        // Jellyfin's ApiClient rejects with the response, which says why.
+                        var why = r && typeof r.json === 'function' ? r.json().then(function (j) { return j && j.Message; }, function () { return null; }) : Promise.resolve(null);
+                        why.then(function (message) {
+                            toast(message || 'Could not start (is the book playing?)');
+                            act.disabled = false;
+                        });
                     });
                 });
             } else if (act.getAttribute('data-act') === 'delete-originals') {

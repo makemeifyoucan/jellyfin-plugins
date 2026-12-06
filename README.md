@@ -157,6 +157,13 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   line of the player's own text names it: Jellyfin's Material `cast` icon at 1.3em in `--jf-palette-text-secondary`,
   then the device's name as Jellyfin's cast menu gives it ("Chrome"), with "Playing on Chrome" as its tooltip. No
   colour of its own: Jellyfin's cast button in the header already shows the connection in the accent.
+- **A choice of one, with descriptions** (DogEar's *Combine or convert*): Jellyfin's own radio (`emby-radio`) loads
+  only with the pages that use it and has no line for a description, so each option is a `listItem listItem-button`
+  with `role="radio"` and `aria-checked`, in a `role="radiogroup"` under an `h2.sectionTitle`: Jellyfin's Material
+  `radio_button_checked` / `radio_button_unchecked` icon (checked in the accent), the label in `listItemBodyText`, its
+  description in `listItemBodyText secondary`, and the value in use named in `listItemAside` ("Current"). An option
+  that can't be picked is `disabled` and faded with `opacity: .7`. With no sensible default nothing is picked, and the
+  action button says what's missing ("Pick a format") until something is.
 
 ## Licence
 

@@ -558,6 +558,33 @@ button.abp-card {
     margin: 1em 0 0.5em;
 }
 
+/* Combine or convert: a choice of one, as Jellyfin's list items with its radio icons. The icon sits by the option's
+   name, not halfway down its description; the one picked is in the accent, like a checked switch. */
+.abp-choices {
+    margin-bottom: 1.5em;
+}
+
+.abp-choice {
+    align-items: flex-start;
+}
+
+.abp-choice .listItemIcon {
+    margin-top: 0.75em;
+}
+
+.abp-choice[aria-checked="true"] .listItemIcon {
+    color: var(--abp-accent);
+}
+
+.abp-choice .listItemAside {
+    padding: 0.95em 0.5em 0 0;
+}
+
+.abp-choice:disabled {
+    opacity: 0.7;
+    cursor: default;
+}
+
 .abp-error {
     color: var(--jf-palette-error-light, #f44336);
 }
