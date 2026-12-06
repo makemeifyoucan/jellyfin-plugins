@@ -371,21 +371,6 @@ public sealed class DiagnosticsRequest
     public string[]? Events { get; set; }
 }
 
-public sealed class NowPlayingDto
-{
-    public bool IsPlaying { get; set; }
-
-    public Guid? ItemId { get; set; }
-
-    public long PositionTicks { get; set; }
-
-    public bool IsPaused { get; set; }
-
-    public Guid? BookId { get; set; }
-
-    public int FileIndex { get; set; }
-}
-
 public sealed class ClientConfigDto
 {
     public int SkipBackSeconds { get; set; }

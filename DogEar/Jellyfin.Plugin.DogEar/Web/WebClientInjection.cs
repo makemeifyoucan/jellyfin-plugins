@@ -20,10 +20,11 @@ namespace Jellyfin.Plugin.DogEar.Web;
 /// Adds the player to jellyfin-web as it is served, so nothing on disk changes: it survives container rebuilds and
 /// server updates, and the Android app (which loads the same page) gets it too.
 /// <list type="bullet">
-/// <item>index.html gets the player's script and stylesheet.</item>
-/// <item>config.json gets <see cref="BridgePluginName"/> in its plugin list. jellyfin-web then constructs the plugin's
-/// tiny bridge class like any of its own plugins and hands it its playbackManager, so the player can play, stop and
-/// seek on the device directly in a browser too, instead of through the server and back over the websocket.</item>
+/// <item>index.html gets DogEar's scripts (its audio player, then the rest) and stylesheet.</item>
+/// <item>config.json gets <see cref="PlayerPluginName"/> in its plugin list. jellyfin-web then constructs DogEar's audio
+/// player like any of its own plugins and adds it to its players, so books play in it with jellyfin-web's queue,
+/// progress reports, lock screen and remote control, and the page plays, stops and seeks on the device directly
+/// instead of through the server and back over the websocket.</item>
 /// </list>
 /// The edited files go out as Jellyfin's own would: compressed by Jellyfin's response compression as the device asks, with
 /// an ETag, and as a 304 to a device that has them already.
@@ -31,7 +32,7 @@ namespace Jellyfin.Plugin.DogEar.Web;
 public sealed class WebClientInjectionStartupFilter : IStartupFilter
 {
     /// <summary>The name jellyfin-web looks up on <c>window</c> (see its pluginManager.loadPlugin).</summary>
-    public const string BridgePluginName = "AudiobooksBridge";
+    public const string PlayerPluginName = "DogEarPlayer";
 
     private readonly ILogger<WebClientInjectionStartupFilter> _logger;
 
@@ -65,8 +66,8 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
     }
 
     /// <summary>
-    /// Inserts the tags ahead of jellyfin-web's own scripts in &lt;head&gt;, so the bridge exists before jellyfin-web
-    /// loads its plugins (both are deferred and run in page order). Falls back to before &lt;/head&gt; or &lt;/body&gt;.
+    /// Inserts the tags ahead of jellyfin-web's own scripts in &lt;head&gt;, so the player exists before jellyfin-web
+    /// loads its plugins (all are deferred and run in page order). Falls back to before &lt;/head&gt; or &lt;/body&gt;.
     /// Pure, for tests.
     /// </summary>
     public static string Inject(string html, string version)
@@ -78,6 +79,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
 
         // Relative to /web/ so it works with any BaseUrl and behind any reverse proxy path.
         var tags = $"<link rel=\"stylesheet\" href=\"../Audiobooks/Client/audiobooks.css?v={version}\">"
+            + $"<script defer src=\"../Audiobooks/Client/player.js?v={version}\"></script>"
             + $"<script defer src=\"../Audiobooks/Client/audiobooks.js?v={version}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
@@ -91,7 +93,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
     }
 
     /// <summary>
-    /// Adds the bridge to config.json's plugin list. Leaves anything it can't parse as it is. Pure, for tests.
+    /// Adds DogEar's player to config.json's plugin list. Leaves anything it can't parse as it is. Pure, for tests.
     /// </summary>
     public static string InjectConfig(string json)
     {
@@ -107,12 +109,12 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
                 return json; // jellyfin-web falls back to its built-in list, which this can't extend
             }
 
-            if (plugins.Any(p => p is JsonValue v && v.TryGetValue<string>(out var s) && s == BridgePluginName))
+            if (plugins.Any(p => p is JsonValue v && v.TryGetValue<string>(out var s) && s == PlayerPluginName))
             {
                 return json;
             }
 
-            plugins.Add(BridgePluginName);
+            plugins.Add(PlayerPluginName);
             return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         }
         catch (JsonException)

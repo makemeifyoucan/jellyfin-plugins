@@ -29,7 +29,12 @@ public sealed class ClientController : AudiobooksControllerBase
     {
     }
 
-    /// <summary>The injected player script.</summary>
+    /// <summary>DogEar's audio player, the plugin jellyfin-web makes from config.json.</summary>
+    [HttpGet("Client/player.js")]
+    [AllowAnonymous]
+    public ActionResult GetPlayer() => Resource("player.js", "application/javascript");
+
+    /// <summary>The injected script: DogEar's pages and controls.</summary>
     [HttpGet("Client/audiobooks.js")]
     [AllowAnonymous]
     public ActionResult GetScript() => Resource("audiobooks.js", "application/javascript");
