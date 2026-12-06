@@ -801,7 +801,8 @@ function jellyfinBar(w, pm, player) {
         const player = doc.querySelector('.abp-player');
         check('absolute timeline not doubled', player.querySelector('.abp-t-el').textContent === '2:30', player.querySelector('.abp-t-el').textContent);
         check('absolute timeline percent', player.querySelector('.abp-book-left').textContent.startsWith('42%'), player.querySelector('.abp-book-left').textContent);
-        // A seek: a new stream from 20:00, whose clock starts at 0 this time.
+        // A seek: a new stream from 20:00 (transcoded too), whose clock starts at 0 this time.
+        w.__t.pmOptions.answer = () => 'Transcode';
         w.__t.pm.seek(20 * MIN);
         await wait(300);
         playTo(w, hub.element(), 5);
