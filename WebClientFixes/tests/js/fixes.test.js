@@ -5962,11 +5962,14 @@ function fakePm(extra = {}) {
     // function: called with the query). setData puts an answer in (setQueryData: now, valid). invalidateQueries marks
     // what its filters pick stale and fetches again those an enabled observer watches, unless an observer's staleTime is
     // 'static' (isStatic). hydrate(saved): the persister's restore, building each query not cached with its saved state.
-    // observe(render): useQuery's observer: setOptions makes the options, builds the query, moves onto it if it is another
-    // (observerRemoved from the one before, observerAdded; the first: mounting) and fetches it there if stale and enabled;
-    // each change of its query renders again (render). shape 'other': a cache whose methods the script doesn't know (build
-    // and defaultQueryOptions under other names). invalidations: what invalidateQueries was called with; cancelled: the
-    // queries whose fetch was cancelled.
+    // observe(render): useQuery's observer, made once: at each render optimistic(observer, options) makes the options and
+    // asks it for the result to show (getOptimisticResult, which builds that render's query and keeps what it shows:
+    // getCurrentResult); in the effect after it, setOptions makes the options, builds the query, moves onto it if it is
+    // another (getCurrentQuery: the one it is on; observerRemoved from the one before, observerAdded; the first:
+    // mounting) and fetches it there if stale and enabled; each change of its query renders again (render). shape
+    // 'other': a cache whose methods the script doesn't know (build, defaultQueryOptions and the observer's
+    // getOptimisticResult and getCurrentQuery under other names). invalidations: what invalidateQueries was called with;
+    // cancelled: the queries whose fetch was cancelled.
     function libraryQueries(now, shape) {
         const queries = new Map(), listeners = [], invalidations = [], cancelled = [];
         const defaults = { queries: { staleTime: 60000, gcTime: 86400000 } };
@@ -6061,14 +6064,29 @@ function fakePm(extra = {}) {
             client.optionsOf = client.defaultQueryOptions;
             delete client.defaultQueryOptions;
         }
+        cache.jellyfinBuild = cache.build;
         const make = o => (client.defaultQueryOptions || client.optionsOf).call(client, o);
         const build = (o, state) => (cache.build || cache.make).call(cache, client, o, state);
         client.hydrate = saved => saved.forEach(d => {
             if (!queries.get(hashKey(d.queryKey))) { build({ queryKey: d.queryKey, queryHash: hashKey(d.queryKey) }, d.state); }
         });
-        client.optimistic = o => build(make(o)); // useQuery's render: getOptimisticResult builds the query
+        client.optimistic = (ob, o) => (ob.getOptimisticResult || ob.optimisticResult).call(ob, make(o));
         client.observe = render => {
-            const ob = { options: {}, query: null };
+            const ob = { options: {}, query: null, result: undefined };
+            ob.getOptimisticResult = o => {
+                const q = build(o);
+                ob.result = { data: q.state.data };
+                return q;
+            };
+            ob.getCurrentQuery = () => ob.query;
+            ob.getCurrentResult = () => ob.result;
+            ob.jellyfins = { getOptimisticResult: ob.getOptimisticResult };
+            if (shape === 'other') {
+                ob.optimisticResult = ob.getOptimisticResult;
+                ob.currentQuery = ob.getCurrentQuery;
+                delete ob.getOptimisticResult;
+                delete ob.getCurrentQuery;
+            }
             ob.setOptions = o => {
                 ob.options = make(o);
                 const q = build(ob.options), prev = ob.query;
@@ -6087,7 +6105,8 @@ function fakePm(extra = {}) {
     }
     // The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
     // observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
-    // id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages). The page loads on the home screen (the
+    // id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages; '<view type> - livetv' at an opts.hash
+    // with collectionType=livetv, Live TV from the menu). The page loads on the home screen (the
     // view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
     // there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
     // has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
@@ -6100,8 +6119,10 @@ function fakePm(extra = {}) {
     // (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
     // which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
     // it does at REFRESH_NEEDED (refresh). opts.jellyfinStatic: a Jellyfin whose library query has a staleTime 'static'
-    // of its own when sorted by Random. opts.saved: view settings saved before the page loaded. restore(id, type,
-    // settings, ids, ago): an answer saved before the page loaded (ago ms before now), restored by the persister.
+    // of its own when sorted by Random. opts.saved: view settings saved before the page loaded. opts.late: the observer
+    // mounting before the script finds the query cache (React running its effects in the task that filled #reactRoot).
+    // restore(id, type, settings, ids, ago): an answer saved before the page loaded (ago ms before now), restored by the
+    // persister.
     const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
     const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
     const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
@@ -6112,6 +6133,7 @@ function fakePm(extra = {}) {
         let clock = 5000000, shuffles = 0;
         const handlers = [], shows = [], fetches = [], played = {};
         const s = await setup(fixes, {
+            hash: opts.hash,
             before: win => {
                 win.document.body.innerHTML = '<div id="reactRoot"></div>';
                 win.Date.now = () => clock;
@@ -6133,7 +6155,7 @@ function fakePm(extra = {}) {
             const answer = items(ids);
             return new Promise(r => setTimeout(() => r(answer), 1));
         };
-        const storeKey = (id, type) => (type || 'movies') + ' - ' + id;
+        const storeKey = (id, type) => (type || 'movies') + ' - ' + (/[?&]collectionType=livetv(&|$)/.test(w.location.hash) ? 'livetv' : id);
         const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
         const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
         let settings = read(page.id, page.type), observer = null;
@@ -6143,23 +6165,31 @@ function fakePm(extra = {}) {
             const id = page.id, type = page.type, these = settings;
             const o = { queryKey: viewKey(id, type, these), queryFn: () => ask(id, these), refetchOnWindowFocus: false, enabled: !!type };
             if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
-            const q = client.optimistic(o);
+            const q = client.optimistic(observer, o);
             if (type) { shows.push(show(q)); }
             observer.setOptions(o);
         };
+        const mount = () => {
+            observer = client.observe(() => render());
+            render(settings);
+        };
+        if (opts.late) {
+            mount();
+        }
         renderReact(w, client);
         await wait(20);
         const jellyfin = () => client.invalidateQueries(opts.skipRandom
             ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
         handlers.push(jellyfin);
         w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
-        observer = client.observe(() => render());
-        render(settings);
+        if (!opts.late) {
+            mount();
+        }
         await wait(20);
         const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
         const label = q => q.queryKey[3] + ' ' + q.queryKey[6].libraryViewSettings.SortBy.join(',');
         return {
-            s, w, client, shows, fetches, step, page,
+            s, w, client, shows, fetches, step, page, observer: () => observer,
             go: (id = null, type = undefined) => step(() => {
                 const changed = storeKey(id, type) !== storeKey(page.id, page.type);
                 page.id = id;
@@ -6196,7 +6226,8 @@ function fakePm(extra = {}) {
     };
     test('library-flash', async check => {
         const p = await libraryPage(['library-flash']);
-        check('0.19 library-flash: the query cache found from the React root, its build wrapped', p.w.__webClientFixes.found.queryClient === true && p.client.getQueryCache().hasOwnProperty('build'));
+        check('0.19 library-flash: the query cache found from the React root; LibraryProvider\'s observer found, its getOptimisticResult hooked, the cache\'s build Jellyfin\'s',
+            p.w.__webClientFixes.found.queryClient === true && p.observer().getOptimisticResult !== p.observer().jellyfins.getOptimisticResult && p.client.getQueryCache().build === p.client.getQueryCache().jellyfinBuild);
         await p.go('X', 'movies');
         check('0.19 library-flash: a library entered with nothing saved: the spinner, then its items by name, nothing dropped', p.shows.join() === 'spinner,spinner,abcdef' && p.fetches.join() === 'X SortName' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
         await p.sort({ SortBy: ['DateCreated'] });
@@ -6250,6 +6281,24 @@ function fakePm(extra = {}) {
         check('0.19 library-flash: an answer by name restored as the page loads (hydrate) is not dropped as it is restored', p.cached('X', 'movies', viewDefaults()) && p.cached('X', 'movies', viewDefaults()).state.data && appliedCount(p.w, 'library-flash') === 0);
         await p.go('X', 'movies');
         check('0.19 library-flash: ...but as the library is entered with the home screen\'s settings', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1 && checks(p.s.posts).join() === 'library-flash:bug', `${p.shows} ${checks(p.s.posts)}`);
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // LibraryProvider's observer subscribed before the script found the query cache: found among the cache's queries
+        // as the cache is found, so the page's first library visit, an answer by name restored, is repaired too.
+        const p = await libraryPage(['library-flash'], { saved: { 'movies - X': byDate }, late: true });
+        p.restore('X', 'movies', viewDefaults(), LIBRARY_ITEMS, 30000);
+        await p.go('X', 'movies');
+        check('0.19 library-flash: the observer subscribed before the cache was found: the first library visit repaired', p.shows.join() === 'spinner,spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
+        p.w.close();
+    });
+    test('library-flash', async check => {
+        // Live TV from the menu (collectionType=livetv): its views' settings are kept under '<view type> - livetv'
+        // (useCurrentTab's settings key), not under the library id (none there).
+        const p = await libraryPage(['library-flash'], { hash: '#/livetv?collectionType=livetv', saved: { 'channels - livetv': byDate } });
+        p.restore(null, 'channels', viewDefaults(), LIBRARY_ITEMS, 30000);
+        await p.go(null, 'channels');
+        check('0.19 library-flash: Live TV\'s Channels, its settings saved under \'channels - livetv\': repaired', p.shows.join() === 'spinner,spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
         p.w.close();
     });
     test('library-flash', async check => {
@@ -7464,31 +7513,42 @@ function fakePm(extra = {}) {
     });
 
     // ================================================================ movie-posters (jellyfin-web #8485)
-    // The modern layout's library page (ItemsView.tsx): a movies library's Movies tab at #/movies?topParentId=lib1, its
-    // view settings in localStorage ('movies - lib1', JSON, as usehooks-ts keeps them), the user's landing tab beside
-    // them ('u1-landing-lib1'), the router's HISTORY_UPDATE on document through Events.trigger (go() changes the URL first,
-    // as the router does). draw(shape, ratios) puts in the cards setCardData gave that shape (one per item, its id in
-    // data-id), with the library query's answer in the query cache, and sends each the animationstart the script's style
+    // The modern layout's library page (ItemsView.tsx) with LibraryProvider's one observer (libraryQueries, above):
+    // go(id, type, image) renders the provider on a library's view, as a tab, a library or the view's settings change
+    // (view type 'movies': a movies library's Movies tab; image: the image type in its settings, none by default; go():
+    // off the library pages). opts.view: its first render's view (the provider mounting; lib1's Movies tab by default);
+    // opts.noProvider: no LibraryProvider (Jellyfin's legacy app: the legacy and TV layouts). draw(shape, ratios) gives
+    // the provider those items as its query's answer (it renders them; o.noAnswer: it doesn't) and puts in the cards
+    // setCardData gave that shape (one per item, its id in data-id), sending each the animationstart the script's style
     // animations would: jsdom runs no animations, so a card gets one where a rule of the script's with an animation
     // matches it. card.scss's own sizes are on the page, so the padders' computed padding is the cascade's.
-    const MOVIES = '#/movies?topParentId=lib1&collectionType=movies';
     const moviesPage = async (fixes, opts = {}) => {
         const s = await setup(fixes, {
-            hash: opts.hash || MOVIES,
+            hash: '#/movies?topParentId=lib1&collectionType=movies',
             before: win => {
                 win.document.body.innerHTML = '<div id="reactRoot"></div><div class="itemsContainer vertical-wrap"></div>';
                 const st = win.document.createElement('style');
                 st.textContent = '.cardPadder-square { padding-bottom: 100%; } .cardPadder-portrait { padding-bottom: 150%; } .squareCard { width: 50%; } .portraitCard { width: 33.333333333333333%; }';
                 win.document.head.appendChild(st);
-                win.document.documentElement.classList.add('layout-' + (opts.layout || 'desktop'));
-                Object.keys(opts.store || {}).forEach(k => win.localStorage.setItem(k, opts.store[k]));
-                win.ApiClient.getCurrentUserId = () => (opts.user === undefined ? 'u1' : opts.user);
-                if (!opts.lateEvents) { win.Events = jellyfinEvents(); }
+                win.document.documentElement.classList.add('layout-desktop');
             }
         });
         const { w, doc } = s;
-        const client = fakeQueryClient(() => Date.now());
+        const client = libraryQueries(() => Date.now());
         renderReact(w, client);
+        await wait(20);
+        let view = opts.view || ['lib1', 'movies'], observer = null;
+        const render = () => {
+            const [id, type, image] = view;
+            const settings = Object.assign(viewDefaults(), image ? { ImageType: image } : {});
+            const o = { queryKey: ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }], queryFn: () => new Promise(() => {}), enabled: !!type };
+            client.optimistic(observer, o);
+            observer.setOptions(o);
+        };
+        if (!opts.noProvider) {
+            observer = client.observe(render);
+            render();
+        }
         const grid = doc.querySelector('.itemsContainer');
         const animate = card => {
             const rules = [...fixStyles(doc).join('\n').matchAll(/^([^{}\n]+) \{ animation: ([\w-]+) 1ms; \}$/gm)];
@@ -7501,19 +7561,17 @@ function fakePm(extra = {}) {
         };
         const draw = async (shape, ratios, o = {}) => {
             const items = ratios.map((r, i) => ({ Id: 'm' + (i + 1), Type: 'Movie', PrimaryImageAspectRatio: r || undefined }));
-            if (!o.noQuery) {
-                const key = ['User', 'u1', 'Items', 'lib1', 'ViewByType', 'movies', { itemType: ['Movie'], libraryViewSettings: { ImageType: 'Primary' } }];
-                await client.fetchQuery({ queryKey: key, queryFn: () => ({ Items: items, TotalRecordCount: items.length }), staleTime: 0 });
+            if (observer && !o.noAnswer) {
+                observer.getCurrentQuery().setData({ Items: items, TotalRecordCount: items.length });
             }
             grid.innerHTML = items.map(it => '<div class="card ' + shape + 'Card card-hoverable card-withuserdata" data-id="' + it.Id + '" data-type="' + (o.type || 'Movie') + '">' +
                 '<div class="cardBox cardBox-bottompadded"><div class="cardScalable"><div class="cardPadder cardPadder-' + shape + '"></div></div></div></div>').join('');
             grid.querySelectorAll('.card').forEach(animate);
             await wait(5);
         };
-        // The router moving to another page: the URL first, then its state sent to its subscribers.
-        const go = hash => {
-            w.history.pushState(null, '', hash);
-            w.Events.trigger(doc, 'HISTORY_UPDATE', [{ location: { pathname: hash.slice(1).split('?')[0] }, historyAction: 'PUSH' }]);
+        const go = (id = null, type = undefined, image = undefined) => {
+            view = [id, type, image];
+            render();
         };
         const html = () => doc.documentElement.classList;
         const padding = () => w.getComputedStyle(grid.querySelector('.cardPadder')).paddingBottom;
@@ -7526,8 +7584,8 @@ function fakePm(extra = {}) {
         const squares = '.wcf-movie-posters.wcf-movies-tab .card.squareCard[data-type="Movie"]';
         check('movie-posters: the rules: a poster\'s padder for square Movie cards on the tab, and under 31.25em a poster\'s width', st.includes(squares + ' .cardPadder-square { padding-bottom: 150%; }') &&
             st.includes('@media not all and (min-width: 31.25em) { ' + squares + ' { width: 33.333333333333333%; } }'), st);
-        check('movie-posters: square Movie cards noticed through an animation of the tab\'s; poster cards only while checking', /\.wcf-movies-tab \.card\.squareCard\[data-type="Movie"\] \{ animation: wcf-movie-square 1ms; \}/.test(st) && !/wcf-movie-poster\b/.test(st), st);
-        check('movie-posters: on the Movies tab, with nothing saved (Primary): both classes on <html>', m.html().contains('wcf-movie-posters') && m.html().contains('wcf-movies-tab'), m.html().value);
+        check('movie-posters: square Movie cards noticed through an animation of the tab\'s; poster cards only while checking', /\.wcf-movies-tab \.card\.squareCard\[data-type="Movie"\] \{ animation: wcf-movie-drawn 1ms; \}/.test(st) && !/portraitCard/.test(st), st);
+        check('movie-posters: LibraryProvider on a movies library\'s Movies tab, no image type in its settings (Primary): both classes on <html>, as its observer is found', m.html().contains('wcf-movie-posters') && m.html().contains('wcf-movies-tab'), m.html().value);
         await m.draw('square', [1, 1, 0.667]);
         check('movie-posters: Jellyfin\'s square cards get a poster\'s padder', m.padding() === '150%', m.padding());
         check('movie-posters: counted once for the batch, nothing told (fix mode)', m.count() === 1 && appliedDetails(m.w, 'movie-posters')[0] === 'drew 3 movies on the Movies tab as posters, not squares' && !checks(m.posts).length, JSON.stringify(m.w.__webClientFixes.log));
@@ -7540,88 +7598,67 @@ function fakePm(extra = {}) {
         m.w.close();
     });
     test('movie-posters', async check => {
-        // Moving around: Jellyfin's own HISTORY_UPDATE listeners (the app router's history) still hear every change.
-        const m = await moviesPage(['movie-posters'], { hash: '#/home' });
-        const heard = [];
-        m.w.Events.on(m.doc, 'HISTORY_UPDATE', (e, state) => heard.push(state.location.pathname));
+        // Moving around: LibraryProvider renders each page's view, and the class follows it before React draws the cards.
+        const m = await moviesPage(['movie-posters'], { view: [null, undefined] });
         check('movie-posters: elsewhere (home): the tab class off', !m.html().contains('wcf-movies-tab') && m.html().contains('wcf-movie-posters'));
-        m.go(MOVIES);
-        check('movie-posters: the router reaching the Movies tab puts it on, before the page is drawn', m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies');
+        check('movie-posters: the provider rendering the Movies tab puts it on, before the cards are drawn', m.html().contains('wcf-movies-tab'));
         await m.draw('square', [1, 1]);
         check('movie-posters: ...and its square cards get posters', m.padding() === '150%' && m.count() === 1, m.padding());
-        m.go(MOVIES + '&tab=3');
-        check('movie-posters: another tab (Collections, tab=3): off', !m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'collections');
+        check('movie-posters: another tab (Collections): off', !m.html().contains('wcf-movies-tab'));
         await m.draw('square', [1, 1]);
         check('movie-posters: ...its square movie cards left alone, not counted', m.padding() === '100%' && m.count() === 1, m.padding());
-        m.go(MOVIES + '&tab=0');
-        check('movie-posters: the Movies tab chosen (tab=0): on', m.html().contains('wcf-movies-tab'));
-        m.go('#/tv?topParentId=lib2&collectionType=tvshows');
-        check('movie-posters: another library\'s page: off', !m.html().contains('wcf-movies-tab'));
-        m.go('#/movies?topParentId=lib2&collectionType=movies&tab=2');
-        check('movie-posters: another movies library\'s Favorites tab: off', !m.html().contains('wcf-movies-tab'));
-        check('movie-posters: Jellyfin\'s own listeners heard every change', heard.join() === '/movies,/movies,/movies,/tv,/movies', heard.join());
+        m.go('lib1', 'movies');
+        check('movie-posters: the Movies tab again: on', m.html().contains('wcf-movies-tab'));
+        m.go('lib2', 'series');
+        check('movie-posters: a shows library\'s page: off', !m.html().contains('wcf-movies-tab'));
+        m.go('lib3', 'favorites');
+        check('movie-posters: a movies library\'s Favorites tab: off', !m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies', 'Disc');
+        check('movie-posters: into a Movies tab, a first render with the settings of the page before (Disc): off, as ItemsView draws that render', !m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies');
+        check('movie-posters: ...then with its own (Primary): on', m.html().contains('wcf-movies-tab'));
         m.w.close();
     });
     test('movie-posters', async check => {
-        // The tab the library opens on, without a tab parameter: the user's landing tab for it, as jellyfin-web reads it.
-        const runs = await Promise.all([
-            moviesPage(['movie-posters'], { store: { 'u1-landing-lib1': 'favorites' } }),
-            moviesPage(['movie-posters'], { store: { 'u1-landing-lib1': 'movies' } }),
-            moviesPage(['movie-posters'], { store: { 'u1-landing-lib1': 'favorites' }, user: null })
-        ]);
-        const [favorites, movies, unknown] = runs;
-        check('movie-posters: the library opening on Favorites (the user\'s landing tab): off', !favorites.html().contains('wcf-movies-tab'));
-        check('movie-posters: ...on Movies: on', movies.html().contains('wcf-movies-tab'));
-        check('movie-posters: the user not known yet: the default tab, Movies', unknown.html().contains('wcf-movies-tab'));
-        unknown.w.ApiClient.getCurrentUserId = () => 'u1';
-        const page = unknown.doc.createElement('div');
-        unknown.doc.body.appendChild(page);
-        page.dispatchEvent(new unknown.w.CustomEvent('viewshow', { bubbles: true }));
-        check('movie-posters: ...looked at again as the page shows, the user known: their Favorites tab, off', !unknown.html().contains('wcf-movies-tab'));
-        runs.forEach(m => m.w.close());
-    });
-    test('movie-posters', async check => {
-        // The image type in the tab's view settings: Auto only for Primary (or none saved, or none in them).
-        const settings = type => JSON.stringify(Object.assign({ ShowTitle: true, ShowYear: true, ViewMode: 'grid', CardLayout: false, SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0 }, type ? { ImageType: type } : {}));
-        const m = await moviesPage(['movie-posters'], { store: { 'movies - lib1': settings('Disc') } });
+        // The image type in the view's settings: Auto only for Primary, or none in them.
+        const m = await moviesPage(['movie-posters'], { view: ['lib1', 'movies', 'Disc'] });
         check('movie-posters: the Disc image type (squares on purpose): off', !m.html().contains('wcf-movies-tab'));
         await m.draw('square', [1, 1]);
         check('movie-posters: ...its squares left alone', m.padding() === '100%' && m.count() === 0, m.padding());
-        // jellyfin-web saving the settings: localStorage, then its local-storage event, then React draws them.
-        const save = (value, type = 'local-storage') => {
-            m.w.localStorage.setItem('movies - lib1', value);
-            m.w.dispatchEvent(new m.w.StorageEvent(type, { key: 'movies - lib1' }));
-        };
-        save(settings('Primary'));
-        check('movie-posters: Primary saved: on at once (before React draws it)', m.html().contains('wcf-movies-tab'));
-        save(settings('Thumb'));
+        m.go('lib1', 'movies', 'Primary');
+        check('movie-posters: Primary chosen: on with the render that has it, before React draws it', m.html().contains('wcf-movies-tab'));
+        m.go('lib1', 'movies', 'Thumb');
         check('movie-posters: Thumb: off', !m.html().contains('wcf-movies-tab'));
-        save(settings(null), 'storage');
-        check('movie-posters: settings without an image type (saved in another window): on', m.html().contains('wcf-movies-tab'));
-        const stillOn = ['Banner', 'Logo'].filter(t => { save(settings(t)); return m.html().contains('wcf-movies-tab'); });
+        m.go('lib1', 'movies');
+        check('movie-posters: settings without an image type: on', m.html().contains('wcf-movies-tab'));
+        const stillOn = ['Banner', 'Logo'].filter(t => { m.go('lib1', 'movies', t); return m.html().contains('wcf-movies-tab'); });
         check('movie-posters: Banner and Logo: off', !stillOn.length, stillOn.join());
-        save('not json');
-        check('movie-posters: settings jellyfin-web can\'t read (its defaults: Primary): on', m.html().contains('wcf-movies-tab'));
         m.w.close();
     });
     test('movie-posters', async check => {
-        // Layouts: the TV's and the legacy ones show Jellyfin's legacy Movies grid (always posters); jellyfin-web sets
-        // Events after this script, and the tab is worked out then.
-        const runs = await Promise.all([
-            moviesPage(['movie-posters'], { layout: 'tv' }),
-            moviesPage(['movie-posters'], { store: { layout: 'desktop-legacy' } }),
-            moviesPage(['movie-posters'], { store: { layout: 'mobile-legacy' }, layout: 'mobile' }),
-            moviesPage(['movie-posters'], { store: { layout: 'mobile' }, layout: 'mobile', lateEvents: true })
-        ]);
-        const [tv, legacy, mobileLegacy, mobile] = runs;
-        check('movie-posters: the TV layout: off', !tv.html().contains('wcf-movies-tab'));
-        check('movie-posters: the legacy desktop and phone layouts: off', !legacy.html().contains('wcf-movies-tab') && !mobileLegacy.html().contains('wcf-movies-tab'));
-        check('movie-posters: the phone layout, before jellyfin-web sets Events: not yet', !mobile.html().contains('wcf-movies-tab'));
-        mobile.w.Events = jellyfinEvents();
-        check('movie-posters: ...worked out as it does: on', mobile.html().contains('wcf-movies-tab'));
-        await mobile.draw('square', [1]);
-        check('movie-posters: ...and its squares drawn as posters', mobile.padding() === '150%' && mobile.count() === 1);
-        runs.forEach(m => m.w.close());
+        // Jellyfin's legacy app (the legacy and TV layouts, whose Movies grid is always posters) has no LibraryProvider.
+        const m = await moviesPage(['movie-posters'], { noProvider: true });
+        check('movie-posters: no LibraryProvider (the legacy and TV layouts), even at #/movies: the tab class never on', !m.html().contains('wcf-movies-tab') && m.html().contains('wcf-movie-posters'));
+        await m.draw('square', [1]);
+        check('movie-posters: ...square cards there left alone', m.padding() === '100%' && m.count() === 0, m.padding());
+        m.w.close();
+    });
+    test('movie-posters', async check => {
+        // With library-flash on too: one hook on LibraryProvider's renders serves both.
+        const p = await libraryPage(['library-flash', 'movie-posters']);
+        await backToSorted(p);
+        const tab = () => p.w.document.documentElement.classList.contains('wcf-movies-tab');
+        check('movie-posters: with library-flash on too, both hear LibraryProvider\'s renders: the flash repaired, the Movies tab noted', p.shows.join() === 'spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1 && tab(), p.shows.join());
+        await p.go();
+        check('movie-posters: ...and the class off on the home screen', !tab());
+        p.w.close();
+        // The provider on the Movies tab, its observer subscribed before the query cache was found: told as each fix
+        // hooks it, the first or not.
+        const late = await libraryPage(['library-flash', 'movie-posters'], { start: ['X', 'movies'], late: true });
+        check('movie-posters: the provider on the Movies tab before the cache was found: the class on as it is found', late.w.document.documentElement.classList.contains('wcf-movies-tab'));
+        late.w.close();
     });
     test('movie-posters', async check => {
         const m = await moviesPage(['letter-bar']);
@@ -7633,7 +7670,8 @@ function fakePm(extra = {}) {
     test('movie-posters', async check => {
         // Checking. The bug: square cards (reported, and drawn as posters as always).
         const m = await moviesPage('f=&c=movie-posters');
-        check('movie-posters check: poster cards noticed too', /\.wcf-movies-tab \.card\.portraitCard\[data-type="Movie"\] \{ animation: wcf-movie-poster 1ms; \}/.test(fixStyles(m.doc).join('\n')));
+        const st = fixStyles(m.doc).join('\n');
+        check('movie-posters check: poster cards noticed too, under the same animation', /\.wcf-movies-tab \.card\.portraitCard\[data-type="Movie"\] \{ animation: wcf-movie-drawn 1ms; \}/.test(st) && st.match(/@keyframes/g).length === 1, st);
         await m.draw('square', [1, 1, 0.667]);
         check('movie-posters check: square cards are the bug, and repaired', checks(m.posts).join() === 'movie-posters:bug' && m.padding() === '150%' && m.count() === 1, checks(m.posts).join());
         m.w.close();
@@ -7656,13 +7694,13 @@ function fakePm(extra = {}) {
         const wrong = cases.filter((c, i) => checks(runs[i].posts).join() !== (c[2] ? 'movie-posters:clean' : '') || runs[i].count() !== 0).map(c => c[0]);
         check('movie-posters check: poster cards: a clean pass exactly where Auto gives squares', !wrong.length, wrong.join(' | '));
         const other = await moviesPage('f=&c=movie-posters');
-        await other.draw('portrait', [1, 1], { noQuery: true });
-        check('movie-posters check: poster cards no library query in the cache shows: nothing told', !checks(other.posts).length);
+        await other.draw('portrait', [1, 1], { noAnswer: true });
+        check('movie-posters check: poster cards that aren\'t the items LibraryProvider rendered: nothing told', !checks(other.posts).length);
         runs.concat(other).forEach(m => m.w.close());
     });
     test('movie-posters', async check => {
         const m = await moviesPage('f=&w=movie-posters');
-        check('movie-posters watch: the tab watched, the rule off', m.html().contains('wcf-movies-tab') && !m.html().contains('wcf-movie-posters') && !/wcf-movie-poster\b/.test(fixStyles(m.doc).join('\n')));
+        check('movie-posters watch: the tab watched, the rule off', m.html().contains('wcf-movies-tab') && !m.html().contains('wcf-movie-posters') && !/portraitCard/.test(fixStyles(m.doc).join('\n')));
         await m.draw('portrait', [0.667]);
         check('movie-posters watch: poster cards tell nothing', !m.posts.length);
         await m.draw('square', [1, 1]);

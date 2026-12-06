@@ -974,15 +974,21 @@
     }
 
     // The modern library page's items (12.x): LibraryProvider (apps/modern/features/libraries/hooks/useLibrary.tsx),
-    // mounted once for the whole modern app, loads the view shown through one useQuery (useGetItemsViewByType), keyed
-    // ['User', <user id>, 'Items', <library id>, 'ViewByType', <view type>, { itemType, libraryViewSettings }], the view's
-    // settings (sort, filters, page, view mode) being kept in localStorage under '<view type> - <library id>'
-    // (getSettingsKey). Off the library pages the view type is undefined and the query disabled. libraryView(key):
-    // { view: that localStorage name, type: the view type, settings } for such a key, else null.
+    // mounted once for the whole modern app (AppLayout.tsx; the legacy and TV layouts have none), loads the view shown
+    // through one useQuery (useGetItemsViewByType), keyed ['User', <user id>, 'Items', <library id>, 'ViewByType', <view
+    // type>, { itemType, libraryViewSettings }], the view's settings (sort, filters, page, view mode, image type) being
+    // kept in localStorage under '<view type> - <settings key>' (getSettingsKey): the view type 'movies' where it is
+    // undefined (off the library pages, the query disabled); the settings key (useCurrentTab) 'livetv' where the URL's
+    // collectionType is livetv (Live TV from the menu), else the library id. libraryView(key): { view: that
+    // localStorage name, type: the view type, settings } for such a key, else null.
     function libraryView(key) {
         var last = Array.isArray(key) && key.length === 7 && key[0] === 'User' && key[2] === 'Items' && key[4] === 'ViewByType' ? key[6] : null;
         var settings = last && typeof last === 'object' ? last.libraryViewSettings : null;
-        return settings && typeof settings === 'object' ? { view: key[5] + ' - ' + key[3], type: key[5], settings: settings } : null;
+        if (!settings || typeof settings !== 'object') {
+            return null;
+        }
+        var place = /[?&]collectionType=livetv(&|$)/.test(window.location.hash) ? 'livetv' : key[3];
+        return { view: (key[5] || 'movies') + ' - ' + place, type: key[5], settings: settings };
     }
 
     // Whether a library view is sorted by Random (its SortBy, as useGetItems tests it).
@@ -1014,6 +1020,53 @@
             });
         }
         viewMoveFns.push(fn);
+    }
+
+    // fn(view, beforeView, observer, options) as LibraryProvider renders a library view other than the one its observer
+    // is on. useQuery (useBaseQuery) makes the observer once and, at each render, asks it for the result to show
+    // (getOptimisticResult(options), which builds that render's query), moving it onto that query with setOptions only in
+    // the effect after the render: so the observer's query (getCurrentQuery) is still the one shown until then
+    // (beforeView), and fn runs before the cache is asked for the new one. Also once as the observer is found (beforeView
+    // null, options the observer's), after a render: as it subscribes to its first query (onLibraryViewMove), the
+    // provider mounting (it reads the view's saved settings at once), or, where it subscribed before the query cache was
+    // found (React can run its effects in the task that filled #reactRoot), among the library views' queries' observers
+    // as it is found; and to a fn added after that, as it is added.
+    var viewRenderFns = null, libraryObserver = null;
+
+    function onLibraryRender(client, fn) {
+        if (!viewRenderFns) {
+            viewRenderFns = [];
+            var found = function (query, view, beforeView, observer) {
+                var optimistic = observer.getOptimisticResult;
+                if (observer.__wcfRenders || typeof optimistic !== 'function' || typeof observer.getCurrentQuery !== 'function') {
+                    return; // heard at its renders already, or an observer of another shape
+                }
+                observer.__wcfRenders = true;
+                observer.getOptimisticResult = function (options) {
+                    try {
+                        var shown = this.getCurrentQuery();
+                        var next = shown && options && options.queryHash !== shown.queryHash ? libraryView(options.queryKey) : null;
+                        if (next) {
+                            callEach(viewRenderFns, [next, libraryView(shown.queryKey), this, options]);
+                        }
+                    } catch (e) { /* as jellyfin-web renders it */ }
+                    return optimistic.apply(this, arguments);
+                };
+                libraryObserver = observer;
+                callEach(viewRenderFns, [view, null, observer, observer.options]);
+            };
+            onLibraryViewMove(client, found);
+            client.getQueryCache().findAll({ queryKey: ['User'] }).forEach(function (q) {
+                var view = libraryView(q.queryKey);
+                (view && Array.isArray(q.observers) ? q.observers : []).forEach(function (observer) {
+                    found(q, view, null, observer);
+                });
+            });
+        }
+        viewRenderFns.push(fn);
+        if (libraryObserver) {
+            callEach([fn], [libraryView(libraryObserver.getCurrentQuery().queryKey), null, libraryObserver, libraryObserver.options]);
+        }
     }
 
     // jellyfin-web's Chromecast player (plugins/chromecastPlayer/plugin.js), where Jellyfin loads it (Chromium browsers,
@@ -4548,23 +4601,23 @@
     //
     // Entering a library (or another of its tabs), its items show for a moment in Name order with the default filters,
     // view mode and page (or with the settings of the library before), then jump to the sort and filters saved for it.
-    // LibraryProvider keeps the view's settings with usehooks-ts' useLocalStorage, keyed by the view ('<view type> -
-    // <library id>'), which reads localStorage once in useState and again only in an effect when the key changes: the
+    // LibraryProvider keeps the view's settings with usehooks-ts' useLocalStorage, keyed by the view (libraryView's
+    // localStorage name), which reads localStorage once in useState and again only in an effect when the key changes: the
     // provider stays mounted from page to page, so its first render after the key changed still has the settings of the
     // page before (from the home screen, 'movies - null': the defaults, by Name). That render asks the query cache for
     // the view's items with those settings (getOptimisticResult builds the query), and where they are cached (the library
     // was shown that way within the day: kept 24 h, across reloads) they show at once; the effect then reads the saved
-    // settings and the page renders again with them. Here, when the cache is asked for a library view's query as the page
-    // moves to another view, with the settings of the view asked for before and not the ones saved for the new view
-    // (only where some are saved: with none, Jellyfin's defaults apply), and that query has an answer, no observer and no
-    // fetch under way, it is removed first (QueryCache.build, wrapped on jellyfin-web's cache, builds it again empty):
-    // that render finds nothing and shows Jellyfin's spinner, as on a first visit, and its fetch is cancelled as the next
-    // render moves on (the query function takes the abort signal). Nothing else is dropped: an earlier sort or page of a
-    // view, asked for as you choose it (saved first), is found cached as before.
-    // Checking: the view's observer moving into another view with those settings and, within a second, to the saved ones
-    // is the bug (the cached answer is removed as when on: it would show before the judgement); its first query in the
-    // new view having the saved settings already, where the view before had others, a clean pass. A new observer (a
-    // reload, the provider mounting again after the dashboard) reads the saved settings at once and tells nothing.
+    // settings and the page renders again with them. Here, as LibraryProvider renders another view (onLibraryRender:
+    // its observer's getOptimisticResult, before the query is built) with the settings of the view shown until then and
+    // not the ones saved for the new view (only where some are saved: with none, Jellyfin's defaults apply), the cached
+    // query for them, where it has an answer, no observer and no fetch under way, is removed first: getOptimisticResult
+    // builds it again empty, so that render shows Jellyfin's spinner, as on a first visit, and its fetch is cancelled as
+    // the next render moves on (the query function takes the abort signal). Nothing else is dropped: an earlier sort or
+    // page of a view, asked for as you choose it (saved first), is found cached as before.
+    // Checking: a render into another view with those settings followed, within a second, by one with the saved ones is
+    // the bug (the cached answer is removed as when on: it would show before the judgement); a render into another view
+    // with its saved settings already, where the view before had others, a clean pass. A new observer (a reload, the
+    // provider mounting again after the dashboard) reads the saved settings at once and tells nothing.
     // Watching (off): the cache is left as it is until that bug is seen.
     var FLASH_FOLLOWS = 1000; // the saved settings follow the first render's within a render or two
 
@@ -4592,67 +4645,42 @@
         return json(a) === json(b);
     }
 
-    // LibraryProvider's first render after its key changed: a view's query asked for with the settings of the view asked
-    // for before (beforeView), not those saved for it.
-    function staleFirstRender(view, beforeView) {
-        var saved = view.type && beforeView && beforeView.view !== view.view ? savedSettings(view.view) : null;
-        return !!saved && !sameSettings(view.settings, saved) && sameSettings(view.settings, beforeView.settings);
-    }
-
-    // Checking or watching: LibraryProvider's observer moved to a library view's query (onLibraryViewMove). Into another
-    // view with the settings of the one before, noted; then within FLASH_FOLLOWS to that view's saved settings: the bug.
-    // Into another view with its saved settings at once, where the view before had others: a clean pass.
-    function judgeLibraryFlash(query, view, beforeView, observer) {
-        var noted = observer.__wcfFlash;
+    // LibraryProvider rendering another library view (onLibraryRender). Into another view with the settings of the view
+    // before, not those saved for it (its first render after the key changed): the cached query for them dropped
+    // (repairing), and noted; then within FLASH_FOLLOWS to that view's saved settings: the bug. Into another view with
+    // its saved settings at once, where the view before had others: a clean pass.
+    function libraryFlashRender(cache, view, beforeView, observer, options) {
+        var noted = observer.__wcfFlash, into = !!beforeView && beforeView.view !== view.view;
         observer.__wcfFlash = null;
-        var saved = view.type && beforeView ? savedSettings(view.view) : null;
+        var saved = view.type && (into || noted) ? savedSettings(view.view) : null;
         if (!saved) {
-            return; // a new observer (it reads the saved settings at once), off the library pages, or nothing saved
+            return; // the observer found, off the library pages, another sort or page of the view, or nothing saved
         }
-        if (beforeView.view !== view.view) {
-            if (sameSettings(view.settings, saved)) {
-                if (!sameSettings(beforeView.settings, saved)) {
-                    evidence('library-flash', 'clean', view.type + ': entered with its saved settings at once');
-                }
-            } else if (sameSettings(view.settings, beforeView.settings)) {
-                observer.__wcfFlash = { view: view.view, at: Date.now() };
+        if (!into) {
+            if (noted.view === view.view && Date.now() - noted.at <= FLASH_FOLLOWS && sameSettings(view.settings, saved)) {
+                bug('library-flash', view.type + ': entered with the settings of the page before, then with its saved ones');
             }
-        } else if (noted && noted.view === view.view && Date.now() - noted.at <= FLASH_FOLLOWS && sameSettings(view.settings, saved)) {
-            bug('library-flash', view.type + ': entered with the settings of the page before, then with its saved ones');
-        }
-    }
-
-    function hookLibraryFlash(client) {
-        var cache = client.getQueryCache(), build = cache && cache.build, lastBuilt = null; // the library view last asked for
-        if (typeof build !== 'function' || typeof cache.remove !== 'function') {
-            return;
-        }
-        cache.build = function (c, options, state) {
-            var query = build.apply(this, arguments);
-            if (state !== undefined) {
-                return query; // a saved query being restored (hydrate), not a render's
+        } else if (sameSettings(view.settings, saved)) {
+            if (!sameSettings(beforeView.settings, saved)) {
+                evidence('library-flash', 'clean', view.type + ': entered with its saved settings at once');
             }
-            try {
-                var view = libraryView(options && options.queryKey), before = lastBuilt;
-                if (view) {
-                    lastBuilt = view;
-                }
-                if (view && repairing('library-flash') && staleFirstRender(view, before) && query.state.data !== undefined &&
-                    query.state.fetchStatus === 'idle' && typeof query.getObserversCount === 'function' && query.getObserversCount() === 0) {
-                    cache.remove(query);
-                    query = build.apply(this, arguments);
-                    applied('library-flash', view.type + ': dropped the items cached with the settings of the page before, which would have shown first');
-                }
-            } catch (e) { /* as Jellyfin built it */ }
-            return query;
-        };
-        if (!fixing('library-flash')) {
-            onLibraryViewMove(client, judgeLibraryFlash);
+        } else if (sameSettings(view.settings, beforeView.settings)) {
+            observer.__wcfFlash = { view: view.view, at: Date.now() };
+            var query = repairing('library-flash') ? cachedQuery(cache, options.queryHash, options.queryKey) : null;
+            if (query && query.state.data !== undefined && query.state.fetchStatus === 'idle' && query.getObserversCount() === 0) {
+                cache.remove(query);
+                applied('library-flash', view.type + ': dropped the items cached with the settings of the page before, which would have shown first');
+            }
         }
     }
 
     FIXES['library-flash'] = function () {
-        withQueryClient(hookLibraryFlash);
+        withQueryClient(function (client) {
+            var cache = client.getQueryCache();
+            onLibraryRender(client, function (view, beforeView, observer, options) {
+                libraryFlashRender(cache, view, beforeView, observer, options);
+            });
+        });
     };
 
     // ================================================================== fix: random-sort: jellyfin-web #8892
@@ -5517,61 +5545,30 @@
     // fills the taller card as every card picture does (object-fit: cover, its sides cut off), at the width Jellyfin
     // asked for. The image types ItemsView gives shapes of their own (Banner, Disc's squares, Logo, Thumb), a page Auto
     // makes backdrops, the other tabs and libraries, and the TV and legacy layouts are left alone.
-    // The tab is worked out as jellyfin-web works it out (useCurrentTab, useLibrary): the route /movies, its tab
-    // parameter, else the user's landing tab for the library (getDefaultViewIndex: '<user id>-landing-<library id>' in
-    // localStorage, Movies when unset), and that tab's view settings ('movies - <library id>' in localStorage, JSON,
-    // through usehooks-ts). Looked at again at each change of the router's state (routerHistory.ts sends HISTORY_UPDATE
-    // on document through Events.trigger, after the URL changed and before React draws the new page), as jellyfin-web
-    // saves view settings (usehooks-ts' local-storage event, sent before it draws them; storage, from another window),
-    // and as a page shows (viewshow: for the first page, which the router may have reached before the user was known).
-    // The router is built once, from the layout saved as the page loads (layoutManager, RootAppRouter.tsx): a legacy one
-    // saved then is the legacy app for the whole page; the TV's is told by its class on <html>.
+    // The tab is read from the library view LibraryProvider renders (onLibraryRender), the view ItemsView draws in that
+    // same render: the view type 'movies' (the Movies tab's alone), with an image type in its settings left to Auto. The
+    // class follows each render into another view, before React draws its cards, and is set as LibraryProvider's
+    // observer is found (after the provider's first render). Only the modern app has a LibraryProvider (AppLayout.tsx;
+    // the router is built once, from the layout as the page loads): the legacy and TV layouts' pages never set it.
     // Movie cards drawn on that tab are noticed through a 1 ms style animation of this script's (animationstart): square
-    // cards under one name and, while checking, poster cards under another; one look a moment after each batch. Square
-    // cards are the bug (with the rule on, counted as stepping in). Checking: poster cards where Auto would have made
-    // squares are a clean pass, the median worked out as setCardData works it out over the items of the library query
-    // whose answer the cards show (['User', id, 'Items', <library>, 'ViewByType', 'movies', ...] in the query cache,
-    // matched by the cards' ids); poster cards where Auto makes posters anyway tell nothing. Watching (off): the bug is
-    // reported, and the rule is on from then.
-    var MOVIE_POSTERS = 'wcf-movie-posters', MOVIES_TAB = 'wcf-movies-tab';
-    var MOVIE_SQUARE = 'wcf-movie-square', MOVIE_POSTER = 'wcf-movie-poster'; // the animations of Movie cards drawn
+    // cards and, while checking, poster cards; one look a moment after each batch. Square cards are the bug (with the
+    // rule on, counted as stepping in). Checking: poster cards where Auto would have made squares are a clean pass, the
+    // median worked out as setCardData works it out over the items LibraryProvider's last render gave ItemsView (its
+    // observer's result), where they are the cards' (matched by their ids); poster cards where Auto makes posters anyway
+    // tell nothing. Watching (off): the bug is reported, and the rule is on from then.
+    var MOVIE_POSTERS = 'wcf-movie-posters', MOVIES_TAB = 'wcf-movies-tab', MOVIE_DRAWN = 'wcf-movie-drawn';
     var SHAPED_IMAGES = ['Banner', 'Disc', 'Logo', 'Thumb']; // the image types ItemsView gives a shape other than Auto
-    var legacyApp = false, moviesClient = null, moviesLook = null;
+    var moviesObserver = null, moviesLook = null; // LibraryProvider's observer; the look after a batch of cards
 
-    // Whether the page is the modern layout's Movies tab of a movies library, with an image type left to Auto.
-    function moviesTabShown() {
-        var hash = String(window.location.hash || ''), at = hash.indexOf('?');
-        if (legacyApp || layoutIs('tv') || routeOf(hash) !== '/movies' || typeof URLSearchParams !== 'function') {
-            return false;
-        }
-        var params = new URLSearchParams(at < 0 ? '' : hash.slice(at + 1)), library = params.get('topParentId'), tab = params.get('tab');
-        if (tab !== null ? parseInt(tab, 10) !== 0 : library && !landsOnMovies(library)) {
-            return false;
-        }
-        var settings = null;
-        try {
-            settings = JSON.parse(window.localStorage.getItem('movies - ' + library)); // none saved: null
-        } catch (e) { /* unreadable: jellyfin-web's defaults, then (Primary) */ }
-        return SHAPED_IMAGES.indexOf(settings && settings.ImageType) < 0;
-    }
-
-    // The library opens on its Movies tab: the user's landing tab for it unset (the default) or Movies.
-    function landsOnMovies(library) {
-        var user = currentUserId();
-        var landing = window.localStorage.getItem((user ? user + '-' : '') + 'landing-' + library);
-        return !landing || landing === 'movies';
-    }
-
-    function noteMoviesTab() {
-        var shown = false;
-        try {
-            shown = moviesTabShown();
-        } catch (e) { /* storage unreadable: left alone */ }
-        document.documentElement.classList.toggle(MOVIES_TAB, shown);
+    // LibraryProvider rendering another library view, or its observer found (onLibraryRender): whether that is the
+    // Movies tab with an image type left to Auto, as the class on <html>.
+    function moviesRender(view, beforeView, observer) {
+        moviesObserver = observer;
+        document.documentElement.classList.toggle(MOVIES_TAB, view.type === 'movies' && SHAPED_IMAGES.indexOf(view.settings.ImageType) < 0);
     }
 
     function movieCardsDrawn(e) {
-        if ((e.animationName === MOVIE_SQUARE || e.animationName === MOVIE_POSTER) && !moviesLook) {
+        if (e.animationName === MOVIE_DRAWN && !moviesLook) {
             moviesLook = setTimeout(judgeMovieCards, 0); // once the batch has started: one look for all its cards
         }
     }
@@ -5589,24 +5586,20 @@
             }
             return;
         }
-        var posters = checking('movie-posters') && moviesClient ? document.querySelectorAll('.card.portraitCard[data-type="Movie"]') : [];
-        var items = posters.length ? shownItems(moviesClient, posters) : null;
+        var posters = checking('movie-posters') && moviesObserver ? document.querySelectorAll('.card.portraitCard[data-type="Movie"]') : [];
+        var items = posters.length ? shownItems(posters) : null;
         if (items && autoSquare(items)) {
             evidence('movie-posters', 'clean', 'Jellyfin drew ' + posters.length + ' movies on the Movies tab as posters, where its Auto shape makes squares');
         }
     }
 
-    // The items of the library query whose answer the cards show (the same ids, in the same order), or null.
-    function shownItems(client, cards) {
-        var ids = Array.prototype.map.call(cards, function (c) { return c.getAttribute('data-id'); }).join(), found = null;
-        userQueries(client, undefined, function (key) {
-            return key[2] === 'Items' && key[4] === 'ViewByType' && key[5] === 'movies';
-        }).some(function (q) {
-            var items = q.state.data && q.state.data.Items;
-            found = Array.isArray(items) && items.map(function (i) { return i && i.Id; }).join() === ids ? items : null;
-            return !!found;
-        });
-        return found;
+    // The items LibraryProvider's last render gave ItemsView (its observer's result, which getOptimisticResult keeps),
+    // where they are the cards' (the same ids, in the same order); else null.
+    function shownItems(cards) {
+        var result = typeof moviesObserver.getCurrentResult === 'function' ? moviesObserver.getCurrentResult() : null;
+        var items = result && result.data && result.data.Items;
+        var ids = Array.prototype.map.call(cards, function (c) { return c.getAttribute('data-id'); }).join();
+        return Array.isArray(items) && items.map(function (i) { return i && i.Id; }).join() === ids ? items : null;
     }
 
     // Whether setCardData gives these items square cards for Auto: the median of their PrimaryImageAspectRatio, snapped
@@ -5631,29 +5624,15 @@
         var squares = '.' + MOVIE_POSTERS + '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"]';
         addStyle(squares + ' .cardPadder-square { padding-bottom: 150%; }\n' +
             '@media not all and (min-width: 31.25em) { ' + squares + ' { width: 33.333333333333333%; } }\n' +
-            '@keyframes ' + MOVIE_SQUARE + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
-            '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"] { animation: ' + MOVIE_SQUARE + ' 1ms; }');
+            '@keyframes ' + MOVIE_DRAWN + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
+            '.' + MOVIES_TAB + ' .card.squareCard[data-type="Movie"] { animation: ' + MOVIE_DRAWN + ' 1ms; }');
         if (checking('movie-posters')) {
-            addStyle('@keyframes ' + MOVIE_POSTER + ' { from { opacity: 1; } to { opacity: 1; } }\n' +
-                '.' + MOVIES_TAB + ' .card.portraitCard[data-type="Movie"] { animation: ' + MOVIE_POSTER + ' 1ms; }');
-            withQueryClient(function (client) { moviesClient = client; });
+            addStyle('.' + MOVIES_TAB + ' .card.portraitCard[data-type="Movie"] { animation: ' + MOVIE_DRAWN + ' 1ms; }');
         }
         ruleOn('movie-posters');
-        try {
-            legacyApp = /-legacy$/.test(window.localStorage.getItem('layout') || '');
-        } catch (e) { /* the modern layout, the default */ }
         document.addEventListener('animationstart', movieCardsDrawn, true);
-        document.addEventListener('viewshow', noteMoviesTab);
-        window.addEventListener('local-storage', noteMoviesTab);
-        window.addEventListener('storage', noteMoviesTab);
-        whenSet('Events', function (ev) {
-            onTrigger(ev, 'HISTORY_UPDATE', function (obj, args, dispatch) {
-                if (obj === document) {
-                    noteMoviesTab();
-                }
-                return dispatch();
-            });
-            noteMoviesTab();
+        withQueryClient(function (client) {
+            onLibraryRender(client, moviesRender);
         });
     };
 
