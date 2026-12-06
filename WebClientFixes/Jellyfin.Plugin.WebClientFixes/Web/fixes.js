@@ -930,6 +930,91 @@
         observer.observe(document.getElementById('reactRoot') || document.documentElement, { childList: true, subtree: true });
     });
 
+    // How long Jellyfin counts an answer fresh and acts on a watch-status change, which home-rows and random-sort judge
+    // it by.
+    var JELLYFIN_STALE_TIME = 60000; // jellyfin-web's queryClient default, where the query or the client can't say
+    var USER_DATA_JUDGE_AFTER = 1500; // Jellyfin's time to mark queries stale after a UserDataChanged message
+    var PAGE_LOADED = Date.now(); // an answer from before this was saved before the page loaded (this script runs first)
+
+    // The client's default staleTime, as its options have it.
+    function defaultStaleTime(client) {
+        try {
+            return client.getDefaultOptions().queries.staleTime;
+        } catch (e) {
+            return JELLYFIN_STALE_TIME;
+        }
+    }
+
+    // The staleTime that options (a query's, or an observer's) give query q, worked out where it is a function
+    // (undefined where it fails); undefined where they set none.
+    function staleTimeIn(options, q) {
+        var t = options ? options.staleTime : undefined;
+        if (typeof t === 'function') {
+            try {
+                t = t(q);
+            } catch (e) {
+                t = undefined;
+            }
+        }
+        return t;
+    }
+
+    // fn(filters) each time queries are marked stale through the client (its invalidateQueries: Jellyfin's handlers and
+    // buttons, other fixes' calls), before they are; a function it returns runs once they are. One wrapper for every
+    // fix. Answers the client's own invalidateQueries, for a fix's own calls that no fix is to hear.
+    var invalidateFns = null, clientInvalidate = null;
+
+    function onInvalidate(client, fn) {
+        if (!invalidateFns) {
+            invalidateFns = [];
+            clientInvalidate = client.invalidateQueries;
+            client.invalidateQueries = function (filters) {
+                var afters = [];
+                invalidateFns.forEach(function (f) {
+                    try {
+                        afters.push(f(filters));
+                    } catch (e) { /* that fix hears nothing of this call */ }
+                });
+                var result = clientInvalidate.apply(this, arguments);
+                callEach(afters.filter(function (after) { return typeof after === 'function'; }), []);
+                return result;
+            };
+        }
+        invalidateFns.push(fn);
+        return clientInvalidate;
+    }
+
+    // fn(userId, list, byId) at each UserDataChanged message (the server's word that a user's played, position or
+    // favourite changed), heard on jellyfin-web's own websocket subscription (apiClient.subscribe) through one
+    // subscription for every fix: list, the message's user data; byId, item id (idOf) -> the user data naming it.
+    var userDataFns = null;
+
+    function onUserDataChanged(fn) {
+        if (!userDataFns) {
+            userDataFns = [];
+            whenSet('ApiClient', function (apiClient) {
+                if (typeof apiClient.subscribe !== 'function') {
+                    return; // no messages heard
+                }
+                try {
+                    apiClient.subscribe(['UserDataChanged'], function (msg) {
+                        var data = msg && msg.Data, list = data && data.UserDataList, byId = {};
+                        if (!data || !Array.isArray(list) || !data.UserId) {
+                            return;
+                        }
+                        list.forEach(function (u) {
+                            if (u && u.ItemId) {
+                                byId[idOf(u.ItemId)] = u;
+                            }
+                        });
+                        callEach(userDataFns, [data.UserId, list, byId]);
+                    });
+                } catch (e) { /* no messages heard */ }
+            });
+        }
+        userDataFns.push(fn);
+    }
+
     // A query in the cache: by its hash where the cache looks that up (queryCache.get), else by its key.
     function cachedQuery(cache, hash, key) {
         return hash !== undefined && typeof cache.get === 'function' ? cache.get(hash) : cache.find({ queryKey: key, exact: true });
@@ -4142,9 +4227,6 @@
     // judged, or at once for any other ['User', id, 'Items'] mark. Watching (off): the cache runs as Jellyfin has it
     // until the watch-status bug is seen.
     var HOME_ROWS = { ResumeItems: 'Continue Watching', NextUp: 'Next Up', LatestMedia: 'Recently Added' };
-    var JELLYFIN_STALE_TIME = 60000; // jellyfin-web's queryClient default, where the query or the client can't say
-    var JUDGE_AFTER = 1500; // Jellyfin's time to mark the rows stale after a watch-status change
-    var PAGE_LOADED = Date.now(); // an answer from before this was saved before the page loaded (this script runs first)
     var watchStates = {}; // item id -> { state, at }: its watch state as last heard in a UserDataChanged message
     var judging = false; // a watch-status change is being judged
 
@@ -4167,14 +4249,7 @@
         if (!q.options) {
             return JELLYFIN_STALE_TIME;
         }
-        var t = q.options.staleTime;
-        if (typeof t === 'function') {
-            try {
-                t = t(q);
-            } catch (e) {
-                t = undefined;
-            }
-        }
+        var t = staleTimeIn(q.options, q);
         return t === undefined || t === null ? 0 : t;
     }
 
@@ -4186,11 +4261,8 @@
 
     // Whether Jellyfin fetches the row with a staleTime of its own, not the client's default.
     function ownStaleTime(client, q) {
-        var t = q.options ? q.options.staleTime : undefined, byDefault = JELLYFIN_STALE_TIME;
-        try {
-            byDefault = client.getDefaultOptions().queries.staleTime;
-        } catch (e) { /* jellyfin-web's, then */ }
-        return t !== undefined && t !== byDefault;
+        var t = q.options ? q.options.staleTime : undefined;
+        return t !== undefined && t !== defaultStaleTime(client);
     }
 
     // Notes what a row showed as this fix marks it stale, for its next fetch: q.__wcfMark = { showed, restored (an
@@ -4309,7 +4381,8 @@
     }
 
     // Each wanted item's watch state in the freshest of the user's cached answers that has it: id -> { state, at }.
-    // wanted: id -> true. The cache is gone through once for them all (marking a series played names every episode).
+    // wanted: keyed by their ids. The cache is gone through once for them all (marking a series played names every
+    // episode).
     function cachedWatchStates(client, userId, wanted) {
         var found = {};
         userQueries(client, userId, anyKey).forEach(function (q) {
@@ -4325,16 +4398,10 @@
         return found;
     }
 
-    // Whether a UserDataChanged message changes an item's watch state from what was last heard or cached (an item known
-    // to neither tells nothing); what it says is remembered for the next one.
-    function changesWatchState(client, userId, list, now) {
-        var changed = false, wanted = {};
-        list.forEach(function (u) {
-            if (u && u.ItemId) {
-                wanted[idOf(u.ItemId)] = true;
-            }
-        });
-        var cachedStates = cachedWatchStates(client, userId, wanted);
+    // Whether a UserDataChanged message (list; byId, the items it names) changes an item's watch state from what was
+    // last heard or cached (an item known to neither tells nothing); what it says is remembered for the next one.
+    function changesWatchState(client, userId, list, byId, now) {
+        var changed = false, cachedStates = cachedWatchStates(client, userId, byId);
         list.forEach(function (u) {
             if (!u || !u.ItemId) {
                 return;
@@ -4355,30 +4422,31 @@
     // stale here, or by anything else before, tell nothing.
     function rowsBefore(client, userId, at) {
         return homeRowsOf(client, userId).filter(function (q) {
-            if (q.__wcfMark || !servedAt(q, at + JUDGE_AFTER)) {
+            if (q.__wcfMark || !servedAt(q, at + USER_DATA_JUDGE_AFTER)) {
                 return false;
             }
             return !q.state.isInvalidated || (q.__wcfStaleAt !== undefined && at - q.__wcfStaleAt <= 1000);
         });
     }
 
-    // Checking or watching: a watch-status change was heard. Judged JUDGE_AFTER on, one at a time.
-    function userDataChanged(client, invalidate, msg) {
-        var data = msg && msg.Data, list = data && data.UserDataList, now = Date.now();
-        if (fixing('home-rows') || !data || !Array.isArray(list) || !data.UserId) {
+    // Checking or watching: a UserDataChanged message (onUserDataChanged) was heard. A watch-status change is judged
+    // USER_DATA_JUDGE_AFTER on, one at a time.
+    function userDataChanged(client, invalidate, userId, list, byId) {
+        var now = Date.now();
+        if (fixing('home-rows')) {
             return;
         }
         // The user's rows restored and not fetched since: what their next fetch brings may be this change, made after
         // the page loaded, so it no longer tells whether the saved answer was out of date (rowFetched).
-        homeRowsOf(client, data.UserId).forEach(function (q) {
+        homeRowsOf(client, userId).forEach(function (q) {
             if (q.__wcfMark) {
                 q.__wcfMark.restored = false;
             }
         });
-        if (!changesWatchState(client, data.UserId, list, now) || judging) {
+        if (!changesWatchState(client, userId, list, byId, now) || judging) {
             return;
         }
-        var rows = rowsBefore(client, data.UserId, now);
+        var rows = rowsBefore(client, userId, now);
         if (!rows.length) {
             return;
         }
@@ -4387,7 +4455,7 @@
         setTimeout(function () {
             judging = false;
             judgeHomeRows(client, invalidate, rows, answers);
-        }, JUDGE_AFTER);
+        }, USER_DATA_JUDGE_AFTER);
     }
 
     // Did Jellyfin leave the rows' answers valid? Marked stale (not here) or fetched anew since is Jellyfin handling it;
@@ -4418,21 +4486,6 @@
         }
     }
 
-    function hearUserData(client, invalidate) {
-        whenSet('ApiClient', function (apiClient) {
-            if (typeof apiClient.subscribe !== 'function') {
-                return; // no watch-status changes heard: nothing judged
-            }
-            try {
-                apiClient.subscribe(['UserDataChanged'], function (msg) {
-                    try {
-                        userDataChanged(client, invalidate, msg);
-                    } catch (e) { /* jellyfin-web's own handlers still run */ }
-                });
-            } catch (e) { /* nothing judged */ }
-        });
-    }
-
     function hookHomeRows(client) {
         var cache = client.getQueryCache();
         if (cache && typeof cache.subscribe === 'function') {
@@ -4447,42 +4500,44 @@
                 homeRowsOf(client).forEach(staleRestored); // restored before the cache was found
             } catch (e) { /* they keep their answers */ }
         }
-        var invalidateQueries = client.invalidateQueries;
-        client.invalidateQueries = function (filters) {
+        // The rows are marked stale with the client's own invalidateQueries, which no fix hears.
+        var invalidateQueries = onInvalidate(client, function (filters) {
             // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
             var valid = fixing('home-rows') ? [] : homeRowsOf(client).filter(function (q) { return !q.state.isInvalidated; });
-            var result = invalidateQueries.apply(this, arguments);
-            var now = Date.now();
-            valid.forEach(function (q) {
-                if (q.state.isInvalidated) {
-                    q.__wcfStaleAt = now;
-                }
-            });
-            var key = filters && filters.queryKey;
-            if (Array.isArray(key) && key.length === 3 && key[0] === 'User' && key[2] === 'Items') {
-                var userId = key[1];
-                var stale = function () {
-                    var rows = validHomeRows(client, userId);
-                    if (rows) {
-                        staleHomeRows(client, invalidateQueries, userId, rows);
+            return function () {
+                var now = Date.now();
+                valid.forEach(function (q) {
+                    if (q.state.isInvalidated) {
+                        q.__wcfStaleAt = now;
                     }
-                };
-                if (fixing('home-rows')) {
-                    stale();
-                } else if (repairing('home-rows')) {
-                    // Checking: as when on, unless this is a watch-status change being judged (heard in the same
-                    // message, before or after this): the judgement marks them if Jellyfin didn't.
-                    setTimeout(function () {
-                        if (!judging) {
-                            stale();
+                });
+                var key = filters && filters.queryKey;
+                if (Array.isArray(key) && key.length === 3 && key[0] === 'User' && key[2] === 'Items') {
+                    var userId = key[1];
+                    var stale = function () {
+                        var rows = validHomeRows(client, userId);
+                        if (rows) {
+                            staleHomeRows(client, invalidateQueries, userId, rows);
                         }
-                    }, 0);
+                    };
+                    if (fixing('home-rows')) {
+                        stale();
+                    } else if (repairing('home-rows')) {
+                        // Checking: as when on, unless this is a watch-status change being judged (heard in the same
+                        // message, before or after this): the judgement marks them if Jellyfin didn't.
+                        setTimeout(function () {
+                            if (!judging) {
+                                stale();
+                            }
+                        }, 0);
+                    }
                 }
-            }
-            return result;
-        };
+            };
+        });
         if (!fixing('home-rows')) {
-            hearUserData(client, invalidateQueries);
+            onUserDataChanged(function (userId, list, byId) {
+                userDataChanged(client, invalidateQueries, userId, list, byId);
+            });
         }
     }
 
@@ -4680,9 +4735,9 @@
     // staleTime 'static' of its own) is the bug: that fetches it again. A UserDataChanged message after which Jellyfin
     // leaves a shown Random view alone for 1.5 s, or either with a staleTime 'static' of Jellyfin's own, is a clean pass.
     // Watching (off): Jellyfin's code runs as it is until that bug is seen.
-    var RANDOM_JUDGE = 1500; // Jellyfin's time to mark a shown Random view stale after a UserDataChanged message
-    var randomKeptFrom = Date.now(); // answers fetched since are kept: since the page loaded (this script runs first), or the last refresh asked for
-    var randomStaleTime = 60000; // the client's staleTime (jellyfin-web's minute), read as the query cache is found
+    var randomKeptFrom = PAGE_LOADED; // answers fetched since are kept: on this page, since the last refresh asked for
+    var randomStaleTime = JELLYFIN_STALE_TIME; // the client's default staleTime, read as the query cache is found
+    var randomSeen = false; // a Random view's options were made: before, no query is one this fix keeps or judges
     var randomRefreshing = false; // Jellyfin is handling a REFRESH_NEEDED
     var randomMarkedAt = 0; // when Jellyfin last marked a shown Random view stale
 
@@ -4702,17 +4757,43 @@
         return randomView(libraryView(q.queryKey)) && q.state.data !== undefined && watched(q);
     }
 
-    // Whether Jellyfin's own options keep a query's answer: a staleTime 'static' of its own (under keepRandom, Jellyfin
-    // left it the client's).
-    function jellyfinKeeps(q) {
-        var t = q.options ? q.options.staleTime : undefined;
-        return t !== keepRandom && (typeof t === 'function' ? t(q) : t) === 'static';
+    // Jellyfin's own staleTime for query q, as options (the query's, or an observer's) have it: under keepRandom, the
+    // client's (Jellyfin set none of its own).
+    function jellyfinStaleTime(options, q) {
+        return options && options.staleTime === keepRandom ? randomStaleTime : staleTimeIn(options, q);
+    }
+
+    // Jellyfin's options for a query, as they are made (QueryClient.defaultQueryOptions): a Random view's staleTime,
+    // where Jellyfin left it the client's, made keepRandom (repairing).
+    function randomOptions(client, args, options) {
+        if (!randomView(libraryView(options && options.queryKey))) {
+            return;
+        }
+        randomSeen = true;
+        if (repairing('random-sort') && options.staleTime === randomStaleTime && typeof randomStaleTime !== 'function') {
+            options.staleTime = keepRandom;
+        }
+    }
+
+    // Queries being marked stale (onInvalidate): the shown Random views among them are judged once they are, outside a
+    // refresh and a call that fetches nothing again. None looked for before a Random view was seen.
+    function randomInvalidating(client, filters) {
+        if (!randomSeen || randomRefreshing || (filters && filters.refetchType === 'none')) {
+            return null;
+        }
+        var shown = client.getQueryCache().findAll(filters).filter(shownRandom);
+        return function () {
+            var now = Date.now();
+            shown.forEach(function (q) {
+                randomMarked(q, now);
+            });
+        };
     }
 
     // Jellyfin marked a shown Random view stale (its invalidateQueries): judged, and where this fix keeps it, counted as
     // stepping in (once a second: two handlers mark it at each message).
     function randomMarked(q, now) {
-        if (jellyfinKeeps(q)) {
+        if (jellyfinStaleTime(q.options, q) === 'static') {
             evidence('random-sort', 'clean', 'Jellyfin keeps a library sorted by Random as it marks it stale');
             return;
         }
@@ -4724,54 +4805,48 @@
         }
     }
 
-    // Puts a UserDataChanged message's user data (as the server now has it: played, position, favourite) into the items
-    // of the kept Random answers that it names.
-    function keepUserData(views, list) {
-        var byId = {};
-        list.forEach(function (u) {
-            if (u && u.ItemId) {
-                byId[idOf(u.ItemId)] = u;
-            }
-        });
+    // Puts a UserDataChanged message's user data (as the server now has it: played, position, favourite; byId, by item
+    // id) into the items of the kept Random answers that it names.
+    function keepUserData(views, byId) {
+        if (!Object.keys(byId).length) {
+            return;
+        }
         views.forEach(function (q) {
-            var answer = q.state.data, items = answer && answer.Items, changed = false;
+            var answer = q.state.data, items = answer && answer.Items, updated = null;
             if (!keptRandom(q) || !Array.isArray(items) || typeof q.setData !== 'function') {
                 return;
             }
-            var updated = items.map(function (item) {
+            items.forEach(function (item, i) {
                 var u = item && item.UserData ? byId[idOf(item.Id)] : null;
-                if (!u) {
-                    return item;
+                if (u) {
+                    updated = updated || items.slice();
+                    updated[i] = copyOf(item, { UserData: copyOf(u) });
                 }
-                changed = true;
-                return copyOf(item, { UserData: copyOf(u) });
             });
-            if (changed) {
+            if (updated) {
                 q.setData(copyOf(answer, { Items: updated }), { manual: true });
             }
         });
     }
 
-    // A UserDataChanged message: its user data put into the kept answers (repairing); checking, a shown Random view that
-    // Jellyfin leaves alone for RANDOM_JUDGE is a clean pass.
-    function randomUserData(client, msg) {
-        var data = msg && msg.Data, list = data && data.UserDataList;
-        if (!data || !Array.isArray(list) || !data.UserId) {
+    // A UserDataChanged message (onUserDataChanged): its user data put into the kept answers; checking, a shown Random
+    // view that Jellyfin leaves alone for USER_DATA_JUDGE_AFTER is a clean pass. Nothing to do while watching, or
+    // before a Random view was seen.
+    function randomUserData(client, userId, byId) {
+        if (!randomSeen || !repairing('random-sort')) {
             return;
         }
-        var views = userQueries(client, data.UserId, function (key) {
+        var views = userQueries(client, userId, function (key) {
             return randomView(libraryView(key));
         });
-        if (repairing('random-sort')) {
-            keepUserData(views, list);
-        }
+        keepUserData(views, byId);
         var shown = checking('random-sort') ? views.filter(shownRandom) : [], at = Date.now();
         if (shown.length) {
             setTimeout(function () {
                 if (randomMarkedAt < at && shown.some(shownRandom)) {
                     evidence('random-sort', 'clean', 'Jellyfin left a library sorted by Random as it was after a watch-status change');
                 }
-            }, RANDOM_JUDGE);
+            }, USER_DATA_JUDGE_AFTER);
         }
     }
 
@@ -4796,12 +4871,12 @@
         if (!keptRandom(query) || options.enabled === false || options.refetchOnMount === false) {
             return;
         }
-        var kept = options.staleTime === keepRandom, t = kept ? randomStaleTime : options.staleTime;
-        t = typeof t === 'function' ? t(query) : t;
+        var t = jellyfinStaleTime(options, query);
         if (t === 'static') {
             evidence('random-sort', 'clean', view.type + ': Jellyfin keeps a library sorted by Random on coming back to it');
         } else if ((query.state.isInvalidated || !(Date.now() - query.state.dataUpdatedAt < t)) &&
-            bug('random-sort', view.type + ': coming back to a library sorted by Random fetches it again in a new order') && kept) {
+            bug('random-sort', view.type + ': coming back to a library sorted by Random fetches it again in a new order') &&
+            options.staleTime === keepRandom) {
             applied('random-sort', view.type + ': kept the random order on coming back to it');
         }
     }
@@ -4823,50 +4898,18 @@
     }
 
     function hookRandomSort(client) {
-        var defaults = client.defaultQueryOptions, invalidate = client.invalidateQueries;
-        if (typeof defaults !== 'function' || typeof invalidate !== 'function') {
-            return;
+        randomStaleTime = defaultStaleTime(client);
+        if (!afterMethod(client, 'defaultQueryOptions', null, randomOptions)) {
+            return; // a query cache of another shape: Jellyfin's as it is
         }
-        try {
-            randomStaleTime = client.getDefaultOptions().queries.staleTime;
-        } catch (e) { /* jellyfin-web's minute */ }
-        client.defaultQueryOptions = function () {
-            var options = defaults.apply(this, arguments);
-            try {
-                if (repairing('random-sort') && options && options.staleTime === randomStaleTime && typeof randomStaleTime !== 'function' &&
-                    randomView(libraryView(options.queryKey))) {
-                    options.staleTime = keepRandom;
-                }
-            } catch (e) { /* Jellyfin's options */ }
-            return options;
-        };
-        client.invalidateQueries = function (filters) {
-            var shown = [];
-            try {
-                shown = randomRefreshing || (filters && filters.refetchType === 'none') ? [] : client.getQueryCache().findAll(filters).filter(shownRandom);
-            } catch (e) { /* nothing judged */ }
-            var result = invalidate.apply(this, arguments), now = Date.now();
-            shown.forEach(function (q) {
-                try {
-                    randomMarked(q, now);
-                } catch (e) { /* as Jellyfin marked it */ }
-            });
-            return result;
-        };
+        onInvalidate(client, function (filters) {
+            return randomInvalidating(client, filters);
+        });
         onLibraryViewMove(client, function (query, view, beforeView, observer) {
             randomMoved(client, query, view, beforeView, observer);
         });
-        whenSet('ApiClient', function (apiClient) {
-            if (typeof apiClient.subscribe !== 'function') {
-                return; // played marks in a kept answer wait for its next fetch
-            }
-            try {
-                apiClient.subscribe(['UserDataChanged'], function (msg) {
-                    try {
-                        randomUserData(client, msg);
-                    } catch (e) { /* jellyfin-web's own handlers still run */ }
-                });
-            } catch (e) { /* as above */ }
+        onUserDataChanged(function (userId, list, byId) {
+            randomUserData(client, userId, byId);
         });
     }
 

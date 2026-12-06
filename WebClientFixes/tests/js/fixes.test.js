@@ -6099,9 +6099,10 @@ function fakePm(extra = {}) {
     // a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
     // (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
     // which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
-    // it does at REFRESH_NEEDED (refresh). opts.jellyfinStatic: a Jellyfin whose library query has a staleTime 'static'
-    // of its own when sorted by Random. opts.saved: view settings saved before the page loaded. restore(id, type,
-    // settings, ids, ago): an answer saved before the page loaded (ago ms before now), restored by the persister.
+    // it does at REFRESH_NEEDED (refresh); handlers: those subscribed, in order. opts.jellyfinStatic: a Jellyfin whose
+    // library query has a staleTime 'static' of its own when sorted by Random. opts.saved: view settings saved before
+    // the page loaded. restore(id, type, settings, ids, ago): an answer saved before the page loaded (ago ms before
+    // now), restored by the persister.
     const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
     const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
     const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
@@ -6159,7 +6160,7 @@ function fakePm(extra = {}) {
         const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
         const label = q => q.queryKey[3] + ' ' + q.queryKey[6].libraryViewSettings.SortBy.join(',');
         return {
-            s, w, client, shows, fetches, step, page,
+            s, w, client, shows, fetches, step, page, handlers,
             go: (id = null, type = undefined) => step(() => {
                 const changed = storeKey(id, type) !== storeKey(page.id, page.type);
                 page.id = id;
@@ -6194,6 +6195,11 @@ function fakePm(extra = {}) {
         await p.go();
         await p.go('X', 'movies');
     };
+    // Each page to library X's movies, sorted by Random there.
+    const toRandom = (...pages) => Promise.all(pages.map(async p => {
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['Random'] });
+    }));
     test('library-flash', async check => {
         const p = await libraryPage(['library-flash']);
         check('0.19 library-flash: the query cache found from the React root, its build wrapped', p.w.__webClientFixes.found.queryClient === true && p.client.getQueryCache().hasOwnProperty('build'));
@@ -6265,8 +6271,7 @@ function fakePm(extra = {}) {
     });
     test('random-sort', async check => {
         const p = await libraryPage(['random-sort']);
-        await p.go('X', 'movies');
-        await p.sort({ SortBy: ['Random'] });
+        await toRandom(p);
         const first = p.last(), firstC = first.replace('c', 'c*');
         check('0.19 random-sort: sorted by Random: fetched, a shuffle', p.fetches.join() === 'X Random' && p.shows.join() === 'spinner,' + first && first !== 'abcdef', p.shows.join());
         await p.step(() => p.userData(playedC));
@@ -6301,8 +6306,7 @@ function fakePm(extra = {}) {
     });
     test('random-sort', async check => {
         const p = await libraryPage([]);
-        await p.go('X', 'movies');
-        await p.sort({ SortBy: ['Random'] });
+        await toRandom(p);
         const first = p.last();
         await p.step(() => p.userData(playedC));
         check('0.19 random-sort: off: a track change: fetched again, in a new order (the bug the fix is for)', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*'), `${p.fetches} ${p.shows}`);
@@ -6315,7 +6319,7 @@ function fakePm(extra = {}) {
     test('random-sort', async check => {
         // Checking 12.4: a track change, and (another page) coming back to it with no track change.
         const [marked, back] = await Promise.all([libraryPage('f=&c=random-sort'), libraryPage('f=&c=random-sort')]);
-        await Promise.all([marked, back].map(async p => { await p.go('X', 'movies'); await p.sort({ SortBy: ['Random'] }); }));
+        await toRandom(marked, back);
         const first = marked.last();
         await marked.step(() => marked.userData(playedC));
         check('0.19 random-sort check: a track change: the bug, reported once, and kept as when on', checks(marked.s.posts).join() === 'random-sort:bug' && !marked.fetches.length && marked.last() === first.replace('c', 'c*') && appliedCount(marked.w, 'random-sort') === 1, `${checks(marked.s.posts)} ${marked.fetches}`);
@@ -6330,7 +6334,7 @@ function fakePm(extra = {}) {
         // Checking a Jellyfin that keeps Random views itself (a staleTime 'static' of its own), and one whose handler
         // leaves them alone: clean passes, nothing counted.
         const [own, alone] = await Promise.all([libraryPage('f=&c=random-sort', { jellyfinStatic: true }), libraryPage('f=&c=random-sort', { skipRandom: true })]);
-        await Promise.all([own, alone].map(async p => { await p.go('X', 'movies'); await p.sort({ SortBy: ['Random'] }); }));
+        await toRandom(own, alone);
         await Promise.all([own, alone].map(p => p.step(() => p.userData(playedC))));
         check('0.19 random-sort check: a Jellyfin that keeps it with a staleTime \'static\' of its own: a clean pass', checks(own.s.posts).join() === 'random-sort:clean' && !own.fetches.length && appliedCount(own.w, 'random-sort') === 0, checks(own.s.posts).join());
         check('0.19 random-sort check: one whose handler leaves it alone: nothing yet (1.5 s to mark it)', !checks(alone.s.posts).length);
@@ -6340,7 +6344,7 @@ function fakePm(extra = {}) {
     });
     test('random-sort', async check => {
         const [buggy, fixed] = await Promise.all([libraryPage('f=&w=random-sort'), libraryPage('f=&w=random-sort', { jellyfinStatic: true })]);
-        await Promise.all([buggy, fixed].map(async p => { await p.go('X', 'movies'); await p.sort({ SortBy: ['Random'] }); }));
+        await toRandom(buggy, fixed);
         await Promise.all([buggy, fixed].map(p => p.step(() => p.userData(playedC))));
         check('0.19 random-sort watch: 12.4: fetched again as Jellyfin does, the bug reported, the fix back on', buggy.fetches.join() === 'X Random' && checks(buggy.s.posts).join() === 'random-sort:bug' && buggy.w.__webClientFixes.modes['random-sort'] === 'fix', `${buggy.fetches} ${checks(buggy.s.posts)}`);
         const order = buggy.last();
@@ -6367,6 +6371,25 @@ function fakePm(extra = {}) {
         check('0.19 random-sort: other queries keep Jellyfin\'s staleTime (useGetItems\' Random, a library by name)', options(['Items', { SortBy: 'Random' }]) === 60000 && options(viewKey('X', 'movies', viewDefaults())) === 60000 &&
             typeof options(viewKey('X', 'movies', byRandom)) === 'function');
         p.w.close();
+    });
+    test('random-sort', async check => {
+        // Until a Random view has been seen, a UserDataChanged message and Jellyfin's invalidateQueries leave the query
+        // cache to Jellyfin: its own invalidateQueries is the only one to look through it.
+        const p = await libraryPage(['random-sort']);
+        await p.go('X', 'movies');
+        const cache = p.client.getQueryCache(), findAll = cache.findAll;
+        let looks = 0;
+        cache.findAll = filters => { looks++; return findAll(filters); };
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: before a Random view, the cache is looked through by Jellyfin only', looks === 1 && p.fetches.join() === 'X SortName', `${looks} ${p.fetches}`);
+        await p.sort({ SortBy: ['Random'] });
+        looks = 0;
+        p.tick(2000);
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: ...then by the fix too, and the Random order kept', looks > 1 && !p.fetches.length && appliedCount(p.w, 'random-sort') === 1, `${looks} ${p.fetches}`);
+        const both = await libraryPage('f=random-sort&c=home-rows');
+        check('0.19 random-sort: with home-rows (checking) hearing UserDataChanged too, one subscription for both', both.handlers.length === 2, String(both.handlers.length));
+        [p, both].forEach(page => page.w.close());
     });
 
     // ================================================================ 0.15: stream-position (#8725)
