@@ -64,7 +64,7 @@ public sealed class OpenLibrarySource : SourceBase
             Description = description,
             Year = Json.YearOf(r.Str("first_publish_date")),
             Genres = r.Strings("subjects").Take(5).ToList(),
-            CoverUrl = cover > 0 ? $"https://covers.openlibrary.org/b/id/{cover}-L.jpg" : null
+            CoverUrl = CoverUrl(cover)
         };
 
         var indexed = search?.RootElement.Arr("docs").Select(FromSearch).FirstOrDefault(c => c?.Id == id);
@@ -93,7 +93,9 @@ public sealed class OpenLibrarySource : SourceBase
             Isbn = isbns.FirstOrDefault(i => i.Length == 13) ?? isbns.FirstOrDefault(),
             Publisher = d.Strings("publisher").FirstOrDefault(),
             Genres = d.Strings("subject").Take(5).ToList(),
-            CoverUrl = cover is > 0 ? $"https://covers.openlibrary.org/b/id/{cover}-L.jpg" : null
+            CoverUrl = CoverUrl(cover)
         };
     }
+
+    private static string? CoverUrl(long? id) => id > 0 ? $"https://covers.openlibrary.org/b/id/{id}-L.jpg" : null;
 }

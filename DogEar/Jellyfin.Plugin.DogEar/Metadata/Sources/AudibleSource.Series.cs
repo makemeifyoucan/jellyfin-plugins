@@ -14,7 +14,10 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 public sealed record SeriesEntry(string Asin, string Sequence, decimal? Number, string Title, int? Year, bool Upcoming, string? CoverUrl = null)
 {
     /// <summary>Gets the key of the entry's place in the series: its number, else its sequence text ("1-3").</summary>
-    public string NumberKey => Number?.ToString(CultureInfo.InvariantCulture) ?? Sequence;
+    public string NumberKey => KeyOf(Number, Sequence);
+
+    /// <summary>The key of a place in a series: its number, else its sequence text.</summary>
+    internal static string KeyOf(decimal? number, string sequence) => number?.ToString(CultureInfo.InvariantCulture) ?? sequence;
 }
 
 /// <summary>
@@ -78,7 +81,7 @@ public sealed partial class AudibleSource
 
         // One entry per number: a released edition first, then the first in Audible's order.
         var chosen = children
-            .GroupBy(c => Number(c.Sequence)?.ToString(CultureInfo.InvariantCulture) ?? c.Sequence)
+            .GroupBy(c => SeriesEntry.KeyOf(Number(c.Sequence), c.Sequence))
             .Select(g => g.OrderBy(c => c.Placeholder).ThenBy(c => c.Sort).First())
             .ToList();
         if (chosen.Count == 0)

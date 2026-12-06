@@ -55,7 +55,7 @@ public sealed partial class LibraryHealth
                 Add(b, "nomatch", "No online metadata match");
             }
 
-            if (!rep.HasImage(ImageType.Primary, 0) && !b.Files.Any(f => f.HasImage(ImageType.Primary, 0)))
+            if (b.CoverItem is null)
             {
                 Add(b, "nocover", "No cover");
             }

@@ -36,26 +36,34 @@ plugin's README has the details.
 ## Build
 
 ```
-./build.sh                  # NuGet's Jellyfin 12 packages; needs the .NET 10 SDK, Node.js and Python 3
+./build.sh --plugin DogEar  # one plugin: its build, its tests, its zip (day-to-day work)
+./build.sh                  # every plugin together; needs the .NET 10 SDK, Node.js and Python 3
 ./build.sh --refdir DIR     # offline, against a folder of Jellyfin's DLLs
 ```
 
-It builds every plugin (each top-level folder with a `build.yaml`), runs their tests (DogEar's include a real `ffmpeg`
-combine), and writes one release zip per plugin to `artifacts/`. Rebuilding an unchanged version gives the same zip and
-checksum.
+It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
+(DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Rebuilding an
+unchanged version gives the same zip and checksum.
+
+Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
+plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
+with `--plugin` they leave it out. All the plugins come together only in the final check before a release (*Releasing*,
+step 2), so a release is seen working beside the others.
 
 ### Checking the plugins in a real Jellyfin
 
 ```
-./tools/live-server.sh          # Jellyfin 12.4 at http://127.0.0.1:8096 with the zips from ./build.sh installed
-node tools/live-pages.js out    # every plugin's settings page in the real dashboard, desktop and phone
+JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
+JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
 ```
 
 `live-server.sh` downloads Jellyfin's portable Linux build (from `repo.jellyfin.org` and its mirrors), runs the
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
-names; it lists the plugins that loaded. `live-pages.js` signs in, opens each settings page, saves screenshots and
-fails on a page that doesn't open or a script error. Device behaviour (the Android app, TVs) still needs real devices.
+names (only the plugins `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others); it lists the plugins that loaded.
+`live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
+error. Device behaviour (the Android app, TVs) still needs real devices.
 
 ## Releasing
 
@@ -64,10 +72,12 @@ plugin's zip as its asset. A release goes through a pull request, and the GitHub
 request is merged, so `main`'s `manifest.json` never lists a version Jellyfin can't download yet:
 
 1. On a branch, bump the version: `build.yaml` (with a changelog line) and the csproj.
-2. `./build.sh --manifest` builds, runs every test, adds the new version to `manifest.json`, and writes the zip and its
-   release notes to `artifacts/`. Versions already listed are left alone; if a listed version's build has changed, it
-   stops and asks for a new version number. Run it once per version (packaging a new version stamps the time, so a
-   second run gives a new checksum), and commit `manifest.json` on the branch.
+2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest` builds them all,
+   runs every test (the side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its
+   release notes to `artifacts/`. A release that changes a settings page or a device script is also checked live with
+   every plugin installed (`./tools/live-server.sh`). Versions already listed are left alone; if a listed version's
+   build has changed, it stops and asks for a new version number. Run it once per version (packaging a new version
+   stamps the time, so a second run gives a new checksum), and commit `manifest.json` on the branch.
 3. If `main` has moved, merge it into the branch and run `./build.sh` again: the new version must report `unchanged`,
    the same zip `manifest.json` lists.
 4. Open a pull request.

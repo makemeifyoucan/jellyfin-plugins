@@ -45,6 +45,10 @@ public sealed class BookOverride
 
     public string? CoverUrl { get; set; }
 
+    /// <summary>Gets whether the book has a cover of its own (uploaded, or picked from a URL).</summary>
+    [JsonIgnore]
+    public bool HasOwnCover => CoverFile is not null || CoverUrl is not null;
+
     /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
     public long? FirstFileSize { get; set; }
 
@@ -52,6 +56,13 @@ public sealed class BookOverride
 
     [JsonIgnore]
     public FileKey? FirstFile => FileKey.Of(FirstFileSize, FirstFileName);
+
+    /// <summary>Ties the override to the book's first file, keeping an earlier tie unless <paramref name="replace"/>.</summary>
+    public void TieTo(FileKey? first, bool replace = false)
+    {
+        FirstFileSize = replace ? first?.Size : FirstFileSize ?? first?.Size;
+        FirstFileName = replace ? first?.Name : FirstFileName ?? first?.Name;
+    }
 
     /// <summary>Gets or sets the chapters an admin edited.</summary>
     public ChapterEdit? Chapters { get; set; }
@@ -139,7 +150,7 @@ public sealed class BookOverrides
         lock (_lock)
         {
             var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
-                && !value.HasItemEdits && value.CoverFile is null && value.CoverUrl is null
+                && !value.HasItemEdits && !value.HasOwnCover
                 && value.Chapters is not { IsEmpty: false };
             if (empty)
             {

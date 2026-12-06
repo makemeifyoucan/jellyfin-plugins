@@ -221,14 +221,7 @@ public sealed class BookMetadataService
         SetIds(item, c, replace);
         if (!replace && (keepAsin || (locked.Contains(MetadataField.Name) && !string.IsNullOrEmpty(asin))))
         {
-            if (string.IsNullOrEmpty(asin))
-            {
-                item.ProviderIds?.Remove(ProviderKeys.Audible);
-            }
-            else
-            {
-                item.SetProviderId(ProviderKeys.Audible, asin);
-            }
+            SetOrRemove(item, ProviderKeys.Audible, asin, remove: true);
         }
 
         var people = BuildPeople(c);
@@ -263,7 +256,7 @@ public sealed class BookMetadataService
         SetOrRemove(item, ProviderKeys.Isbn, c.Isbn, replace);
     }
 
-    private static void SetOrRemove(IHasProviderIds item, string key, string? value, bool remove)
+    internal static void SetOrRemove(IHasProviderIds item, string key, string? value, bool remove)
     {
         if (!string.IsNullOrWhiteSpace(value))
         {

@@ -189,15 +189,12 @@ public sealed partial class BookService
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
     /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
-    public bool StartedPlaying(Book book, User user, string? deviceId)
+    public void StartedPlaying(Book book, User user, string? deviceId)
     {
-        if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
+        if (_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
         {
-            return false;
+            ResetProgress(book, user);
         }
-
-        ResetProgress(book, user);
-        return true;
     }
 
     /// <summary>
@@ -234,7 +231,8 @@ public sealed partial class BookService
         }
     }
 
-    public void MarkFinished(Book book, User user)
+    /// <summary>Marks every file of the book played. <paramref name="byHand"/>: Mark played, which an early Mark unplayed takes back; false when the player played the book to its end.</summary>
+    public void MarkFinished(Book book, User user, bool byHand = true)
     {
         var wasFinished = GetResume(book, user).IsFinished;
         for (var i = 0; i < book.Files.Count; i++)
@@ -245,7 +243,7 @@ public sealed partial class BookService
             SaveWatched(user, f, true, 0, DateTime.UtcNow, UserDataSaveReason.TogglePlayed);
         }
 
-        NoteFinished(book, user, wasFinished, byHand: true);
+        NoteFinished(book, user, wasFinished, byHand);
     }
 
     /// <summary>

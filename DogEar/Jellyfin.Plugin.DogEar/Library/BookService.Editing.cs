@@ -60,7 +60,6 @@ public sealed partial class BookService
     {
         // The fields an edit doesn't touch (cover, chapters) stay as they are.
         var o = _overrides.Get(book.Key) ?? new BookOverride();
-        var first = book.KeyAt(0);
         o.Title = Changed(req.Title, book.FolderTitle);
         o.Author = string.IsNullOrWhiteSpace(req.Author) ? null : req.Author.Trim();
         o.Series = req.Series is null ? null : req.Series.Trim();
@@ -73,8 +72,7 @@ public sealed partial class BookService
         o.Narrators = SplitNames(string.Join(',', req.Narrators ?? Array.Empty<string>())).ToArray();
         o.Publisher = string.IsNullOrWhiteSpace(req.Publisher) ? null : req.Publisher.Trim();
         o.Asin = string.IsNullOrWhiteSpace(req.Asin) ? null : req.Asin.Trim().ToUpperInvariant();
-        o.FirstFileSize = first?.Size;
-        o.FirstFileName = first?.Name;
+        o.TieTo(book.KeyAt(0), replace: true);
         _overrides.Set(book.Key, o);
         await ApplyItemEditsAsync(book.Representative, req.Title, o, ct).ConfigureAwait(false);
         _index.Invalidate();
@@ -173,10 +171,8 @@ public sealed partial class BookService
             }
         }
 
-        var first = book.KeyAt(0);
         o.Chapters = edit;
-        o.FirstFileSize ??= first?.Size;
-        o.FirstFileName ??= first?.Name;
+        o.TieTo(book.KeyAt(0));
         _overrides.Set(book.Key, o);
         foreach (var (file, marks) in save)
         {
@@ -270,14 +266,7 @@ public sealed partial class BookService
             ab.SeriesName = string.IsNullOrWhiteSpace(o.Series) ? null : o.Series;
         }
 
-        if (o.Asin is null)
-        {
-            item.ProviderIds?.Remove(Metadata.ProviderKeys.Audible);
-        }
-        else
-        {
-            item.SetProviderId(Metadata.ProviderKeys.Audible, o.Asin);
-        }
+        Metadata.BookMetadataService.SetOrRemove(item, Metadata.ProviderKeys.Audible, o.Asin, remove: true);
 
         var people = new List<PersonInfo>();
         if (!string.IsNullOrWhiteSpace(o.Author))
@@ -346,7 +335,7 @@ public sealed partial class BookService
     public void ForgetItemEdits(Book book, bool coverReplaced)
     {
         // A cover set on its own (upload or URL) is no item edit, and is replaced all the same.
-        if (_overrides.Get(book.Key) is { } o && (o.HasItemEdits || (coverReplaced && (o.CoverFile is not null || o.CoverUrl is not null))))
+        if (_overrides.Get(book.Key) is { } o && (o.HasItemEdits || (coverReplaced && o.HasOwnCover)))
         {
             o.HasItemEdits = false;
             o.Overview = null;
@@ -379,9 +368,7 @@ public sealed partial class BookService
 
         o.CoverFile = file;
         o.CoverUrl = url;
-        var first = book.KeyAt(0);
-        o.FirstFileSize ??= first?.Size;
-        o.FirstFileName ??= first?.Name;
+        o.TieTo(book.KeyAt(0));
         _overrides.Set(book.Key, o);
     }
 
