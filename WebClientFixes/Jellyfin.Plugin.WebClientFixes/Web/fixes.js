@@ -3847,25 +3847,26 @@
     // (staleTime 0, refetchOnMount false): nothing asks for the server's ActivityLogEntry messages, which jellyfin-web
     // followed up to 10.10 (activitylog.js).
     // Here each handler jellyfin-web subscribes to Sessions with through the SDK's Api (its prototype's subscribe,
-    // wrapped once ApiClient is set: apiClient.subscribe is a copy bound before then, which the widget doesn't use) is
-    // followed, once it has written a Devices list on screen (a watched ['Sessions', ...] query), by a look at that
-    // list: holding anything but the sessions of the message that jellyfin-web's filter keeps, it is set to those, the
-    // cards it had first in their order (by session Id), then new ones in the server's; an empty list clears it. The list
-    // fetched as the page opened stays as it is until a message comes. And while the dashboard home shows its Activity
-    // lists (watched, one answered: the server gives the activity log to admins only), the server's ActivityLogEntry
-    // messages are asked for (apiClient.subscribe, which sends ActivityLogEntryStart, as 10.10 did; leaving the lists
-    // stops them, unless something of jellyfin-web's wants them too), and a second after a message (the entries of that
-    // second together) the lists on screen are fetched again (Jellyfin's own invalidateQueries, those queries only).
+    // wrapped once ApiClient is set: apiClient.subscribe is a copy bound before then, which the widget doesn't use) runs
+    // as it is, on the dashboard with its writes to the cache noted (setQueryData). One that wrote a Devices list on
+    // screen (a watched ['Sessions', ...] query) is run again, dry: the cache answers that it holds no Devices list
+    // (getQueryData), and the handler's writes are caught, not made. updateSessions then gives the message's sessions
+    // that jellyfin-web's own filter keeps, unmerged, so the window and the rule stay jellyfin-web's. A list holding
+    // anything but those sessions is set to them, the cards it had first in their order (by session Id), then new ones
+    // in the server's; an empty list clears it. The list fetched as the page opened stays as it is until a message
+    // comes. And while the dashboard home shows its Activity lists (watched, one answered: the server gives the activity
+    // log to admins only), the server's ActivityLogEntry messages are asked for (apiClient.subscribe, which sends
+    // ActivityLogEntryStart, as 10.10 did; leaving the lists stops them, unless something of jellyfin-web's wants them
+    // too), and a second after a message (the entries of that second together) the lists on screen are fetched again
+    // (Jellyfin's own invalidateQueries, those queries only).
     // Checking: a Sessions message is the situation when the list jellyfin-web had held a card the message's kept
     // sessions don't include, or two of those sessions share a device id: jellyfin-web leaving exactly those sessions is
     // a clean pass, anything else the bug (and the list is set, as the fix always does). An ActivityLogEntry message:
     // Jellyfin starting a fetch of an Activity list on screen within the second is a clean pass; none, the bug (and they
     // are fetched, as the fix always does). Watching (off): the messages are heard all the same, the bug is reported and
     // repaired, and the fix is on from then on.
-    var SESSION_ACTIVE = 95000; // filterSessions.ts: a session counts as active this long after its last activity
     var ACTIVITY_JUDGE_AFTER = 1000; // after an ActivityLogEntry message: Jellyfin's time to fetch the lists anew
     var liveClient = null; // jellyfin-web's query cache, once found
-    var sessionWrites = 0; // writes to a Devices list (setQueryData), counted on the cache's events
     var activityStop = null, activityLook = null, activityJudge = null; // the messages' unsubscribe; a look due; a judgement due
     var fetchesNow = null; // the Activity lists whose fetch started in this task, once a fetch (null: none yet)
 
@@ -3875,116 +3876,108 @@
         return home ? /^\/dashboard\/?$/.test(route) : /^\/dashboard(\/|$)/.test(route);
     }
 
-    // The Devices lists on screen, and what each holds: watched ['Sessions', ...] queries with a list cached.
-    function shownSessionLists(client) {
+    function sessionsKey(key) {
+        return Array.isArray(key) && key[0] === 'Sessions';
+    }
+
+    // The Devices list on screen under a key jellyfin-web writes (a watched query with a list cached) and the cards it
+    // holds, or null.
+    function shownSessions(client, key) {
         try {
-            return client.getQueryCache().findAll({ queryKey: ['Sessions'] }).filter(function (q) {
-                return watched(q) && Array.isArray(q.state.data);
-            }).map(function (q) {
-                return { query: q, cards: q.state.data };
-            });
+            var q = cachedQuery(client.getQueryCache(), undefined, key);
+            return q && watched(q) && Array.isArray(q.state.data) ? { query: q, cards: q.state.data } : null;
         } catch (e) {
-            return [];
+            return null;
         }
     }
 
-    // A message's sessions that jellyfin-web's filter keeps (filterSessions.ts), or null when a date doesn't read (its
-    // parseISO takes the server's seven-digit fraction; Date.parse is given three).
-    function keptSessions(list) {
-        var since = Date.now() - SESSION_ACTIVE, kept = [];
-        for (var i = 0; i < list.length; i++) {
-            var s = list[i];
-            if (!s || !s.LastActivityDate) {
-                continue;
-            }
-            var at = Date.parse(String(s.LastActivityDate).replace(/(\.\d{3})\d+/, '$1'));
-            if (isNaN(at)) {
-                return null;
-            }
-            if (at >= since && (s.NowPlayingItem || s.UserId)) {
-                kept.push(s);
-            }
+    // A Devices list jellyfin-web has written from a Sessions message: q, its query; before, the cards it had; kept, the
+    // message's sessions jellyfin-web's filter keeps. Each card should be one of those sessions (by session Id), once.
+    function sessionsWritten(client, q, before, kept) {
+        var cards = q.state.data, ids = Object.create(null), devices = Object.create(null), shared = false;
+        if (!Array.isArray(cards)) {
+            return;
         }
-        return kept;
-    }
-
-    function sessionIds(sessions) {
-        var ids = Object.create(null);
-        sessions.forEach(function (s) {
+        kept.forEach(function (s) {
             ids[s.Id] = s;
-        });
-        return ids;
-    }
-
-    // Whether cards are exactly these sessions, each once (by session Id).
-    function sameSessions(cards, sessions) {
-        var ids = sessionIds(sessions), seen = Object.create(null);
-        return cards.length === sessions.length && cards.every(function (c) {
-            var id = c && c.Id;
-            if (!ids[id] || seen[id]) {
-                return false;
-            }
-            seen[id] = true;
-            return true;
-        });
-    }
-
-    // Whether jellyfin-web's merge by DeviceId has something to get wrong: a card for a session the kept ones don't
-    // include, or two of them sharing a device id (or both without one).
-    function mergeTested(cards, sessions) {
-        var ids = sessionIds(sessions), devices = Object.create(null);
-        var shared = sessions.some(function (s) {
-            var seen = devices[s.DeviceId] === true;
+            shared = shared || devices[s.DeviceId] === true; // (or both without one)
             devices[s.DeviceId] = true;
-            return seen;
         });
-        return shared || cards.some(function (c) { return !(c && ids[c.Id]); });
-    }
-
-    // The cards to show: the sessions, those with a card first in the cards' order, then the others in the server's.
-    function orderedSessions(cards, sessions) {
-        var ids = sessionIds(sessions), placed = Object.create(null), list = [];
-        var place = function (id) {
-            if (ids[id] && !placed[id]) {
-                placed[id] = true;
-                list.push(ids[id]);
-            }
+        var stray = function (c) {
+            return !(c && ids[c.Id]);
         };
-        cards.forEach(function (c) { place(c && c.Id); });
-        sessions.forEach(function (s) { place(s.Id); });
-        return list;
+        // A card or session that is one of them, and the first with its Id (seen: the Ids met so far).
+        var first = function (seen) {
+            return function (c) {
+                if (stray(c) || seen[c.Id]) {
+                    return false;
+                }
+                seen[c.Id] = true;
+                return true;
+            };
+        };
+        if (cards.length === kept.length && cards.every(first(Object.create(null)))) {
+            // jellyfin-web's merge by DeviceId had something to get wrong: two sessions on one device id, or a card for
+            // a session the message's don't include.
+            if (shared || before.some(stray)) {
+                evidence('dashboard-live', 'clean', 'jellyfin-web\'s Devices list followed the server\'s sessions');
+            }
+            return;
+        }
+        var gone = cards.filter(stray).length;
+        var what = gone ? gone + ' card' + (gone > 1 ? 's' : '') + ' of sessions that ended or went quiet' : 'sessions sharing a device id as one card';
+        if (!bug('dashboard-live', 'a Sessions message left ' + what + ' under Devices')) {
+            return;
+        }
+        // The sessions, those with a card first in the cards' order, then the others in the server's.
+        client.setQueryData(q.queryKey, before.concat(kept).filter(first(Object.create(null))).map(function (c) { return ids[c.Id]; }));
+        applied('dashboard-live', 'Devices: ' + (gone ? 'took off ' + what : 'showed ' + what.replace(' as one card', ' apart')));
     }
 
-    // jellyfin-web's handler has written each Devices list (before: the lists as they were) from a Sessions message.
-    function sessionsMerged(client, before, msg) {
-        var list = msg.Data, sessions = Array.isArray(list) && dashboardShown(false) ? keptSessions(list) : null;
-        if (!sessions) {
-            return; // no list (jellyfin-web's `Data ?? []`, which the server never sends), or a date that doesn't read
-        }
-        var cache = client.getQueryCache();
-        before.forEach(function (b) {
-            var q = b.query, cards = q.state.data;
-            if (!Array.isArray(cards) || !Array.isArray(b.cards) || cachedNow(cache, q) !== q) {
-                return;
-            }
-            if (sameSessions(cards, sessions)) {
-                if (mergeTested(b.cards, sessions)) {
-                    evidence('dashboard-live', 'clean', 'jellyfin-web\'s Devices list followed the server\'s sessions');
+    // A Sessions handler's run (run) on the dashboard: as it is, each write to a Devices list noted (the list on screen,
+    // or null). One that wrote a list on screen is run again dry: no Devices list cached (getQueryData) and its writes
+    // caught, not made (setQueryData; an updater is given no list, as setQueryData would then). useLiveSessions'
+    // updateSessions, with no list to merge into, then gives the sessions filterSessions keeps, to look at each list by.
+    function sessionsHeard(client, run) {
+        var lists = [], kept = [];
+        var result = whileSwapped(client, 'setQueryData', function (set) {
+            return function (key) {
+                if (sessionsKey(key)) {
+                    lists.push(shownSessions(client, key));
                 }
-                return;
+                return set.apply(this, arguments);
+            };
+        }, run);
+        if (!lists.some(Boolean)) {
+            return result;
+        }
+        try {
+            whileSwapped(client, 'getQueryData', function (get) {
+                return function (key) {
+                    return sessionsKey(key) ? undefined : get.apply(this, arguments);
+                };
+            }, function () {
+                whileSwapped(client, 'setQueryData', function () {
+                    return function (key, data) {
+                        if (sessionsKey(key)) {
+                            kept.push(typeof data === 'function' ? data(undefined) : data);
+                        }
+                    };
+                }, run);
+            });
+            if (kept.length === lists.length) { // the same writes as the run's, in the same order
+                lists.forEach(function (b, i) {
+                    if (b && Array.isArray(kept[i])) {
+                        sessionsWritten(client, b.query, b.cards, kept[i]);
+                    }
+                });
             }
-            var ids = sessionIds(sessions), gone = cards.filter(function (c) { return !(c && ids[c.Id]); }).length;
-            var what = gone ? gone + ' card' + (gone > 1 ? 's' : '') + ' of sessions that ended or went quiet' : 'sessions sharing a device id as one card';
-            if (!bug('dashboard-live', 'a Sessions message left ' + what + ' under Devices')) {
-                return;
-            }
-            client.setQueryData(q.queryKey, orderedSessions(b.cards, sessions));
-            applied('dashboard-live', 'Devices: ' + (gone ? 'took off ' + what : 'showed ' + what.replace(' as one card', ' apart')));
-        });
+        } catch (e) { /* the lists as jellyfin-web left them */ }
+        return result;
     }
 
     // jellyfin-web's Sessions handlers given to the SDK's Api (useLiveSessions' api.subscribe), each wrapped as it
-    // subscribes: the Devices lists noted, the handler run, then looked at if it wrote one. Whether the Api was found.
+    // subscribes, and run through sessionsHeard on the dashboard. Whether the Api was found.
     function hookSessionMessages(apiClient) {
         var sdk = apiClient && apiClient._sdk, proto = sdk && typeof sdk === 'object' ? Object.getPrototypeOf(sdk) : null;
         var subscribe = proto && proto.subscribe;
@@ -3997,14 +3990,11 @@
                 if (Array.isArray(types) && types.indexOf('Sessions') >= 0 && typeof onMessage === 'function') {
                     args = Array.prototype.slice.call(arguments);
                     args[1] = function (msg) {
-                        var client = liveClient, lists = client && msg && msg.MessageType === 'Sessions' ? shownSessionLists(client) : [];
-                        var writes = sessionWrites, result = onMessage.apply(this, arguments);
-                        if (lists.length && sessionWrites !== writes) {
-                            try {
-                                sessionsMerged(client, lists, msg);
-                            } catch (e) { /* the list as jellyfin-web left it */ }
-                        }
-                        return result;
+                        var self = this, call = arguments, client = liveClient;
+                        var run = function () {
+                            return onMessage.apply(self, call);
+                        };
+                        return client && msg && msg.MessageType === 'Sessions' && dashboardShown(false) ? sessionsHeard(client, run) : run();
                     };
                 }
                 return subscribe.apply(this, args);
@@ -4109,9 +4099,9 @@
         applied('dashboard-live', 'Activity: fetched again after a new entry');
     }
 
-    // The query cache's events: writes to a Devices list counted; for an Activity list, each fetch started (the fix's
-    // own too: a message's count before it is taken as the message comes), and the messages followed again a moment
-    // after a list is watched, left, answered or removed.
+    // The query cache, kept for the Devices lists; its events for an Activity list: each fetch started (the fix's own
+    // too: a message's count before it is taken as the message comes), and the messages followed again a moment after
+    // a list is watched, left, answered or removed.
     function hookLiveLists(client) {
         var cache = client.getQueryCache();
         liveClient = client;
@@ -4121,18 +4111,14 @@
         cache.subscribe(function (event) {
             try {
                 var q = event && event.query, key = q && q.queryKey, action = event.type === 'updated' ? event.action : null;
-                if (!Array.isArray(key)) {
+                if (!Array.isArray(key) || key[0] !== 'ActivityLogEntries') {
                     return;
                 }
-                if (key[0] === 'Sessions' && action && action.type === 'success' && action.manual) {
-                    sessionWrites++;
-                } else if (key[0] === 'ActivityLogEntries') {
-                    if (action && action.type === 'fetch') {
-                        activityFetchStarted(q);
-                    }
-                    if (/^observer(Added|Removed)$|^removed$/.test(event.type) || (action && action.type === 'success')) {
-                        lookAtActivity(client);
-                    }
+                if (action && action.type === 'fetch') {
+                    activityFetchStarted(q);
+                }
+                if (/^observer(Added|Removed)$|^removed$/.test(event.type) || (action && action.type === 'success')) {
+                    lookAtActivity(client);
                 }
             } catch (e) { /* jellyfin-web's own handling goes on */ }
         });
