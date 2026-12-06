@@ -19,6 +19,14 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
+// Waits until cond() holds, at most ms (checked every 50 ms): for what DogEar does on a real timer, which a busy machine
+// (every plugin's tests at once) can run late.
+const waitFor = async (cond, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!cond() && Date.now() < end) {
+        await wait(50);
+    }
+};
 // A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
 
@@ -1018,8 +1026,9 @@ function jellyfinBar(w, pm, player) {
     }
 
     // A seek, as the element makes one (seeking, then seeked): the credits and the book's end are looked at once it has
-    // settled (right after a seek the element can still report the old place).
-    const seekTo = async (w, a, seconds) => { a.currentTime = seconds; await wait(2900); };
+    // settled (right after a seek the element can still report the old place). until: what the check after it expects,
+    // waited for a little longer should the settle timer run late.
+    const seekTo = async (w, a, seconds, until) => { a.currentTime = seconds; await wait(2900); if (until) { await waitFor(until); } };
     // DogEar asked Jellyfin to stop (its Stop on this device, or the server's): not an end of the queue.
     const stopSent = (calls, pm) => pm.stopCalls > 0 || calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
     // The finishes posted; -1 if one isn't marked as played (the player reached the end, not Mark played): a real listen,
@@ -1034,20 +1043,23 @@ function jellyfinBar(w, pm, player) {
     const stoppedAt = pm => { const r = pm.reports.filter(x => x.kind === 'stopped').pop(); return r ? r.PositionTicks : null; };
     // The credits book playing at <seconds>, once the start has settled. duration: the file's length as the element knows
     // it (a VBR file can be shorter than Jellyfin measured); method: 'Transcode' for a transcoded stream.
-    const credBook = async (seconds, cfg, duration, method) => {
+    const credBook = async (seconds, cfg, duration, method, until) => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {},
             duration ? { __durations: (url, id) => (id === CRED && /Static=true/.test(url) ? duration : undefined) } : {}));
         const a = await addAudio(t.w, CRED, seconds, { method });
         await wait(2900);
+        if (until) {
+            await waitFor(() => until(t));
+        }
         return Object.assign(t, { a });
     };
 
     // ---------------- end credits skipped: up next before them, then at their start the book is finished and the next starts
     {
-        const { w, calls, doc, a, pm } = await credBook(28 * 60 - 6); // 6 s before the end credits
+        const { w, calls, doc, a, pm } = await credBook(28 * 60 - 6, null, null, null, t => !!upNextShown(t.doc)); // 6 s before the end credits
         const banner = doc.querySelector('.abp-upnext');
         check('up next in the last seconds before the end credits', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two') && /Up next in 6 s/.test(banner.textContent), banner && banner.textContent);
-        await seekTo(w, a, 28 * 60 + 1); // the story is over
+        await seekTo(w, a, 28 * 60 + 1, () => finished(calls) === 1 && nextStarted(calls) === 1); // the story is over
         check('end credits skipped: book marked finished', finished(calls) === 1);
         check('end credits skipped: next book started', nextStarted(calls) === 1);
         check('end credits skipped: no stop needed (the next book replaces it)', !stopSent(calls, pm));
@@ -1071,7 +1083,7 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, calls, a, pm } = await credBook(28 * 60 - 2, { AutoPlayNextInSeries: false });
         check('skip on, auto-play off: nothing before the end credits', !finished(calls) && !stopSent(calls, pm));
-        await seekTo(w, a, 28 * 60 + 1);
+        await seekTo(w, a, 28 * 60 + 1, () => finished(calls) === 1 && stopSent(calls, pm));
         check('skip on, auto-play off: finished and stopped at the end credits, nothing next', finished(calls) === 1 && stopSent(calls, pm) && !nextStarted(calls));
         w.close();
     }
@@ -1083,7 +1095,7 @@ function jellyfinBar(w, pm, player) {
         doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click();
         await wait(3200);
         check('picked end credits play: not stopped, not finished at their start', a.currentTime === 28 * 60 && !stopSent(calls, pm) && !finished(calls), a.currentTime);
-        await seekTo(w, a, 30 * 60 - 6);
+        await seekTo(w, a, 30 * 60 - 6, () => !!upNextShown(doc));
         check('picked end credits: up next counts down to the book\'s end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
         await playToEnd(w, a);
         check('picked end credits: at the book\'s end, finished and the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls, pm));
@@ -1116,7 +1128,7 @@ function jellyfinBar(w, pm, player) {
         await seekTo(w, a, 28 * 60 + 1); // into the end credits
         check('skip off: end credits play (not stopped)', a.currentTime === 28 * 60 + 1 && !stopSent(calls, pm), a.currentTime);
         check('skip off: the book is not over at the end credits (not finished, no next book)', !finished(calls) && !nextStarted(calls));
-        await seekTo(w, a, 30 * 60 - 6); // the end credits' last seconds
+        await seekTo(w, a, 30 * 60 - 6, () => !!upNextShown(doc)); // the end credits' last seconds
         const banner = doc.querySelector('.abp-upnext');
         check('skip off: up next shown in the book\'s last seconds', !!upNextShown(doc) && banner.textContent.includes('Saga Book Two'), banner && banner.textContent);
         await playToEnd(w, a);
@@ -1136,7 +1148,7 @@ function jellyfinBar(w, pm, player) {
     // ---------------- a last file shorter than Jellyfin measured (VBR): its end is the book's end; a stop there isn't
     {
         const { w, calls, doc, a } = await credBook(29 * 60, PLAY_CREDITS, 29 * 60 + 30); // the file ends 30 s before the measured length
-        await seekTo(w, a, 29 * 60 + 24);
+        await seekTo(w, a, 29 * 60 + 24, () => !!upNextShown(doc));
         check('last file shorter than measured: Up next counts down to its real end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
         await playToEnd(w, a);
         check('last file shorter than measured: its end finishes the book and starts the next', finished(calls) === 1 && nextStarted(calls) === 1);
