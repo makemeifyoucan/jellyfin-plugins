@@ -104,7 +104,10 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     }
 
     /// <summary>Why nothing can be done with the book's files (null = they can be combined or converted).</summary>
-    public static string? CannotConvert(Book book)
+    public static string? CannotConvert(Book book) => CannotConvert(book, Originals(book).Files);
+
+    /// <summary>As <see cref="CannotConvert(Book)"/>, with the number of originals kept (<see cref="Originals"/>) known.</summary>
+    public static string? CannotConvert(Book book, int originalFiles)
     {
         if (book.Files.Count == 0)
         {
@@ -123,7 +126,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         }
 
         // A second change would put its originals beside the first one's, with the same names.
-        if (Originals(book).Files > 0)
+        if (originalFiles > 0)
         {
             return "The original files of an earlier change are still kept. Delete them first.";
         }
@@ -132,18 +135,22 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     }
 
     /// <summary>Whether the book can be combined into one file, and why not.</summary>
-    public static string? CannotCombine(Book book) => book.Files.Count < 2 ? "The book is already one file." : CannotConvert(book);
+    public static string? CannotCombine(Book book) => CannotCombine(book, CannotConvert(book));
+
+    /// <summary>As <see cref="CannotCombine(Book)"/>, with <see cref="CannotConvert(Book)"/>'s answer known.</summary>
+    public static string? CannotCombine(Book book, string? cannotConvert) => book.Files.Count < 2 ? "The book is already one file." : cannotConvert;
 
     public CombineStatusDto Status(Guid bookId) => _jobs.TryGetValue(bookId, out var s) ? s : new CombineStatusDto();
 
     /// <summary>
     /// The book's last job, as its screen shows it: a finished one only while its originals are kept. Once they are
     /// deleted (or the folder is replaced) the book can be changed again, and a book converted file by file keeps its id.
+    /// <paramref name="originalFiles"/>: the number of originals kept, when known (<see cref="Originals"/>).
     /// </summary>
-    public CombineStatusDto Status(Book book)
+    public CombineStatusDto Status(Book book, int? originalFiles = null)
     {
         var s = Status(book.Id);
-        if (s.State == "done" && Originals(book).Files == 0)
+        if (s.State == "done" && (originalFiles ?? Originals(book).Files) == 0)
         {
             _jobs.TryRemove(KeyValuePair.Create(book.Id, s));
             return new CombineStatusDto();
@@ -296,7 +303,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
                 throw new InvalidOperationException(AlreadyIn(book, format));
             }
 
-            if (outputs.Any(o => !o.Copy) && !await FfTools.HasEncoderAsync(_encoder.EncoderPath, format.Encoder, ct).ConfigureAwait(false))
+            if (outputs.Any(o => !o.Copy) && !_encoder.SupportsEncoder(format.Encoder))
             {
                 throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
             }
@@ -323,9 +330,14 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
-            foreach (var o in outputs)
+            var checks = new ProbeInfo?[outputs.Count];
+            await Parallel.ForEachAsync(Enumerable.Range(0, outputs.Count), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, token) =>
             {
-                var check = await FfTools.ProbeAsync(_encoder.ProbePath, o.Partial, ct).ConfigureAwait(false);
+                checks[i] = await FfTools.ProbeAsync(_encoder.ProbePath, outputs[i].Partial, token).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+            for (var n = 0; n < outputs.Count; n++)
+            {
+                var (o, check) = (outputs[n], checks[n]);
                 if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > Math.Max(3, o.Seconds * 0.005) || check.ChapterCount != o.Chapters.Count)
                 {
                     var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
@@ -407,16 +419,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         if (oneFile)
         {
             var name = FfTools.SafeFileName(book.Title);
-            var final = Path.Combine(book.FolderPath!, name + format.Extension);
-            if (Taken(final, claimed))
-            {
-                final = Path.Combine(book.FolderPath!, name + " (combined)" + format.Extension);
-                if (Taken(final, claimed))
-                {
-                    throw new InvalidOperationException(Path.GetFileName(final) + " is already there; rename or remove it first.");
-                }
-            }
-
+            var final = FreeName(book.FolderPath!, name, "combined", format.Extension, claimed);
             outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Path.Combine(book.FolderPath!, name + PartialExtension), Tags(book, format, null)));
             return outputs;
         }
@@ -431,17 +434,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             var source = book.Files[i].Path;
             var dir = Path.GetDirectoryName(source)!;
             var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
-            var final = Path.Combine(dir, stem + format.Extension);
-            if (Taken(final, claimed))
-            {
-                final = Path.Combine(dir, stem + " (" + format.Name + ")" + format.Extension);
-                if (Taken(final, claimed))
-                {
-                    throw new InvalidOperationException(Path.GetFileName(final) + " is already there; rename or remove it first.");
-                }
-            }
-
-            claimed.Add(final);
+            var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
             var own = chapters.Where(c => c.FileIndex == i).ToList();
             var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
             var tags = Tags(book, format, title);
@@ -469,13 +462,25 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
                 copy,
                 format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
                 channels,
-                inputs.Sum(i => probes[i].DurationSeconds),
-                inputs.Select(i => book.Files[i].Path).ToList());
+                inputs.Sum(i => probes[i].DurationSeconds));
         }
     }
 
-    // A name is taken by any file or folder already there (the sources included) and by another new file of this job.
-    private static bool Taken(string path, HashSet<string> claimed) => File.Exists(path) || Directory.Exists(path) || claimed.Contains(path);
+    // stem + extension in dir, else "stem (suffix)" + extension, claimed for this job; a name is taken by any file or folder
+    // already there (the sources included) and by another new file of this job.
+    private static string FreeName(string dir, string stem, string suffix, string extension, HashSet<string> claimed)
+    {
+        foreach (var name in new[] { stem + extension, stem + " (" + suffix + ")" + extension })
+        {
+            var path = Path.Combine(dir, name);
+            if (!File.Exists(path) && !Directory.Exists(path) && claimed.Add(path))
+            {
+                return path;
+            }
+        }
+
+        throw new InvalidOperationException(stem + " (" + suffix + ")" + extension + " is already there; rename or remove it first.");
+    }
 
     // "Book (Opus)" converted again becomes "Book.mp3", not "Book (Opus) (MP3).mp3".
     private static string WithoutFormatName(string stem)
@@ -509,7 +514,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     {
         var listFile = Path.Combine(work, "files.txt");
         var metaFile = Path.Combine(work, "metadata.txt");
-        await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Sources), ct).ConfigureAwait(false);
+        await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path)), ct).ConfigureAwait(false);
         await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
 
         var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-f", "concat", "-safe", "0", "-i", listFile, "-i", metaFile };
@@ -753,6 +758,5 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         bool Copy,
         int Kbps,
         int Channels,
-        double Seconds,
-        IReadOnlyList<string> Sources);
+        double Seconds);
 }

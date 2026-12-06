@@ -76,9 +76,9 @@
         var el = null;
         var opts = null;          // the stream playing (jellyfin-web's streamInfo); null when nothing plays
         var startMs = 0;          // where in the file a transcode starts (0 for direct play: the file itself)
-        var offsetMs = 0;         // the stream's transcodingOffsetTicks, in ms (see addedMs)
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
+        var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
@@ -131,12 +131,22 @@
                 absolute = Math.abs(t - startMs) < t;
                 log('stream clock', { absolute: absolute, t: Math.round(t), start: Math.round(startMs) });
             }
-            return absolute ? t : t + startMs;
+            return t + shiftMs();
+        }
+
+        // How far the stream's clock is behind the file's, in ms: a transcode's relative clock starts at 0, not at startMs.
+        function shiftMs() {
+            return absolute || startMs === 0 ? 0 : startMs;
         }
 
         // The element's time (in s) for a place in the file (in ms).
         function streamSeconds(ms) {
-            return (absolute || startMs === 0 ? ms : ms - startMs) / 1000;
+            return (ms - shiftMs()) / 1000;
+        }
+
+        // The stream's length as the element knows it, in s (0 while it doesn't).
+        function elementSeconds() {
+            return el && el.duration > 0 && isFinite(el.duration) ? el.duration : 0;
         }
 
         function element() {
@@ -177,7 +187,9 @@
                 fire('unpause');
             });
             el.addEventListener('seeking', function () {
-                if (pendingStartS == null) {
+                if (startSeek) {
+                    startSeek = false;
+                } else {
                     pausedAt = 0; // moved while paused: the listener picked the place
                 }
             });
@@ -195,6 +207,7 @@
             var s = Math.min(pendingStartS, el.duration);
             pendingStartS = null;
             if (Math.abs((el.currentTime || 0) - s) >= 0.5) {
+                startSeek = true;
                 el.currentTime = s;
             }
         }
@@ -221,7 +234,7 @@
             }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured.
-            var full = direct() && el.duration > 0 && isFinite(el.duration)
+            var full = direct() && elementSeconds()
                 ? el.currentTime >= el.duration - 1
                 : !(rt > 0) || at >= rt - FILE_END_SLACK_MS;
             if (!full && !(cutShort && cutShort.id === item.Id && Math.abs(cutShort.ms - at) < 10000)) {
@@ -266,6 +279,7 @@
             errorsLive = false;
             failStart = null;
             pendingStartS = null;
+            startSeek = false;
             el.removeAttribute('src');
             el.load();
         }
@@ -286,6 +300,11 @@
             }
             log('error', { code: code, msg: el.error && el.error.message });
             fire('error', [{ type: code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED' }]);
+        }
+
+        function setRate(r) {
+            rate = r;
+            applyRate();
         }
 
         function applyRate() {
@@ -319,8 +338,7 @@
             }
             var ms = Math.max(0, ticks / 10000);
             if (self.seekable()) {
-                pendingStartS = null;
-                el.currentTime = streamSeconds(ms);
+                self.currentTime(ms);
             } else {
                 deps.playbackManager.seek(Math.floor(ms * 10000), self);
             }
@@ -354,9 +372,9 @@
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
             startMs = transcode ? startTicks / 10000 : 0;
-            offsetMs = (streamInfo.transcodingOffsetTicks || 0) / 10000;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
+            startSeek = false;
             finalAt = null;
             pausedAt = 0;
             errorsLive = false;
@@ -460,9 +478,6 @@
         // stream playing; but after a seek before the first stream plays, jellyfin-web goes back to the first one (its
         // start handler runs when that play() settles, replaced), and its offset would put every report off.
         function addedMs() {
-            if (!('streamInfo' in self)) {
-                return offsetMs;
-            }
             var held = self.streamInfo;
             return held ? (held.transcodingOffsetTicks || 0) / 10000 : 0;
         }
@@ -472,7 +487,7 @@
             if (rt > 0) {
                 return rt;
             }
-            return el && el.duration > 0 && isFinite(el.duration) ? el.duration * 1000 : null;
+            return elementSeconds() ? elementSeconds() * 1000 : null;
         };
 
         // Direct play seeks in the file; a transcode can't (jellyfin-web asks the server for a new stream from there).
@@ -484,11 +499,10 @@
         };
 
         self.getBufferedRanges = function () {
-            var out = [], b = el && opts ? el.buffered : null;
+            var out = [], b = el && opts ? el.buffered : null, shift = shiftMs() / 1000;
             for (var i = 0; b && i < b.length; i++) {
                 var s = b.start(i), e = b.end(i);
                 if (isFinite(s) && isFinite(e)) {
-                    var shift = absolute || startMs === 0 ? 0 : startMs / 1000;
                     out.push({ start: Math.floor((s + shift) * TICKS), end: Math.floor((e + shift) * TICKS) });
                 }
             }
@@ -529,8 +543,7 @@
             if (!(r > 0)) {
                 return;
             }
-            rate = r;
-            applyRate();
+            setRate(r);
             if (typeof hub.rateChosen === 'function') {
                 hub.rateChosen(r);
             }
@@ -650,6 +663,16 @@
             return !!el && !!opts && !el.paused && !el.ended;
         }
 
+        // fn at every tap or key press (the document's, before the page's own handlers) until the returned function stops it.
+        function onTapOrKey(fn) {
+            document.addEventListener('click', fn, true);
+            document.addEventListener('keydown', fn, true);
+            return function () {
+                document.removeEventListener('click', fn, true);
+                document.removeEventListener('keydown', fn, true);
+            };
+        }
+
         // A tap on a control (a button, link or field), or a key that goes back or types: the page's to handle.
         function leftToPage(e) {
             if (e.type === 'keydown') {
@@ -693,14 +716,11 @@
             if (wakeOnTap) {
                 return;
             }
-            wakeOnTap = function () {
-                document.removeEventListener('click', wakeOnTap, true);
-                document.removeEventListener('keydown', wakeOnTap, true);
+            wakeOnTap = onTapOrKey(function () {
+                wakeOnTap();
                 wakeOnTap = null;
                 wake('tap'); // nothing when it woke meanwhile
-            };
-            document.addEventListener('click', wakeOnTap, true);
-            document.addEventListener('keydown', wakeOnTap, true);
+            });
         }
 
         function fellAsleep() {
@@ -760,11 +780,10 @@
 
         // fn() once ctx runs: at once if it does, else once resume() takes, tried again at each tap or key press.
         function whenRunning(ctx, fn) {
-            var done = false;
+            var done = false, off = noop;
             var stop = function () {
                 done = true;
-                document.removeEventListener('click', resume, true);
-                document.removeEventListener('keydown', resume, true);
+                off();
             };
             var settle = function () {
                 if (!done && ctx.state === 'running') {
@@ -785,8 +804,7 @@
                 settle();
                 return;
             }
-            document.addEventListener('click', resume, true);
-            document.addEventListener('keydown', resume, true);
+            off = onTapOrKey(resume);
             resume();
         }
 
@@ -805,14 +823,14 @@
         // tap that isn't on a control (those do their own thing, Jellyfin's play button among them), or the next key
         // press, starts it, once the page's own handlers have had that tap, if the same stream still waits paused.
         var tapStarts = null; // the stream the next tap starts
+        var stopTapStart = null;
 
         function startAtTap(streamInfo) {
             if (!androidApp()) {
                 return; // browsers let a page play once it has had any tap, and their users press play
             }
             if (!tapStarts) {
-                document.addEventListener('click', tapToStart, true);
-                document.addEventListener('keydown', tapToStart, true);
+                stopTapStart = onTapOrKey(tapToStart);
             }
             tapStarts = streamInfo;
         }
@@ -823,8 +841,7 @@
                 return;
             }
             tapStarts = null;
-            document.removeEventListener('click', tapToStart, true);
-            document.removeEventListener('keydown', tapToStart, true);
+            stopTapStart();
             setTimeout(function () {
                 if (opts !== waiting || !el.paused) {
                     return; // stopped or replaced since, or started by that tap's own handler
@@ -974,9 +991,12 @@
             }
             var trigger = events.trigger;
             var guarded = function (obj, type, args) {
+                if (type !== 'playbackstop') {
+                    return trigger.apply(this, arguments);
+                }
                 var info = args && args[0];
                 var list = obj && obj._callbacks && obj._callbacks[type];
-                if (type !== 'playbackstop' || !(obj === self || (info && info.player === self)) || !Array.isArray(list)) {
+                if (!(obj === self || (info && info.player === self)) || !Array.isArray(list)) {
                     return trigger.apply(this, arguments);
                 }
                 runStopListeners(obj, list.slice(0), [{ type: type }].concat(args || []), info);
@@ -1139,7 +1159,7 @@
 
         // The file's real length in ticks, where the element knows it (direct play), else 0.
         hub.fileLength = function () {
-            return direct() && el.duration > 0 && isFinite(el.duration) ? Math.floor(el.duration * TICKS) : 0;
+            return direct() ? Math.floor(elementSeconds() * TICKS) : 0;
         };
 
         hub.seek = seekFile;
@@ -1151,8 +1171,7 @@
         // DogEar's own speed control (it keeps the book's speed itself).
         hub.setRate = function (r) {
             if (r > 0) {
-                rate = r;
-                applyRate();
+                setRate(r);
             }
         };
 
@@ -1222,22 +1241,22 @@
     // - Where the profile lets every audio file play as it is (the desktop app's, made for its mpv player, which plays
     //   anything), what this element can play instead: Qt's official Windows and macOS builds have no AAC, for one.
     function deviceProfile(base) {
-        var p = base ? JSON.parse(JSON.stringify(base)) : { MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 384000, DirectPlayProfiles: [], TranscodingProfiles: [], ContainerProfiles: [], CodecProfiles: [], SubtitleProfiles: [] };
+        var p = base ? Object.assign({}, base) : { MaxStreamingBitrate: 120000000, MaxStaticBitrate: 100000000, MusicStreamingTranscodingBitrate: 384000, DirectPlayProfiles: [], TranscodingProfiles: [], ContainerProfiles: [], CodecProfiles: [], SubtitleProfiles: [] };
         p.DirectPlayProfiles = p.DirectPlayProfiles || [];
         p.TranscodingProfiles = p.TranscodingProfiles || [];
+        var own = elementProfiles();
         var anything = !base || p.DirectPlayProfiles.some(function (d) { return d.Type === 'Audio' && !d.Container; });
         if (anything) {
-            var own = elementProfiles();
             p.DirectPlayProfiles = p.DirectPlayProfiles.filter(function (d) { return d.Type !== 'Audio'; }).concat(own.direct);
             p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) { return t.Type !== 'Audio'; }).concat(own.transcode);
             return p;
         }
-        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(elementProfiles().direct.filter(function (d) { return d.Container === MP4; }));
+        p.DirectPlayProfiles = p.DirectPlayProfiles.concat(own.direct.filter(function (d) { return d.Container === MP4; }));
         p.TranscodingProfiles = p.TranscodingProfiles.filter(function (t) {
             return !(t.Type === 'Audio' && t.Protocol === 'hls');
         });
         if (!p.TranscodingProfiles.some(function (t) { return t.Type === 'Audio'; })) {
-            p.TranscodingProfiles = p.TranscodingProfiles.concat(elementProfiles().transcode);
+            p.TranscodingProfiles = p.TranscodingProfiles.concat(own.transcode);
         }
         return p;
     }

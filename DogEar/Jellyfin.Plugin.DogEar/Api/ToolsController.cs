@@ -100,16 +100,17 @@ public sealed class ToolsController : AudiobooksControllerBase
 
     private async Task<CombineStatusDto> InfoAsync(Book book, CancellationToken ct)
     {
-        var s = _combiner.Status(book);
         var (files, bytes) = M4bCombiner.Originals(book);
+        var s = _combiner.Status(book, files);
+        var cannotConvert = M4bCombiner.CannotConvert(book, files);
         var dto = new CombineStatusDto
         {
             State = s.State,
             Percent = s.Percent,
             Message = s.Message,
             OutputPath = s.OutputPath,
-            CannotCombine = M4bCombiner.CannotCombine(book),
-            CannotConvert = M4bCombiner.CannotConvert(book),
+            CannotCombine = M4bCombiner.CannotCombine(book, cannotConvert),
+            CannotConvert = cannotConvert,
             FileCount = book.Files.Count,
             OriginalFiles = files,
             OriginalBytes = bytes

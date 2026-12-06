@@ -61,10 +61,11 @@ public sealed partial class M4bCombiner
             return 0;
         }
 
+        var wanted = todo.SelectMany(m => m.Paths).ToHashSet(StringComparer.Ordinal);
         var byPath = new Dictionary<string, Book>(StringComparer.Ordinal);
         foreach (var b in books)
         {
-            foreach (var f in b.Files.Where(f => !string.IsNullOrEmpty(f.Path)))
+            foreach (var f in b.Files.Where(f => !string.IsNullOrEmpty(f.Path) && wanted.Contains(f.Path)))
             {
                 byPath.TryAdd(f.Path, b);
             }
@@ -103,7 +104,7 @@ public sealed partial class M4bCombiner
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
         foreach (var p in m.Positions)
         {
-            var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : Locate(book, p.BookPositionTicks);
+            var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
             var file = book.Files[index];
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index));
             _store.Remove(p.UserId, gone);
@@ -114,7 +115,7 @@ public sealed partial class M4bCombiner
         {
             _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(b =>
             {
-                var (index, pos) = Locate(book, b.BookPositionTicks);
+                var (index, pos) = book.Locate(b.BookPositionTicks);
                 var moved = new Bookmark { Id = b.Id, FileIndex = index, PositionTicks = pos, Note = b.Note, CreatedUtc = b.CreatedUtc };
                 moved.Follow(book.KeyAt(index));
                 return moved;
@@ -139,24 +140,6 @@ public sealed partial class M4bCombiner
 
         _store.Flush();
         _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
-    }
-
-    // The file a place in the book falls in, and where in it.
-    private static (int Index, long Position) Locate(Book book, long bookTicks)
-    {
-        long start = 0;
-        for (var i = 0; i < book.Files.Count; i++)
-        {
-            var length = book.Files[i].RunTimeTicks ?? 0;
-            if (bookTicks < start + length || i == book.Files.Count - 1)
-            {
-                return (i, Math.Clamp(bookTicks - start, 0, length));
-            }
-
-            start += length;
-        }
-
-        return (0, 0);
     }
 
     // Called under _pendingLock.

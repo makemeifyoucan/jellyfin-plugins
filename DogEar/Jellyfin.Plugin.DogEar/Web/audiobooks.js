@@ -174,8 +174,7 @@
 
     function watchAudioElement() {
         onPlayer('play pause ended stalled emptied waiting', function (a, name) {
-            var boost = hub.boostOn && hub.boostOn();
-            diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: playingId(), webAudio: hub.contextState ? hub.contextState() + (boost ? ', boost on' : '') : undefined });
+            diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: playingId(), webAudio: contextStates() + (hub.boostOn() ? ', boost on' : '') });
         });
         onPlayer('seeked playing pause emptied', function (a, name) { responded(name); });
         onPlayer('error', function (a) {
@@ -438,8 +437,7 @@
                 // Between two files the player holds nothing for a moment (Jellyfin asks the server how to stream the
                 // next one). Jellyfin named what plays next (or playBook did): wait for it, however long it takes to
                 // start, unless it stopped since with nothing to play next (hookPlaybackEvents).
-                var stopped = state.stopAsked && (!state.switching || state.stopAsked >= state.switching.at);
-                if (!stopped && state.switching && notYet(state.switching.at + 20000)) {
+                if (state.switching && state.stopAsked < state.switching.at && notYet(state.switching.at + 20000)) {
                     return;
                 }
                 state.stopAsked = 0;
@@ -550,8 +548,8 @@
     // that waits names its moment (notYet), and nextMoment adds the timer's and the book's (the next chapter, the sleep
     // timer's end, the book's end, the up-next countdown). While credits are skipped the book ends where its end credits
     // start (that moment); otherwise its end is Jellyfin's stop at the end of its last file. While the player
-    // is open its time is shown each second of the stream (timeupdate). A slow check stays as a safety net, for an
-    // element swapped without events.
+    // is open its time is shown each second of the stream (timeupdate). A slow check stays as a safety net, should an
+    // event be missed.
     var SAFETY_MS = 10000;
     var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
@@ -2002,7 +2000,7 @@
 
     // Whether voice boost can be switched on this device from elsewhere: once its sound path is built (from a tap here).
     function boostSwitchable() {
-        return boostSupported() && hub.contextState() !== 'none';
+        return boostSupported() && contextStates() !== 'none';
     }
 
     // What the playing device tells its remotes: which page it is, the book, the position in it (while a seek settles,
@@ -5178,11 +5176,9 @@
         fileAgainQueued = true;
         setTimeout(function () {
             fileAgainQueued = false;
-            var a = audioEl();
-            if (!nativeInfo || nativeOurs || controlsShown || !a || normId(nativeInfo.itemId) !== playingId()) {
-                return;
+            if (nativeInfo && !nativeOurs && !controlsShown) {
+                sendFilePosition();
             }
-            sendNative({ position: Math.round(livePos() / (TICKS / 1000)), isPaused: !!a.paused });
         }, 0);
     }
 
@@ -5194,9 +5190,17 @@
         }
     }
 
-    // jellyfin-web's last data for the app's notification, with these changes (the file's at its speed: fileAtSpeed).
-    function sendNative(changes) {
-        nativeUpdate.call(window.NativeShell, fileAtSpeed(Object.assign({}, nativeInfo, { action: 'timeupdate' }, changes)));
+    // jellyfin-web's last data for the app's notification, with these changes.
+    function nativeData(changes) {
+        return Object.assign({}, nativeInfo, { action: 'timeupdate' }, changes);
+    }
+
+    // jellyfin-web's data for the file playing here again, at the position now (at its speed: fileAtSpeed).
+    function sendFilePosition() {
+        var a = audioEl();
+        if (a && playingId() === normId(nativeInfo.itemId)) {
+            nativeUpdate.call(window.NativeShell, fileAtSpeed(nativeData({ position: Math.round(livePos() / (TICKS / 1000)), isPaused: !!a.paused })));
+        }
     }
 
     // Writes the chapter into the media controls when it changed, the position jumped from where they would have moved
@@ -5235,14 +5239,15 @@
         }
         if (nativeInfo) {
             var perMs = TICKS / 1000 * r; // listening time at the book's speed (see above)
-            sendNative({
+            nativeSpeed = 1; // the chapter's figures are in listening time already
+            nativeUpdate.call(window.NativeShell, nativeData({
                 itemId: nativeInfo.itemId + '#' + b.c.Index + '@' + r,
                 title: b.c.Title,
                 album: state.detail.Book.Title,
                 duration: Math.round(b.c.DurationTicks / perMs),
                 position: Math.round(b.into / perMs),
                 isPaused: p
-            });
+            }));
             nativeOurs = true;
         }
         return true;
@@ -5261,10 +5266,7 @@
             }
         }
         if (nativeInfo && nativeOurs) {
-            var a = audioEl();
-            if (a && playingId() === normId(nativeInfo.itemId)) {
-                sendNative({ position: Math.round(livePos() / (TICKS / 1000)), isPaused: !!a.paused });
-            }
+            sendFilePosition();
             nativeOurs = false;
         }
     }

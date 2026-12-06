@@ -52,18 +52,11 @@ public sealed partial class BookService
 
         if (bookPositionTicks is long bp)
         {
-            long acc = 0;
-            for (var i = 0; i < book.Files.Count; i++)
+            if (book.Files.Count > 0)
             {
-                var rt = book.Files[i].RunTimeTicks ?? 0;
-                if (bp < acc + rt || i == book.Files.Count - 1)
-                {
-                    plan.StartIndex = i;
-                    plan.StartPositionTicks = Math.Clamp(bp - acc, 0, Math.Max(0, rt - TimeSpan.TicksPerSecond));
-                    break;
-                }
-
-                acc += rt;
+                var (i, at) = book.Locate(bp);
+                plan.StartIndex = i;
+                plan.StartPositionTicks = Math.Min(at, Math.Max(0, (book.Files[i].RunTimeTicks ?? 0) - TimeSpan.TicksPerSecond));
             }
 
             return plan;

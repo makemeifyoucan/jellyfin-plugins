@@ -737,7 +737,7 @@ store.AddBookmark(user.Id, combBook.Id, 2, TimeSpan.FromSeconds(1).Ticks, "near 
 store.SaveSettings(user.Id, combBook.Id, 1.3, null, true, null);
 listening.Add(user.Id, combBook.Id, DateTime.UtcNow.AddMinutes(-30), DateTime.UtcNow.AddMinutes(-20));
 listening.Finish(user.Id, combBook.Id, DateTime.UtcNow.AddDays(-3));
-var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : Common(m, a));
+var encoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
 var reported = new List<string>();
 var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportFileSystemChanged") { reported.Add((string)a![0]!); } return Common(m, a); });
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
@@ -999,17 +999,18 @@ Check("convert failure: progress stays, nothing to carry over", store.Get(user.I
 // ---------- an ffmpeg without the encoder: a clear message, nothing changed
 if (!OperatingSystem.IsWindows())
 {
-    var noOpus = Path.Combine(cvWork, "ffmpeg-without-opus");
-    File.WriteAllText(noOpus, "#!/bin/sh\nif [ \"$2\" = \"-encoders\" ]; then ffmpeg \"$@\" | grep -v opus; else exec ffmpeg \"$@\"; fi\n");
-    File.SetUnixFileMode(noOpus, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    var noOpusEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? noOpus : m.Name == "get_ProbePath" ? "ffprobe" : Common(m, a));
+    // Jellyfin's list of its ffmpeg's encoders (IMediaEncoder.SupportsEncoder) without libopus.
+    var noOpusEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "ffprobe"
+        : m.Name == "SupportsEncoder" ? (object)((string)a![0]! != "libopus") : Common(m, a));
     using var noOpusCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, noOpusEncoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
     Check("no Opus encoder: starts", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Opus, default) is null);
     for (var w = 0; w < 120 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
     var noOpusStatus = noOpusCombiner.Status(fsBook.Id);
     Check("no Opus encoder: says so", noOpusStatus.State == "failed" && noOpusStatus.Message!.StartsWith("This server's ffmpeg can't encode Opus", StringComparison.Ordinal), noOpusStatus.Message);
     Check("no Opus encoder: nothing changed", File.Exists(fsFile) && !Directory.EnumerateFiles(fsDir, "*", SearchOption.AllDirectories).Any(f => f != fsFile));
-    Check("no Opus encoder: MP3 still possible", await FfTools.HasEncoderAsync(noOpus, "libmp3lame", default) && !await FfTools.HasEncoderAsync(noOpus, "libopus", default));
+    Check("no Opus encoder: AAC still possible", await noOpusCombiner.StartAsync(fsBook, false, AudioFormat.Aac, default) is null);
+    for (var w = 0; w < 300 && noOpusCombiner.Status(fsBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(100); }
+    Check("no Opus encoder: AAC made", noOpusCombiner.Status(fsBook.Id).State == "done", noOpusCombiner.Status(fsBook.Id).Message);
 }
 
 Directory.Delete(cvWork, true);

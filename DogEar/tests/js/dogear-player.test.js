@@ -785,6 +785,25 @@ function done(t, name) {
         done(t, 'rewind direct');
     }
     {
+        // Paused before the element knows the file's length: its own seek to the start, once it does, is no seek of the
+        // listener's, so the pause still counts.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? null : undefined) });
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.player.pause(); // as jellyfin-web's pause does (the fake's acts only once a play has landed)
+        await turns();
+        t.media.metadata(el, 1800);
+        await turns();
+        check('rewind (paused before the start): at the start', el.currentTime === 600 && el.paused === true, { t: el.currentTime, paused: el.paused });
+        t.clock(120000);
+        t.player.unpause();
+        await turns();
+        check('rewind (paused before the start): the pause still counts', JSON.stringify(t.rec.rewindAsked) === '[120000]' && el.currentTime === 590, { asked: t.rec.rewindAsked, t: el.currentTime });
+        done(t, 'rewind paused before the start');
+    }
+    {
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
