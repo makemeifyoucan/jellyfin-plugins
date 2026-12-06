@@ -9,8 +9,6 @@
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
         #AudiobooksConfigPage .abIntro { margin: 0 0 1.5em; }
-        #AudiobooksConfigPage .abNotice { margin: 0 0 2em; }
-        #AudiobooksConfigPage .abNotice > p { margin: .4em 0 0; }
         #AudiobooksConfigPage .abGroup > .sectionTitle { margin: 0 0 1em; font-weight: 700; }
         #AudiobooksConfigPage .abGroup > .fieldDescription { margin-bottom: 1.8em; }
         /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
@@ -42,12 +40,6 @@
                 <p class="abIntro">Put books in a library with content type <b>Books</b>, laid out as
                     <code>Author/Series/Book/files</code> or <code>Author/Book/files</code>.
                     Single-file books (m4b/mp3) and folders of chapter files are both supported.</p>
-                <div id="abpFixesNotice" class="infoBanner abNotice hide">
-                    <b>Recommended: install the Web Client Fixes plugin.</b>
-                    <p>It works around bugs in Jellyfin's web client and Android app that affect audiobooks and other media. Without
-                        it, books, music and video can stop playing on Android after a video interrupted audio, until the app restarts.
-                        Stopping from Now Playing on a phone also leaves the now-playing bar stuck.</p>
-                </div>
 
                 <div class="verticalSection verticalSection-extrabottompadding abGroup">
                     <h3 class="sectionTitle">Libraries</h3>
@@ -252,19 +244,7 @@
 
             function q(id) { return page.querySelector('#' + id); }
 
-            // Jellyfin's own bugs are worked around by the Web Client Fixes plugin; say so when it isn't installed and active.
-            function checkFixesPlugin() {
-                if (!ApiClient.getInstalledPlugins) {
-                    return;
-                }
-                ApiClient.getInstalledPlugins().then(function (plugins) {
-                    var fixes = (plugins || []).filter(function (p) { return String(p.Id).replace(/-/g, '').toLowerCase() === '5c06f9a1db754a1f9e8abe7e667c082d'; })[0];
-                    q('abpFixesNotice').classList.toggle('hide', !!fixes && (!fixes.Status || fixes.Status === 'Active'));
-                }, function () { /* leave it hidden */ });
-            }
-
             page.addEventListener('pageshow', function () {
-                checkFixesPlugin();
                 Dashboard.showLoadingMsg();
                 Promise.all([
                     ApiClient.getPluginConfiguration(pluginId),
