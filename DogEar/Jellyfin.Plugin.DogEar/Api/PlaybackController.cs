@@ -66,7 +66,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
             // The client starts playback itself (the Android app can); only the plan is needed.
             if (fromStart)
             {
-                Books.AwaitStartOver(book!, user!, User.FindFirst(DeviceIdClaim)?.Value);
+                Books.AwaitStartOver(book!, user!, DeviceId);
             }
 
             Books.RecordIntent(user!.Id, plan);
@@ -75,7 +75,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
 
         // Default: the device that made this request. Optionally another of the user's sessions ("play on").
         var session = string.IsNullOrEmpty(sessionId)
-            ? Books.FindSession(user!.Id, User.FindFirst(DeviceIdClaim)?.Value)
+            ? Books.FindSession(user!.Id, DeviceId)
             : Books.FindSessionById(user!.Id, sessionId);
 
         try
@@ -126,7 +126,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
             return BadRequest("Unknown command");
         }
 
-        var session = Books.FindSession(user.Id, User.FindFirst(DeviceIdClaim)?.Value);
+        var session = Books.FindSession(user.Id, DeviceId);
         if (session is null)
         {
             return NotFound("No active session for this device");
@@ -152,7 +152,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
         }
 
         var dto = new NowPlayingDto();
-        var session = Books.FindSession(user.Id, User.FindFirst(DeviceIdClaim)?.Value);
+        var session = Books.FindSession(user.Id, DeviceId);
         var item = session?.FullNowPlayingItem;
         if (session is null || item is null)
         {
@@ -187,7 +187,7 @@ public sealed class PlaybackController : AudiobooksControllerBase
             return Unauthorized();
         }
 
-        var deviceId = User.FindFirst(DeviceIdClaim)?.Value;
+        var deviceId = DeviceId;
         if (!DiagnosticsGate.TryPass(user.Id + "|" + deviceId, DateTime.UtcNow))
         {
             return StatusCode(StatusCodes.Status429TooManyRequests);

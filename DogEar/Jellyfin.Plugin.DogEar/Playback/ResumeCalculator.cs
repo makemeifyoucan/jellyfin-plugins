@@ -104,12 +104,7 @@ public static class ResumeCalculator
 
         if (finishedCount == files.Count)
         {
-            result.IsStarted = true;
-            result.IsFinished = true;
-            result.FileIndex = files.Count - 1;
-            result.PositionTicks = 0;
-            result.BookPositionTicks = total;
-            return result;
+            return Finished();
         }
 
         if (lastIndex < 0)
@@ -137,11 +132,7 @@ public static class ResumeCalculator
 
             if (next < 0)
             {
-                result.IsFinished = true;
-                result.FileIndex = files.Count - 1;
-                result.PositionTicks = 0;
-                result.BookPositionTicks = total;
-                return result;
+                return Finished();
             }
 
             result.FileIndex = next;
@@ -161,6 +152,16 @@ public static class ResumeCalculator
 
         result.BookPositionTicks = before + result.PositionTicks;
         return result;
+
+        ResumePoint Finished()
+        {
+            result.IsStarted = true;
+            result.IsFinished = true;
+            result.FileIndex = files.Count - 1;
+            result.PositionTicks = 0;
+            result.BookPositionTicks = total;
+            return result;
+        }
     }
 
     private static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)

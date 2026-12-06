@@ -152,7 +152,7 @@ public sealed class BooksController : AudiobooksControllerBase
         }
         catch (Exception ex)
         {
-            // The rows still come; the web client then places them as before 1.8.2 (top of the page).
+            // The rows still come; the web client then places them at the top of the page.
             _logger.LogDebug(ex, "DogEar: could not read the home section order of {User}", user.Username);
         }
 
@@ -208,13 +208,14 @@ public sealed class BooksController : AudiobooksControllerBase
         }
 
         var libraries = Books.GetUserLibraries(user);
-        if (libraries.Any(l => l.Id.Equals(itemId)))
+        var libraryIds = libraries.Select(l => l.Id).ToHashSet();
+        if (libraryIds.Contains(itemId))
         {
             return Ok(new LocateDto { LibraryId = itemId });
         }
 
         var book = Books.Index.FindByAnyId(itemId);
-        if (book is not null && libraries.Any(l => l.Id.Equals(book.LibraryId)) && Books.CanAccess(book, user))
+        if (book is not null && Books.CanAccess(book, user, libraryIds))
         {
             return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
         }

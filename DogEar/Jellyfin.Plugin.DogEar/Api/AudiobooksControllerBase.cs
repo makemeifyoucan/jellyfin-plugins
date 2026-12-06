@@ -29,6 +29,9 @@ public abstract class AudiobooksControllerBase : ControllerBase
 
     protected IUserManager Users { get; }
 
+    /// <summary>Gets the calling device's id, from its token.</summary>
+    protected string? DeviceId => User.FindFirst(DeviceIdClaim)?.Value;
+
     protected User? CurrentUser() =>
         Guid.TryParse(User.FindFirst(UserIdClaim)?.Value, out var id) ? Users.GetUserById(id) : null;
 

@@ -822,6 +822,24 @@ function addAudio(w, itemId, seconds, opts = {}) {
         w.close();
     }
 
+    // ---------------- away from home the rows aren't fetched: a change there leaves them for the way back
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        const homeGets = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
+        w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const before = homeGets();
+        const played = doc.querySelector('.abp-browser .abp-card[data-book="book1"] [data-card-act="played"]');
+        played.click();
+        await wait(2000);
+        check('away from home: marking a book played doesn\'t fetch the home rows', homeGets() === before && calls.some(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Finished'), homeGets() - before);
+        w.location.hash = '#/home';
+        await wait(800);
+        check('back home: the rows are fetched', homeGets() === before + 1, homeGets() - before);
+        w.close();
+    }
+
     // ---------------- empty shelves are hidden
     {
         const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book] } });

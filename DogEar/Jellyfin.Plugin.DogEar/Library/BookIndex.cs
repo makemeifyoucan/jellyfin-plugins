@@ -23,8 +23,8 @@ public sealed class BookIndex : IDisposable
     private readonly ILibraryManager _libraryManager;
     private readonly BookOverrides _overrides;
     private readonly ILogger<BookIndex> _logger;
-    private readonly object _lock = new();
-    private Snapshot _snapshot = Snapshot.Empty;
+    private readonly object _lock = new(); // one rebuild at a time
+    private volatile Snapshot _snapshot = Snapshot.Empty;
     // Every relevant library change (and Invalidate) bumps _changes; a rebuild records the count it started from.
     // A change that lands while a rebuild runs keeps the index dirty for the next one instead of being lost.
     private long _changes = 1;
@@ -33,6 +33,7 @@ public sealed class BookIndex : IDisposable
     // fails isn't retried on every request); Invalidate asks for the next read to rebuild regardless.
     private DateTime _attemptUtc = DateTime.MinValue;
     private volatile bool _forceRebuild;
+    private volatile bool _forcedBuilding; // the rebuild running is one Invalidate asked for
     private readonly Dictionary<string, (DateTime Seen, long Size)> _sizeCache = new(StringComparer.Ordinal);
     private volatile Libraries? _libraries;
 
@@ -264,29 +265,57 @@ public sealed class BookIndex : IDisposable
 
     private Snapshot GetSnapshot()
     {
+        // _builtFrom is written after _snapshot: a reader that sees it current reads the snapshot built from it.
+        if (Interlocked.Read(ref _changes) == Interlocked.Read(ref _builtFrom))
+        {
+            return _snapshot;
+        }
+
+        // A rebuild for library changes doesn't hold readers up (every API call, every playback report): while one runs
+        // they read the index as it was, a delay MinRebuildInterval allows anyway. The first build, and one Invalidate
+        // asked for (the plugin's own changes must read back), are waited for.
+        if (_forceRebuild || _forcedBuilding || Interlocked.Read(ref _builtFrom) == 0)
+        {
+            Monitor.Enter(_lock);
+        }
+        else if (!Monitor.TryEnter(_lock))
+        {
+            return _snapshot;
+        }
+
         var rebuilt = false;
         Snapshot snap;
-        lock (_lock)
+        try
         {
             var changes = Interlocked.Read(ref _changes);
             if (changes != _builtFrom && (_forceRebuild || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
             {
-                // Cleared before building: an Invalidate that arrives meanwhile asks for one more.
+                // Cleared before building: an Invalidate that arrives meanwhile asks for one more. Marked as a forced
+                // build first, so a reader never sees neither.
+                _forcedBuilding = _forceRebuild;
                 _forceRebuild = false;
                 _attemptUtc = DateTime.UtcNow;
                 try
                 {
                     _snapshot = Build();
-                    _builtFrom = changes;
+                    Interlocked.Exchange(ref _builtFrom, changes);
                     rebuilt = true;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Failed to index audiobooks");
                 }
+                finally
+                {
+                    _forcedBuilding = false;
+                }
             }
 
             snap = _snapshot;
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
         }
 
         if (rebuilt && Rebuilt is { } handler)

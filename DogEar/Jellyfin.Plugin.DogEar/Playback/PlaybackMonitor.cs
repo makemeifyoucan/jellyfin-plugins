@@ -78,13 +78,14 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var runtime = e.Item.RunTimeTicks ?? 0;
-        Book? book = null; // looked up only when a file starts being listened to
+        Book? book = null; // looked up only when needed: listening to count, or a file finished
         foreach (var user in e.Users)
         {
+            CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
+
             // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
             // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
             // listener really restarted, the position passes 10 s soon and is recorded from then on.
-            CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
             var existing = _store.Get(user.Id, e.Item.Id);
             if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
             {
@@ -257,7 +258,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var previous = book.Files[at - 1];
-        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true, book.KeyAt(at - 1));
+        _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
@@ -268,7 +269,7 @@ public sealed class PlaybackMonitor : IHostedService
             book ??= _books.Index.FindByAnyId(itemId);
         }
 
-        _books.SetFileProgress(book, user, itemId, ticks, finished, _books.Index.KeyOf(itemId));
+        _books.SetFileProgress(book, user, itemId, ticks, finished);
     }
 
     private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)

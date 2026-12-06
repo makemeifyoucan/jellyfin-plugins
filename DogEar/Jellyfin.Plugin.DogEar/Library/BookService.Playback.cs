@@ -189,15 +189,12 @@ public sealed partial class BookService
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
     /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
-    public bool StartedPlaying(Book book, User user, string? deviceId)
+    public void StartedPlaying(Book book, User user, string? deviceId)
     {
-        if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
+        if (_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
         {
-            return false;
+            ResetProgress(book, user);
         }
-
-        ResetProgress(book, user);
-        return true;
     }
 
     /// <summary>
