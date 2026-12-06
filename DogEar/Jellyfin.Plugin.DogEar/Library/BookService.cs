@@ -127,14 +127,12 @@ public sealed partial class BookService
     public List<Book> GetSeriesBooks(User user, string series, string? author)
     {
         var libraries = GetUserLibraryIds(user);
-        return _index.GetBooks()
+        var books = _index.GetBooks()
             .Where(b => string.Equals(b.Series, series, StringComparison.OrdinalIgnoreCase)
                         && (author is null || string.Equals(b.Author ?? string.Empty, author, StringComparison.OrdinalIgnoreCase))
                         && libraries.Contains(b.LibraryId)
-                        && SafeIsVisible(b.Representative, user))
-            .OrderBy(b => b.SeriesIndex ?? decimal.MaxValue)
-            .ThenBy(b => b.Title, NaturalStringComparer.Instance)
-            .ToList();
+                        && SafeIsVisible(b.Representative, user));
+        return Book.InSeriesOrder(books, b => b).ToList();
     }
 
     private bool SafeIsVisible(BaseItem item, User user)
@@ -194,7 +192,7 @@ public sealed partial class BookService
             Genres = GenresOf(book)
         };
 
-        var imageItem = new[] { book.Representative }.Concat(book.Files).FirstOrDefault(i => i.HasImage(ImageType.Primary, 0));
+        var imageItem = book.CoverItem;
         if (imageItem is not null)
         {
             dto.ImageItemId = imageItem.Id;
@@ -597,12 +595,11 @@ public sealed partial class BookService
             return home;
         }
 
-        static bool InProgress(ResumePoint r) => r.IsStarted && !r.IsFinished;
         var shelf = new List<(Book Book, ResumePoint Resume, DateTime Activity, bool Next)>();
 
         foreach (var x in all)
         {
-            if (InProgress(x.Resume))
+            if (x.Resume.IsInProgress)
             {
                 shelf.Add((x.Book, x.Resume, x.Resume.LastActivityUtc ?? DateTime.MinValue, false));
             }
@@ -613,8 +610,8 @@ public sealed partial class BookService
             foreach (var g in all.Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))
                          .GroupBy(x => (x.Book.Series!.ToUpperInvariant(), (x.Book.Author ?? string.Empty).ToUpperInvariant())))
             {
-                var ordered = g.OrderBy(x => x.Book.SeriesIndex ?? decimal.MaxValue).ThenBy(x => x.Book.Title, NaturalStringComparer.Instance).ToList();
-                if (ordered.Any(x => InProgress(x.Resume)) || !ordered.Any(x => x.Resume.IsFinished))
+                var ordered = Book.InSeriesOrder(g, x => x.Book).ToList();
+                if (ordered.Any(x => x.Resume.IsInProgress) || !ordered.Any(x => x.Resume.IsFinished))
                 {
                     continue; // already on the shelf via its in-progress book, or the series hasn't been started
                 }

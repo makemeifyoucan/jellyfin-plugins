@@ -44,6 +44,12 @@ public sealed class ResumePoint
 
     public DateTime? LastActivityUtc { get; set; }
 
+    /// <summary>Gets whether the book is started and not finished.</summary>
+    public bool IsInProgress => IsStarted && !IsFinished;
+
+    /// <summary>Gets whether the user has listened to the book at all.</summary>
+    public bool IsListened => IsStarted || IsFinished;
+
     public double Percent => BookDurationTicks <= 0 ? 0 : Math.Clamp(100.0 * BookPositionTicks / BookDurationTicks, 0, 100);
 }
 

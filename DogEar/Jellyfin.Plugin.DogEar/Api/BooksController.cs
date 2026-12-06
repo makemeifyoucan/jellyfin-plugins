@@ -76,7 +76,7 @@ public sealed class BooksController : AudiobooksControllerBase
         Func<Playback.ResumePoint, bool> keep = filter?.ToLowerInvariant() switch
         {
             "unplayed" => r => !r.IsStarted,
-            "inprogress" => r => r.IsStarted && !r.IsFinished,
+            "inprogress" => r => r.IsInProgress,
             "finished" => r => r.IsFinished,
             _ => _ => true
         };

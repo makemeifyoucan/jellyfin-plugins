@@ -221,14 +221,15 @@
     }
 
     function imageUrl(book, height) {
-        if (!book || !book.ImageItemId) {
-            return null;
+        return book && book.ImageItemId ? itemImageUrl(book.ImageItemId, book.ImageTag, height || 300, height || 300) : null;
+    }
+
+    function itemImageUrl(id, tag, height, width) {
+        var q = { fillHeight: height, fillWidth: width, quality: 90 };
+        if (tag) {
+            q.tag = tag;
         }
-        var q = { fillHeight: height || 300, fillWidth: height || 300, quality: 90 };
-        if (book.ImageTag) {
-            q.tag = book.ImageTag;
-        }
-        return client().getUrl('Items/' + book.ImageItemId + '/Images/Primary', q);
+        return client().getUrl('Items/' + id + '/Images/Primary', q);
     }
 
     var api = {
@@ -416,7 +417,12 @@
 
     // Jellyfin's player is this device's, not another device's that this page controls.
     function playingHere() {
-        var pm = localPlayer(), player = pm && currentPlayer(pm);
+        var pm = localPlayer();
+        return isHere(pm && currentPlayer(pm));
+    }
+
+    // A player of this device (none counts as here).
+    function isHere(player) {
         return !(player && player.isLocalPlayer === false);
     }
 
@@ -1305,6 +1311,15 @@
         });
     }
 
+    function chapterEnd(c) {
+        return c.BookStartTicks + c.DurationTicks;
+    }
+
+    // Seek to a place in a chapter (kept within it).
+    function seekInChapter(c, intoTicks) {
+        return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)));
+    }
+
     // Seek anywhere in the book; crosses files when needed.
     function seekBook(targetBookTicks) {
         if (!state.detail) {
@@ -1772,7 +1787,7 @@
         }
         if (option === 'chapter') {
             var c = currentChapter();
-            return { mode: 'chapter', book: state.detail.Book.Id, end: c.BookStartTicks + c.DurationTicks, at: now };
+            return { mode: 'chapter', book: state.detail.Book.Id, end: chapterEnd(c), at: now };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -1895,7 +1910,7 @@
     function retargetSleep() {
         var c = sleep && sleep.mode === 'chapter' && currentChapter();
         if (c) {
-            sleep.end = c.BookStartTicks + c.DurationTicks;
+            sleep.end = chapterEnd(c);
             sleep.at = Date.now();
         }
     }
@@ -2045,9 +2060,9 @@
                     prevPress = false;
                     return prevChapter(); // the bar's Previous (see below)
                 }
-                var b = barChapters() && (remoteOn() || !(player && player.isLocalPlayer === false)) && barChapter();
+                var b = barChapters() && (remoteOn() || isHere(player)) && barChapter();
                 if (b) {
-                    return seekBook(b.c.BookStartTicks + Math.floor(b.c.DurationTicks * Math.max(0, Math.min(100, percent)) / 100));
+                    return seekInChapter(b.c, Math.floor(b.c.DurationTicks * percent / 100));
                 }
                 return seekPercent.apply(pm, arguments);
             };
@@ -2058,10 +2073,10 @@
         if (typeof seekMs === 'function') {
             pm.seekMs = function (ms, player) {
                 var s = controlsShown;
-                if (s && typeof ms === 'number' && controlsChapters() && !(player && player.isLocalPlayer === false)) {
+                if (s && typeof ms === 'number' && controlsChapters() && isHere(player)) {
                     // The app's notification has the chapter in listening time (see "lock screen and notification").
                     var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
-                    return seekBook(s.c.BookStartTicks + Math.max(0, Math.min(s.c.DurationTicks, t)));
+                    return seekInChapter(s.c, t);
                 }
                 return seekMs.apply(pm, arguments);
             };
@@ -3281,7 +3296,7 @@
 
     // Jellyfin's person card (the People row of a detail page); it opens Jellyfin's own page for the person.
     function personCardHtml(p) {
-        var url = p.Id && p.ImageTag ? client().getUrl('Items/' + p.Id + '/Images/Primary', { fillHeight: 300, fillWidth: 200, quality: 90, tag: p.ImageTag }) : null;
+        var url = p.Id && p.ImageTag ? itemImageUrl(p.Id, p.ImageTag, 300, 200) : null;
         var link = p.Id ? esc(detailsHref(p.Id)) : null;
         return '<div class="card overflowPortraitCard personCard card-hoverable abp-person">' +
             '<div class="cardBox cardBox-bottompadded"><div class="cardScalable">' +
@@ -3372,7 +3387,7 @@
     // Ticked: heard to within a second of its end, or half of a shorter chapter ("End of chapter" pauses a moment early,
     // and a book's last reading can fall a little short of its length).
     function chapterHeard(c, heard) {
-        return heard >= c.BookStartTicks + c.DurationTicks - Math.min(TICKS, c.DurationTicks / 2);
+        return heard >= chapterEnd(c) - Math.min(TICKS, c.DurationTicks / 2);
     }
 
     // Chapters as Jellyfin lists an album's tracks: number, title, length, then played (listened up to here) and more.
@@ -3855,9 +3870,7 @@
             }
             // Jellyfin sorts favourites by series, then name.
             books.sort(function (a, b) {
-                return compareNames(a.Series || a.Title, b.Series || b.Title) ||
-                    (a.SeriesIndex == null ? 1e9 : a.SeriesIndex) - (b.SeriesIndex == null ? 1e9 : b.SeriesIndex) ||
-                    compareTitles(a.Title, b.Title);
+                return compareNames(a.Series || a.Title, b.Series || b.Title) || inSeriesOrder(a, b);
             });
             fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
             placeFavorites();
@@ -4011,10 +4024,10 @@
     };
 
     function drawBook(s, d) {
-        var b = d.Book, p = b.Progress || {};
+        var b = d.Book;
         s.detail = d;
         s.books[b.Id] = b;
-        var started = isStarted(b), finished = !!p.IsFinished;
+        var started = isStarted(b), finished = isFinished(b);
         var narrators = d.People.filter(function (x) { return x.Role === 'Narrator'; });
         var people = d.People.filter(function (x) { return x.Id; });
         var content = overviewHtml(d.Overview) +
@@ -4076,12 +4089,14 @@
         missingBooks(s.el.querySelector('.abp-missing'), b.Series, b.Author);
     }
 
+    // Reading order: by series number (unnumbered last), then by title.
+    function inSeriesOrder(a, b) {
+        var ai = a.SeriesIndex == null ? 1e9 : a.SeriesIndex, bi = b.SeriesIndex == null ? 1e9 : b.SeriesIndex;
+        return ai - bi || compareTitles(a.Title, b.Title);
+    }
+
     function sortSeries(books) {
-        books.sort(function (a, b) {
-            var ai = a.SeriesIndex == null ? 1e9 : a.SeriesIndex, bi = b.SeriesIndex == null ? 1e9 : b.SeriesIndex;
-            return ai - bi || compareTitles(a.Title, b.Title);
-        });
-        return books;
+        return books.sort(inSeriesOrder);
     }
 
     function bookPageClick(s, e) {
@@ -4135,7 +4150,7 @@
     }
 
     function markListened(b, c) {
-        api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: c.BookStartTicks + c.DurationTicks }).then(function () {
+        api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: chapterEnd(c) }).then(function () {
             toast('Listened up to ' + c.Title);
             bookChanged(b.Id);
         }, function () { toast('Could not update progress'); });
@@ -4482,10 +4497,9 @@
             s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
             s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
             var list = st.all.filter(function (b) {
-                var p = b.Progress || {};
-                if (st.mode === 'inprogress' && !(p.IsStarted && !p.IsFinished)) { return false; }
-                if (st.mode === 'unplayed' && p.IsStarted) { return false; }
-                if (st.mode === 'finished' && !p.IsFinished) { return false; }
+                if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
+                if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
+                if (st.mode === 'finished' && !isFinished(b)) { return false; }
                 if (st.mode === 'favorites' && !b.IsFavorite) { return false; }
                 return !qtext || b.searchText.indexOf(qtext) >= 0;
             });
@@ -4829,7 +4843,7 @@
             dragging = false;
             var c = currentChapter();
             if (c) {
-                seekBook(c.BookStartTicks + Math.floor(c.DurationTicks * range.value / 1000));
+                seekInChapter(c, Math.floor(c.DurationTicks * range.value / 1000));
             }
         });
         range.__isDragging = function () { return dragging; };
@@ -5480,7 +5494,7 @@
             var d = formDialog(L('EditMetadata', 'Edit metadata'),
                 '<form class="abp-form">' +
                     '<div class="abp-edit-cover">' +
-                        '<div class="abp-edit-image">' + (imageUrl(book, 300) ? '<img class="abp-img" alt="" src="' + esc(imageUrl(book, 300)) + '">' : icon('headphones', 'cardImageIcon')) + '</div>' +
+                        '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
                         '<div class="abp-edit-cover-fields">' +
                             '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/*" hidden></label>' +
                             inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
