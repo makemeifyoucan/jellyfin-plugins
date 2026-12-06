@@ -145,6 +145,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.18.1.0",
+        "changelog": "Android app: the faster-start fix (Jellyfin's largest script kept between starts) now counts a start in Stepped in, and as a sign that Jellyfin no longer needs the fix, only from an address the app has signed in from in the last week, under the device that signed in, so a request with an invented phone name can't show on the settings page or turn the fix off; behind a reverse proxy, starts count once it is a known proxy in Jellyfin's networking settings. A start that still needs the fix keeps it on from any address. The notification fix for other playback speeds is no longer checked after upgrades, since Jellyfin sending the speed wouldn't show that the app uses it: it stays on until you switch it off, and one left being checked or watched is switched back on. A speed Jellyfin might send someday is taken out of what the notification gets, so its progress isn't sped up twice.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.18.1.0/webclientfixes_0.18.1.0.zip",
+        "checksum": "8501caf498e2ead894aa262a3fa34478",
+        "timestamp": "2026-12-06T01:08:32Z"
+      },
+      {
         "version": "0.18.0.0",
         "changelog": "a clearer settings page. The fixes are one table, grouped by device: each fix's switch beside what it is doing (its state), how often it stepped in and when it last did, so nothing is listed twice. Turn off fixes Jellyfin no longer needs is at the top. A switch changed and not saved says \"Turns off when you save\" (or on) until you save. A fix that never stepped in is faded, so the ones that did stand out. On phones each fix is a block, its state, count and last time under its description. Refresh and Turn back on no longer show an older answer that arrives last, and the page shown again from Jellyfin's cache waits for the settings before saving. The fixes themselves are unchanged.",
         "targetAbi": "12.0.0.0",

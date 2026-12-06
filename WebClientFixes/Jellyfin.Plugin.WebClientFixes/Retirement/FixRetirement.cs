@@ -133,6 +133,17 @@ public sealed class FixRetirement
                 }
             }
 
+            // A fix no longer checked (FixCatalog.None since a plugin update) has nothing to settle a check or a watch it
+            // was left in: back on.
+            foreach (var info in _catalog.Where(i => i.Checks == FixCatalog.None))
+            {
+                var s = State(info.Id);
+                if (s.Mode is FixMode.Checking or FixMode.Watching)
+                {
+                    SetMode(info, s, FixMode.Active, now, null, "this fix isn't checked any more (a plugin update): on");
+                }
+            }
+
             // A FixedIn retires its fix once (FixedInApplied): an admin who turns it back on afterwards keeps it on through
             // restarts. Going back below that Jellyfin clears it, so the next upgrade past it retires the fix again.
             foreach (var info in _catalog)
