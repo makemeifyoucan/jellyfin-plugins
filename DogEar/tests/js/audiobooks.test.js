@@ -657,6 +657,10 @@ function jellyfinBar(w, pm, player) {
         check('play resumes', !a.paused);
         player.querySelector('[data-act="play"]').click();
         check('pause', a.paused);
+        // Next is a chapter's while paused too (the player still holds the file).
+        playTo(w, a, 10 * 60 + 100);
+        pm.nextTrack();
+        check('paused: media key next -> chapter', a.currentTime === 20 * 60 && a.paused && pm.streamInfos.length === streams, a.currentTime);
 
         // bookmark
         player.querySelector('[data-act="bookmark"]').click();
@@ -1669,6 +1673,17 @@ function jellyfinBar(w, pm, player) {
         let m = sent().pop();
         check('cast: next chapter is sent, for that book on that page there', m.op === 'chapter' && m.n === 2 && m.book === 'book1' && m.tab === 't1', JSON.stringify(m));
         check('cast: and shown at once', q('.abp-chapter-name').textContent.startsWith('Chapter 3') && el() === '0:00', el());
+        // Jellyfin's own Previous and Next (its now-playing bar, the media keys) are chapters there too.
+        let count = sent().length;
+        pm.previousTrack(away);
+        await wait(50);
+        m = sent().pop();
+        check('cast: Jellyfin\'s Previous is a chapter there', sent().length === count + 1 && m.op === 'chapter' && m.n === 1 && q('.abp-chapter-name').textContent.startsWith('Chapter 2'), JSON.stringify(m));
+        count = sent().length;
+        pm.nextTrack(away);
+        await wait(50);
+        m = sent().pop();
+        check('cast: and its Next', sent().length === count + 1 && m.op === 'chapter' && m.n === 2 && q('.abp-chapter-name').textContent.startsWith('Chapter 3') && el() === '0:00', JSON.stringify(m) + ' ' + el());
         q('[data-act="fwd"]').click();
         await wait(50);
         m = sent().pop();
@@ -2813,6 +2828,103 @@ function jellyfinBar(w, pm, player) {
         check('...and the player, already stopped, isn\'t told to stop again (no "Finished" stop)', pm.stopCalls === 0 && !/Finished:/.test(toasts)
             && posted(calls, 'Audiobooks/Books/book2/Finished').length === 1, pm.stopCalls + ' ' + toasts);
         w.close();
+    }
+
+    // ---------------- Jellyfin's queue goes on after a book to an item added by hand (Add to queue, Play next; DogEar's
+    // own Play queues only the book's files): the book's end marks it finished, and that item plays, not the next book of
+    // the series. The credits book (book5: book6 is next in its series, auto-play on) plays its last minute, credits played.
+    // next: Jellyfin's item, or the id of one (a song unless it is a book's file).
+    const queuedAfterBook = async (next, opts = {}) => {
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS) }));
+        t.pmOptions.videoPlayer = !!opts.videoPlayer;
+        t.pmOptions.nextEpisodeAutoPlay = !opts.noAutoPlay;
+        t.next = typeof next === 'string' ? t.itemFor(next) : next;
+        await t.pm.play({ items: [t.itemFor(CRED), t.next], startIndex: 0, startPositionTicks: 29 * MIN });
+        await turns();
+        t.a = t.hub.element();
+        await wait(2900); // a start at a place is a seek: the book's end is looked at once it has settled
+        t.named = null; // what Jellyfin's stop at the end of the book named next
+        t.w.Events.on(t.pm, 'playbackstop', (e, info) => { t.named = t.named || info.nextItem; });
+        await playToEnd(t.w, t.a);
+        return t;
+    };
+    const allFinished = calls => calls.filter(c => c.type === 'POST' && /\/Finished$/.test(c.path)).length;
+    const finishedOnly = t => !!t.named && t.named.Id === t.next.Id && finished(t.calls) === 1 && allFinished(t.calls) === 1 && !nextStarted(t.calls)
+        && !stopSent(t.calls, t.pm) && !upNextShown(t.doc);
+    const outcome = t => ({ named: t.named && t.named.Id, finished: finished(t.calls), all: allFinished(t.calls), next: nextStarted(t.calls), stop: stopSent(t.calls, t.pm) });
+    // jellyfin-web's second stop, as another player takes the next item: it names the queue's entry, not the item.
+    const entryStops = t => t.pm.stops.filter(s => s.nextItem && s.nextItem.item).length;
+    const FILM = { Id: 'eeee0000eeee0000eeee0000eeee0000', Name: 'A film', Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 90 * MIN };
+    {
+        // A video (the Android app's own video player; in a browser, Jellyfin's video player): DogEar's player is done.
+        const t = await queuedAfterBook(FILM, { videoPlayer: true });
+        await waitFor(() => t.pm.videoPlays.length > 0);
+        check('a video queued after the book: its end marks it finished (once), the next book isn\'t started over the video', finishedOnly(t) && entryStops(t) === 1, outcome(t));
+        check('...and the video plays, the book no longer shown as playing', t.pm.videoPlays.join() === t.next.Id && !t.doc.querySelector('.nowPlayingBarInfoContainer').title, t.pm.videoPlays);
+        t.w.close();
+    }
+    {
+        // The same with Jellyfin's "Play next episode automatically" off: Jellyfin doesn't go on to the video, and DogEar
+        // doesn't start the next book of the series either (what comes after the book was the listener's choice).
+        const t = await queuedAfterBook(FILM, { videoPlayer: true, noAutoPlay: true });
+        await wait(500);
+        check('a video queued after the book, Jellyfin\'s next episode auto-play off: the book finished (once), nothing started', finishedOnly(t) && t.pm.videoPlays.length === 0, outcome(t));
+        t.w.close();
+    }
+    {
+        // A song: Jellyfin's own audio player plays it (DogEar's plays only audiobook files).
+        const t = await queuedAfterBook('ffff0000ffff0000ffff0000ffff0000');
+        check('a song queued after the book: its end marks it finished (once), the next book isn\'t started over it, whatever jellyfin-web\'s second stop says', finishedOnly(t) && t.next.Type === 'Audio' && entryStops(t) === 1, outcome(t));
+        t.w.close();
+    }
+    {
+        // Another book's file: DogEar's player plays it, and DogEar follows it (that book's details).
+        const t = await queuedAfterBook(multiFiles[0].ItemId);
+        const followed = () => t.hub.item() && t.hub.item().Id === multiFiles[0].ItemId && t.doc.querySelector('.nowPlayingBarInfoContainer').title === 'Open the audiobook player'
+            && t.calls.some(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book2');
+        await waitFor(followed);
+        check('another book queued after the book: its end marks it finished (once), the next book of the series isn\'t started', finishedOnly(t), outcome(t));
+        check('...and the queued book plays on DogEar\'s player, followed', followed(), t.hub.item() && t.hub.item().Id);
+        t.w.close();
+    }
+
+    // ---------------- a book of several files with chapters inside them (two parts, two chapters each): between its files
+    // Jellyfin's queue goes on to the next file (its own nextTrack, onPlaybackStopped), which DogEar follows at the book's
+    // speed, without starting the book again. Next pressed while DogEar's own start of another file is on its way (the
+    // player holds nothing until it plays) is still a chapter's, not Jellyfin's next file.
+    {
+        const parts = ['dddd0001', 'dddd0002'].map((p, i) => ({ Index: i, ItemId: p + '000000000000000000000000', Name: 'Part ' + (i + 1), RuntimeTicks: 10 * MIN, BookStartTicks: i * 10 * MIN }));
+        const chapters = [0, 1, 2, 3].map(i => ({ Index: i, Title: 'Chapter ' + (i + 1), FileIndex: i >> 1, ItemId: parts[i >> 1].ItemId, StartTicks: (i % 2) * 5 * MIN, BookStartTicks: i * 5 * MIN, DurationTicks: 5 * MIN }));
+        const book = {
+            Book: { Id: 'book7', Title: 'Two Parts', Author: 'A. Writer', DurationTicks: 20 * MIN, FileCount: 2, Progress: { IsStarted: false } },
+            Overview: null, Genres: [], People: [], Files: parts, Chapters: chapters, Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}, Settings: { Speed: 1.5 }
+        };
+        // The server's plan for a chapter: its file, from its place.
+        const routes = { 'Audiobooks/Books/book7': book, __play: (plan, q) => (chapters[q.chapterIndex] ? Object.assign(plan, { StartIndex: chapters[q.chapterIndex].FileIndex, StartPositionTicks: chapters[q.chapterIndex].StartTicks }) : plan) };
+        parts.forEach(f => { routes['Audiobooks/Resolve/' + f.ItemId] = book.Book; });
+        const t = await setup('#/home', routes);
+        const plays = () => posted(t.calls, 'Audiobooks/Books/book7/Play');
+        const label = () => t.doc.querySelector('.abp-player .abp-chapter-name').textContent;
+        const a = await addAudio(t.w, parts[0].ItemId, 10 * 60 - 5);
+        await wait(1300);
+        await openQueue(t.w);
+        await playToEnd(t.w, a);
+        await waitFor(() => t.hub.item() && t.hub.item().Id === parts[1].ItemId && label().includes('Chapter 3'));
+        check('chapters in several files: between them Jellyfin plays the next file, DogEar doesn\'t start the book again', plays().length === 0 && t.pm.index === 1, plays().length + ' ' + t.pm.index);
+        check('...followed, at the book\'s speed', label().includes('Chapter 3') && t.hub.element().playbackRate === 1.5, label() + ' ' + t.hub.element().playbackRate);
+        t.pm.nextTrack();
+        check('...where Next is still a chapter\'s', t.hub.element().currentTime === 5 * 60 && plays().length === 0, t.hub.element().currentTime);
+        // A chapter in the other file: DogEar starts the book there. Its server round trips made slow, Next while the
+        // player holds nothing goes a chapter further.
+        t.pmOptions.delay = 400;
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => plays().length === 1 && !t.hub.item());
+        t.pm.nextTrack();
+        await waitFor(() => plays().length === 2);
+        check('...and Next during DogEar\'s own start of the other file: the next chapter, from the one on its way', plays().map(c => c.query.chapterIndex).join() === '0,1', plays().map(c => c.query));
+        await waitFor(() => t.hub.item() && t.hub.item().Id === parts[0].ItemId && t.hub.element().currentTime === 5 * 60 && label().includes('Chapter 2'), 6000);
+        check('...which plays', label().includes('Chapter 2') && t.hub.element().currentTime === 5 * 60, label() + ' ' + t.hub.element().currentTime);
+        t.w.close();
     }
 
     // ---------------- a switch that fails is a stop as soon as Jellyfin gives up (playbackcancelled), not 20 s later

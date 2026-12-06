@@ -51,7 +51,8 @@
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
  * resetSubtitleOffset false), getCurrentTicks. options.videoPlayer stands for the Android app's own video player: it
  * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
- * playlist, never becomes current (records: videoPlays).
+ * playlist, never becomes current (records: videoPlays). options.nextEpisodeAutoPlay false: the user's
+ * EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video only with it on).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -724,10 +725,13 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(pm, 'playbackcancelled');
         return window.Promise.reject(e);
     }
+    // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
+    function takes(item, playOptions) {
+        return player.canPlayMediaType(item.MediaType) && (!player.canPlayItem || player.canPlayItem(item, playOptions || {}));
+    }
     function playAfterBitrateDetect(item, playOptions, onStarted) {
         const startPosition = playOptions.startPositionTicks;
-        // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
-        const mine = player.canPlayMediaType(item.MediaType) && (!player.canPlayItem || player.canPlayItem(item, playOptions));
+        const mine = takes(item, playOptions);
         let promise = window.Promise.resolve();
         if (current) {
             playNextAfterEnded = false;
@@ -816,7 +820,18 @@ function makePlaybackManager(window, player, options) {
         if (errorOccurred) {
             pm.messages.push('PlaybackError' + displayErrorCode);
         } else if (nextItem) {
-            later().then(() => pm.nextTrack()); // apiClient.getCurrentUser() first
+            // apiClient.getCurrentUser() first: a video only with the user's EnableNextEpisodeAutoPlay. When another player
+            // takes the next item, a second 'playbackstop' follows, naming the queue's entry ({item, index}), not the item.
+            later().then(() => {
+                if (options.nextEpisodeAutoPlay !== false || info.nextMediaType !== 'Video') {
+                    pm.nextTrack();
+                    if (!takes(nextItem.item, nextItem.item.playOptions)) {
+                        const again = { player, state, nextItem, nextMediaType: info.nextMediaType };
+                        pm.stops.push(again);
+                        Events.trigger(pm, 'playbackstop', [again]);
+                    }
+                }
+            });
         }
     }
     function onPlaybackError(e, error) {

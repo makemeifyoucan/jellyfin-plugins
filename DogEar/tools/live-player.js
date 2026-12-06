@@ -7,7 +7,7 @@
 // DogEar make of it: direct play across files, speed, smart rewind, the sleep fade and voice boost, a transcode, Jellyfin
 // Desktop's device profile, the book's end and a leftover player after a video, and DogEar's own word on a switch and a
 // stop. (Its files are long enough that a stop lands clear of the server's rules for a stop near a file's start or end.)
-// Puts the book back as found.
+// Then Live Book's end with another book's file added to Jellyfin's queue after it. Puts the books back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -30,7 +30,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
     const t0 = Date.now();
     const now = () => +((Date.now() - t0) / 1000).toFixed(2);
     // What the server is told: playback reports, the device profiles asked with, DogEar's diagnostics.
-    const reports = [], profiles = [], diagnostics = [], streams = [], finishes = [];
+    const reports = [], profiles = [], diagnostics = [], streams = [], finishes = [], bookPlays = [];
     page.on('request', r => {
         if (/\/audio\/[0-9a-f-]{32,36}\//i.test(r.url())) { streams.push({ s: now(), url: r.url().replace(/^.*\/audio\/[0-9a-f-]+\//i, '').replace(/\?.*$/, '') }); }
         if (r.method() !== 'POST') { return; }
@@ -45,6 +45,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             diagnostics.push(body.Reason);
         } else if (/\/Audiobooks\/Books\/\w+\/Finished/i.test(r.url())) {
             finishes.push({ s: now(), url: r.url() });
+        } else if (/\/Audiobooks\/Books\/\w+\/Play/i.test(r.url())) {
+            bookPlays.push({ s: now(), url: r.url() });
         }
     });
     const stops = (item, since) => reports.filter(r => r.kind === 'Stopped' && r.item === item && r.s >= (since || 0));
@@ -94,11 +96,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         };
     });
     let BOOK = null;
-    const book = () => page.evaluate(async id => {
+    const book = (id = BOOK) => page.evaluate(async id => {
         const c = window.ApiClient, d = await c.getJSON(c.getUrl('Audiobooks/Books/' + id));
         const p = d.Book.Progress;
         return { pos: p ? +(p.BookPositionTicks / 1e7).toFixed(2) : null, file: p ? p.FileIndex : null, finished: !!(p && p.IsFinished), speed: (d.Settings || {}).Speed || null };
-    }, BOOK);
+    }, id);
     const pm = (method, ...args) => page.evaluate(([m, a]) => { const p = window.__dogearPlayer.deps.playbackManager; return p[m].apply(p, a); }, [method, args]);
     const wait = ms => page.waitForTimeout(ms);
     const until = (fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 20000, polling: 200 });
@@ -120,6 +122,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
     };
 
     let found = null;
+    const others = []; // the other books played ({ id, found }), put back as found too
     try {
         const setup = await page.evaluate(async title => {
             const c = window.ApiClient;
@@ -338,6 +341,47 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         await pm('stop');
         await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
 
+        // 13. Jellyfin's queue goes on after a book to an item added by hand (Add to queue): Live Book (one file with
+        // chapters, where Next is a chapter's) plays its end with Multi Book's first file queued after it. DogEar marks
+        // Live Book finished, starts nothing of its own, and the queued file plays on its player, followed.
+        const q = await page.evaluate(async () => {
+            const c = window.ApiClient, list = await c.getJSON(c.getUrl('Audiobooks/Books'));
+            const all = Array.isArray(list) ? list : list.Items || list.Books || [];
+            const info = async title => {
+                const id = all.filter(x => x.Title === title)[0].Id, d = await c.getJSON(c.getUrl('Audiobooks/Books/' + id)), p = d.Book.Progress;
+                return { id, file: d.Files[0].ItemId, rt: d.Files[0].RuntimeTicks / 1e7, chapters: d.HasEmbeddedChapters, found: { finished: !!(p && p.IsFinished), pos: p ? p.BookPositionTicks : 0 } };
+            };
+            return { ended: await info('Live Book'), queued: await info('Multi Book') };
+        });
+        others.push(q.ended, q.queued); // both found, before either is changed
+        await page.evaluate(ids => Promise.all(ids.map(id => window.ApiClient.ajax({ type: 'DELETE', url: window.ApiClient.getUrl('Audiobooks/Books/' + id + '/Progress') }))),
+            [q.ended.id, q.queued.id]); // no resume of their own
+        const queueFrom = now();
+        await page.evaluate(async ([id, at]) => {
+            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
+            await window.__dogearPlayer.deps.playbackManager.play({ items: [item], startPositionTicks: at });
+        }, [q.ended.file, Math.round((q.ended.rt - 12) * 1e7)]);
+        await playingItem(q.ended.file);
+        await page.evaluate(async id => {
+            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
+            await window.__dogearPlayer.deps.playbackManager.queue({ items: [item] });
+        }, q.queued.file);
+        const queuedPlays = await playingItem(q.queued.file).then(() => true, () => false);
+        const followed = queuedPlays && await until(tip => document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer').title === tip, BAR_TIP, 5000).then(() => true, () => false);
+        n = await look();
+        check('a book queued after a book (Add to queue): it plays on DogEar\'s player at the end, and DogEar follows it', q.ended.chapters && queuedPlays && followed && n.player === 'dogearplayer' && n.item === q.queued.file, { chapters: q.ended.chapters, queuedPlays, followed, n });
+        const queuedEnds = finishes.filter(f => f.s >= queueFrom);
+        const ended = await book(q.ended.id);
+        const ownPlays = bookPlays.filter(x => x.s >= queueFrom);
+        check('...the book that ended marked finished, once, and nothing started by DogEar', queuedEnds.length === 1 && queuedEnds[0].url.indexOf(q.ended.id) >= 0 && /played=true/.test(queuedEnds[0].url)
+            && ended.finished && ownPlays.length === 0, { queuedEnds, ownPlays, ended });
+        // Its stop report reaches the server before Multi Book is put back (a late one would leave it a place).
+        const queuedStopped = page.waitForResponse(r => /\/Sessions\/Playing\/Stopped/i.test(r.url()), { timeout: 20000 }).catch(() => null);
+        await pm('stop');
+        await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
+        await queuedStopped;
+        await wait(1000);
+
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);
         check('no script errors', errors.length === 0, errors);
         check('no diagnostics sent (player loaded)', diagnostics.length === 0, diagnostics);
@@ -350,15 +394,19 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         console.log('player log:\n  ' + playerLog.join('\n  '));
         console.log('reports:\n  ' + reports.filter(r => r.kind !== 'Progress' || r.event !== 'TimeUpdate').map(r => JSON.stringify(r)).join('\n  '));
     } finally {
-        // As found: finished, at its place or not started, at its speed.
+        // As found: finished, at its place or not started, at its speed (the speed only Long Book's: the others' aren't changed).
+        const putBack = (id, f) => page.evaluate(([id, f]) => {
+            const c = window.ApiClient, post = (u, body) => c.ajax({ type: 'POST', url: c.getUrl('Audiobooks/Books/' + id + u), data: JSON.stringify(body), contentType: 'application/json' });
+            return Promise.all([
+                f.finished ? post('/Finished', {}) : f.pos > 0 ? post('/Position', { BookPositionTicks: f.pos }) : c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + id + '/Progress') }),
+                f.speed ? post('/Settings', { Speed: f.speed }) : null
+            ]);
+        }, [id, f]).catch(() => {});
         if (BOOK && found) {
-            await page.evaluate(([id, f]) => {
-                const c = window.ApiClient, post = (u, body) => c.ajax({ type: 'POST', url: c.getUrl('Audiobooks/Books/' + id + u), data: JSON.stringify(body), contentType: 'application/json' });
-                return Promise.all([
-                    f.finished ? post('/Finished', {}) : f.pos > 0 ? post('/Position', { BookPositionTicks: f.pos }) : c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + id + '/Progress') }),
-                    post('/Settings', { Speed: f.speed })
-                ]);
-            }, [BOOK, found]).catch(() => {});
+            await putBack(BOOK, found);
+        }
+        for (const o of others) {
+            await putBack(o.id, o.found);
         }
         await browser.close();
         console.log(failed ? `${failed} failed` : 'all ok');
