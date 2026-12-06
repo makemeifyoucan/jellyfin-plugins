@@ -674,8 +674,8 @@ function jellyfinBar(w, pm, player) {
         check('stop: Jellyfin\'s Stop on this device, not through the server', pm.stopCalls === 1 && !hub.item() && last && !last.nextItem
             && !calls.some(c => c.path === 'Audiobooks/Control'), pm.stopCalls + ' ' + JSON.stringify(calls.filter(c => c.path === 'Audiobooks/Control')));
 
-        // Stopped. Leaving Now Playing is Jellyfin's job (Web Client Fixes does it on phones, where Jellyfin's own back
-        // step fails): no back step of the plugin's own.
+        // Stopped. Leaving Now Playing is Jellyfin's job; DogEar's player steps back itself only when one of Jellyfin's
+        // own stop handlers failed (as on phones). None did here: no back step of its own.
         await wait(1700);
         check('after the stop: no back step of its own', w.location.hash.startsWith('#/queue'), w.location.hash);
         w.history.back();
@@ -1908,29 +1908,30 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
-    // ================================================================ 1.8: Jellyfin's bugs are Web Client Fixes' job
+    // ================================================================ 1.8: the player's sound path is woken (player.js), never Web Client Fixes
     {
-        // installed: asked to wake the audio output when Play is pressed and when a start looks frozen
+        // Play, and a start that looks frozen, ask DogEar's player to wake its sound path; Web Client Fixes is never asked.
         const woken = [];
-        const { w, calls, doc } = await setup('#/home', { __audio: true });
-        w.__webClientFixes = { wakeAudio(r) { woken.push(r); return false; }, contextStates: () => 'suspended' };
+        const { w, doc } = await setup('#/home', { __audio: true });
+        w.__webClientFixes = { wakeAudio() { throw new Error('Web Client Fixes asked'); }, contextStates() { throw new Error('Web Client Fixes asked'); } };
+        w.__dogearPlayer.wake = r => { woken.push(r); return false; };
         await wait(900);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(150);
         doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
         await wait(9500);
-        check('fixes plugin: asked to wake the audio on Play', woken[0] === 'play pressed', woken.join(','));
-        check('fixes plugin: asked again when the start looks frozen', woken.includes('not moving'), woken.join(','));
-        check('fixes plugin: its context states in diagnostics', calls.length > 0 && w.__webClientFixes.contextStates() === 'suspended');
+        check('wake: the player\'s sound path woken on Play', woken[0] === 'play pressed', woken.join(','));
+        check('wake: and again when the start looks frozen', woken.includes('not moving'), woken.join(','));
         w.close();
     }
     {
-        // not installed: Audiobooks no longer touches Jellyfin's playbackManager or Events
+        // audiobooks.js wraps neither: DogEar's player wraps Events.trigger once, as it is made, and playbackManager.play
+        // at its first play.
         const { w, pm } = await setup('#/home');
         const play = pm.play;
         const trigger = w.Events.trigger;
         await wait(1500);
-        check('without the fixes plugin: playbackManager and Events left as they are', pm.play === play && w.Events.trigger === trigger && !w.__audiobooksGuardStopEvents);
+        check('audiobooks.js leaves playbackManager.play and Events.trigger to player.js', pm.play === play && w.Events.trigger === trigger);
         w.close();
     }
 
@@ -2986,6 +2987,46 @@ function jellyfinBar(w, pm, player) {
         pm.stop();
         await wait(300);
         check('notification: stopped: hidden, and not shown again', sent.length === before + 1 && sent[before] === 'hide', JSON.stringify(sent.slice(before)));
+        w.close();
+    }
+    {
+        // The switch off: the notification shows the file. At a speed other than 1x, in listening time under
+        // '<id>@<speed>' (the app moves its bar on at 1x); a seek from its bar multiplied back; and the position sent
+        // again after a seek or a change of speed here, which jellyfin-web doesn't do.
+        const sent = [];
+        const ID = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+        const { w } = await setup('#/home', { __cfg: { NowPlayingBarChapters: false }, __before: d => { d.defaultView.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') }; } });
+        const { pm, seeks } = seekingPm(w);
+        const last = () => sent[sent.length - 1];
+        const jellyfin = over => w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: ID, title: 'Project Hail Mary (file)',
+            artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, imageUrl: 'cover', canSeek: true, isPaused: false }, over));
+        const a = await addAudio(w, ID, 12 * 60);
+        await wait(1300);
+        jellyfin();
+        check('notification (file): at 1x as jellyfin-web sent it', last().itemId === ID && last().title === 'Project Hail Mary (file)' && last().position === 720000 && last().duration === 1800000, JSON.stringify(last()));
+        let n = sent.length;
+        a.currentTime = 15 * 60;
+        await wait(100);
+        check('notification (file): the position again after a seek here', sent.length > n && last().itemId === ID && Math.abs(last().position - 900000) < 1500, JSON.stringify(sent.slice(n)));
+        pm.setPlaybackRate(1.5);
+        await wait(100);
+        check('notification (file): at 1.5x, in listening time under the id with the speed', last().itemId === ID + '@1.5' && last().duration === 1200000
+            && Math.abs(last().position - 600000) < 1500 && !('playbackRate' in last()), JSON.stringify(last()));
+        pm.seekMs(100 * 1000);
+        await wait(50);
+        check('notification (file): a seek from its bar is multiplied back', seeks[seeks.length - 1] === 150000 && a.currentTime === 150, a.currentTime + ' ' + JSON.stringify(seeks));
+        jellyfin({ action: 'pause', isPaused: true, position: 150000 });
+        check('notification (file): jellyfin-web\'s next write at that speed too', last().itemId === ID + '@1.5' && Math.abs(last().position - 100000) < 1500 && last().isPaused === true, JSON.stringify(last()));
+        pm.setPlaybackRate(1);
+        await wait(100);
+        check('notification (file): back at 1x, the file\'s own id again', last().itemId === ID && last().duration === 1800000 && Math.abs(last().position - 150000) < 1500, JSON.stringify(last()));
+        const before = seeks.length;
+        pm.seekMs(100 * 1000);
+        await wait(50);
+        check('notification (file): a seek at 1x goes as it is', seeks.length === before + 1 && seeks[before] === 100000 && a.currentTime === 100, a.currentTime + ' ' + JSON.stringify(seeks));
+        n = sent.length;
+        w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'cccc2222cccc2222cccc2222cccc2222', title: 'A song', duration: 200000, position: 0 });
+        check('notification (file): something else as jellyfin-web sent it', sent.length === n + 1 && last().itemId === 'cccc2222cccc2222cccc2222cccc2222' && last().duration === 200000, JSON.stringify(last()));
         w.close();
     }
 
