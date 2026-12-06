@@ -787,6 +787,50 @@
         }
     }
 
+    // A play that reloads the item playing: playbackManager's changeStream (a quality, audio or burned-in subtitle change,
+    // a seek the stream can't make, the retry after an error) hands the same item's new stream to player.play through
+    // setSrcIntoPlayer, the one play whose streamInfo has resetSubtitleOffset false.
+    function isReload(streamInfo) {
+        return !!streamInfo && streamInfo.resetSubtitleOffset === false;
+    }
+
+    // A player's play(streamInfo), as playbackManager hands it each stream: the fixes that step into it share one wrapper
+    // per player, put in place by the first of them, each fix once per player (mark: set on the player). handler(streamInfo,
+    // play) runs for each play, play() being the play before it (Jellyfin's own, or an earlier fix's handler) for that very
+    // call; the handler's answer is the play's. A later fix's handler runs first. A handler failing before it calls play()
+    // lets the play go on as if no fix were there. Whether the player has a play to wrap.
+    function onPlay(player, mark, handler) {
+        if (!player || typeof player.play !== 'function' || player[mark]) {
+            return false;
+        }
+        player[mark] = true;
+        var chain = player.__wcfPlay;
+        if (!chain) {
+            var own = player.play;
+            chain = player.__wcfPlay = { run: function (self, args) { return own.apply(self, args); } };
+            player.play = function () {
+                return chain.run(this, arguments);
+            };
+        }
+        var before = chain.run;
+        chain.run = function (self, args) {
+            var called = false;
+            var play = function () {
+                called = true;
+                return before(self, args);
+            };
+            try {
+                return handler(args[0], play);
+            } catch (e) {
+                if (called) {
+                    throw e;
+                }
+                return play();
+            }
+        };
+        return true;
+    }
+
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
     // object that window.Events also holds, so a change to its trigger reaches them all. The fixes that step into one
     // event type's dispatch share one wrapper, put in place by the first of them: handler(obj, args, dispatch) runs for
@@ -5149,18 +5193,16 @@
 
     // jellyfin-web's video player (htmlVideoPlayer): its play wrapped, once. Jellyfin's play runs and answers as it is.
     function hookReloads(player) {
-        if (!player || player.id !== 'htmlvideoplayer' || player.__wcfSpeed || typeof player.play !== 'function' || typeof player.getPlaybackRate !== 'function' || typeof player.setPlaybackRate !== 'function') {
+        if (!player || player.id !== 'htmlvideoplayer' || typeof player.getPlaybackRate !== 'function' || typeof player.setPlaybackRate !== 'function') {
             return;
         }
-        var play = player.play;
-        player.__wcfSpeed = true;
-        player.play = function (streamInfo) {
+        onPlay(player, '__wcfSpeed', function (streamInfo, play) {
             var kept = null;
             try {
-                kept = streamInfo && streamInfo.resetSubtitleOffset === false ? speedToKeep(player) : null;
+                kept = isReload(streamInfo) ? speedToKeep(player) : null;
             } catch (e) { /* kept nothing */ }
             speedKept = kept;
-            var result = play.apply(this, arguments);
+            var result = play();
             if (kept && result && typeof result.then === 'function') {
                 result.then(function () {
                     setTimeout(function () {
@@ -5171,7 +5213,7 @@
                 }, function () { /* failed: playbackManager retries it (a reload, which takes the kept speed) or stops */ });
             }
             return result;
-        };
+        });
     }
 
     FIXES['stream-speed'] = function () {
@@ -5182,6 +5224,205 @@
                 } catch (x) { /* the item plays all the same */ }
             });
         });
+    };
+
+    // ================================================================== fix: stream-stop: not reported
+    //
+    // Every web player: Stop pressed while the video (or music) reloads its stream (a quality, audio or burned-in subtitle
+    // change, a seek in a transcode that can't seek, the retry after an error) doesn't stop it. playbackManager's
+    // changeStreamToUrl sets the player's isChangingStream, waits for apiClient.stopActiveEncodings, then setSrcIntoPlayer
+    // hands the new stream to player.play and clears the flag only once that play settles. Stop (playbackManager.stop,
+    // player.stop) makes the player fire 'stopped', and onPlaybackStopped returns at once while the flag is set: no stop
+    // report, no playbackstop, the queue kept. Stopped during the stopActiveEncodings wait, the new stream then plays
+    // anyway (the video player makes itself a new <video>); stopped while that play loads, the player was torn down under
+    // it, so nothing plays (and with hls.js destroyed the play never settles), yet playbackManager has it playing, and the
+    // server the session. A stop during the change's PlaybackInfo request, before the flag is set, is handled, but the
+    // change goes on, and its new stream plays on a player playbackManager no longer has.
+    // Here a 'stopped' fired during a playbackManager.stop (never the player's own: a reload fires none) that reaches
+    // Jellyfin with no playbackstop following was set aside by a change. It is kept, with the state Jellyfin would have
+    // reported then (while the new stream loads, at the position it starts from: Jellyfin reads 0 for an HLS one, which
+    // the server would keep as the resume point), and handed to Jellyfin again once the change settles: a reload still to
+    // start isn't started (its play answers at once, nothing played); one loading is answered at once, and torn down with
+    // the player's own destroy if it plays after all. That answer clears Jellyfin's flag, and the kept 'stopped' then goes
+    // to onPlaybackStopped, with the kept state: the stop report, playbackstop and the cleared queue, as for any stop.
+    // Once a player is stopped, a reload reaching it before its next item's play is a change left over (changeStream needs
+    // the stream the stop cleared), and isn't started: its play never answers (an answer would have Jellyfin report the
+    // item playing again).
+    // Checking: a stop set aside (seen as the new stream is about to start, or while it loads) is the bug, and so is a
+    // change left over after a stop (both repaired); a stop Jellyfin handled while a reload loaded is a clean pass.
+    // Watching: the bug reported, and repaired from then on.
+    var stopPm = null;
+    var stopAsked = null; // the player a playbackManager.stop is stopping, until that stop settles
+    var stopHeld = null; // { player, args, state }: a stop Jellyfin set aside, until the change settles
+    var stopRepeating = false; // a kept 'stopped' on its way to Jellyfin again
+    var stopsHeard = 0; // playbackManager's playbackstop events (onPlaybackStopped fires one for each stop it handles)
+
+    // The kept 'stopped' to Jellyfin again, once the change's play has been answered (and Jellyfin's handler has cleared
+    // its flag), with playbackManager reading the player's state as it was kept.
+    function repeatStop(held, detail) {
+        setTimeout(function () {
+            if (stopHeld !== held) {
+                return;
+            }
+            stopHeld = null;
+            var before = stopsHeard;
+            stopRepeating = true;
+            try {
+                whileSwapped(stopPm, 'getPlayerState', function (own) {
+                    return function (p) {
+                        return p === held.player && held.state ? held.state : own.apply(this, arguments);
+                    };
+                }, function () {
+                    window.Events.trigger(held.player, 'stopped', held.args);
+                });
+            } catch (e) { /* Jellyfin's own handling failed: as it would have */ } finally {
+                stopRepeating = false;
+            }
+            if (stopsHeard > before) {
+                held.player.__wcfStopped = true;
+                applied('stream-stop', detail);
+            } else if (!stopHeld) {
+                stopHeld = held; // set aside again (another change began meanwhile): kept for that one
+            }
+        }, 0);
+    }
+
+    // The user's 'stopped', Jellyfin's handlers having run (before: playbackstop events heard until then).
+    function userStopped(player, args, before) {
+        var reload = player.__wcfReload || null;
+        if (stopsHeard > before) {
+            player.__wcfStopped = true;
+            if (reload) {
+                evidence('stream-stop', 'clean', 'Jellyfin stopped while a stream change loaded');
+            }
+            return;
+        }
+        var state = null;
+        try {
+            state = stopPm.getPlayerState(player);
+            var start = reload && reload.streamInfo.playerStartPositionTicks;
+            if (typeof start === 'number' && state && state.PlayState) {
+                state.PlayState.PositionTicks = start;
+            }
+        } catch (e) { /* Jellyfin reads it then */ }
+        var held = stopHeld = { player: player, args: Array.prototype.slice.call(args || []), state: state };
+        if (reload && bug('stream-stop', 'Stop while a stream change loaded: Jellyfin set it aside, and kept playing')) {
+            reload.abandoned = true;
+            player.__wcfReload = null;
+            reload.answer();
+            repeatStop(held, 'stopped after a stream change, which Jellyfin had set aside while the new stream loaded');
+        }
+    }
+
+    // jellyfin-web's 'stopped' from a player: one fired while playbackManager.stop stops that player is the user's.
+    function onStopped(player, args, dispatch) {
+        if (stopRepeating || !player || player !== stopAsked || !player.isLocalPlayer || !stopPm) {
+            return dispatch();
+        }
+        var before = stopsHeard;
+        var result = dispatch();
+        try {
+            userStopped(player, args, before);
+        } catch (e) { /* stopped as Jellyfin left it */ }
+        return result;
+    }
+
+    // A local player's play: an item's first stream ends what a stop left; a reload after a stop isn't started.
+    function stopPlay(player, streamInfo, play) {
+        var held = stopHeld && stopHeld.player === player ? stopHeld : null;
+        if (!isReload(streamInfo)) {
+            player.__wcfStopped = false;
+            player.__wcfReload = null;
+            if (held) {
+                stopHeld = null; // a stop set aside where no change ran (a new item starting): Jellyfin's as it is
+            }
+        } else if (held && bug('stream-stop', 'Stop during a stream change: Jellyfin set it aside, and its new stream was about to play')) {
+            repeatStop(held, 'stopped after a stream change, which Jellyfin had set aside, instead of playing its new stream');
+            return Promise.resolve();
+        } else if (!held && player.__wcfStopped && bug('stream-stop', 'a stream change went on after Stop: its new stream was about to play')) {
+            applied('stream-stop', 'kept a stream change from playing after Stop');
+            return new Promise(noop);
+        }
+        var n = player.__wcfPlays = (player.__wcfPlays || 0) + 1;
+        var result = play();
+        if (!isReload(streamInfo) || !result || typeof result.then !== 'function') {
+            return result;
+        }
+        // The reload's answer is the fix's to give, so that a stop set aside while it loads can end it.
+        var reload = { streamInfo: streamInfo, abandoned: false };
+        player.__wcfReload = reload;
+        return new Promise(function (resolve, reject) {
+            reload.answer = resolve;
+            result.then(function (v) {
+                if (player.__wcfReload === reload) {
+                    player.__wcfReload = null;
+                }
+                if (!reload.abandoned) {
+                    resolve(v);
+                } else if (player.__wcfPlays === n && typeof player.destroy === 'function') {
+                    player.destroy(); // it played after all, on a player stopped meanwhile: torn down as Jellyfin's stop does
+                }
+            }, function (e) {
+                if (player.__wcfReload === reload) {
+                    player.__wcfReload = null;
+                }
+                if (!reload.abandoned) {
+                    reject(e);
+                }
+            });
+        });
+    }
+
+    function hookStops(pm) {
+        var stop = pm.stop;
+        if (typeof stop !== 'function') {
+            return;
+        }
+        stopPm = pm;
+        pm.stop = function (player) {
+            var p = null;
+            try {
+                p = player || pm.getCurrentPlayer();
+            } catch (e) { /* none known */ }
+            stopAsked = p;
+            var done = function () {
+                if (stopAsked === p) {
+                    stopAsked = null;
+                }
+            };
+            var result;
+            try {
+                result = stop.apply(this, arguments);
+            } catch (e) {
+                done();
+                throw e;
+            }
+            if (result && typeof result.then === 'function') {
+                result.then(done, done); // the audio player fades out first: its 'stopped' comes as its stop settles
+            } else {
+                done();
+            }
+            return result;
+        };
+        onPlaybackEvent(pm, 'playbackstop', function () {
+            stopsHeard++;
+        });
+        onPlaybackEvent(pm, 'playbackstart', function (e, player) {
+            if (player && player.isLocalPlayer) {
+                try {
+                    onPlay(player, '__wcfStop', function (streamInfo, play) {
+                        return stopPlay(player, streamInfo, play);
+                    });
+                } catch (x) { /* the item plays all the same */ }
+            }
+        });
+        whenSet('Events', function (ev) {
+            onTrigger(ev, 'stopped', onStopped);
+        });
+    }
+
+    FIXES['stream-stop'] = function () {
+        withPlaybackManager(hookStops);
     };
 
     // ================================================================== fix: still-watching: jellyfin-web #8492
