@@ -621,6 +621,38 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="library-flash">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLibraryFlash"><span>Library shows in Name order for a moment</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Opening a library, its items show briefly in Name order with the default filters, then jump to the sort and filters you chose for it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin remembers each library's sort and filters, but as you open a library it first asks for the items with the settings of the page before, and shows them if it still has them from earlier, before it reads the library's own. The fix makes that first look come up empty, so the library shows its loading spinner and then its items in your order. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8489" target="_blank" rel="noopener">jellyfin-web #8489</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="random-sort">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixRandomSort"><span>Library sorted by Random keeps reshuffling</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A library sorted by Random comes up in a new order at every track change, after marking something played, and when you go back to it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin asks the server for the library's items again whenever something is played or marked, and when you come back to it after a minute, and the server shuffles them anew each time. The fix keeps the order you were shown and updates the played and favourite marks in it. The library shuffles anew when you choose Random again, reload the page, or delete or edit items. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8892" target="_blank" rel="noopener">jellyfin-web #8892</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="stream-position">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
