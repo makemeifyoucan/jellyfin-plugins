@@ -17,8 +17,8 @@
  * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
- * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, wakeAudio(reason), contextStates() } for
- * other plugins (DogEar uses wakeAudio) and for checking on a device.
+ * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, contextStates() }, for checking on a
+ * device (in its developer tools).
  */
 (function () {
     'use strict';
@@ -273,6 +273,13 @@
     // Whether an audio or video element on the page passes test (hasSource, elementPlays).
     function anyMedia(test) {
         return Array.prototype.some.call(document.querySelectorAll('audio, video'), test);
+    }
+
+    // Whether el is one of Jellyfin's own media elements: jellyfin-web's audio player's <audio class="mediaPlayerAudio">
+    // (htmlAudioPlayer createMediaElement) or its video player's <video class="htmlvideoplayer">. Another plugin's
+    // player plays in an element of its own, which the fixes leave alone.
+    function jellyfinMedia(el) {
+        return !!el && typeof el.matches === 'function' && el.matches('audio.mediaPlayerAudio, video.htmlvideoplayer');
     }
 
     // One listener for the page coming back to the front (from another app, the app's own player, the lock screen).
@@ -1204,11 +1211,14 @@
     }
 
     // ================================================================== shared: Web Audio
-    // The Web Audio contexts that route a media element (createMediaElementSource's argument): jellyfin-web's audio
-    // player makes one with audio normalization on (htmlAudioPlayer addGainElement), DogEar's voice boost may, and so
-    // does audio-route. Hooked before jellyfin-web starts; each fn(ctx, el, first) given to onAudioRoute hears of every
-    // element routed, first saying it is ctx's first, and one failing can't reach the caller.
-    var contexts = [], routes = [], routeFns = []; // routes[i]: the elements contexts[i] routes
+    // The Web Audio contexts that route one of Jellyfin's own media elements (jellyfinMedia, as createMediaElementSource's
+    // argument): jellyfin-web's audio player makes one with audio normalization on (htmlAudioPlayer addGainElement), and
+    // so does audio-route. A context another plugin routes an element of its own through is left out: its player, and
+    // its audio, are its own to look after. Hooked before jellyfin-web starts; every call goes on to the method as it was
+    // (another plugin's wrapper too, made before this one or after it), and each fn(ctx, el, first) given to onAudioRoute
+    // hears of every one of Jellyfin's elements routed, first saying it is ctx's first, and one failing can't reach the
+    // caller.
+    var contexts = [], routes = [], routeFns = []; // routes[i]: Jellyfin's elements contexts[i] routes
 
     function onAudioRoute(fn) {
         routeFns.push(fn);
@@ -1230,12 +1240,15 @@
             AC.prototype.__wcfHooked = true;
             AC.prototype.createMediaElementSource = function (el) {
                 var source = orig.apply(this, arguments);
+                if (!jellyfinMedia(el)) {
+                    return source; // another plugin's element: its context isn't Jellyfin's
+                }
                 var i = contexts.indexOf(this), first = i < 0;
                 if (first) {
                     i = contexts.push(this) - 1;
                     routes[i] = [];
                 }
-                if (el && routes[i].indexOf(el) < 0) {
+                if (routes[i].indexOf(el) < 0) {
                     routes[i].push(el);
                 }
                 callEach(routeFns, [this, el, first]);
@@ -1462,7 +1475,9 @@
     // With audio normalization on (Jellyfin's default) the audio element plays through a Web Audio context that
     // jellyfin-web creates once and never resumes. Android suspends it when something else takes the audio (the app's
     // own video player, a call, another app); from then on audio loads but stays silent and frozen. Contexts that
-    // route a media element are woken whenever media plays, and on the next tap if Android insists on one.
+    // route one of Jellyfin's media elements are woken whenever one of those plays, and on the next tap if Android
+    // insists on one. Only Jellyfin's own: another plugin's player, its element and a context it routes that through,
+    // are its own to wake, and its element playing wakes nothing here.
     // Checking and watching: media starting while a context that routes it sleeps gets 1.5 s for Jellyfin (or the
     // browser) to wake it. Awake by then is a clean pass (counted on Android only, where the bug is); still asleep is the
     // bug, and it's woken. Only the element that started counts: a video (jellyfin-web routes only its audio player
@@ -1475,7 +1490,7 @@
 
     function wake(reason) {
         if (!repairing('wake-audio')) {
-            return false;
+            return;
         }
         var any = false;
         contexts.forEach(function (ctx) {
@@ -1502,7 +1517,6 @@
         if (any) {
             wakes++;
         }
-        return any;
     }
 
     // el: the element that started (none: whichever routed element plays).
@@ -1575,9 +1589,7 @@
         }
     }
 
-    W.wakeAudio = function (reason) {
-        return wake(reason || 'asked');
-    };
+    // For checking a device: the state of each context that routes Jellyfin's audio.
     W.contextStates = function () {
         return contexts.map(function (c) { return c.state; }).join(',') || 'none';
     };
@@ -1591,9 +1603,13 @@
         });
         hookAudioContext(); // before jellyfin-web creates its context
         // Media "play" events don't bubble; listening in the capture phase sees every audio and video element's.
-        document.addEventListener('play', function (e) { mediaWakes('play', e.target); }, true);
+        document.addEventListener('play', function (e) {
+            if (jellyfinMedia(e.target)) {
+                mediaWakes('play', e.target);
+            }
+        }, true);
         onVisible(function () {
-            if (anyMedia(elementPlays)) {
+            if (anyMedia(function (el) { return jellyfinMedia(el) && elementPlays(el); })) {
                 mediaWakes('back in front');
             }
         });
@@ -1617,7 +1633,9 @@
     // start suspended, and the element would play silence into it; the app's web view lets Web Audio start without
     // one), and only an element that asks for CORS (Web Audio gets silence from another site's media fetched without
     // it, and the element stays routed for whatever it plays next). The context keeps the low-latency output open until
-    // the app closes, as normalization's does: some battery.
+    // the app closes, as normalization's does: some battery. Only jellyfin-web's audio player and its element: another
+    // plugin's player plays in an element of its own, routed through Web Audio or not as that plugin decides, and is left
+    // alone.
     // Checking and watching: jellyfin-web's audio player playing with normalization off is the situation behind the bug.
     // A graph jellyfin-web built itself while normalization was off is a clean pass; none at all is the bug. The delay
     // itself can't be seen from the page, only its cause.
@@ -1652,9 +1670,10 @@
         return !!el.crossOrigin;
     }
 
-    // An element routed by another while normalization is off (jellyfin-web, if it routes it anyway; DogEar's voice
-    // boost) is marked, for the clean pass: a graph jellyfin-web built while normalization was on stays once it is
-    // turned off, and tells nothing.
+    // Jellyfin's element routed while normalization is off by anything but this fix (jellyfin-web, if it routes it
+    // anyway, or something else) is marked, for the clean pass: a graph jellyfin-web built while normalization was on
+    // stays once it is turned off, and tells nothing. Only Jellyfin's elements come here (the shared hook leaves another
+    // plugin's own out), and only the audio player's mark is read.
     function noteRoute(ctx, el) {
         if (el && !(audioRoute && audioRoute.ctx === ctx) && normalizationOff()) {
             el.__wcfRoutedOff = true;
@@ -1711,7 +1730,7 @@
         var route = audioRoute = { el: el, ctx: ctx };
         whenRunning(ctx, function () {
             if (player.gainNode || contextsFor(el).length) {
-                // jellyfin-web (normalization turned on) or another plugin routed it meanwhile
+                // jellyfin-web (normalization turned on), or something else, routed it meanwhile
                 closeContext(ctx);
                 if (audioRoute === route) {
                     audioRoute = null;
@@ -1720,7 +1739,7 @@
             }
             var source;
             try {
-                source = ctx.createMediaElementSource(el); // hooked: wake-audio wakes ctx from now on, DogEar adds its voice boost
+                source = ctx.createMediaElementSource(el); // hooked: wake-audio wakes ctx from now on
             } catch (e) {
                 say('audio-route: could not route the audio player: ' + message(e));
                 closeContext(ctx); // and not tried again on this page
@@ -1751,7 +1770,7 @@
             return;
         }
         if (contextsFor(el).length) {
-            return; // routed by another plugin (DogEar's voice boost)
+            return; // routed by something else already: left as it is
         }
         if (bug('audio-route', 'the audio player played without Web Audio (normalization off)') && readableMedia(el) && (repairing('wake-audio') || watching('wake-audio'))) {
             routeAudio(player, el);
@@ -2118,10 +2137,6 @@
     // is the bug. Watching (off): a refusal is reported, and from then on the next tap starts it.
     var tapStarts = null; // the element the next tap starts
 
-    function jellyfinMedia(el) {
-        return el.matches('.htmlvideoplayer, .mediaPlayerAudio');
-    }
-
     // A tap on a control (a button, link or field), or a key that goes back or types: Jellyfin's to handle.
     function leftToJellyfin(e) {
         if (e.type === 'keydown') {
@@ -2420,9 +2435,12 @@
     // listening time (divided by the speed) under the item's id with the speed after it ('<id>@1.5'), so its bar keeps up
     // and ends with the item, and a seek from it (seekMs with the time alone) is multiplied back; and after a seek or a
     // speed change in the page (the audio element's seeked and ratechange) the notification gets the position again.
-    // What another plugin sends under an id of its own (DogEar's chapters: '<id>#<chapter>@<speed>') is passed on as it
-    // is, and while that shows nothing is sent again here. Hooked as the app sets NativeShell (nativeshell.js), so this
-    // sits behind any other plugin's hook (DogEar's wraps it). A speed jellyfin-web might send someday (playbackRate) is
+    // Only while playbackManager's current player, the one mediaSessionSubscriber reports, is jellyfin-web's audio player
+    // (htmlAudioPlayer), whose element's speed this reads: that element keeps the speed of the music it played last, so
+    // what another player sends (another plugin's local player, under the item's id or an id of its own such as
+    // '<id>@<speed>' or '<id>#<chapter>@<speed>'; a remote player's) is passed on as it is, and while that shows nothing
+    // is sent again here and seeks from the bar are left as they are. Hooked as the app sets NativeShell (nativeshell.js),
+    // so this sits behind any other plugin's hook of it. A speed jellyfin-web might send someday (playbackRate) is
     // taken out: the app copies a fixed list of keys (NativeInterface.kt updateMediaSession) and sets 1x itself
     // (MediaExtensions.kt), and an app that read it would apply it to figures already in listening time.
     // Not checked: jellyfin-web sending a speed wouldn't show that the app uses it, and an app that does would show
@@ -2430,6 +2448,12 @@
     // jellyfin-web and the app handle the speed.
     var notifyShown = null; // jellyfin-web's last data for the notification, while the notification shows it
     var notifyRate = 1;     // the speed the notification was last sent at (while it shows jellyfin-web's data)
+
+    // Whether playbackManager's current player is jellyfin-web's own audio player.
+    function audioPlayerCurrent() {
+        var player = foundPm && foundPm.getCurrentPlayer();
+        return !!player && !!player.isLocalPlayer && player.id === 'htmlaudioplayer';
+    }
 
     // The speed jellyfin-web's audio player plays at (htmlAudioPlayer's element).
     function audioRate() {
@@ -2460,9 +2484,9 @@
             return;
         }
         shell.updateMediaSession = function (info) {
-            var ours = !!info && typeof info === 'object' && info.isLocalPlayer && /^[0-9a-f]{32}$/i.test(info.itemId);
+            var ours = !!info && typeof info === 'object' && info.isLocalPlayer && /^[0-9a-f]{32}$/i.test(info.itemId) && audioPlayerCurrent();
             if (!ours) {
-                notifyShown = null; // another plugin's (DogEar's chapters), or a remote player's
+                notifyShown = null; // another plugin's player, or a remote one
                 return send.apply(shell, arguments);
             }
             var sent = atSpeed(info);
@@ -2480,8 +2504,8 @@
             queued = true;
             setTimeout(function () {
                 queued = false;
-                var info = notifyShown, player = foundPm.getCurrentPlayer();
-                var at = info && player && player.isLocalPlayer && readPosition(foundPm, player);
+                var info = notifyShown;
+                var at = info && audioPlayerCurrent() && readPosition(foundPm, foundPm.getCurrentPlayer());
                 if (!at || at.item !== info.itemId) {
                     return;
                 }
@@ -2493,14 +2517,16 @@
         document.addEventListener('ratechange', again, true);
     }
 
-    // The notification's seek bar (seekMs with the time alone): from the listening time it was sent in to the item's.
+    // The notification's seek bar (seekMs with the time alone): from the listening time it was sent in to the item's,
+    // while jellyfin-web's audio player is the current player. Another plugin's wrapper of seekMs, made before this one
+    // or after it, is called as it was.
     function hookNotificationSeeks(pm) {
         var seekMs = pm.seekMs;
         if (typeof seekMs !== 'function') {
             return;
         }
         pm.seekMs = function (ms) {
-            if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1) {
+            if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1 && audioPlayerCurrent()) {
                 return seekMs.call(pm, Math.round(ms * notifyRate));
             }
             return seekMs.apply(pm, arguments);

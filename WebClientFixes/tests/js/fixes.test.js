@@ -63,7 +63,7 @@ function jellyfinEvents() {
 // jellyfin-web's viewManager (dispatchViewEvent): a view event from a view, bubbling (viewbeforehide cancelable).
 const viewEvent = (view, name) => view.dispatchEvent(new view.ownerDocument.defaultView.CustomEvent(name, { detail: { type: view.getAttribute('data-type'), properties: [] }, bubbles: true, cancelable: name === 'viewbeforehide' }));
 
-// A minimal Web Audio context: the prototype method is what jellyfin-web (and DogEar's voice boost) call.
+// A minimal Web Audio context: the prototype method is what jellyfin-web (and another plugin routing an element) calls.
 function webAudio(w) {
     class Ctx {
         constructor() { this.state = 'running'; this.resumes = 0; this.resumedAt = []; this.listeners = []; }
@@ -240,7 +240,7 @@ function fakePm(extra = {}) {
         await wait(500);
         check('off: Events left alone', w.Events.trigger === origTrigger);
         check('off: Web Audio left alone', w.AudioContext.prototype.createMediaElementSource === proto && !w.AudioContext.prototype.__wcfHooked);
-        check('off: API for other plugins still there', typeof w.__webClientFixes.wakeAudio === 'function' && w.__webClientFixes.wakeAudio('x') === false);
+        check('off: contextStates still there for checking a device, and no API for other plugins (no wakeAudio)', typeof w.__webClientFixes.contextStates === 'function' && w.__webClientFixes.contextStates() === 'none' && !('wakeAudio' in w.__webClientFixes));
         w.close();
     });
     test('set-up', async check => {
@@ -298,16 +298,17 @@ function fakePm(extra = {}) {
     test('reports', async check => {
         // Reports wait for the sign-in.
         const { w, posts } = await setup(['wake-audio'], { apiClient: false });
-        const ctx = new w.AudioContext();
-        ctx.createMediaElementSource(addMedia(w, 'audio'));
+        const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
+        a.className = 'mediaPlayerAudio hide';
+        ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
-        w.__webClientFixes.wakeAudio('x');
+        a.dispatchEvent(new w.Event('play'));
         await wait(50);
         check('report: none before Jellyfin has signed in', posts.length === 0 && appliedCount(w, 'wake-audio') === 1);
         const later = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { later.push(JSON.parse(r.data)); return Promise.resolve(); } };
         await wait(2200);
-        check('report: sent once signed in', later.length === 1 && later[0].Fix === 'wake-audio' && /x \(was suspended\)/.test(later[0].Detail));
+        check('report: sent once signed in', later.length === 1 && later[0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0].Detail));
         w.close();
     });
     test('reports', async check => {
@@ -616,9 +617,12 @@ function fakePm(extra = {}) {
     });
 
     // ================================================================ wake-audio
+    // jellyfin-web's audio player's element (htmlAudioPlayer createMediaElement), which it routes through Web Audio with
+    // normalization on.
+    const playerAudio = (w, opts) => { const a = addMedia(w, 'audio', opts); a.className = 'mediaPlayerAudio hide'; return a; };
     test('wake-audio', async check => {
         const { w, posts } = await setup(['wake-audio']);
-        const a = addMedia(w, 'audio');
+        const a = playerAudio(w);
         const ctx = new w.AudioContext(); // what jellyfin-web's player does with normalization on
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
@@ -639,13 +643,12 @@ function fakePm(extra = {}) {
         ctx.sleep();
         await wait(20);
         check('wake: left asleep while nothing plays', ctx.state === 'suspended');
-        check('wake: other plugins can ask (DogEar before starting a book)', w.__webClientFixes.wakeAudio('play pressed') === true && ctx.state === 'running');
-        check('wake: context states for diagnostics', w.__webClientFixes.contextStates() === 'running');
+        check('wake: context states for checking a device', w.__webClientFixes.contextStates() === 'suspended');
         w.close();
     });
     test('wake-audio', async check => {
         const { w } = await setup(['wake-audio']);
-        const a = addMedia(w, 'audio');
+        const a = playerAudio(w);
         const ctx = new w.AudioContext();
         ctx.createMediaElementSource(a);
         let tries = 0;
@@ -660,15 +663,17 @@ function fakePm(extra = {}) {
         w.close();
     });
     test('wake-audio', async check => {
-        // Another plugin wrapping the same method after this one (DogEar's voice boost): both run, its result returned.
+        // Another plugin wrapping the same method after this one: both run, its result returned.
         const { w } = await setup(['wake-audio']);
         const inner = w.AudioContext.prototype.createMediaElementSource;
         w.AudioContext.prototype.createMediaElementSource = function (el) { const s = inner.call(this, el); s.boosted = true; return s; };
-        const a = addMedia(w, 'audio');
+        const a = playerAudio(w);
         const ctx = new w.AudioContext();
         const src = ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
-        check('wake: works under another wrapper', src.boosted === true && w.__webClientFixes.wakeAudio('x') === true);
+        a.dispatchEvent(new w.Event('play'));
+        await wait(20);
+        check('wake: works under another wrapper', src.boosted === true && ctx.state === 'running' && ctx.resumes === 1);
         w.close();
     });
     test('wake-audio', async check => {
@@ -680,23 +685,72 @@ function fakePm(extra = {}) {
             }
         });
         const ctx = new w.AudioContext();
-        const src = ctx.createMediaElementSource(addMedia(w, 'audio'));
+        const src = ctx.createMediaElementSource(playerAudio(w));
         check('wake: works over an earlier wrapper', src.boosted === true && w.__webClientFixes.contextStates() === 'running');
         w.close();
+    });
+    // Another plugin's player, in an element of its own (<audio class="otherPlayerAudio">) that it routes through a
+    // context of its own, with its own wrapper of createMediaElementSource, made after this script's (or before it,
+    // opts.wrapFirst). Its element plays, its context is put to sleep while it plays, and the app comes back to the
+    // front; meanwhile jellyfin-web's audio player's context sleeps, its element paused (the app's own player took the
+    // audio earlier). Then jellyfin-web's element plays.
+    const otherPluginAudio = async (query, opts = {}) => {
+        const wrap = win => {
+            const inner = win.AudioContext.prototype.createMediaElementSource;
+            win.AudioContext.prototype.createMediaElementSource = function (el) { const s = inner.call(this, el); s.wrapped = true; return s; };
+        };
+        const env = await setup(query, {
+            before: win => {
+                Object.defineProperty(win.navigator, 'userAgent', { get: () => UA.webview, configurable: true });
+                if (opts.wrapFirst) { wrap(win); }
+            }
+        });
+        const { w } = env;
+        if (!opts.wrapFirst) { wrap(w); }
+        const audio = playerAudio(w, { paused: true }), jctx = new w.AudioContext(), jsrc = jctx.createMediaElementSource(audio);
+        jctx.state = 'suspended';
+        const other = addMedia(w, 'audio');
+        other.className = 'otherPlayerAudio hide';
+        const ctx = new w.AudioContext(), src = ctx.createMediaElementSource(other);
+        ctx.state = 'suspended';
+        other.dispatchEvent(new w.Event('play'));
+        await wait(20);
+        ctx.state = 'running';
+        ctx.sleep(); // suspended while it plays
+        w.document.dispatchEvent(new w.Event('visibilitychange')); // back in front, while it plays
+        await wait(1700); // past the 1.5 s Jellyfin gets while checking
+        const before = { states: w.__webClientFixes.contextStates(), jellyfinResumes: jctx.resumes, applied: appliedCount(w, 'wake-audio'), checks: checks(env.posts) };
+        audio.__paused = false;
+        audio.dispatchEvent(new w.Event('play'));
+        await wait(20);
+        return Object.assign(env, { audio, jctx, jsrc, other, ctx, src, before });
+    };
+    test('wake-audio', async check => {
+        const runs = await Promise.all([
+            otherPluginAudio(['wake-audio']),
+            otherPluginAudio(['wake-audio'], { wrapFirst: true }),
+            otherPluginAudio('f=&c=wake-audio'),
+            otherPluginAudio('f=&w=wake-audio', { wrapFirst: true })
+        ]);
+        const [after, first, checked, watched] = runs;
+        check('wake: another plugin\'s wrapper, after this script\'s or before it, still runs for its own element and for jellyfin-web\'s', runs.every(r => r.src.wrapped === true && r.jsrc.wrapped === true));
+        check('wake: another plugin\'s element and its context: its context not counted, not woken as it plays, sleeps while it plays, or the app comes back', runs.every(r => r.before.states === 'suspended' && r.ctx.resumes === 0 && r.ctx.state === 'suspended'), runs.map(r => r.before.states + ' ' + r.ctx.resumes).join());
+        check('wake: ...nor jellyfin-web\'s sleeping context woken for it, nothing counted', [after, first].every(r => r.before.jellyfinResumes === 0 && r.before.applied === 0));
+        check('wake check: ...and nothing told, checking or watching', [checked, watched].every(r => !r.before.checks.length && r.before.jellyfinResumes === 0) && watched.w.__webClientFixes.modes['wake-audio'] === 'watch', checked.before.checks.concat(watched.before.checks).join());
+        check('wake: jellyfin-web\'s element playing then: its context woken, whichever wrapper came first', [after, first].every(r => r.jctx.state === 'running' && r.jctx.resumes === 1 && appliedCount(r.w, 'wake-audio') === 1 && r.ctx.resumes === 0));
+        runs.forEach(r => r.w.close());
     });
 
     // Checking and watching: Jellyfin (or the browser) waking the context by itself, or not
     const wakeRun = async (query, opts = {}) => {
         const env = await setup(query, { before: win => { Object.defineProperty(win.navigator, 'userAgent', { get: () => opts.ua || UA.webview, configurable: true }); } });
-        const a = addMedia(env.w, 'audio');
+        const a = playerAudio(env.w);
         const ctx = new env.w.AudioContext();
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
         if (opts.selfWake) { setTimeout(() => { ctx.state = 'running'; }, opts.selfWake); }
         const playAt = Date.now();
         a.dispatchEvent(new env.w.Event('play'));
-        // Before the script's look 1.5 s on, however late this block's own timers run while the others run too.
-        if (opts.during) { opts.during(env.w); }
         await wait(1800);
         // Woken within a second of play: at once, not after Jellyfin's chance.
         const early = ctx.resumedAt.filter(t => t - playAt < 1000).length;
@@ -708,28 +762,27 @@ function fakePm(extra = {}) {
             wakeRun('f=&c=wake-audio', { selfWake: 500, ua: UA.chrome }),
             wakeRun('f=&c=wake-audio'),
             wakeRun('f=&w=wake-audio'),
-            wakeRun('f=&c=wake-audio', { selfWake: 800, during: w => w.__webClientFixes.wakeAudio('another plugin') }),
             wakeRun('f=&w=wake-audio', { selfWake: 500 })
         ]);
-        const [selfAndroid, selfDesktop, asleep, watchAsleep, askedMeanwhile, watchSelf] = runs;
+        const [selfAndroid, selfDesktop, asleep, watchAsleep, watchSelf] = runs;
         check('wake check: not woken at once: Jellyfin gets its chance', selfAndroid.early === 0 && asleep.early === 0 && watchAsleep.early === 0);
         check('wake check: woke by itself on Android: clean', checks(selfAndroid.posts).join() === 'wake-audio:clean' && selfAndroid.ctx.resumes === 0, checks(selfAndroid.posts).join());
         check('wake check: woke by itself on a computer: nothing told (the bug is Android\'s)', checks(selfDesktop.posts).length === 0);
         check('wake check: still asleep 1.5 s on: woken, and told as the bug', asleep.ctx.state === 'running' && asleep.ctx.resumes === 1 && checks(asleep.posts).join() === 'wake-audio:bug' && /still suspended 1.5 s after play/.test(asleep.posts.find(p => p.body.Result).body.Detail), checks(asleep.posts).join());
         check('wake watch: still asleep: told, woken, and the fix is on again here', watchAsleep.ctx.state === 'running' && checks(watchAsleep.posts).join() === 'wake-audio:bug' && watchAsleep.w.__webClientFixes.modes['wake-audio'] === 'fix');
-        check('wake check: another plugin waking it meanwhile: nothing told', checks(askedMeanwhile.posts).length === 0 && askedMeanwhile.ctx.resumes === 1);
-        check('wake watch: off, so other plugins can\'t wake it; woke by itself: nothing told', watchSelf.w.__webClientFixes.wakeAudio('x') === false && watchSelf.posts.length === 0);
+        check('wake watch: woke by itself: nothing told, nothing woken here', watchSelf.posts.length === 0 && watchSelf.ctx.resumes === 0);
         runs.forEach(r => r.w.close());
     });
     // The audio player's element routed through a context (normalization on), paused, its context asleep (the app's own
     // player or a call took the audio meanwhile); then a video, which jellyfin-web never routes through Web Audio.
     const videoWhileAudioSleeps = async (query, opts = {}) => {
         const env = await setup(query, { before: win => { Object.defineProperty(win.navigator, 'userAgent', { get: () => UA.webview, configurable: true }); } });
-        const audio = addMedia(env.w, 'audio', { paused: true });
+        const audio = playerAudio(env.w, { paused: true });
         const ctx = new env.w.AudioContext();
         ctx.createMediaElementSource(audio);
         ctx.state = 'suspended';
         const video = addMedia(env.w, 'video');
+        video.className = 'htmlvideoplayer';
         if (opts.sleepWhileVideo) {
             ctx.state = 'running';
             ctx.sleep(); // put to sleep while only the video plays
@@ -794,30 +847,34 @@ function fakePm(extra = {}) {
                 win.NavigationHelper = { playbackManager: fakePm({ getPlayers: () => [player] }) };
                 win.ApiClient.getCurrentUserId = () => 'u1';
                 if (opts.normalization) { win.localStorage.setItem('u1-selectAudioNormalization', opts.normalization); }
-                if (opts.dogEar) { env0.dogEar = dogEar(win); }
+                if (opts.other) { env0.other = otherPlugin(win); }
                 if (opts.before) { opts.before(win); }
             }
         });
         await wait(20); // playbackManager, a moment after the app's NavigationHelper
         return Object.assign(env, env0, { audio, player, made, jellyfinErrors: [], activate: () => { allowed = true; } });
     };
-    // DogEar's voice boost (audiobooks.js hookWebAudio, setBoost): its own wrapper of createMediaElementSource notes the
-    // element's graph and slips its nodes in (here: marks what connects through them); from a tap with no graph yet, it
-    // routes the element itself.
-    const dogEar = win => {
+    // Another plugin (made before this script's hook with opts.other, after it with otherPlugin(env.w)): its own wrapper
+    // of createMediaElementSource notes each element's graph and slips its node in (here: marks what connects through
+    // it). Its player plays in an element of its own (<audio class="otherPlayerAudio">, el), which route() sends through
+    // a context of its own; route(audio) stands for something else routing jellyfin-web's element before Jellyfin has.
+    const otherPlugin = win => {
         const graphs = new Map(), orig = win.AudioContext.prototype.createMediaElementSource;
         win.AudioContext.prototype.createMediaElementSource = function (el) {
             const src = orig.call(this, el);
             graphs.set(el, { ctx: this });
             const connect = src.connect;
-            src.connect = function (n) { src.boosted = true; return connect.call(src, n); };
+            src.connect = function (n) { src.wrapped = true; return connect.call(src, n); };
             return src;
         };
+        const el = addMedia(win, 'audio');
+        el.className = 'otherPlayerAudio hide';
+        el.crossOrigin = 'anonymous';
         return {
-            graphs,
-            setBoost(el) {
-                if (!graphs.has(el)) { const ctx = new win.AudioContext(); ctx.createMediaElementSource(el).connect(ctx.destination); }
-                return graphs.get(el);
+            graphs, el,
+            route(target = el) {
+                if (!graphs.has(target)) { const ctx = new win.AudioContext(); ctx.createMediaElementSource(target).connect(ctx.destination); }
+                return graphs.get(target);
             }
         };
     };
@@ -909,27 +966,55 @@ function fakePm(extra = {}) {
         runs.forEach(r => r.w.close());
     });
     test('audio-route', async check => {
-        // DogEar's voice boost wrapping createMediaElementSource, after this script and before it.
+        // Another plugin wrapping createMediaElementSource, after this script and before it.
         const later = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' });
-        later.dogEar = dogEar(later.w);
-        const earlier = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
+        later.other = otherPlugin(later.w);
+        const earlier = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', other: true });
         [later, earlier].forEach(r => playing(r));
         await wait(20);
-        const routedThroughBoost = r => r.made.length === 1 && r.dogEar.graphs.get(r.audio).ctx === r.made[0] && r.audio.__source.boosted === true && pathOf(r.audio) === 'source>gain>destination';
-        check('route: DogEar\'s wrapper sees the element routed and slips its nodes in, whichever wraps first', routedThroughBoost(later) && routedThroughBoost(earlier));
-        let threw = null;
-        try { later.dogEar.setBoost(later.audio); } catch (e) { threw = e.message; }
-        check('route: DogEar\'s voice boost turned on afterwards uses that graph: not routed a second time', !threw && later.made.length === 1, threw);
+        const routedThroughWrapper = r => r.made.length === 1 && r.other.graphs.get(r.audio).ctx === r.made[0] && r.audio.__source.wrapped === true && pathOf(r.audio) === 'source>gain>destination';
+        check('route: another plugin\'s wrapper sees the element routed here and slips its node in, whichever wraps first', routedThroughWrapper(later) && routedThroughWrapper(earlier));
         [later, earlier].forEach(r => r.w.close());
     });
     test('audio-route', async check => {
-        // DogEar routed the element first (voice boost turned on from a tap, normalization off).
-        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', dogEar: true });
-        env.dogEar.setBoost(env.audio);
+        // jellyfin-web's element routed by something else first (normalization off).
+        const env = await routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', other: true });
+        env.other.route(env.audio);
         playing(env);
         await wait(20);
-        check('route: the element routed by another plugin already: left alone, no second context, nothing counted', env.made.length === 1 && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
+        check('route: jellyfin-web\'s element routed by something else already: left alone, no second context, nothing counted', env.made.length === 1 && !env.player.gainNode && !appliedCount(env.w, 'audio-route'));
         env.w.close();
+    });
+    test('audio-route', async check => {
+        // Another plugin's player in an element of its own, which it routes through a context of its own (its wrapper
+        // made after this script's or before it), with normalization off: it plays, and Android suspends its context
+        // while it plays. Then jellyfin-web's audio player plays too.
+        const runs = await Promise.all([
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off' }),
+            routeSetup(['wake-audio', 'audio-route'], { normalization: 'Off', other: true }),
+            routeSetup('f=&c=wake-audio,audio-route', { normalization: 'Off', other: true }),
+            routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' })
+        ]);
+        runs.forEach(r => { if (!r.other) { r.other = otherPlugin(r.w); } });
+        const [later, earlier, checked, watched] = runs;
+        runs.forEach(r => {
+            r.other.route();
+            r.other.el.dispatchEvent(new r.w.Event('play'));
+            r.other.el.dispatchEvent(new r.w.Event('playing'));
+        });
+        await wait(20);
+        runs.forEach(r => r.made[0].sleep());
+        await wait(1700); // past the 1.5 s Jellyfin gets while checking
+        const theirs = r => r.made.length === 1 && r.other.graphs.get(r.other.el).ctx === r.made[0] && r.other.el.__source.wrapped === true;
+        check('route: another plugin routing its own element: its wrapper runs, one context (its own), whichever wraps first', runs.every(theirs), runs.map(r => r.made.length).join());
+        check('route: ...its element not marked, its context not counted or woken while it plays, nothing counted', runs.every(r => !r.other.el.__wcfRoutedOff && r.w.__webClientFixes.contextStates() === 'none' &&
+            r.made[0].resumes === 0 && r.made[0].state === 'suspended' && !appliedCount(r.w, 'audio-route') && !appliedCount(r.w, 'wake-audio')), runs.map(r => !!r.other.el.__wcfRoutedOff + ' ' + r.w.__webClientFixes.contextStates() + ' ' + r.made[0].resumes).join());
+        check('route check: ...and nothing told, checking or watching', [checked, watched].every(r => !checks(r.posts).length) && watched.w.__webClientFixes.modes['audio-route'] === 'watch', checks(checked.posts).concat(checks(watched.posts)).join());
+        [later, earlier].forEach(r => { jellyfinTrack(r); playing(r); });
+        await wait(20);
+        check('route: jellyfin-web\'s audio player then: its element routed as ever, through the other plugin\'s wrapper too', [later, earlier].every(r => r.made.length === 2 && pathOf(r.audio) === 'source>gain>destination' &&
+            r.audio.__source.context === r.made[1] && r.audio.__source.wrapped === true && appliedCount(r.w, 'audio-route') === 1 && r.w.__webClientFixes.contextStates() === 'running'));
+        runs.forEach(r => r.w.close());
     });
     test('audio-route', async check => {
         // A context the browser won't start without a tap (Chrome before any tap on the page; the app's web view lets
@@ -979,7 +1064,7 @@ function fakePm(extra = {}) {
             routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off' }),
             routeSetup('f=wake-audio&c=audio-route'),
             routeSetup('f=wake-audio&c=audio-route'),
-            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off', dogEar: true }),
+            routeSetup('f=wake-audio&c=audio-route', { normalization: 'Off', other: true }),
             routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' }),
             routeSetup('f=wake-audio&w=audio-route', { normalization: 'Off' })
         ]);
@@ -989,7 +1074,7 @@ function fakePm(extra = {}) {
         jellyfinTrack(normalized);
         jellyfinTrack(turnedOff); // routed with normalization on...
         turnedOff.w.localStorage.setItem('u1-selectAudioNormalization', 'Off'); // ...which is then turned off
-        boosted.dogEar.setBoost(boosted.audio);
+        boosted.other.route(boosted.audio);
         jellyfinTrack(watchRoutes, 1, true);
         runs.forEach(r => playing(r));
         await wait(20);
@@ -997,7 +1082,7 @@ function fakePm(extra = {}) {
         check('route check: jellyfin-web routing it itself with normalization off: clean, left alone', checks(routesAnyway.posts).join() === 'audio-route:clean' && routesAnyway.made.length === 1 && !appliedCount(routesAnyway.w, 'audio-route'), checks(routesAnyway.posts).join());
         check('route check: normalization on: nothing told', !checks(normalized.posts).length);
         check('route check: a graph from while normalization was on, turned off since: nothing told', !checks(turnedOff.posts).length, checks(turnedOff.posts).join());
-        check('route check: DogEar\'s graph with normalization off: nothing told', !checks(boosted.posts).length, checks(boosted.posts).join());
+        check('route check: something else\'s graph on jellyfin-web\'s element with normalization off: nothing told', !checks(boosted.posts).length, checks(boosted.posts).join());
         playing(plain);
         await wait(20);
         check('route check: the element routed here tells nothing more (no clean pass from its own graph)', checks(plain.posts).join() === 'audio-route:bug');
@@ -2584,10 +2669,12 @@ function fakePm(extra = {}) {
     // The Android app's media notification as jellyfin-web fills it (mediaSessionSubscriber.ts: NativeShell.updateMediaSession,
     // which nativeshell.js hands to the app), the app's seek bar (WebappFunctionChannel.seekTo: playbackManager.seekMs(ms)
     // alone), and jellyfin-web's audio player (its .mediaPlayerAudio element, at opts.rate). The app's injected scripts set
-    // NativeShell and NavigationHelper after this script starts. state: what playbackManager says plays (ticks).
-    // opts.dogEar: DogEar's hook in front, as it wraps NativeShell later: jellyfin-web's data passed on, or with
-    // dogEar.chapter set, sent as the chapter in its own words (DogEar's audiobooks.js, 'lock screen and notification').
+    // NativeShell and NavigationHelper after this script starts. state: what playbackManager says plays (ticks), with
+    // jellyfin-web's audio player current (use(player) makes another current). opts.other: another plugin's hook in
+    // front, as it wraps NativeShell and seekMs later: jellyfin-web's data passed on, or with other.chapter set, sent as
+    // a chapter under an id of its own ('<id>#<chapter>@<speed>'); its seekMs wrapper notes each seek it passes on.
     const BOOK = 'aaaa1111aaaa1111aaaa1111aaaa1111';
+    const OTHER_PLAYER = { name: 'Other Player', id: 'otherplayer', isLocalPlayer: true };
     async function appNotify(fixes, opts = {}) {
         const sent = [], seeks = [];
         const state = { pos: 1200000000, paused: false, item: BOOK };
@@ -2595,31 +2682,35 @@ function fakePm(extra = {}) {
         const audio = addMedia(s.w, 'audio');
         audio.className = 'mediaPlayerAudio hide';
         audio.playbackRate = opts.rate || 1;
-        const player = { isLocalPlayer: true };
+        const player = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
+        let current = player;
+        const use = p => { current = p; };
         const pm = fakePm({
-            getCurrentPlayer: () => player,
+            getCurrentPlayer: () => current,
             getPlayerState: () => ({ NowPlayingItem: { Id: state.item }, PlayState: { PositionTicks: state.pos, IsPaused: state.paused } }),
             seekMs(ms) { seeks.push(ms); }
         });
         s.w.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => sent.push('hide') };
         s.w.NavigationHelper = { playbackManager: pm };
         await wait(10);
-        const dogEar = { chapter: false };
-        if (opts.dogEar) {
+        const other = { chapter: false, seeks: [] };
+        if (opts.other) {
             const inner = s.w.NativeShell.updateMediaSession;
             s.w.NativeShell.updateMediaSession = function (info) {
-                if (dogEar.chapter && info.action !== 'playbackstop') {
+                if (other.chapter && info.action !== 'playbackstop') {
                     return inner.call(this, Object.assign({}, info, { action: 'timeupdate', itemId: info.itemId + '#2@' + audio.playbackRate, title: 'Chapter 3', duration: 400000, position: 1000 }));
                 }
                 return inner.apply(this, arguments);
             };
+            const seekMs = pm.seekMs;
+            pm.seekMs = function (ms) { other.seeks.push(ms); return seekMs.apply(this, arguments); };
         }
         const jellyfin = (over = {}) => s.w.NativeShell.updateMediaSession(Object.assign({ action: 'playbackstart', isLocalPlayer: true, itemId: BOOK, title: 'Book',
             duration: 3600000, position: 60000, canSeek: true, isPaused: false }, over));
         const media = async type => { audio.dispatchEvent(new s.w.Event(type)); await wait(10); };
         const last = () => sent[sent.length - 1];
         const count = () => appliedCount(s.w, 'app-notification');
-        return Object.assign(s, { sent, seeks, state, audio, pm, player, jellyfin, media, last, count, dogEar });
+        return Object.assign(s, { sent, seeks, state, audio, pm, player, use, jellyfin, media, last, count, other });
     }
     test('app-notification', async check => {
         const n = await appNotify(['app-notification'], { rate: 1.5 });
@@ -2691,20 +2782,54 @@ function fakePm(extra = {}) {
         n.w.close();
     });
     test('app-notification', async check => {
-        const n = await appNotify(['app-notification'], { rate: 1.5, dogEar: true });
+        const n = await appNotify(['app-notification'], { rate: 1.5, other: true });
         n.jellyfin();
-        check('0.17.2 app-notification: with DogEar\'s hook in front, jellyfin-web\'s data it passes on still gets the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 40000);
-        n.dogEar.chapter = true;
+        check('0.17.2 app-notification: with another plugin\'s hook in front, jellyfin-web\'s data it passes on still gets the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 40000);
+        n.pm.seekMs(20000);
+        check('app-notification: ...and a seek from the bar through its seekMs wrapper in front is still multiplied back behind it', n.other.seeks.join() === '20000' && n.seeks.join() === '30000');
+        n.other.chapter = true;
         n.jellyfin({ action: 'unpause' });
-        check('0.17.2 app-notification: DogEar\'s chapter, under its own id, passed on as DogEar sent it', n.last().itemId === BOOK + '#2@1.5' && n.last().position === 1000 && n.last().duration === 400000);
+        check('0.17.2 app-notification: its chapter, under an id of its own, passed on as it sent it', n.last().itemId === BOOK + '#2@1.5' && n.last().position === 1000 && n.last().duration === 400000);
         const shown = n.sent.length;
         await n.media('seeked');
         n.pm.seekMs(500);
-        check('0.17.2 app-notification: while DogEar\'s chapter shows, nothing is sent again and seeks are DogEar\'s', n.sent.length === shown && n.seeks.join() === '500');
-        n.dogEar.chapter = false;
+        check('0.17.2 app-notification: while its chapter shows, nothing is sent again and seeks are its own', n.sent.length === shown && n.seeks.join() === '30000,500');
+        n.other.chapter = false;
         n.jellyfin({ action: 'timeupdate', position: 90000 });
-        check('0.17.2 app-notification: jellyfin-web\'s own again (DogEar putting it back): at the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000);
+        check('0.17.2 app-notification: jellyfin-web\'s own again (the hook putting it back): at the speed', n.last().itemId === BOOK + '@1.5' && n.last().position === 60000);
         n.w.close();
+    });
+    test('app-notification', async check => {
+        // Another plugin's local player current (playbackManager's, the one mediaSessionSubscriber reports), while
+        // jellyfin-web's audio element keeps the 1.5x of music it played earlier: what goes to the notification for it,
+        // under the item's id (jellyfin-web's data for it) or ids of its own, passes as it was sent, and its seeks are its
+        // own. Then the same after jellyfin-web's audio player showed at 1.5x.
+        const runs = await Promise.all([appNotify(['app-notification'], { rate: 1.5 }), appNotify(['app-notification'], { rate: 1.5, other: true })]);
+        const [fresh, after] = runs;
+        fresh.use(OTHER_PLAYER);
+        fresh.jellyfin();
+        check('app-notification: another plugin\'s player at 1x: its data passed on as it is (the item\'s own id, figures not divided), not counted', fresh.last().itemId === BOOK && fresh.last().position === 60000 &&
+            fresh.last().duration === 3600000 && fresh.count() === 0, JSON.stringify(fresh.last()));
+        fresh.pm.seekMs(20000);
+        const shown = fresh.sent.length;
+        await fresh.media('seeked');
+        await fresh.media('ratechange');
+        check('app-notification: ...its seeks from the bar left alone, and jellyfin-web\'s element seeking or changing speed sends nothing', fresh.seeks.join() === '20000' && fresh.sent.length === shown);
+        fresh.jellyfin({ itemId: BOOK + '@1.25', duration: 2880000, position: 48000 });
+        const file = fresh.last();
+        fresh.jellyfin({ itemId: BOOK + '#2@1.25', duration: 320000, position: 800 });
+        check('app-notification: ...and what it sends under ids of its own (\'<id>@<rate>\', \'<id>#<chapter>@<speed>\') untouched', file.itemId === BOOK + '@1.25' && file.position === 48000 && file.duration === 2880000 &&
+            fresh.last().itemId === BOOK + '#2@1.25' && fresh.last().position === 800 && fresh.last().duration === 320000 && fresh.count() === 0);
+        after.jellyfin();
+        check('app-notification: jellyfin-web\'s audio player first: at the speed', after.last().itemId === BOOK + '@1.5' && after.count() === 1);
+        after.use(OTHER_PLAYER);
+        after.jellyfin({ action: 'timeupdate', position: 90000 });
+        check('app-notification: ...then another plugin\'s player current: its data passed on as it is', after.last().itemId === BOOK && after.last().position === 90000 && after.last().duration === 3600000 && after.count() === 1, JSON.stringify(after.last()));
+        after.pm.seekMs(20000);
+        const now = after.sent.length;
+        await after.media('seeked');
+        check('app-notification: ...its seeks from the bar left alone, behind another plugin\'s seekMs wrapper too, and nothing sent again', after.seeks.join() === '20000' && after.other.seeks.join() === '20000' && after.sent.length === now);
+        runs.forEach(n => n.w.close());
     });
     test('app-notification', async check => {
         // Not checked (the app ignores a speed in the data): jellyfin-web sending one someday is sent in listening time
@@ -3932,8 +4057,8 @@ function fakePm(extra = {}) {
     // session actions on a pagehide at window (content-script.js sendPlayerGone); its page script replaces
     // navigator.mediaSession.setActionHandler with its own (an own property) and hands the content script that list
     // whenever it changes, and defines metadata and playbackState as accessors (page-script.js). Both run as the page
-    // starts; opts.dogear: DogEar's hook (an own setActionHandler of its own, for chapter keys) on top, as DogEar's
-    // script runs after this one; opts.late: the shim comes after this script
+    // starts; opts.other: another plugin's hook (an own setActionHandler of its own) on top, as a plugin's script
+    // running after this one would add it; opts.late: the shim comes after this script
     // (the extension reads its settings first), still before jellyfin-web sets its handlers. opts.shim false: a browser
     // without the extension (its own media session; a window listener stands in for any other); opts.session false: no
     // media session at all. jellyfin-web sets its eight handlers once, at start-up (mediaSessionSubscriber.ts), and on
@@ -3954,9 +4079,8 @@ function fakePm(extra = {}) {
             const kept = { metadata: null, playbackState: 'none' };
             ['metadata', 'playbackState'].forEach(k => Object.defineProperty(session, k, { get: () => kept[k], set: v => { kept[k] = v; } }));
         };
-        const dogear = win => { // DogEar's hookMediaSession (audiobooks.js)
+        const otherHook = win => { // another plugin wrapping setActionHandler (an own property)
             const ms = win.navigator.mediaSession, original = ms.setActionHandler.bind(ms);
-            ms.__abpHooked = true;
             ms.setActionHandler = (action, handler) => original(action, handler);
         };
         const s = await setup(fixes, {
@@ -3972,7 +4096,7 @@ function fakePm(extra = {}) {
         });
         const { w, doc } = s;
         if (opts.late) { shim(w); }
-        if (opts.dogear) { dogear(w); }
+        if (opts.other) { otherHook(w); }
         if (opts.session !== false) { MEDIA_ACTIONS.forEach(a => w.navigator.mediaSession.setActionHandler(a, () => {})); }
         const heard = { doc: 0, view: 0 };
         doc.addEventListener('pagehide', e => { if (e.target.classList && e.target.classList.contains('page')) { heard.doc++; } });
@@ -4041,12 +4165,12 @@ function fakePm(extra = {}) {
         app.w.close();
     });
     test('kde-media-keys', async check => {
-        // DogEar wraps setActionHandler too (an own property, as the extension's shim is): 0.16.0.0 took that for the
-        // extension in every browser with DogEar, stopping each page change's pagehide and counting it.
-        const [alone, both] = [await kdeSetup(['kde-media-keys'], { shim: false, dogear: true }), await kdeSetup(['kde-media-keys'], { dogear: true })];
+        // Another plugin may wrap setActionHandler too (an own property, as the extension's shim is): 0.16.0.0 took that
+        // for the extension, stopping each page change's pagehide and counting it.
+        const [alone, both] = [await kdeSetup(['kde-media-keys'], { shim: false, other: true }), await kdeSetup(['kde-media-keys'], { other: true })];
         alone.change(); both.change();
-        check('0.16.1 kde-media-keys: DogEar\'s hook without the extension: the page change goes on to window, nothing counted', alone.ext.gone === 1 && alone.count() === 0 && alone.heard.doc === 1, JSON.stringify(alone.ext) + ' ' + alone.count());
-        check('0.16.1 kde-media-keys: DogEar\'s hook over the extension\'s shim: still kept', both.ext.gone === 0 && both.count() === 1 && both.keeps(), JSON.stringify(both.ext) + ' ' + both.count());
+        check('0.16.1 kde-media-keys: another plugin\'s hook without the extension: the page change goes on to window, nothing counted', alone.ext.gone === 1 && alone.count() === 0 && alone.heard.doc === 1, JSON.stringify(alone.ext) + ' ' + alone.count());
+        check('0.16.1 kde-media-keys: another plugin\'s hook over the extension\'s shim: still kept', both.ext.gone === 0 && both.count() === 1 && both.keeps(), JSON.stringify(both.ext) + ' ' + both.count());
         alone.w.close(); both.w.close();
     });
     test('kde-media-keys', async check => {
