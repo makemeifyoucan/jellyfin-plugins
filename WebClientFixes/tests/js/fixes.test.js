@@ -32,6 +32,14 @@ function checker(block) {
     };
 }
 
+// Whether a page's Events.trigger is nowplaying-stop's guard: changed from jellyfin-web's own (jellyfinTrigger), and a
+// failing playbackstop listener contained.
+const stopGuarded = (events, jellyfinTrigger) => {
+    const player = {};
+    events.on(player, 'playbackstop', () => { throw new Error('a listener failed'); });
+    try { events.trigger(player, 'playbackstop', [{ NextMediaType: 'Audio' }]); } catch (e) { return false; }
+    return events.trigger !== jellyfinTrigger;
+};
 // The check results a page sent, as "<fix>:<result>".
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
 // How many times a fix stepped in on a page, and the style rules the script added to it.
@@ -282,8 +290,9 @@ function fakePm(extra = {}) {
         const { w } = await setup(['stale-player', 'nowplaying-stop', 'wake-audio', 'native-subtitles', 'pause-key', 'bitrate-cap'], { before: t.before });
         await wait(300);
         check('0.13 timer: every fix on: no polling timer', t.started === 0);
-        w.Events = jellyfinEvents();
-        check('0.13 timer: jellyfin-web setting window.Events guards it at once', w.Events.trigger.__abpGuarded === true);
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
+        w.Events = events;
+        check('0.13 timer: jellyfin-web setting window.Events guards it at once', stopGuarded(w.Events, jellyfinTrigger));
         w.close();
     });
     test('set-up', async check => {
@@ -430,7 +439,7 @@ function fakePm(extra = {}) {
         // stale-player: in the app the leftover forms only after playbackManager's asynchronous bitrate detection, often
         // more than half a second after play(); playbackManager then announces the audio player's stop (nextMediaType
         // Video), and play()'s promise settles once the app's player has the video. The idle clean-up must still happen.
-        const audioPlayer = { name: 'Html Audio Player', isLocalPlayer: true };
+        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
         const events = jellyfinEvents();
         const pm = {
             _currentPlayer: audioPlayer, loaded: true, plays: 0,
@@ -454,9 +463,24 @@ function fakePm(extra = {}) {
         w.close();
     });
 
+    test('stale-player', async check => {
+        // Another plugin's player left current with nothing loaded: that plugin's to let go, so it is neither cleared
+        // before a play nor once idle.
+        const pm = buggyPm();
+        pm._currentPlayer = { name: 'Other Player', id: 'otherplayer', isLocalPlayer: true };
+        const { w, posts } = await setup(['stale-player'], { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; } });
+        await wait(300);
+        pm.play({ ids: ['a'] });
+        check('stale: another plugin\'s player current with nothing loaded: not cleared before play (Jellyfin\'s play as it is)', pm.swallowed === 1 && !pm.plays.length && pm._currentPlayer.id === 'otherplayer' && !appliedCount(w, 'stale-player'));
+        await wait(4300);
+        check('stale: ...nor once idle, and nothing reported', pm._currentPlayer.id === 'otherplayer' && !appliedCount(w, 'stale-player') && !posts.length, JSON.stringify(w.__webClientFixes.log));
+        w.close();
+    });
+
     // Checking (c=) and watching (w=): a playbackManager where a video takes over from audio, buggy (#8900) or fixed
-    const videoPm = fixed => {
-        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
+    // (player: the one playing the audio, Jellyfin's audio player unless given)
+    const videoPm = (fixed, player) => {
+        const audioPlayer = player || { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
         return {
             audioPlayer, plays: [], item: { Id: 'song', MediaType: 'Audio' },
             _currentPlayer: audioPlayer,
@@ -484,7 +508,7 @@ function fakePm(extra = {}) {
         };
     };
     const staleRun = async (query, fixed, playArgs, opts = {}) => {
-        const pm = videoPm(fixed);
+        const pm = videoPm(fixed, opts.player);
         const events = jellyfinEvents();
         pm.events = opts.noStopEvent ? null : events;
         const env = await setup(query, { before: win => { win.NativeInterface = {}; win.NavigationHelper = { playbackManager: pm }; win.Events = events; } });
@@ -515,6 +539,23 @@ function fakePm(extra = {}) {
         check('stale watch: the leftover: told, repaired, and the fix is on again here', checks(watchBuggy.posts).join() === 'stale-player:bug' && watchBuggy.pm._currentPlayer === null && watchBuggy.w.__webClientFixes.modes['stale-player'] === 'fix');
         check('stale watch: Jellyfin handling it tells nothing (clean passes are only for checks)', checks(watchFixed.posts).length === 0 && watchFixed.posts.length === 0);
         check('stale on: no checks told', checks(plain.posts).length === 0);
+        runs.forEach(r => r.w.close());
+    });
+    test('stale-player', async check => {
+        // Another plugin's player playing the audio when a video starts: neither judged nor cleared, whether it lets go
+        // or stays current with nothing loaded.
+        const other = () => ({ name: 'Other Player', id: 'otherplayer', isLocalPlayer: true });
+        const film = { items: [{ Id: 'film', MediaType: 'Video' }] };
+        const runs = await Promise.all([
+            staleRun('f=&c=stale-player', false, film, { player: other() }),
+            staleRun('f=&c=stale-player', true, film, { player: other() }),
+            staleRun('f=&w=stale-player', false, film, { player: other() }),
+            staleRun(['stale-player'], false, film, { player: other() })
+        ]);
+        const [left, letGo, watched, on] = runs;
+        check('stale check: another plugin\'s player left current with nothing loaded after a video: not the bug, not cleared', !checks(left.posts).length && left.pm._currentPlayer === left.pm.audioPlayer && !appliedCount(left.w, 'stale-player'), checks(left.posts).join());
+        check('stale check: ...letting go: no clean pass either', !checks(letGo.posts).length, checks(letGo.posts).join());
+        check('stale watch and on: ...nothing reported or cleared', [watched, on].every(r => !r.posts.length && r.pm._currentPlayer === r.pm.audioPlayer && !appliedCount(r.w, 'stale-player')), [watched, on].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
     });
 
@@ -585,7 +626,7 @@ function fakePm(extra = {}) {
         const held = [];
         let offset = 0;
         const events = jellyfinEvents();
-        const audioPlayer = { name: 'Html Audio Player', isLocalPlayer: true };
+        const audioPlayer = { name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true };
         const pm = {
             _currentPlayer: audioPlayer, loaded: true,
             getCurrentPlayer() { return this._currentPlayer; },
@@ -1147,7 +1188,7 @@ function fakePm(extra = {}) {
         });
         const w = s.w, pm = s.pm;
         class ExoPlayerPlugin {
-            constructor() { w.ExoPlayer = this; this.playbackManager = pm; this.isLocalPlayer = true; }
+            constructor() { w.ExoPlayer = this; this.playbackManager = pm; this.id = 'exoplayer'; this.isLocalPlayer = true; }
             play(options) {
                 this.played = options.items.map(i => i.Id);
                 if (opts.fixed) { this.stopLater = options.items[0]; }
@@ -2198,12 +2239,12 @@ function fakePm(extra = {}) {
 
     // ================================================================ nowplaying-stop
     const stopSetup = async (hash, opts = {}) => {
-        const events = jellyfinEvents();
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
         let backs = 0;
         const env = await setup(['nowplaying-stop'], { hash, before: win => { if (!opts.lateEvents) { win.Events = events; } win.Emby = { Page: { back() { backs++; return Promise.resolve(); } } }; } });
         if (opts.lateEvents) { await wait(600); env.w.Events = events; }
         await wait(300);
-        return Object.assign(env, { events, backs: () => backs });
+        return Object.assign(env, { events, jellyfinTrigger, backs: () => backs });
     };
     test('nowplaying-stop', async check => {
         const s = await stopSetup('#/queue');
@@ -2219,7 +2260,6 @@ function fakePm(extra = {}) {
         check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /closed Now Playing/.test(s.w.__webClientFixes.log[0].detail));
         await wait(50);
         check('stop: reported', s.posts.some(p => p.body.Fix === 'nowplaying-stop'));
-        check('stop: Audiobooks (now DogEar) from before 1.8 sees the guard and stands down', s.w.Events.trigger.__abpGuarded === true);
         s.w.close();
     });
     test('nowplaying-stop', async check => {
@@ -2253,7 +2293,7 @@ function fakePm(extra = {}) {
         s.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         let otherThrew = false;
         try { s.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
-        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger.__abpGuarded && otherThrew);
+        check('stop: Events set after this script are guarded too; other events dispatched as Jellyfin does', s.w.Events.trigger !== s.jellyfinTrigger && otherThrew);
         const okPlayer = {}, seen = [];
         s.events.on(okPlayer, 'playbackstop', (e, st) => seen.push(e.type + ':' + st.x));
         s.events.trigger(okPlayer, 'playbackstop', [{ x: 1 }]);
@@ -2262,8 +2302,9 @@ function fakePm(extra = {}) {
         s.w.close();
     });
     test('nowplaying-stop', async check => {
-        const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = jellyfinEvents(); } });
-        check('0.13 timer: Events already there: guarded at once', w.Events.trigger.__abpGuarded === true);
+        const events = jellyfinEvents(), jellyfinTrigger = events.trigger;
+        const { w } = await setup(['nowplaying-stop'], { before: win => { win.Events = events; } });
+        check('0.13 timer: Events already there: guarded at once', stopGuarded(w.Events, jellyfinTrigger));
         w.close();
     });
     test('nowplaying-stop', async check => {
@@ -2453,6 +2494,74 @@ function fakePm(extra = {}) {
         check('0.15 stop watch: another listener failing (computer layout, away from Now Playing, not a TypeError): not told, still off, the error goes on', [watchDesktop, watchHome, watchOther].every(r => !r.posts.length && r.threw && r.w.__webClientFixes.modes['nowplaying-stop'] === 'watch'), [watchDesktop, watchHome, watchOther].map(r => checks(r.posts).join() + ':' + r.threw).join(' / '));
         check('0.15 stop check: ...nor told while checking (still contained)', [checkDesktop, checkVideo, checkOther].every(r => !checks(r.posts).length && !r.threw && appliedCount(r.w, 'nowplaying-stop') === 1), [checkDesktop, checkVideo, checkOther].map(r => checks(r.posts).join()).join(' / '));
         runs.forEach(r => r.w.close());
+    });
+    // Another plugin's local player, and Jellyfin's audio player, for the tests below.
+    const otherPlayer = () => ({ id: 'otherplayer', name: 'Other Player', isLocalPlayer: true });
+    const htmlAudioPlayer = () => ({ id: 'htmlaudioplayer', name: 'Html Audio Player', isLocalPlayer: true });
+    test('nowplaying-stop', async check => {
+        // Another plugin's player stopping in the bug's situation (Now Playing open in the phone layout, a listener of its
+        // stop failing as Now Playing's does), and playbackManager's stop naming it failing a listener: left to the
+        // trigger as it is in every mode (that plugin guards its own): the error goes on, nothing contained, closed or
+        // told. Jellyfin's audio player stopping the same way on that page is still the fix's.
+        const run = async query => {
+            const s = await npRun(query);
+            const other = otherPlayer(), audio = htmlAudioPlayer(), pm = {};
+            nowPlaying(s.events, other, true);
+            s.events.on(pm, 'playbackstop', (e, info) => { if (info.player === other) { throw new TypeError('x is undefined'); } });
+            const threw = [[other, [{ NextMediaType: null }]], [pm, [{ player: other, state: {} }]]].map(([obj, args]) => {
+                try { s.events.trigger(obj, 'playbackstop', args); return false; } catch (e) { return true; }
+            });
+            await wait(30);
+            const r = { threw, otherPosts: checks(s.posts).join(), otherApplied: appliedCount(s.w, 'nowplaying-stop'), otherBacks: s.backs() };
+            nowPlaying(s.events, audio, true);
+            try { s.events.trigger(audio, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { r.audioThrew = true; }
+            await wait(30);
+            Object.assign(r, { posts: checks(s.posts).join(), applied: appliedCount(s.w, 'nowplaying-stop'), backs: s.backs() });
+            s.w.close();
+            return r;
+        };
+        const [fix, chk, watch] = await Promise.all(['f=nowplaying-stop', 'f=&c=nowplaying-stop', 'f=&w=nowplaying-stop'].map(run));
+        check('stop: another plugin\'s player\'s stop, its own and playbackManager\'s: the trigger as it is (the error goes on), nothing contained, closed or told, in every mode', [fix, chk, watch].every(r => r.threw.join() === 'true,true' && !r.otherPosts && !r.otherApplied && !r.otherBacks), JSON.stringify([fix, chk, watch]));
+        check('stop: ...Jellyfin\'s audio player\'s stop on that page: contained and Now Playing closed (on), the bug told (checking, watching)', !fix.audioThrew && fix.applied === 1 && fix.backs === 1 && !chk.audioThrew && chk.posts === 'nowplaying-stop:bug' && chk.applied === 1 && watch.audioThrew && watch.posts === 'nowplaying-stop:bug', JSON.stringify([fix, chk, watch]));
+    });
+    test('nowplaying-stop', async check => {
+        // Another plugin guarding its own player's playbackstop with a wrapper of Events.trigger of its own (it runs that
+        // stop's listeners each on its own), put there before this script's or after it: its player's stops reach its
+        // guard, whichever wrapped first, and Jellyfin's audio player's stop is still this fix's.
+        const guard = (events, other, guarded) => {
+            const before = events.trigger;
+            events.trigger = function (obj, type, args) {
+                const info = args && args[0];
+                if (type !== 'playbackstop' || (obj !== other && !(info && info.player === other))) { return before.apply(this, arguments); }
+                guarded.push(obj === other ? 'own' : 'playbackManager\'s');
+                ((obj._callbacks || {})[type] || []).slice(0).forEach(fn => { try { fn.apply(obj, [{ type }].concat(args)); } catch (e) { /* its own guard */ } });
+                return undefined;
+            };
+        };
+        const run = async first => {
+            const events = jellyfinEvents(), other = otherPlayer(), audio = htmlAudioPlayer(), pm = {}, guarded = [], heard = [];
+            if (first) { guard(events, other, guarded); }
+            const s = await setup(['nowplaying-stop'], { hash: '#/queue', before: win => { win.Events = events; win.Emby = { Page: { back() {} } }; } });
+            s.doc.documentElement.classList.add('layout-mobile');
+            await wait(50);
+            if (!first) { guard(events, other, guarded); }
+            nowPlaying(events, other, true);
+            events.on(other, 'playbackstop', () => heard.push('own'));
+            events.on(pm, 'playbackstop', () => heard.push('playbackManager\'s'));
+            nowPlaying(events, audio, true);
+            let threw = false;
+            try {
+                events.trigger(other, 'playbackstop', [{ NextMediaType: null }]);
+                events.trigger(pm, 'playbackstop', [{ player: other, state: {} }]);
+                events.trigger(audio, 'playbackstop', [{ NextMediaType: null }]);
+            } catch (e) { threw = true; }
+            const r = { guarded: guarded.join(), heard: heard.join(), threw, applied: appliedDetails(s.w, 'nowplaying-stop') };
+            s.w.close();
+            return r;
+        };
+        const [first, after] = await Promise.all([run(true), run(false)]);
+        check('stop: another plugin\'s guard of Events.trigger, put there before this script\'s or after: its player\'s stops reach it, every listener heard them, nothing thrown', [first, after].every(r => r.guarded === 'own,playbackManager\'s' && r.heard === 'own,playbackManager\'s' && !r.threw), JSON.stringify([first, after]));
+        check('stop: ...and only Jellyfin\'s audio player\'s stop was this fix\'s, in either order', [first, after].every(r => r.applied.length === 1), JSON.stringify([first, after]));
     });
 
     // ================================================================ mouse-cursor (jellyfin-web #8716)
@@ -3187,14 +3296,14 @@ function fakePm(extra = {}) {
         alone.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
         let threw = false;
         try { alone.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threw = true; }
-        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on), DogEar\'s old guard not told to stand down', threw && !alone.w.Events.trigger.__abpGuarded);
+        check('0.16 tv-header alone: playbackstop goes to Jellyfin\'s own trigger (the error goes on)', threw);
         alone.w.close();
         const both = await tvSetup(['nowplaying-stop', 'tv-header'], { saved: '' });
         both.events.on(player, 'playbackstop', () => { throw new TypeError('x is undefined'); });
         let threwBoth = false;
         try { both.events.trigger(player, 'playbackstop', [{}]); } catch (e) { threwBoth = true; }
         await both.save();
-        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one guarded wrapper', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.w.Events.trigger.__abpGuarded);
+        check('0.16 tv-header with nowplaying-stop: the stop contained, the header kept, one wrapper of Events.trigger', !threwBoth && appliedCount(both.w, 'nowplaying-stop') === 1 && both.lm.modern === false && both.count() === 1 && both.hooked());
         let otherThrew = false;
         both.events.on(player, 'timeupdate', () => { throw new Error('x'); });
         try { both.events.trigger(player, 'timeupdate'); } catch (e) { otherThrew = true; }
@@ -4111,11 +4220,12 @@ function fakePm(extra = {}) {
     // player if playbackManager.isPlayingVideo(); then the router shows the next page (viewhide). opts.fixed: a Jellyfin
     // whose page stops the player if it is on an item at all; opts.fixedAtEnd: one that destroys an ended player at once
     // when nothing plays next. opts.app false: a browser (no window.jmpInfo). opts.slow: plays take that many ms.
+    // opts.player: the player's parts changed (another plugin's, say).
     const EPISODES = [1, 2, 3].map(n => ({ Id: 'ep' + n, Name: 'Episode ' + n, Type: 'Episode', MediaType: 'Video' }));
     const episodeSetup = async (query, opts = {}) => {
         const s = await setup(query, { hash: '#/video', before: win => { if (opts.app !== false) { win.jmpInfo = { settings: {} }; } win.Events = jellyfinEvents(); } });
         const { w, doc } = s, Ev = w.Events, html = !!opts.html;
-        const player = { name: html ? 'Html Video Player' : 'MPV Video Player', id: html ? 'htmlvideoplayer' : 'mpvvideoplayer', isLocalPlayer: true, src: null, element: false, destroys: 0 };
+        const player = Object.assign({ name: html ? 'Html Video Player' : 'MPV Video Player', id: html ? 'htmlvideoplayer' : 'mpvvideoplayer', isLocalPlayer: true, src: null, element: false, destroys: 0 }, opts.player);
         player.currentSrc = () => player.src;
         player.play = item => {
             if (!doc.querySelector('.videoPlayerContainer')) {
@@ -4261,6 +4371,21 @@ function fakePm(extra = {}) {
         await wait(10);
         check('episode-end: ...and that is all: nothing more on later page changes', e.count() === 1);
         e.w.close();
+    });
+    test('episode-end', async check => {
+        // Another plugin's player in the desktop app, its video ending with the next one queued and still current as the
+        // video page closes (its currentSrc emptied, as mpv's is): that plugin's to stop; nothing done or judged here.
+        const other = { id: 'otherplayer', name: 'Other Player' };
+        const runs = await Promise.all([episodeSetup(['episode-end'], { player: other }), episodeSetup('f=&c=episode-end', { player: other })]);
+        for (const e of runs) {
+            e.end();
+            e.leave();
+        }
+        await wait(10);
+        const [on, checked] = runs;
+        check('episode-end: another plugin\'s player left current after Back: not stopped, nothing counted', on.leftovers() === 'container,hide-scroll,current' && on.player.destroys === 0 && on.count() === 0, on.leftovers());
+        check('episode-end check: ...nor judged', !checks(checked.posts).length && checked.count() === 0 && checked.leftovers() === 'container,hide-scroll,current', checks(checked.posts).join() + ' ' + checked.leftovers());
+        runs.forEach(e => e.w.close());
     });
     test('episode-end', async check => {
         const e = await episodeSetup([]);
@@ -6513,10 +6638,12 @@ function fakePm(extra = {}) {
 
     // ================================================================ 0.15: stream-position (#8725)
     // playbackManager reads the position as floor(10000 * player.currentTime()) + the stream's transcoding offset; while
-    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS).
-    async function streamChanges(fixes, startOffset = 0) {
+    // a reload loads, the video element is at 0 (and the offset is the old stream's or the new one's, 0 for HLS). The player
+    // is jellyfin-web's video player with its <video class="htmlvideoplayer"> (opts.player: its parts changed;
+    // opts.videoClass: its element's class).
+    async function streamChanges(fixes, startOffset = 0, opts = {}) {
         let clock = 7000000;
-        const player = { isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } };
+        const player = Object.assign({ id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, ms: 506000 - startOffset / 10000, currentTime(v) { if (arguments.length) { this.ms = v; } return this.ms; } }, opts.player);
         const pm = fakePm({
             offset: startOffset, reads: [], item: 'film1',
             getCurrentPlayer: () => player,
@@ -6527,7 +6654,7 @@ function fakePm(extra = {}) {
             setAudioStreamIndex(i, p) { this.changeStream(p || player); },
             setSubtitleStreamIndex(i, p) { this.changeStream(p || player); }
         });
-        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="htmlvideoplayer"></video>'; } });
+        const s = await setup(fixes, { before: win => { win.Date.now = () => clock; win.Events = jellyfinEvents(); win.document.body.innerHTML = '<video class="' + (opts.videoClass || 'htmlvideoplayer') + '"></video>'; } });
         s.w.Events.on(pm, 'playerchange', () => {});
         const video = s.doc.querySelector('video');
         const media = type => video.dispatchEvent(new s.w.Event(type));
@@ -6571,6 +6698,32 @@ function fakePm(extra = {}) {
         t.reload();
         t.pm.setAudioStreamIndex(2);
         check('0.15 stream-position: off: the second change reloads at 0:00 (the bug the fix is for)', t.pm.reads[1] === 0, t.pm.reads.join());
+        t.s.w.close();
+    });
+    test('stream-position', async check => {
+        // Another plugin's player, with a video element of its own, changing its stream again while that reloads: left to
+        // Jellyfin (0:00, as the bug has it), nothing kept, answered, counted or judged.
+        const runs = await Promise.all(['f=stream-position', 'f=&c=stream-position'].map(f => streamChanges(f, 0, { player: { id: 'otherplayer', name: 'Other Player' }, videoClass: 'otherPlayerVideo' })));
+        for (const t of runs) {
+            t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+            t.reload();
+            t.pm.setAudioStreamIndex(2);
+        }
+        await wait(30);
+        check('stream-position: another plugin\'s player: its second change during the reload read as Jellyfin reads it, nothing done or told', runs.every(t => t.pm.reads.join() === '5060000000,0' && !t.player.__wcfCurrentTime && !appliedCount(t.s.w, 'stream-position') && !checks(t.s.posts).length), runs.map(t => t.pm.reads.join() + ' ' + checks(t.s.posts).join()).join(' | '));
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-position', async check => {
+        // Another plugin's video element starting to load while a change of Jellyfin's video player waits for its reload:
+        // not that reload (Jellyfin's element plays on), so a second change is Jellyfin's as it is, and says nothing.
+        const t = await streamChanges('f=&c=stream-position');
+        t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
+        const theirs = t.s.doc.body.appendChild(t.s.doc.createElement('video'));
+        theirs.className = 'otherPlayerVideo';
+        theirs.dispatchEvent(new t.s.w.Event('loadstart'));
+        t.pm.setAudioStreamIndex(2);
+        await wait(30);
+        check('stream-position check: another plugin\'s video loading isn\'t Jellyfin\'s reload: nothing judged', t.pm.reads.join() === '5060000000,5060000000' && !checks(t.s.posts).length && !appliedCount(t.s.w, 'stream-position'), checks(t.s.posts).join());
         t.s.w.close();
     });
     // A kept position applies only to its own change's reload (bug review). Each case: the later change during a reload
@@ -7040,6 +7193,22 @@ function fakePm(extra = {}) {
         await later.plays(); // the abandoned load plays after all, on the element taken away
         await later.plays(); // the next item's
         check('stream-stop: a load playing after all once the next item has begun: that item left playing', later.player.destroyed === destroyed && later.videos() === 1 && later.player.all[1].playing && appliedCount(later.s.w, 'stream-stop') === 1, `${later.player.destroyed - destroyed} ${later.videos()}`);
+        runs.forEach(t => t.s.w.close());
+    });
+    test('stream-stop', async check => {
+        // Another plugin's player that playbackManager drives the same way (a stream change with isChangingStream): Stop
+        // during its change is left to Jellyfin as it is (12.4 sets it aside; that plugin handles it for itself): its play
+        // isn't wrapped, nothing is carried out, kept from playing, counted or judged.
+        const runs = await Promise.all(['f=stream-stop', 'f=&c=stream-stop'].map(f => streamStops(f, { player: { id: 'otherplayer', name: 'Other Player' } })));
+        for (const t of runs) {
+            await t.change();
+            await t.info();
+            await t.stop();
+        }
+        check('stream-stop: another plugin\'s player stopped during a change: its play not wrapped', runs.every(t => t.player.play === t.ownPlay && !t.player.__wcfStop));
+        check('stream-stop: ...the stop set aside by Jellyfin, as 12.4 does: not carried out here', runs.every(t => !t.pm.stops && !t.pm.stopReports.length && t.pm._currentPlayer === t.player && t.player.isChangingStream === true && !appliedCount(t.s.w, 'stream-stop')), runs.map(t => `${t.pm.stops} ${t.pm.stopReports} ${t.player.isChangingStream}`).join(' | '));
+        for (const t of runs) { await t.encodings(); }
+        check('stream-stop: ...the change then going on into Jellyfin\'s play, not kept from it; nothing counted or told', runs.every(t => t.loaded() === 1 && !appliedCount(t.s.w, 'stream-stop') && !checks(t.s.posts).length), runs.map(t => `${t.loaded()} ${checks(t.s.posts)}`).join(' | '));
         runs.forEach(t => t.s.w.close());
     });
     test('stream-stop', async check => {
