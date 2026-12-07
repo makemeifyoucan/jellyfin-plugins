@@ -35,7 +35,7 @@
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
         hub.seek = hub.setRate = hub.setGain = function () {};
-        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = function () { return false; };
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = function () { return false; };
         hub.contextState = function () { return 'none'; };
     }
 
@@ -58,11 +58,9 @@
         pos: 0,                // ticks inside current file
         paused: true,
         playing: false,        // something from a book is loaded in the player
-        seekTarget: null,      // book ticks a seek is going to (null: none)
-        lastSeekAt: 0,         // when the last seek was made
-        planned: null,         // {at, file}: a start playBook asked for, on its way (see planPending)
+        planned: null,         // {at, file, same}: a start playBook asked for, on its way (see planPending)
         resolving: false,      // the playing file's book is being loaded
-        creditsAllowed: null,  // {book, index, at}: a credits chapter the listener picked on purpose
+        creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -304,8 +302,8 @@
     }
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, a speed picked in Jellyfin's own
-    // controls, a file played to its end, how a start went, and its diagnostics. Once jellyfin-web has made it (ready),
-    // its playback events are hooked.
+    // controls, a file played to its end, how a start went, a seek landed, and its diagnostics. Once jellyfin-web has
+    // made it (ready), its playback events are hooked.
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             return cfg && state.detail && fileIndexOf(playingId()) >= 0 ? rewindSeconds(awayMs) : 0;
@@ -313,6 +311,7 @@
         hub.rateChosen = onRateChosen;
         hub.ended = onFileEnded;
         hub.started = onStarted;
+        hub.seeked = onSeeked;
         hub.log = diag;
         hub.ready = function () {
             hookPlayer();
@@ -516,10 +515,12 @@
     }
 
     // Whether a start playBook asked for is still on its way: while the server works out where it starts (20 s at
-    // most), then until its first file plays, as long as player.js says the change is under way (changing).
+    // most), then until its first file plays, as long as player.js says the change is under way (changing). A start in
+    // the file playing (a bookmark, a place in it) is on its way for as long as the change is: the old stream plays on
+    // meanwhile, until Jellyfin has the server's answer for the new one.
     function planPending() {
         var p = state.planned;
-        if (p && (p.file ? playingId() !== p.file && changing() : notYet(p.at + 20000))) {
+        if (p && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
             return true;
         }
         state.planned = null;
@@ -549,7 +550,6 @@
     // file. While the player is open its time is shown each second of the stream (timeupdate). A slow check stays as a
     // safety net, should an event be missed.
     var SAFETY_MS = 10000;
-    var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
     var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
@@ -776,12 +776,17 @@
         state.endedBook = null; // playing again: the stop after that end has gone by, even one never heard
     });
 
-    onPlayer('seeking', function () {
-        state.lastSeekAt = Date.now();
-        // Where it lands in the book (the player's position is already the new one); see checkSleep.
-        var i = fileIndexOf(playingId()), at = hub.position();
-        state.seekTarget = i >= 0 && at != null ? fileStart(i) + at : null;
-    });
+    // A seek landed (hub.seeked): the element's own in direct play, a transcode's new stream from there. From the moment
+    // it was asked the player was already where it went (hub.position), and so the checks were; the landing is what
+    // "End of chapter" waits for (checkSleep): a jump that got past its end moves it (sleepJumped). Called from inside the
+    // player (a transcode's new stream being set up): the rest is the next look's.
+    function onSeeked() {
+        if (state.detail && !remoteOn() && playingId() === state.itemId && fileIndexOf(state.itemId) >= 0 && !planPending()) {
+            syncNow();
+            sleepJumped();
+        }
+        tickSoon();
+    }
 
     // The position now, for an action that needs it. Only the position: a pause or a resume is look's to see (the sleep
     // timer and bedtime act on the change).
@@ -925,12 +930,15 @@
     // its last file, end credits included (the stop there, onStopped).
     function checkCreditsAndUpNext() {
         var d = state.detail;
-        if (!d || state.paused || notYet(state.lastSeekAt + SEEK_SETTLE_MS)) {
-            return; // right after a seek the position can still be the old one
+        if (!d || state.paused) {
+            return;
         }
         var c = currentChapter(), pos = bookPos();
-        var allowed = state.creditsAllowed;
-        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !notYet(allowed.at + 3000)))) {
+        // A credits chapter picked on purpose plays until the position is in a chapter that isn't credits, other than a
+        // moment before the one picked: a stream from its start can begin at the frame before (a transcode's).
+        var allowed = state.creditsAllowed, pick = allowed && chapters()[allowed.index];
+        var early = !!pick && pos < pick.BookStartTicks && pos >= pick.BookStartTicks - TICKS;
+        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !early))) {
             state.creditsAllowed = allowed = null;
         }
         var credits = skippedCreditsStart(d) >= 0, m = endMoments(d);
@@ -1260,6 +1268,7 @@
         return (pm ? send() : viaServer(send)).then(function (plan) {
             if (plan && !plan.Error && plan.ItemIds) {
                 planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
+                planned.same = planned.file === playingId();
             } else {
                 planned.at = 0; // nothing to wait for
             }
@@ -1290,12 +1299,12 @@
                 state.detail = d;
                 state.fileIndex = plan.StartIndex || 0;
                 state.pos = plan.StartPositionTicks || 0;
-                state.lastSeekAt = Date.now();
-                state.seekTarget = bookPos();
                 var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
-                state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index, at: Date.now() } : null;
+                state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
                 if (opts.chapterIndex != null) {
                     retargetSleep(); // a chapter picked
+                } else {
+                    sleepJumped(); // a start at another place (a seek across files, a bookmark)
                 }
                 render();
             });
@@ -1339,8 +1348,6 @@
     }
 
     function seekInFile(ticks) {
-        state.lastSeekAt = Date.now();
-        state.seekTarget = fileStart(state.fileIndex) + ticks;
         if (audioEl()) {
             if (hub.player.seekable()) {
                 expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
@@ -1399,7 +1406,7 @@
         }
         var c = list[index];
         if (!auto && c.IsCredits) {
-            state.creditsAllowed = { book: state.detail.Book.Id, index: index, at: Date.now() };
+            state.creditsAllowed = { book: state.detail.Book.Id, index: index };
         }
         if (remoteDogEar()) {
             remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
@@ -1650,7 +1657,7 @@
         }
         if (option === 'chapter') {
             var c = currentChapter();
-            return { mode: 'chapter', book: state.detail.Book.Id, end: chapterEnd(c), at: now };
+            return { mode: 'chapter', book: state.detail.Book.Id, end: chapterEnd(c) };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -1774,7 +1781,14 @@
         var c = sleep && sleep.mode === 'chapter' && currentChapter();
         if (c) {
             sleep.end = chapterEnd(c);
-            sleep.at = Date.now();
+        }
+    }
+
+    // After a jump (a seek landed, a start at another place): "End of chapter" passed by a jump (Next, a skip, Jellyfin's
+    // own slider), not by listening, ends with the chapter it landed in.
+    function sleepJumped() {
+        if (sleep && sleep.mode === 'chapter' && bookPos() >= sleep.end - TICKS / 2) {
+            retargetSleep();
         }
     }
 
@@ -1815,19 +1829,9 @@
             }
             due = left <= 0;
         } else if (sleep.mode === 'chapter') {
-            if (state.lastSeekAt > sleep.at) {
-                if (notYet(state.lastSeekAt + SEEK_SETTLE_MS)) {
-                    return; // right after a seek the position can still be the old one
-                }
-                sleep.at = Date.now();
-                // Where the jump landed (the player's own jumps, Jellyfin's slider in direct play), else where it is
-                // now: a jump to just before the end that has played past it since still pauses there.
-                var landed = state.seekTarget != null ? state.seekTarget : bookPos();
-                if (landed >= sleep.end - TICKS / 2) {
-                    retargetSleep(); // got past the end by a jump (Next, Jellyfin's own slider), not by listening
-                }
-            }
-            due = bookPos() >= sleep.end - TICKS / 2;
+            // Past the end by listening. A seek on its way counts once it lands, where a jump past the end moves it
+            // (onSeeked): until then the player is already where the seek goes.
+            due = !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
             a.pause();
@@ -2277,18 +2281,15 @@
         return boostSupported() && hub.contextState() !== 'none';
     }
 
-    // What the playing device tells its remotes: which page it is, the book, the position in it (while a seek settles,
-    // where it went, moved on since: what the element will say once it has), pause, speed, voice boost and the sleep
-    // timer.
+    // What the playing device tells its remotes: which page it is, the book, the position in it (where a seek goes, from
+    // the moment it is asked: the player knows), pause, speed, voice boost and the sleep timer.
     function remoteReport() {
         var d = state.detail;
         if (!state.playing || !d || !playingHere()) {
             return { tab: TAB, book: null };
         }
-        var pos = state.seekTarget != null && Date.now() - state.lastSeekAt < SEEK_SETTLE_MS
-            ? movedOn({ pos: state.seekTarget, paused: state.paused, rate: rate() }, state.lastSeekAt) : bookPos();
         return {
-            tab: TAB, book: d.Book.Id, pos: Math.max(0, Math.floor(pos)), paused: !!state.paused, rate: rate(),
+            tab: TAB, book: d.Book.Id, pos: Math.max(0, Math.floor(bookPos())), paused: !!state.paused, rate: rate(),
             boost: boostOn(), boostOk: boostSwitchable(), sleep: sleepReport(sleep)
         };
     }

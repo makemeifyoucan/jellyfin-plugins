@@ -603,10 +603,12 @@ function jellyfinBar(w, pm, player) {
 
         player.querySelector('[data-act="next"]').click();
         check('next chapter seeks in file (direct play)', a.currentTime === 20 * 60, a.currentTime);
+        await turns(); // the seek lands
 
         playTo(w, a, 20 * 60 + 2); // 2 s into chapter 3
         player.querySelector('[data-act="prev"]').click();
         check('prev within threshold -> previous chapter', a.currentTime === 10 * 60, a.currentTime);
+        await turns();
 
         playTo(w, a, 10 * 60 + 100); // 100 s into chapter 2
         player.querySelector('[data-act="prev"]').click();
@@ -1047,23 +1049,23 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, doc } = await setup('#/home', CRED_ROUTES);
         const a = await addAudio(w, CRED, 10); // 10 s into the opening credits
-        await wait(2900); // a start at a place is a seek: credits wait for it to settle
-        check('opening credits skipped to chapter 1', a.currentTime === 60, a.currentTime);
+        await wait(300);
+        check('opening credits skipped to chapter 1, at once', a.currentTime === 60, a.currentTime);
         await openQueue(w);
         const row = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]');
         check('credits tagged in the chapter list', row && row.classList.contains('abp-credits') && /credits/i.test(row.querySelector('.secondary').textContent));
         const endRow = doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]');
         check('opening and end credits: listed as skipped', [row, endRow].every(r => /skipped unless picked/.test(r.querySelector('.secondary').textContent)), endRow.querySelector('.secondary').textContent);
         row.click();
-        await wait(3200);
+        await wait(500);
         check('picked credits chapter is not skipped', a.currentTime === 0, a.currentTime);
         w.close();
     }
 
-    // A seek, as the element makes one (seeking, then seeked): the credits and the book's end are looked at once it has
-    // settled (right after a seek the element can still report the old place). until: what the check after it expects,
-    // waited for a little longer should the settle timer run late.
-    const seekTo = async (w, a, seconds, until) => { a.currentTime = seconds; await wait(2900); if (until) { await waitFor(until); } };
+    // A seek, as Jellyfin's slider makes one (playbackManager.seek: in direct play the element's own, seeking then
+    // seeked): the credits and the book's end are looked at as it lands. until: what the check after it expects, waited
+    // for a little longer on a busy machine.
+    const seekTo = async (w, a, seconds, until) => { w.__t.pm.seek(Math.round(seconds * TICKS)); await wait(300); if (until) { await waitFor(until, 1000); } };
     // DogEar asked Jellyfin to stop (its Stop on this device, or the server's): not an end of the queue.
     const stopSent = (calls, pm) => pm.stopCalls > 0 || calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
     // The finishes posted; -1 if one isn't marked as played (the player reached the end, not Mark played): a real listen,
@@ -1076,13 +1078,13 @@ function jellyfinBar(w, pm, player) {
     const upNextShown = doc => doc.querySelector('.abp-upnext:not(.upNextDialog-hidden)');
     // Where Jellyfin's last stop report put the book (its position when the player stopped).
     const stoppedAt = pm => { const r = pm.reports.filter(x => x.kind === 'stopped').pop(); return r ? r.PositionTicks : null; };
-    // The credits book playing at <seconds>, once the start has settled. duration: the file's length as the element knows
-    // it (a VBR file can be shorter than Jellyfin measured); method: 'Transcode' for a transcoded stream.
+    // The credits book playing at <seconds>, once looked at. duration: the file's length as the element knows it (a VBR
+    // file can be shorter than Jellyfin measured); method: 'Transcode' for a transcoded stream.
     const credBook = async (seconds, cfg, duration, method, until) => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {},
             duration ? { __durations: (url, id) => (id === CRED && /Static=true/.test(url) ? duration : undefined) } : {}));
         const a = await addAudio(t.w, CRED, seconds, { method });
-        await wait(2900);
+        await wait(300);
         if (until) {
             await waitFor(() => until(t));
         }
@@ -1130,12 +1132,28 @@ function jellyfinBar(w, pm, player) {
         const { w, calls, doc, pm, a } = await credBook(20 * 60);
         await openQueue(w);
         doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click();
-        await wait(3200);
+        await wait(500);
         check('picked end credits play: not stopped, not finished at their start', a.currentTime === 28 * 60 && !stopSent(calls, pm) && !finished(calls), a.currentTime);
         await seekTo(w, a, 30 * 60 - 6, () => !!upNextShown(doc));
         check('picked end credits: up next counts down to the book\'s end', !!upNextShown(doc) && /Up next in 6 s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
         await playToEnd(w, a);
         check('picked end credits: at the book\'s end, finished and the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls, pm));
+        w.close();
+    }
+
+    // ---------------- picked end credits whose stream reads a moment before their start (a transcode from there can begin
+    // at the frame before): still picked
+    {
+        const { w, calls, doc, pm, a } = await credBook(20 * 60);
+        await openQueue(w); // the open player looks at each second of the stream (timeupdate)
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click();
+        await wait(300);
+        playTo(w, a, 28 * 60 - 0.03);
+        await wait(300);
+        playTo(w, a, 28 * 60 + 1);
+        await wait(300);
+        check('picked end credits read a moment before their start: still picked (not finished, not stopped)', !finished(calls) && !stopSent(calls, pm) && !a.paused,
+            { finished: finished(calls), stop: stopSent(calls, pm) });
         w.close();
     }
 
@@ -1184,16 +1202,16 @@ function jellyfinBar(w, pm, player) {
 
     // ---------------- a moment a check waits for comes while the player is being looked at: still woken for
     // (a busy machine's timer fires a little early, and the clock has passed the moment by the time the next wake is
-    // set): the settle after a seek into the book's last seconds still shows up next, not 5 s later at the book's end.
+    // set): the book of a playing file that couldn't be loaded is asked for again 5 s on, not at the next safety net.
     {
-        const { w, doc, a } = await credBook(28 * 60 + 1, PLAY_CREDITS);
+        const { w, calls } = await setup('#/home');
         const realNow = w.Date.now.bind(w.Date), setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w);
         let skew = 0, early = false, bump = false;
         w.Date.now = () => realNow() + skew;
         w.setTimeout = (fn, ms, ...args) => {
-            if (!early && ms > 2000 && ms <= 2500) { // the settle's wake: fired 5 ms early, the clock 10 ms on just after
-                early = true;
-                return setT(() => { bump = true; fn(...args); }, ms - 5);
+            if (!early && ms > 4500 && ms <= 5000) { // the retry's wake (the last one set): the clock on to 5 ms short of it, then 10 ms on just after
+                const due = w.Date.now() + ms - 5;
+                return setT(() => { early = true; skew += due - w.Date.now(); bump = true; fn(...args); }, 20);
             }
             return setT(fn, ms, ...args);
         };
@@ -1201,9 +1219,21 @@ function jellyfinBar(w, pm, player) {
             if (bump) { bump = false; skew += 10; } // scheduleWake clears the old timer just before it reads the clock
             return clearT(id);
         };
-        a.currentTime = 30 * 60 - 6;
-        await wait(2900);
-        check('a moment come while looking: up next in the book\'s last seconds after the settle', early && !!upNextShown(doc), { early, shown: !!upNextShown(doc) });
+        const get = w.ApiClient.getJSON;
+        let fails = 1;
+        w.ApiClient.getJSON = url => {
+            const answer = get(url);
+            if (fails && /Resolve\/aaaa1111/.test(url)) {
+                fails--;
+                answer.catch(() => {});
+                return Promise.reject(Object.assign(new Error('503'), { status: 503 })); // the server busy for a moment
+            }
+            return answer;
+        };
+        const resolves = () => calls.filter(c => c.path === 'Audiobooks/Resolve/aaaa1111aaaa1111aaaa1111aaaa1111').length;
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(500);
+        check('a moment come while looking: the book asked for again at once', early && resolves() === 2, { early, resolves: resolves() });
         w.close();
     }
 
@@ -1237,10 +1267,10 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, calls } = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: { SkipCredits: false, AutoPlayNextInSeries: false } }));
         const a = await addAudio(w, CRED, 10);
-        await wait(2900);
+        await wait(300);
         check('skip off: opening credits play', a.currentTime === 10, a.currentTime);
-        a.currentTime = 28 * 60 + 2; // a seek into the end credits
-        await wait(2900);
+        await seekTo(w, a, 28 * 60 + 2); // into the end credits
+        await wait(300);
         check('skip off: end credits play', a.currentTime === 28 * 60 + 2, a.currentTime);
         check('auto-play off: nothing at the credits', !posted(calls, 'Audiobooks/Books/book5/Finished').length && !posted(calls, 'Audiobooks/Books/book6/Play').length);
         w.close();
@@ -1913,7 +1943,7 @@ function jellyfinBar(w, pm, player) {
         const { w, calls, pm, pmOptions, media, hub } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
         const a = await addAudio(w, A1, 12 * 60);
         const plays = recordPlays(pm);
-        await wait(2700); // a start at a place is a seek: past its settling, the position is the element's
+        await wait(300);
         check('live updates through jellyfin-web 12\'s subscribe', subs.some(s => s.types.includes('UserDataChanged')));
         const reports = () => castSent(calls, 'sessA');
         const send = (op, data, user) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, data), user);
@@ -1985,7 +2015,7 @@ function jellyfinBar(w, pm, player) {
         check('cast there: no report while the book switches (the last file is still loaded)', reports().length === n, JSON.stringify(reports().slice(n)));
         await wait(2400);
         r = reports().pop();
-        // Its position: the start, moved on since the Play while that seek settles (the element took 1.8 s to load it).
+        // Its position: the start (the element took 1.8 s to load it).
         check('cast there: once it has, a report names the new book', hub.item() && hub.item().Id === B1 && reports().length === n + 1 && r.book === 'book2' && r.pos < 2.5 * TICKS, JSON.stringify(reports().slice(n)));
         // A new file of the same book isn't a change: no report.
         pmOptions.delay = 0;
@@ -1996,6 +2026,34 @@ function jellyfinBar(w, pm, player) {
         media.finish(b);
         await wait(800);
         check('cast there: the next file of the book isn\'t reported', hub.item() && hub.item().Id === B2 && reports().length === n, JSON.stringify(reports().slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... and a start at another place in the file playing there (as from a bookmark): nothing is done at
+    // the old stream's place while Jellyfin gets the new stream, however long that takes (here: the end credits, picked)
+    {
+        const subs = [];
+        const { w, calls, doc, pm, pmOptions } = await setup('#/home', Object.assign({}, CRED_ROUTES, {
+            __api: castApi(subs, 'devB', 'sessB'),
+            __play: (plan, q) => Object.assign(plan, { StartPositionTicks: Number(q.bookPositionTicks) || 0 })
+        }));
+        const a = await addAudio(w, CRED, 20 * 60);
+        await wait(300);
+        await openQueue(w); // the open player looks at each second of the stream (timeupdate)
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click(); // the end credits, picked: they play
+        await wait(300);
+        playTo(w, a, 29 * 60);
+        await wait(300);
+        pmOptions.delay = 2000; // each of Jellyfin's round trips: the old stream plays 4 s on, the new one 2 s after that
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book5', opts: { bookPositionTicks: 10 * MIN } });
+        for (let s = 1; s <= 3; s++) {
+            await wait(1000);
+            playTo(w, a, 29 * 60 + s); // the old stream plays on
+        }
+        await waitFor(() => Math.abs(a.currentTime - 10 * 60) < 1, 6000);
+        await wait(300);
+        check('a start at another place in the file playing: nothing done at the old stream\'s place meanwhile', Math.abs(a.currentTime - 10 * 60) < 1
+            && !finished(calls) && !nextStarted(calls) && !stopSent(calls, pm), { t: a.currentTime, finished: finished(calls), next: nextStarted(calls), stop: stopSent(calls, pm) });
         w.close();
     }
 
@@ -2736,30 +2794,72 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, doc } = await setup('#/home');
         const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
+        await wait(300);
         await openQueue(w);
         await setSleep(doc, 'chapter');
-        a.currentTime = 25 * 60; // Jellyfin's slider, to chapter 3 (a seek: seeking, then seeked)
-        await wait(3800);
+        await seekTo(w, a, 25 * 60); // Jellyfin's slider, to chapter 3
         check('jump past the end of chapter: not paused there', pauses(w, a) === 0 && !a.paused, String(pauses(w, a)));
         playTo(w, a, 30 * 60 - 0.2);
-        await wait(1300);
+        await wait(300);
         check('...it pauses at the end of the chapter landed in', pauses(w, a) >= 1);
         w.close();
     }
 
-    // ---------------- "end of chapter", then a jump to just before that end, played past it within the seek's settling
+    // ---------------- ... the same in a transcode, where the slider's seek is a new stream from there: the old stream plays
+    // on until Jellyfin has the server's answer (the element seeks nothing), and the seek counts once it lands
+    {
+        const { w, doc, pm, pmOptions } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { method: 'Transcode' });
+        await wait(300);
+        await openQueue(w); // the open player looks at each second of the stream (timeupdate)
+        await setSleep(doc, 'chapter');
+        pmOptions.delay = 300; // each of Jellyfin's round trips for the new stream
+        pm.seek(25 * MIN);
+        const old = a.currentTime;
+        for (let s = 1; s <= 3; s++) {
+            playTo(w, a, old + s); // the old stream (from 12:00) plays on meanwhile
+            await wait(120);
+        }
+        check('transcode: while the jump past the end of chapter is on its way, no pause', pm.streamInfos.length === 1 && pauses(w, a) === 0 && !a.paused, { streams: pm.streamInfos.length, pauses: pauses(w, a) });
+        await waitFor(() => pm.streamInfos.length === 2 && !w.__dogearPlayer.seeking());
+        await wait(300);
+        check('transcode: jump past the end of chapter: not paused there', pm.streamInfos.length === 2 && pauses(w, a) === 0 && !a.paused, String(pauses(w, a)));
+        playTo(w, a, a.currentTime + 5 * 60 - 0.2); // the new stream (from 25:00) to the chapter's end
+        await wait(300);
+        check('transcode: ...it pauses at the end of the chapter landed in', pauses(w, a) >= 1);
+        w.close();
+    }
+
+    // ---------------- ... and a skip past that end into the next file (a start there): the end of the chapter landed in
+    {
+        const { w, doc } = await setup('#/home', { __play: (plan, q) => (q.bookPositionTicks == null ? plan
+            : Object.assign(plan, { StartIndex: Math.floor(q.bookPositionTicks / (5 * MIN)), StartPositionTicks: q.bookPositionTicks % (5 * MIN) })) });
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60 + 50); // 10 s before the end of part 1 (its chapter)
+        await wait(300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter');
+        doc.querySelector('.abp-player [data-act="fwd"]').click(); // 30 s on: 20 s into part 2
+        await waitFor(() => w.__dogearPlayer.item().Id === multiFiles[1].ItemId && a.currentTime === 20);
+        await wait(300);
+        check('skip past the end of chapter into the next file: not paused there', a.currentTime === 20 && pauses(w, a) === 0 && !a.paused, { t: a.currentTime, pauses: pauses(w, a) });
+        playTo(w, a, 5 * 60 - 0.2);
+        await wait(300);
+        check('...it pauses at the end of the chapter landed in', pauses(w, a) >= 1);
+        w.close();
+    }
+
+    // ---------------- "end of chapter", then a jump to just before that end, and listened past it: pauses at that end
     {
         const { w, doc } = await setup('#/home');
         const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
-        await wait(1300);
+        await wait(300);
         await openQueue(w);
         await setSleep(doc, 'chapter');
-        a.currentTime = 20 * 60 - 1.5; // Jellyfin's slider, 1.5 s before the chapter's end
-        await wait(1300);
-        playTo(w, a, 20 * 60 + 0.5); // listened on past the end before the seek counted as settled
-        await wait(2600);
-        check('jump to just before the end of chapter: still pauses at that end', pauses(w, a) >= 1 && a.paused, String(pauses(w, a)));
+        await seekTo(w, a, 20 * 60 - 1.5); // Jellyfin's slider, 1.5 s before the chapter's end
+        check('jump to just before the end of chapter: not paused yet', pauses(w, a) === 0 && !a.paused, String(pauses(w, a)));
+        playTo(w, a, 20 * 60 + 0.5); // listened on past the end
+        await wait(300);
+        check('jump to just before the end of chapter: then pauses at that end', pauses(w, a) >= 1 && a.paused, String(pauses(w, a)));
         w.close();
     }
 
@@ -2932,7 +3032,7 @@ function jellyfinBar(w, pm, player) {
         await t.pm.play({ items: [t.itemFor(CRED), t.next], startIndex: 0, startPositionTicks: 29 * MIN });
         await turns();
         t.a = t.hub.element();
-        await wait(2900); // a start at a place is a seek: the book's end is looked at once it has settled
+        await wait(300);
         t.named = null; // what Jellyfin's stop at the end of the book named next
         t.w.Events.on(t.pm, 'playbackstop', (e, info) => { t.named = t.named || info.nextItem; });
         await playToEnd(t.w, t.a);

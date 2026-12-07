@@ -4,11 +4,11 @@
 //   node DogEar/tools/live-player.js
 // (Before a release, again with every plugin installed: ./tools/live-server.sh with no setting.)
 // Plays Long Book (two MP3 files of about 165 s) the way a listener does and checks what jellyfin-web, the server and
-// DogEar make of it: direct play across files, how the start went, speed, smart rewind, DogEar's own play button, the
-// sleep fade and voice boost, a transcode, Jellyfin Desktop's device profile, the book's end and a leftover player after
-// a video, and DogEar's own word on a switch and a stop. (Its files are long enough that a stop lands clear of the
-// server's rules for a stop near a file's start or end.) Then Live Book's end with another book's file added to
-// Jellyfin's queue after it, and a Stop between Long Book's two files. Puts the books back as found.
+// DogEar make of it: direct play across files, how the start went, speed, smart rewind, DogEar's own play button, where
+// a seek lands, the sleep fade and voice boost, a transcode, Jellyfin Desktop's device profile, the book's end and a
+// leftover player after a video, and DogEar's own word on a switch and a stop. (Its files are long enough that a stop
+// lands clear of the server's rules for a stop near a file's start or end.) Then Live Book's end with another book's
+// file added to Jellyfin's queue after it, and a Stop between Long Book's two files. Puts the books back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -63,10 +63,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
     // as it tells DogEar (hub.started).
     const playerLog = [];
     await page.exposeFunction('__liveLogPush', line => { playerLog.push(line); });
-    // Waits for DogEar's player on a newly loaded page and taps its log.
+    // Waits for DogEar's player on a newly loaded page and taps its log, and the seeks DogEar hears of as they land.
     const hookPage = () => page.waitForFunction(() => {
         const hub = window.__dogearPlayer;
-        if (!hub || !hub.player || !hub.deps || !hub.log) { return false; }
+        if (!hub || !hub.player || !hub.deps || !hub.log || !hub.seeked) { return false; }
         if (!hub.log.live) {
             const diag = hub.log;
             hub.log = function (what, data) {
@@ -80,8 +80,37 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 return told.apply(this, arguments);
             };
         }
+        if (!hub.seeked.live) {
+            const seeked = hub.seeked;
+            window.__seeks = [];
+            hub.seeked = function (info) {
+                window.__seeks.push({ from: +(info.from / 1e7).toFixed(2), to: +(info.to / 1e7).toFixed(2) });
+                return seeked.apply(this, arguments);
+            };
+            hub.seeked.live = true;
+        }
         return true;
     }, null, { timeout: 30000 });
+    // Jellyfin's seek (its slider, playbackManager.seek) to `s` seconds, and what DogEar's player says until it lands: the
+    // stream it plays at each reading, whether the seek is on its way and where the player is, and the element's own
+    // seeking events. A direct play seek lands at the element's seeked; a transcode's at the new stream from there.
+    const seekWatched = s => page.evaluate(async s => {
+        const hub = window.__dogearPlayer, p = hub.player, a = hub.element(), src = p.currentSrc();
+        let seekingEvents = 0;
+        const count = () => { seekingEvents++; };
+        a.addEventListener('seeking', count);
+        window.__seeks.length = 0;
+        const start = Date.now();
+        hub.deps.playbackManager.seek(s * 1e7);
+        const during = [];
+        while (hub.seeking() && Date.now() - start < 20000) {
+            during.push({ old: p.currentSrc() === src, pos: hub.position() / 1e7 });
+            await new Promise(r => setTimeout(r, 10));
+        }
+        await new Promise(r => setTimeout(r, 300));
+        a.removeEventListener('seeking', count);
+        return { during, ms: Date.now() - start, newStream: p.currentSrc() !== src, seeking: hub.seeking(), seeks: window.__seeks.slice(), seekingEvents };
+    }, s);
     await hookPage();
 
     const look = () => page.evaluate(async () => {
@@ -219,11 +248,15 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         n = await look();
         const back = setup.smartRewind ? 2 : 0;
         check(`unpause after 11 s: playback picks up ${back} s earlier`, !n.el.paused && near(n.pos, pausedAt - back + 0.6, 0.6), { n, pausedAt });
-        // A seek while paused is where to play from: no rewind.
+        // A seek while paused is where to play from: no rewind. The player is where it goes from the moment it is asked,
+        // and DogEar hears of it as the element lands there.
         await pm('pause');
         await wait(11000);
-        await pm('seek', 20e7);
-        await wait(500);
+        const seekFrom = (await look()).pos;
+        const dSeek = await seekWatched(20);
+        check('seek (direct play): where it goes until it lands (the element\'s own seek), then DogEar hears of it once', dSeek.during.length > 0 && dSeek.during.every(d => d.old && d.pos === 20)
+            && !dSeek.seeking && !dSeek.newStream && dSeek.seekingEvents === 1 && dSeek.seeks.length === 1 && near(dSeek.seeks[0].from, seekFrom, 0.3) && near(dSeek.seeks[0].to, 20, 0.05), { seekFrom, dSeek });
+        await wait(200);
         await pm('unpause');
         await wait(400);
         n = await look();
@@ -316,7 +349,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         await wait(1500);
         n = await look();
         check('transcode: the server has the same place', n.server && n.server.method === 'Transcode' && near(n.server.pos, n.pos, 0.6), n);
-        await pm('seek', 60e7);
+        const tFrom = n.pos;
+        const tSeek = await seekWatched(60);
+        check('transcode: a seek is where it goes while the old stream stays loaded (no seeking), and DogEar hears of it once with the new stream', tSeek.during.length > 0
+            && tSeek.during.every(d => d.old && d.pos === 60) && tSeek.newStream && !tSeek.seeking && tSeek.seekingEvents === 0 && tSeek.seeks.length === 1
+            && near(tSeek.seeks[0].from, tFrom, 0.3) && tSeek.seeks[0].to === 60, { tFrom, tSeek });
         await pm('unpause');
         await until(() => { const h = window.__dogearPlayer, a = h.element(); return a && !a.paused && h.position() > 60.5e7; }, null, 30000);
         n = await look();

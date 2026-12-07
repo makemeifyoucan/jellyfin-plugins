@@ -10,14 +10,14 @@
  *
  * jellyfin-web still keeps the queue (one item per file), asks the server how to stream each file, reports progress,
  * draws the now-playing bar, runs the lock screen and the Android notification, and handles remote control. What this
- * player owns: the audio element, the position it reports (right for every kind of stream, so nothing has to guess it
- * afterwards), when a file ends, its speed (kept from file to file), the volume, smart rewind after a pause, and the voice
- * boost's sound path.
+ * player owns: the audio element, the position it reports (right for every kind of stream, and where a seek goes from
+ * the moment it is asked, so nothing has to guess it afterwards), when a file ends, its speed (kept from file to file),
+ * the volume, smart rewind after a pause, and the voice boost's sound path.
  *
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
  * for this player and its element only: Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two
- * never look for each other. Where both hook the same shared object (playbackManager.play and stop, Events.trigger), each
- * hook goes on to the one it found, and acts only for its own player.
+ * never look for each other. Where both hook the same shared object (playbackManager.play, stop and seek,
+ * Events.trigger), each hook goes on to the one it found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar" at the end); audiobooks.js sets the hooks
  * marked there.
@@ -53,7 +53,7 @@
         return 1;
     };
     hub.seek = hub.setRate = hub.setGain = noop;
-    hub.boost = hub.boostOn = hub.wake = hub.changing = function () {
+    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = function () {
         return false;
     };
     hub.contextState = function () {
@@ -104,6 +104,7 @@
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
         var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
+        var seekTo = null;        // {ms, from, at, element, late}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
@@ -220,6 +221,13 @@
                     pausedAt = 0; // moved while paused: the listener picked the place
                 }
             });
+            el.addEventListener('seeked', function () {
+                var s = seekTo;
+                if (s && s.element && opts && !stopping) {
+                    seekTo = null;
+                    landed(s, fileMs());
+                }
+            });
             el.addEventListener('waiting', function () { fire('waiting'); });
             el.addEventListener('ended', ended);
             el.addEventListener('error', onError);
@@ -307,6 +315,7 @@
             failStart = null;
             pendingStartS = null;
             startSeek = false;
+            seekTo = null;
             el.removeAttribute('src');
             el.load();
         }
@@ -386,6 +395,67 @@
             }
         }
 
+        // ---- where a seek lands
+
+        // A seek is known from the moment it is asked until it lands, and meanwhile the player is where it goes
+        // (hub.position): DogEar acts on the place picked, not on where the old stream still plays. The element's own
+        // seek (currentTime(ms), in direct play) lands at its 'seeked', and only that seek: not the element's way to a
+        // start. Any other lands at the play() of jellyfin-web's new stream from there (changeStream: a transcode's
+        // seek, or one asked before the element could seek), which it asks the server for while the old stream plays
+        // on, and which fires no 'seeking'. Every seek is seen: DogEar's and the player's own (seekFile), and
+        // jellyfin-web's (its slider, the lock screen, the notification, a remote's command), which go through
+        // playbackManager.seek (watchSeeks) and, where the element can seek, on to currentTime(ms). DogEar hears of
+        // each as it lands (hub.seeked: from where, to where, in ticks). One that hasn't landed in 15 s is late (the
+        // server is slow, or jellyfin-web got no stream): the player is where its stream is meanwhile, and the seek
+        // still lands should its stream come.
+        var SEEK_LANDS_MS = 15000;
+        var seeksWatched = null;
+
+        // A seek asked, to ms in the file (element: the element's own), from where the player is (where the seek before
+        // it goes, if one is on its way).
+        function seeking(ms, element) {
+            var s = seekOnItsWay();
+            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!element };
+        }
+
+        // The seek on its way (not late), or null.
+        function seekOnItsWay() {
+            if (seekTo && !seekTo.late && Date.now() - seekTo.at >= SEEK_LANDS_MS) {
+                log('seek late', { toS: Math.round(seekTo.ms / 1000) });
+                seekTo.late = true;
+            }
+            return seekTo && !seekTo.late ? seekTo : null;
+        }
+
+        function landed(s, atMs) {
+            log('seeked', { fromS: Math.round(s.from / 100) / 10, toS: Math.round(atMs / 100) / 10 });
+            if (typeof hub.seeked === 'function') {
+                try {
+                    hub.seeked({ from: Math.floor(s.from * 10000), to: Math.floor(atMs * 10000) });
+                } catch (e) {
+                    setTimeout(function () { throw e; }, 0);
+                }
+            }
+        }
+
+        // jellyfin-web's seeks for this player (playbackManager.seek: the one it names, else the current one), from its
+        // first play on. They go on as they are.
+        function watchSeeks() {
+            var pm = deps.playbackManager;
+            if (seeksWatched || !pm || typeof pm.seek !== 'function') {
+                return;
+            }
+            seeksWatched = pm;
+            var seek = pm.seek;
+            pm.seek = function (ticks, player) {
+                var t = Number(ticks);
+                if (opts && isFinite(t) && (player || pm._currentPlayer) === self) {
+                    seeking(t / 10000);
+                }
+                return seek.apply(this, arguments);
+            };
+        }
+
         // ---- what jellyfin-web asks of a player
 
         self.canPlayMediaType = function (mediaType) {
@@ -413,6 +483,10 @@
             }
             var a = element();
             watchPlaybackManager();
+            watchSeeks();
+            if (streamInfo.resetSubtitleOffset !== false) {
+                seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
+            }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
@@ -460,6 +534,13 @@
                     failStart = null;
                 }
             };
+            // A seek on its way, or a late one, lands with jellyfin-web's new stream from there, once that is set up
+            // (DogEar reads the place); another change of the file's stream (an older seek's, a retry) leaves it be.
+            var seek = seekTo;
+            if (seek && Math.abs(startTicks / 10000 - seek.ms) < 1000) {
+                seekTo = null;
+                landed(seek, startTicks / 10000);
+            }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
                 tellStart(streamInfo, 'started');
@@ -518,6 +599,7 @@
             if (ms != null) {
                 if (opts && el) {
                     pendingStartS = null;
+                    seeking(ms, true);
                     el.currentTime = streamSeconds(Math.max(0, ms));
                 }
                 return undefined;
@@ -1304,10 +1386,16 @@
             return el;
         };
 
-        // Where it is in the file playing, in ticks (null when nothing plays).
+        // Where it is in the file playing, in ticks (null when nothing plays): where a seek on its way goes (see "where a
+        // seek lands").
         hub.position = function () {
-            var ms = fileMs();
+            var s = seekOnItsWay(), ms = s ? s.ms : fileMs();
             return ms == null ? null : Math.floor(ms * 10000);
+        };
+
+        // Whether a seek is on its way (DogEar hears of its landing: hub.seeked).
+        hub.seeking = function () {
+            return !!seekOnItsWay();
         };
 
         // The file's real length in ticks, where the element knows it (direct play), else 0.

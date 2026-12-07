@@ -20,6 +20,8 @@ function check(name, ok, detail) {
 const turns = async (n = 40) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
 const near = (a, b, tolerance = 10) => typeof a === 'number' && Math.abs(a - b) <= tolerance;
 const last = list => list[list.length - 1];
+// The player's log lines of one event (DogEar's diagnostics).
+const logged = (t, event) => t.rec.logs.filter(l => l.event === 'player ' + event);
 
 function book(id, minutes, extra) {
     return Object.assign({ Id: id, Name: 'File ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: minutes * MIN, Container: 'm4b', AudioCodec: 'aac' }, extra || {});
@@ -99,10 +101,11 @@ async function setup(o = {}) {
         return isStatic(url) ? (items[id] ? items[id].RunTimeTicks / TICKS : 1800) : Infinity;
     };
     answerCanPlayType(w, WITH_AAC);
-    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [] };
+    const rec = { rateChosen: [], ended: [], logs: [], ready: [], rewindAsked: [], seeked: [] };
     const hub = w.__dogearPlayer = {
         rateChosen: r => rec.rateChosen.push(r),
         ended: info => rec.ended.push(info),
+        seeked: info => rec.seeked.push(info),
         log: (event, data) => rec.logs.push({ event, data }),
         ready: p => rec.ready.push(p),
         // DogEar's smart rewind settings: 3 s after 5 s away, 10 s after a minute
@@ -200,7 +203,7 @@ function done(t, name) {
             p.getVolume() === 100 && p.isMuted() === false && JSON.stringify(p.getBufferedRanges()) === '[]');
         check('registration: hub.ready gets the player', t.rec.ready.length === 1 && t.rec.ready[0] === p);
         check('registration: hub.player and hub.speeds', t.hub.player === p && Array.isArray(t.hub.speeds) && t.hub.speeds.includes(1));
-        check('registration: idle hub: item, position null; no element yet', t.hub.item() === null && t.hub.position() === null && t.hub.element() === null);
+        check('registration: idle hub: item, position null; no element yet; no seek on its way', t.hub.item() === null && t.hub.position() === null && t.hub.element() === null && t.hub.seeking() === false);
         const first = t.w.DogEarPlayer;
         t.w.eval(SRC);
         check('registration: loading the script again keeps the first', t.w.DogEarPlayer === first);
@@ -451,6 +454,134 @@ function done(t, name) {
         check('seek before the first stream plays: progress reports follow the new stream', near(lastProgress(t).PositionTicks, 1210 * S),
             { reported: lastProgress(t).PositionTicks / MIN, offsetKept: t.player.streamInfo.transcodingOffsetTicks / MIN });
         done(t, 'seek before playing');
+    }
+
+    // ---------------------------------------------------------------- where a seek lands
+    // From the moment a seek is asked the player is where it goes (hub.position; hub.seeking), until it lands: at the
+    // element's 'seeked' in direct play, at the play() of jellyfin-web's new stream from there in a transcode (which fires
+    // no 'seeking'). DogEar hears of each seek as it lands (hub.seeked: from where, to where).
+    {
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 5);
+        check('seek (direct): the start at a place is no seek of the listener\'s', t.rec.seeked.length === 0 && t.hub.seeking() === false, t.rec.seeked);
+        t.pm.seek(20 * MIN); // Jellyfin's slider: changeStream sets currentTime(ms)
+        check('seek (direct): on its way from the moment it is asked, the player where it goes', t.hub.seeking() === true && t.hub.position() === 20 * MIN && t.rec.seeked.length === 0,
+            { seeking: t.hub.seeking(), pos: t.hub.position(), seeked: t.rec.seeked });
+        await turns();
+        check('seek (direct): lands at the element\'s seeked, heard once', t.hub.seeking() === false && t.hub.position() === 20 * MIN
+            && JSON.stringify(t.rec.seeked) === JSON.stringify([{ from: 605 * S, to: 20 * MIN }]), t.rec.seeked);
+        t.hub.seek(25 * MIN); // DogEar's own
+        check('seek (direct): DogEar\'s own, on its way', t.hub.seeking() === true && t.hub.position() === 25 * MIN);
+        await turns();
+        check('seek (direct): DogEar\'s own lands', t.hub.seeking() === false && t.rec.seeked.length === 2 && t.rec.seeked[1].from === 20 * MIN && t.rec.seeked[1].to === 25 * MIN, t.rec.seeked);
+        check('seek (direct): each landing logged', logged(t, 'seeked').length === 2 && logged(t, 'seeked')[0].data.toS === 1200, logged(t, 'seeked'));
+        done(t, 'seek lands direct');
+    }
+    {
+        // Jellyfin's slider in a transcode: a new stream from there, which jellyfin-web asks the server for (a round trip
+        // each way here) while the old stream plays on.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode', delay: 30 } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await new Promise(r => setTimeout(r, 200));
+        await turns();
+        const el = t.el(), old = t.player.currentSrc();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        t.media.advance(el, 1); // the old stream plays on meanwhile
+        check('seek (transcode): while the old stream plays on, the player is where the seek goes', t.player.currentSrc() === old && t.hub.seeking() === true
+            && t.hub.position() === 20 * MIN && t.rec.seeked.length === 0, { pos: t.hub.position(), seeked: t.rec.seeked });
+        for (let i = 0; i < 40 && t.pm.streamInfos.length < 2; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        await turns();
+        check('seek (transcode): lands with the new stream\'s play(), heard once', t.player.currentSrc() === t.pm.streamInfos[1].url && t.hub.seeking() === false
+            && t.rec.seeked.length === 1 && near(t.rec.seeked[0].from, 630 * S) && t.rec.seeked[0].to === 20 * MIN, t.rec.seeked);
+        check('seek (transcode): the element made no seek of its own (no seeking)', !t.media.log.some(e => e.el === el && e.type === 'seeking'));
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 9.5);
+        check('seek (transcode): then the new stream\'s place', near(t.hub.position(), 1210 * S), t.hub.position());
+        done(t, 'seek lands transcode');
+    }
+    {
+        // Two seeks before either new stream plays: the first one's stream leaves the second on its way.
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        t.pm.seek(25 * MIN);
+        let between = null;
+        t.player.play = (play => function (streamInfo) {
+            const r = play.apply(this, arguments);
+            if (streamInfo.playerStartPositionTicks === 20 * MIN) {
+                between = { seeking: t.hub.seeking(), pos: t.hub.position(), heard: t.rec.seeked.length };
+            }
+            return r;
+        })(t.player.play);
+        g.release();
+        await turns();
+        check('two seeks (transcode): the first one\'s stream leaves the second on its way', !!between && between.seeking === true && between.pos === 25 * MIN && between.heard === 0, between);
+        check('two seeks (transcode): the second lands with its own stream, heard once, from where the first was asked', t.pm.streamInfos.length === 3 && t.hub.seeking() === false
+            && t.rec.seeked.length === 1 && near(t.rec.seeked[0].from, 630 * S) && t.rec.seeked[0].to === 25 * MIN, t.rec.seeked);
+        done(t, 'two seeks');
+    }
+    {
+        // A seek whose new stream is late (the server slow to answer), then comes.
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.clock(14000);
+        t.media.advance(el, 14);
+        check('a seek that doesn\'t land: on its way for 15 s', t.hub.seeking() === true && t.hub.position() === 20 * MIN);
+        t.clock(1000);
+        t.media.advance(el, 1);
+        check('a seek that doesn\'t land: then late, the player where its stream is', t.hub.seeking() === false && near(t.hub.position(), 645 * S)
+            && logged(t, 'seek late').length === 1 && t.rec.seeked.length === 0, { pos: t.hub.position(), logs: logged(t, 'seek late') });
+        g.release();
+        await turns();
+        check('a seek that doesn\'t land: lands still when its stream comes, heard once', t.pm.streamInfos.length === 2 && t.hub.seeking() === false
+            && t.rec.seeked.length === 1 && near(t.rec.seeked[0].from, 630 * S) && t.rec.seeked[0].to === 20 * MIN, t.rec.seeked);
+        done(t, 'seek late');
+    }
+    {
+        // A seek asked before the element knows the file (nothing seekable yet; DogEar's own here, as a chapter picked
+        // right after a start): jellyfin-web gets a new stream from there (changeStream). The element's own way to the old
+        // stream's start meanwhile is no landing of it.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, durationOf: (url, id) => (isStatic(url) ? null : undefined), pm: { delay: 300 } }); // each server round trip
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN }).catch(() => {});
+        for (let i = 0; i < 100 && !t.pm.streamInfos.length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        const el = t.el();
+        check('seek before the metadata: the element can\'t seek yet', !!el && t.player.seekable() === false);
+        t.hub.seek(20 * MIN);
+        t.media.metadata(el, 1800);
+        await turns();
+        check('seek before the metadata: the old stream goes to its start, the seek still on its way', el.currentTime === 600 && t.hub.seeking() === true
+            && t.hub.position() === 20 * MIN && t.rec.seeked.length === 0, { t: el.currentTime, seeked: t.rec.seeked });
+        for (let i = 0; i < 100 && t.pm.streamInfos.length < 2; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        await turns();
+        check('seek before the metadata: lands with the new stream from there, heard once', t.pm.streamInfos.length === 2 && t.hub.seeking() === false
+            && JSON.stringify(t.rec.seeked) === JSON.stringify([{ from: 10 * MIN, to: 20 * MIN }]), t.rec.seeked);
+        done(t, 'seek before metadata');
     }
 
     // ---------------------------------------------------------------- ends
@@ -984,7 +1115,6 @@ function done(t, name) {
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: the sound path's sleep
-    const logged = (t, event) => t.rec.logs.filter(l => l.event === 'player ' + event);
     const click = (w, target) => (target || w.document.body).dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
     {
         // Android suspends the context when something else takes the audio, and never wakes it.
@@ -1487,12 +1617,14 @@ function done(t, name) {
         await t.pm.stop();
         const n = t.pm.reports.length;
         check('stop before the stream change: heard', reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1);
+        check('stop before the stream change: the seek is no longer on its way', t.hub.seeking() === false && t.hub.position() === null);
         g.release();
         await turns();
         check('stop before the stream change: the new stream isn\'t played', t.pm.streamInfos.length === 2 && el.getAttribute('src') === null
             && t.hub.item() === null && logged(t, 'stream change after a stop: not played').length === 1);
         check('stop before the stream change: nothing reported after the stop', progressAfter(t, n).length === 0 && t.player.isChangingStream === false, progressAfter(t, n));
         check('stop before the stream change: jellyfin-web holds no stream', t.player.streamInfo === null && t.pm.getCurrentPlayer() === null);
+        check('stop before the stream change: the seek never landed', t.rec.seeked.length === 0 && t.hub.seeking() === false, t.rec.seeked);
         done(t, 'stop before change');
     }
     {
