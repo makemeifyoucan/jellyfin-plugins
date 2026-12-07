@@ -16,8 +16,8 @@
  *
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
  * for this player and its element only: Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two
- * never look for each other. Where both hook the same shared object (playbackManager.play, Events.trigger), each hook
- * goes on to the one it found, and acts only for its own player.
+ * never look for each other. Where both hook the same shared object (playbackManager.play and stop, Events.trigger), each
+ * hook goes on to the one it found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar" at the end); audiobooks.js sets the hooks
  * marked there.
@@ -391,6 +391,9 @@
                 self.streamInfo = opts;
                 return Promise.resolve();
             }
+            if (endedByStop(streamInfo)) {
+                return unanswered(streamInfo); // the next item of a change a Stop ended (see "a stop between two items")
+            }
             var a = element();
             watchPlaybackManager();
             opts = streamInfo;
@@ -463,6 +466,8 @@
                     self.isChangingStream = false;
                 }
                 stopped();
+            } else if (stopAsked && goingOn()) {
+                stopBetween(); // jellyfin-web would let this stop go unheard (see "a stop between two items")
             }
             if (destroyPlayer) {
                 self.destroy();
@@ -893,9 +898,9 @@
         // each play, 3 s after playbackManager announced a stop or a play landed, and 3 s after the page comes back to the
         // front. Every change of item looks the same for a moment (the old item stopped, the new one set only once the
         // server has answered), so nothing is judged while a play is under way: from playbackManager.play until its
-        // promise settles, and from a stop that names a next item until playbackstart, playbackcancelled or
-        // playbackerror; 15 s at most either way. DogEar asks the same (hub.changing): its book's player, empty then,
-        // is between two items, not stopped.
+        // promise settles, and from a stop that names a next item until playbackstart, playbackcancelled, playbackerror
+        // or a Stop that ends it (see "a stop between two items"); 15 s at most either way. DogEar asks the same
+        // (hub.changing): its book's player, empty then, is between two items, not stopped.
         var PLAY_SETTLES = 15000;
         var watchedPm = null, playsUnderWay = [], changeAt = 0, leftoverLook = null;
 
@@ -939,15 +944,16 @@
             }, 3000);
         }
 
-        // Hooked at this player's first play, the earliest it can be left over. Its play() runs and answers as it is.
-        // A fresh page's playbackManager has no _currentPlayer yet (jellyfin-web makes it once this first play has
-        // landed), so it isn't asked for here: leftover reads it whenever it is there.
+        // Hooked at this player's first play, the earliest it can be left over (or between two items). Its play() and
+        // stop() run and answer as they are. A fresh page's playbackManager has no _currentPlayer yet (jellyfin-web makes
+        // it once this first play has landed), so it isn't asked for here: leftover reads it whenever it is there.
         function watchPlaybackManager() {
             var pm = deps.playbackManager;
             if (watchedPm || !pm || typeof pm.play !== 'function') {
                 return;
             }
             watchedPm = pm;
+            watchStop(pm);
             var play = pm.play;
             pm.play = function () {
                 letGo(pm, 'before play');
@@ -987,6 +993,78 @@
                     changeAt = 0;
                 });
             });
+        }
+
+        // ---- a stop between two items
+
+        // When a file ends with another queued, jellyfin-web reports the stop naming the next item and keeps this
+        // player current, then plays that item a moment later (onPlaybackStopped: the user's settings, then nextTrack,
+        // the server's PlaybackInfo, then play). A Stop in that time (DogEar's, Jellyfin's, the Android notification's,
+        // a remote's) finds this player holding nothing: playbackManager.stop clears its _playNextAfterEnded and calls
+        // this player's stop, which has nothing to stop, so no 'stopped' goes out and nothing more happens: no stop
+        // without a next item, the queue kept, this player still current, and the next item plays all the same. So a
+        // Stop (this player's stop called by playbackManager.stop; jellyfin-web's own stops as it changes items come
+        // from onPlaybackChanging) while this player holds nothing and jellyfin-web goes on to the next item by itself
+        // ends that change: 'stopped' goes out again, and jellyfin-web, with nothing to play next now, stops as for any
+        // Stop: the stop reported again if it still holds the file (where it ended, as onPlaybackChanging's second
+        // report), the queue reset, 'playbackstop' with nothing next, this player dropped. A play of that change
+        // already on its way (nextTrack's, waiting for the server) reaches play() afterwards: told by its item, the
+        // very one the stop named (jellyfin-web passes the queue's entry along), within the 15 s such a play takes at
+        // most. It isn't played, and never answered, as jellyfin-web reports a start for every play() that settles,
+        // resolved or rejected (and tries a transcode after a rejection). Left pending, it is forgotten: the stream
+        // jellyfin-web set on this player is taken back, and the loading spinner it shows for that play hidden. Any
+        // other play plays as usual, one asked for before that play arrives included. A Stop while a
+        // playbackManager.play is under way is left as it is: DogEar would start a book stopped before it reached the
+        // player again (its start watch).
+        var stopAsked = false; // within playbackManager.stop: this player's stop() is a Stop
+        var named = null; // the next item jellyfin-web's latest stop named
+        var stopEnded = null; // the change a Stop ended ({ item, at }): a play of that item on its way isn't played
+
+        // Whether jellyfin-web is going on to the next item by itself: a change of item under way, and no
+        // playbackManager.play (so a stop named that item, and it hasn't started).
+        function goingOn() {
+            return playUnderWay() > 0 && !playsUnderWay.length;
+        }
+
+        function stopBetween() {
+            log('stop between two items');
+            changeAt = 0;
+            stopEnded = named ? { item: named, at: Date.now() } : null;
+            fire('stopped', [{ src: null }]);
+        }
+
+        function endedByStop(streamInfo) {
+            return !!stopEnded && streamInfo.item === stopEnded.item && Date.now() - stopEnded.at < PLAY_SETTLES;
+        }
+
+        function unanswered(streamInfo) {
+            log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
+            stopEnded = null;
+            self.streamInfo = opts;
+            if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
+                deps.loading.hide();
+            }
+            return new Promise(noop);
+        }
+
+        // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, and only lets
+        // this player's stop() know that it is a Stop.
+        function watchStop(pm) {
+            var stop = pm.stop;
+            if (typeof stop !== 'function') {
+                return;
+            }
+            events.on(pm, 'playbackstop', function (e, info) {
+                named = (info && info.nextItem) || null;
+            });
+            pm.stop = function () {
+                stopAsked = true;
+                try {
+                    return stop.apply(this, arguments);
+                } finally {
+                    stopAsked = false;
+                }
+            };
         }
 
         // ---- a stop during a stream change

@@ -2995,6 +2995,69 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a Stop between two files: Jellyfin has named the next file and not yet played it (jellyfin-web's
+    // onPlaybackStopped asks for the user first, then nextTrack, PlaybackInfo, play). The book stops there as for any
+    // Stop, keeping its place (where the file ended), and the next file doesn't play. gateNext: the file's PlaybackInfo
+    // (and so its play) waits until the returned function is called.
+    const gateNext = (deps, id) => {
+        let release;
+        const gate = new Promise(r => { release = r; });
+        const profile = deps.appHost.getDeviceProfile;
+        deps.appHost.getDeviceProfile = function (item) {
+            return item && item.Id === id ? gate.then(() => profile.apply(this, arguments)) : profile.apply(this, arguments);
+        };
+        return () => release();
+    };
+    const reportedFor = (pm, id) => pm.reports.filter(r => r.ItemId === id).length;
+    {
+        const { w, doc, pm, hub, media } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        media.finish(a);
+        const between = bar() === 'Open the audiobook player' && !hub.item() && pm.stops.length === 1 && !!pm.stops[0].nextItem;
+        pm.stop(); // Jellyfin's Stop (its now-playing bar, the Android notification, a remote), before its nextTrack has run
+        await wait(500);
+        check('a Stop between two files: the book stops (the bar cleared)', between && !bar() && pm.stops.length === 2 && !pm.stops[1].nextItem, { between, bar: bar() });
+        check('...where the file ended, and the next file isn\'t played', !hub.item() && pm.streamInfos.length === 1 && reportedFor(pm, multiFiles[1].ItemId) === 0
+            && stoppedAt(pm) === 5 * MIN, { streams: pm.streamInfos.length, at: stoppedAt(pm) });
+        w.close();
+    }
+    {
+        const { w, doc, pm, hub, media, deps } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        await openQueue(w);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        media.finish(a);
+        await waitFor(() => pm.stops.length === 2); // nextTrack under way: Jellyfin named the file again as it went on
+        const stopButton = doc.querySelector('.abp-player [data-act="stop"]');
+        stopButton.click(); // DogEar's Stop
+        await wait(300);
+        release();
+        await wait(500);
+        check('a Stop while the next file is on its way (DogEar\'s Stop): the book stops, the file arriving isn\'t played', !bar() && !hub.item()
+            && pm.streamInfos.length === 2 && pm.stops.length === 3 && !pm.stops[2].nextItem && reportedFor(pm, multiFiles[1].ItemId) === 0 && stoppedAt(pm) === 5 * MIN,
+        { bar: bar(), streams: pm.streamInfos.length, stops: pm.stops.length, at: stoppedAt(pm) });
+        w.close();
+    }
+    {
+        // The book's last file ended with another book's file queued after it (which DogEar's player would play): the
+        // book is finished at its stop, and a Stop before the queued file plays leaves it at that.
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS) }));
+        await t.pm.play({ items: [t.itemFor(CRED), t.itemFor(multiFiles[0].ItemId)], startIndex: 0, startPositionTicks: 29 * MIN });
+        await turns();
+        await wait(2900); // a start at a place is a seek: the book's end is looked at once it has settled
+        t.media.finish(t.hub.element());
+        t.pm.stop();
+        await wait(700);
+        check('a Stop between a book\'s end and a book queued after it: the book finished (once), nothing else plays or starts', finished(t.calls) === 1
+            && allFinished(t.calls) === 1 && !nextStarted(t.calls) && !t.hub.item() && t.pm.streamInfos.length === 1
+            && !t.doc.querySelector('.nowPlayingBarInfoContainer').title, { finished: finished(t.calls), next: nextStarted(t.calls), streams: t.pm.streamInfos.length });
+        t.w.close();
+    }
+
     // ---------------- chapter ticks follow the listening while the book plays, and stay after it stops
     {
         const { w, doc } = await setup('#/home');

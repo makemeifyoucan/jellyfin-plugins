@@ -526,8 +526,8 @@
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
-    // settles, and from a stop that names a next item until playbackstart, playbackcancelled or playbackerror; looked
-    // at again when it gives up at the latest).
+    // settles, and from a stop that names a next item until playbackstart, playbackcancelled, playbackerror or a Stop
+    // that ends it; looked at again when it gives up at the latest).
     function changing() {
         return notYet(hub.changing());
     }
@@ -589,9 +589,10 @@
     // Jellyfin's own word on playback, sent as the player stops: whether something plays next (playbackmanager.js,
     // onPlaybackStopped and onPlaybackChanging). Something DogEar's player plays (the book's next file, or an item that
     // replaces the playing one) is a switch: look waits for it while player.js says the change is under way, and looks
-    // again as it starts or fails. Nothing to play next here (Stop, the end of the queue, an error, or something
-    // DogEar's player doesn't play) is the book's stop, handled at once, with what the player said of the file's end
-    // just before it stopped (onFileEnded). Either way, when what plays next isn't one of the book's files
+    // again as it starts or fails (a Stop before the book's next file plays comes as a stop: player.js has jellyfin-web
+    // stop, see "a stop between two items" there). Nothing to play next here (Stop, the end of the queue, an error, or
+    // something DogEar's player doesn't play) is the book's stop, handled at once, with what the player said of the
+    // file's end just before it stopped (onFileEnded). Either way, when what plays next isn't one of the book's files
     // (queuedAfter), the book's end only marks it finished: that item follows it, not the next book of the series.
     // (When another player takes the next item, jellyfin-web sends this stop again as it goes on, naming its queue
     // entry, which has no Id: read as nothing next here, a stop already handled.)
@@ -1105,7 +1106,8 @@
     }
 
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
-    // stop on phones) are worked around in player.js (see "Jellyfin's bugs" there), which also wraps pm.play.
+    // stop on phones, a Stop between two files) are worked around in player.js (see "Jellyfin's bugs" there), which also
+    // wraps pm.play and pm.stop.
     function startLocally(pm, plan) {
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });

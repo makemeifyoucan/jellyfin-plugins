@@ -1217,13 +1217,116 @@ function done(t, name) {
         done(t, 'leftover next file');
     }
 
+    // ---------------------------------------------------------------- Jellyfin's bugs: a stop between two items
+    // A file played to its end with the next one queued: jellyfin-web names it in its stop, keeps this player current and
+    // plays it a moment later (onPlaybackStopped: getCurrentUser, then nextTrack, PlaybackInfo, play). A Stop in that time
+    // finds the player holding nothing. gatedNext: the next file's profile waits for a promise the test releases (its
+    // PlaybackInfo, and so its play(), are on their way until then).
+    const gatedNext = id => gatedProfile(item => !!item && item.Id === id);
+    const stopsBetween = t => logged(t, 'stop between two items').length;
+    {
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        t.media.finish(t.el());
+        const between = t.hub.item() === null && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B && t.hub.changing() > 0 && t.pm.getCurrentPlayer() === t.player;
+        let changingAtStop = null;
+        t.deps.events.on(t.pm, 'playbackstop', () => { changingAtStop = t.hub.changing(); });
+        await t.pm.stop(); // before jellyfin-web's nextTrack has run
+        check('stop between two files, before nextTrack: heard, a stop with nothing next', between && t.pm.stops.length === 2 && t.pm.stops[1].nextItem === null
+            && stopsBetween(t) === 1, { between, stops: t.pm.stops.map(s => s.nextItem && s.nextItem.Id) });
+        check('...: the change of item over at that stop (DogEar hears a stop, not a change)', changingAtStop === 0 && t.hub.changing() === 0, changingAtStop);
+        check('...: jellyfin-web stops as for any Stop: its queue reset, no player current', t.pm.playlist.length === 0 && t.pm.getCurrentPlayer() === null);
+        const ends = reportsOf(t, 'stopped', 'a1');
+        check('...: the stop reported again where the file ended', ends.length === 2 && ends.every(r => r.PositionTicks === 30 * MIN), ends.map(r => r.PositionTicks));
+        await turns();
+        check('...: the next file isn\'t played', t.pm.streamInfos.length === 1 && t.hub.item() === null && reportsOf(t, 'start', 'b2').length === 0
+            && t.el().getAttribute('src') === null, t.pm.streamInfos.map(s => s.item.Id));
+        t.clock(15000);
+        await t.pm.play({ items: [B] }); // the very entry jellyfin-web had queued, once no play of that change can be on its way
+        await turns();
+        check('...: that file asked for later plays', t.hub.item() === B && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1);
+        done(t, 'stop between files before nextTrack');
+    }
+    {
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile });
+        let hidden = 0, started = 0;
+        t.deps.loading.hide = () => { hidden++; };
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        t.media.finish(t.el());
+        await turns();
+        // jellyfin-web's nextTrack is under way: onPlaybackChanging has stopped this player (its own stop, no Stop) and
+        // named the next file again; its PlaybackInfo waits.
+        const underWay = t.pm.stops.length === 2 && t.pm.stops[1].nextItem === B && t.pm.streamInfos.length === 1 && t.hub.changing() > 0 && stopsBetween(t) === 0;
+        await t.pm.stop();
+        check('stop while the next file is on its way: heard, a stop with nothing next', underWay && t.pm.stops.length === 3 && t.pm.stops[2].nextItem === null
+            && t.pm.getCurrentPlayer() === null && t.hub.changing() === 0, { underWay, stops: t.pm.stops.map(s => s.nextItem && s.nextItem.Id) });
+        const n = t.pm.reports.length;
+        t.deps.events.on(t.pm, 'playbackstart', () => { started++; });
+        g.release();
+        await turns();
+        check('...: the next file, arriving, isn\'t played', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B && t.el().getAttribute('src') === null
+            && t.hub.item() === null && logged(t, 'play after a stop between two items: not played').length === 1, t.pm.streamInfos.map(s => s.item.Id));
+        check('...: nor answered: no start, nothing reported, jellyfin-web holds no stream and no player', started === 0 && t.pm.reports.length === n
+            && t.player.streamInfo === null && t.pm.getCurrentPlayer() === null, { started, reports: t.pm.reports.slice(n) });
+        check('...: the loading spinner jellyfin-web shows for it hidden', hidden === 1, hidden);
+        check('...: the change of item stays over', t.hub.changing() === 0);
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('...: a play asked for afterwards plays', t.hub.item() === B && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1);
+        done(t, 'stop between files after nextTrack');
+    }
+    {
+        // Another play asked for while the next file is still on its way plays, and the next file, arriving after it,
+        // still isn't played.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, profile: g.profile });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        t.media.finish(t.el());
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [C] });
+        await turns();
+        const playing = t.hub.item() === C && t.el().paused === false && stopsBetween(t) === 1;
+        g.release();
+        await turns();
+        check('stop between files, then another play before the next file arrives: that play plays, the next file doesn\'t', playing && t.hub.item() === C
+            && t.el().paused === false && t.player.streamInfo.item === C && t.pm.getCurrentPlayer() === t.player && reportsOf(t, 'start', 'c3').length === 1
+            && reportsOf(t, 'start', 'b2').length === 0 && logged(t, 'play after a stop between two items: not played').length === 1,
+        { playing, item: t.hub.item() && t.hub.item().Id, starts: t.pm.reports.filter(r => r.kind === 'start').map(r => r.ItemId) });
+        done(t, 'play after a stop between files');
+    }
+    {
+        // A Stop while a play asked of playbackManager is under way is left to jellyfin-web (the play lands): DogEar watches
+        // the start of a book it plays, and would start one stopped before it reached the player again.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const replacing = t.pm.play({ items: [B] });
+        await turns();
+        const between = t.hub.item() === null && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B;
+        await t.pm.stop();
+        g.release();
+        await replacing;
+        await turns();
+        check('a Stop while a play is under way: left as it is, the play lands', between && stopsBetween(t) === 0 && t.hub.item() === B && t.pm.getCurrentPlayer() === t.player, between);
+        done(t, 'stop during a play');
+    }
+
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop during a stream change
     // The seek's new stream waits for the profile (a promise the test releases): the stop lands before jellyfin-web sets
-    // isChangingStream, while it is set, or while the new stream's play() is pending.
-    function gatedProfile() {
+    // isChangingStream, while it is set, or while the new stream's play() is pending. gated: which profiles wait (by
+    // default a stream change's, asked with options).
+    function gatedProfile(gated) {
         let release;
         const gate = new Promise(r => { release = r; });
-        return { gate, release: () => release(), profile: (item, options) => (options ? gate.then(() => browserProfile()) : browserProfile()) };
+        const waits = gated || ((item, options) => !!options);
+        return { gate, release: () => release(), profile: (item, options) => (waits(item, options) ? gate.then(() => browserProfile()) : browserProfile()) };
     }
     const progressAfter = (t, n) => t.pm.reports.slice(n).filter(r => r.kind === 'progress');
     {
