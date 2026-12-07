@@ -23,6 +23,9 @@ const wait = ms => sleep(0).then(() => sleep(ms)).then(() => sleep(0));
 // back ahead of its last steps while the blocks run at once, another block's timer of the same delay running its sleep
 // early; 0 ms timers keep their order with the chain's.
 const settle = async () => { for (let i = 0; i < 8; i++) { await sleep(0); } };
+// Until cond() holds, looked at every 5 ms, for at most ms: after a fixed wait for the end of a chain of timers, which a
+// busy machine (the blocks running at once, other work) can stretch past it. The check after it still decides.
+const until = async (cond, ms = 3000) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) { await sleep(5); } };
 let pass = 0, fail = 0;
 const tests = [], inGroup = {};
 function test(group, fn) {
@@ -49,16 +52,21 @@ const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/C
 const checksOf = r => checks(r.posts).join();
 // The mode a page runs a fix in: 'fix', 'watch', or undefined (off).
 const modeOf = (w, fix) => w.__webClientFixes.modes[fix];
-// What the page's nth log entry (any fix) said, or '' when there is none.
-const logDetail = (w, n) => (w.__webClientFixes.log[n] || {}).detail || '';
+// What the page's nth log entry (any fix) said; undefined when there is none, so no check passes on a missing entry.
+const logDetail = (w, n) => (w.__webClientFixes.log[n] || {}).detail;
 // Whether fn throws.
 const throws = fn => { try { fn(); return false; } catch (e) { return true; } };
 // One scenario on several set-ups at once: rows of [check name, make's arguments, ok(run)]. play(run) acts on each run,
-// then its row is checked, a failure showing detail(run) (the run's check results unless given).
+// then its row is checked, a failure showing detail(run) (the run's check results unless given). A row that throws
+// fails as itself, and the others still run to the end before the block does.
 const cases = (check, make, play, rows, detail = checksOf) => Promise.all(rows.map(async ([name, args, ok]) => {
-    const r = await make(...args);
-    await play(r);
-    check(name, ok(r), detail(r));
+    try {
+        const r = await make(...args);
+        await play(r);
+        check(name, ok(r), detail(r));
+    } catch (e) {
+        check(name, false, 'threw: ' + ((e && e.stack) || e));
+    }
 }));
 // How many times a fix stepped in on a page, and the style rules the script added to it.
 const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
@@ -272,9 +280,9 @@ function renderReact(w, client) {
 
 // A page clock ahead of the real one by by() ms.
 const shiftClock = (win, by) => { const clock = win.Date.now.bind(win.Date); win.Date.now = () => clock() + by(); };
-// A page's timers whose delay hold(ms) picks, kept in held ({ fn, ms }) for the test to run (their id: held's new
-// length, above 0 as browsers give); the others set as usual.
-const holdTimers = (win, held, hold) => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (hold(ms) ? held.push({ fn, ms }) : later(fn, ms)); };
+// A page's timers whose delay hold(ms) picks, kept in held ({ fn, ms }) for the test to run; the others set as usual.
+// A held timer's id is above any jsdom gives (above 0, as browsers give), so clearing it can't clear a real timer.
+const holdTimers = (win, held, hold) => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (hold(ms) ? 1e6 + held.push({ fn, ms }) : later(fn, ms)); };
 
 // jellyfin-web's own local players as playbackManager lists them, and another plugin's.
 const htmlAudioPlayer = () => ({ name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true });
@@ -527,6 +535,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(700);
         w.NavigationHelper = { playbackManager: pm }; // the app's native plugins load after this script
         await wait(4600);
+        await until(() => pm._currentPlayer === null);
         check('stale: playbackManager handed out later is found; leftover cleared when idle', pm._currentPlayer === null && appliedCount(w, 'stale-player') === 1);
     });
     test('stale-player', async check => {
@@ -558,6 +567,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             Object.defineProperty(el, 'currentSrc', { get: () => 'http://srv/Audio/x/universal', configurable: true });
             Object.defineProperty(el, 'networkState', { get: () => networkState, configurable: true });
             await wait(4600);
+            if (!loaded) { await until(() => pm._currentPlayer === null); }
             check(loaded ? 'stale: a <source> the element holds (networkState ' + networkState + ') is media loaded: not cleared'
                 : 'stale: an element Jellyfin emptied, its old currentSrc kept (networkState ' + networkState + '): cleared once idle',
             loaded ? pm._currentPlayer !== null && !appliedCount(w, 'stale-player')
@@ -602,6 +612,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         Object.defineProperty(w.document, 'hidden', { value: false, configurable: true });
         w.document.dispatchEvent(new w.Event('visibilitychange'));
         await wait(3700);
+        await until(() => pm._currentPlayer === null);
         check('0.13 stale: back in front: the leftover is cleared once idle 3 s', pm._currentPlayer === null && /idle/.test(logDetail(w, 0)));
     });
     test('stale-player', async check => {
@@ -626,6 +637,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(50);
         pm.play({ ids: ['film'] });
         await wait(5200);
+        await until(() => pm._currentPlayer === null);
         check('bug hunt: stale-player clears a leftover that forms more than half a second after play()', pm._currentPlayer === null && /idle/.test(logDetail(w, 0)), JSON.stringify(w.__webClientFixes.log));
     });
 
@@ -802,6 +814,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         offset = 15200;
         held[0].fn();
         await wait(3700);
+        await until(() => pm._currentPlayer === null);
         check('0.15 stale: ...15 s on, the leftover is cleared as idle', pm._currentPlayer === null && /idle/.test(logDetail(w, 0)), JSON.stringify(w.__webClientFixes.log));
     });
 
@@ -1983,18 +1996,25 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     test('app-bitrate', async check => {
         // The app's player handed its bitrates (h: { local, remote }); HOME: a bitrate saved at home only.
         const HOME = { 'maxbitrate-Video-true': '80000000' };
-        await cases(check, appBitrate, async b => { b.h = await b.run(); await wait(20); }, [
-            ['0.15 app-bitrate: at home with nothing saved: the app\'s own Auto too (player made before the script)', [['app-bitrate'], { 'maxbitrate-Video-false': '20000000' }, { early: true }], b => b.h.local === 120000000 && b.h.remote === 20000000],
-            ['0.15 app-bitrate: a bitrate saved for a network is that network\'s, however low or high', [['app-bitrate'], { 'maxbitrate-Video-false': '400000', 'maxbitrate-Video-true': '2147483647' }], b => b.h.local === 2147483647 && b.h.remote === 400000 && b.count() === 0],
-            ['0.15 app-bitrate: nothing saved at all: the app\'s own Auto for both', [['app-bitrate'], {}], b => b.h.local === 120000000 && b.h.remote === 120000000 && b.count() === 2],
-            ['0.15 app-bitrate: Auto off away from home: Jellyfin\'s answer left alone', [['app-bitrate'], { 'enableautobitratebitrate-Video-false': 'false', 'maxbitrate-Video-true': '80000000' }], b => b.h.remote === 1500000 && b.h.local === 80000000 && b.count() === 0],
-            ['0.15 app-bitrate: a quality chosen in the settings is left alone', [['app-bitrate'], { 'enableautobitratebitrate-Video-false': 'false', 'maxbitrate-Video-false': '3000000', 'maxbitrate-Video-true': '80000000' }], b => b.h.remote === 3000000 && b.count() === 0],
-            ['0.15 app-bitrate: a bitrate saved during the call goes through as Jellyfin\'s', [['app-bitrate'], HOME, { saveDuring: 5000000 }], b => b.exo.saved === 5000000 && b.settings.get('maxbitrate-Video-false') === '5000000'],
-            ['0.15 app-bitrate: off: the player left alone (1.5 Mbps, the bug)', [[], HOME], b => b.exo.play === b.play && b.h.remote === 1500000],
-            ['0.15 app-bitrate check: 1.5 Mbps with nothing saved is the bug (and repaired)', ['f=&c=app-bitrate', HOME], b => checksOf(b) === 'app-bitrate:bug' && b.h.remote === 120000000],
-            ['0.15 app-bitrate check: Jellyfin answering something else by itself is a clean pass, its answer kept', ['f=&c=app-bitrate', HOME, { fallback: 20000000 }], b => checksOf(b) === 'app-bitrate:clean' && b.h.remote === 20000000 && b.count() === 0],
-            ['0.15 app-bitrate watch: the bug reported, the fix back on and repairing at once', ['f=&w=app-bitrate', HOME], b => checksOf(b) === 'app-bitrate:bug' && modeOf(b.w, 'app-bitrate') === 'fix' && b.h.remote === 120000000]
-        ], b => checksOf(b) + ' ' + JSON.stringify(b.h));
+        const detail = b => checksOf(b) + ' ' + JSON.stringify(b.h);
+        await Promise.all([
+            // What the app's player is handed by the time the call returns: no timer let run first.
+            cases(check, appBitrate, async b => { b.h = await b.run(); }, [
+                ['0.15 app-bitrate: at home with nothing saved: the app\'s own Auto too (player made before the script)', [['app-bitrate'], { 'maxbitrate-Video-false': '20000000' }, { early: true }], b => b.h.local === 120000000 && b.h.remote === 20000000],
+                ['0.15 app-bitrate: a bitrate saved for a network is that network\'s, however low or high', [['app-bitrate'], { 'maxbitrate-Video-false': '400000', 'maxbitrate-Video-true': '2147483647' }], b => b.h.local === 2147483647 && b.h.remote === 400000 && b.count() === 0],
+                ['0.15 app-bitrate: nothing saved at all: the app\'s own Auto for both', [['app-bitrate'], {}], b => b.h.local === 120000000 && b.h.remote === 120000000 && b.count() === 2],
+                ['0.15 app-bitrate: Auto off away from home: Jellyfin\'s answer left alone', [['app-bitrate'], { 'enableautobitratebitrate-Video-false': 'false', 'maxbitrate-Video-true': '80000000' }], b => b.h.remote === 1500000 && b.h.local === 80000000 && b.count() === 0],
+                ['0.15 app-bitrate: a quality chosen in the settings is left alone', [['app-bitrate'], { 'enableautobitratebitrate-Video-false': 'false', 'maxbitrate-Video-false': '3000000', 'maxbitrate-Video-true': '80000000' }], b => b.h.remote === 3000000 && b.count() === 0],
+                ['0.15 app-bitrate: a bitrate saved during the call goes through as Jellyfin\'s', [['app-bitrate'], HOME, { saveDuring: 5000000 }], b => b.exo.saved === 5000000 && b.settings.get('maxbitrate-Video-false') === '5000000'],
+                ['0.15 app-bitrate: off: the player left alone (1.5 Mbps, the bug)', [[], HOME], b => b.exo.play === b.play && b.h.remote === 1500000]
+            ], detail),
+            // Checking and watching: the result goes out on a timer, let run.
+            cases(check, appBitrate, async b => { b.h = await b.run(); await wait(20); }, [
+                ['0.15 app-bitrate check: 1.5 Mbps with nothing saved is the bug (and repaired)', ['f=&c=app-bitrate', HOME], b => checksOf(b) === 'app-bitrate:bug' && b.h.remote === 120000000],
+                ['0.15 app-bitrate check: Jellyfin answering something else by itself is a clean pass, its answer kept', ['f=&c=app-bitrate', HOME, { fallback: 20000000 }], b => checksOf(b) === 'app-bitrate:clean' && b.h.remote === 20000000 && b.count() === 0],
+                ['0.15 app-bitrate watch: the bug reported, the fix back on and repairing at once', ['f=&w=app-bitrate', HOME], b => checksOf(b) === 'app-bitrate:bug' && modeOf(b.w, 'app-bitrate') === 'fix' && b.h.remote === 120000000]
+            ], detail)
+        ]);
     });
     test('app-bitrate', async check => {
         const browser = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' }, { app: false });
@@ -8161,7 +8181,14 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             self.stop(false);
             await plays('song2');
         };
-        return Object.assign(s, { pm, player: self, ownStop, ownPlay, plays, ticks, quickChange, saved: () => saved, STEP });
+        // playbackManager's stop (stop(true), its whole fade): 20 steps, and on until its promise settles.
+        const fullStop = async () => {
+            let done = false;
+            self.stop(true, true).then(() => { done = true; });
+            await wait(STEP * 20);
+            await until(() => done);
+        };
+        return Object.assign(s, { pm, player: self, ownStop, ownPlay, plays, ticks, quickChange, fullStop, saved: () => saved, STEP });
     }
     test('audio-fade', async check => {
         const t = await audioFades(['audio-fade']);
@@ -8176,8 +8203,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         t.ticks(5);
         await wait(10);
         check('audio-fade: song 2 reports its time (timeupdate), and the volume put back is saved', t.player.timeupdates === before + 1 && t.player._currentTime === 5 && t.saved() === 1 && t.player.volumechanges > 0, t.player.timeupdates);
-        t.player.stop(true, true);
-        await wait(t.STEP * 20);
+        await t.fullStop();
         check('audio-fade: song 2\'s stop, a full fade: reported at 5 s, the volume back at 1, nothing more done', t.player.reports.slice(-1)[0] === 5 && elem.volume === 1 && t.player._isFadingOut === false && appliedCount(t.w, 'audio-fade') === 1, t.player.reports.join());
         check('audio-fade: the player\'s stop wrapped (its own runs inside), its play left as Jellyfin\'s', t.player.stop !== t.ownStop && t.player.play === t.ownPlay);
     });
@@ -8190,8 +8216,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         t.ticks(5);
         await wait(10);
         check('audio-fade: off: stuck (12.4): the flag still set, the volume where the fade was cut, no timeupdate', t.player._isFadingOut === true && elem.volume > 0 && elem.volume < 1 && t.player.timeupdates === before && t.player.stop === t.ownStop && t.player.play === t.ownPlay, elem.volume);
-        t.player.stop(true, true);
-        await wait(t.STEP * 20);
+        await t.fullStop();
         check('audio-fade: off: song 2\'s stop is reported at 0 s', t.player.reports.slice(-1)[0] === 0, t.player.reports.join());
     });
     test('audio-fade', async check => {
@@ -8219,8 +8244,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         full.ticks(30);
         full.player._mediaElement.volume = 0.5;
         await wait(5);
-        full.player.stop(true, true);
-        await wait(full.STEP * 20);
+        await full.fullStop();
         check('audio-fade: a full fade: Jellyfin puts the volume back (0.5) and reports 30 s, untouched', full.player._mediaElement.volume === 0.5 && full.player._isFadingOut === false && full.player.reports.join() === '30' && full.saved() === 0.5, full.player._mediaElement.sets.join());
         await plain.plays('song1');
         plain.ticks(12);
@@ -8251,6 +8275,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             t.cutAt = t.player._mediaElement.volume;
             t.player.stop(true, true).then(() => { t.settled[1] = true; });
             await wait(t.STEP * 20);
+            await until(() => t.settled[1]);
             await t.plays('song2');
             t.ticks(4);
             await wait(10);
@@ -9407,9 +9432,11 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const k = await refusedKid(['parental-refusal']);
         k.sdkRequest('/Items?ParentId=films&Recursive=true');
         await wait(20);
+        await until(() => k.told === 1 && k.route() === '/login');
         check('0.17 parental-refusal: an SDK request refused by the schedule (ParentalControl): told to jellyfin-web, which signs out to the sign-in page', k.told === 1 && k.shown.join() === 'srv1' && k.route() === '/login', `${k.told} ${k.shown} ${k.route()}`);
         check('0.17 parental-refusal: ...the router\'s message function wrapped on the router before it was told', k.w.Emby.Page.__wcfMessage === true);
         await wait(300);
+        await until(() => k.alerts.length > 0);
         check('0.17 parental-refusal: ...then jellyfin-web\'s message, through its own function, as its timer fires', k.alerts.join() === ACCESS_RESTRICTED && k.w.Emby.Page.forcedLogoutMsg === null, k.alerts.join());
         check('0.17 parental-refusal: counted twice, saying what', k.count() === 2 && k.details()[0] === 'signed out: the access schedule refused GET /Items' && /message, which it never showed$/.test(k.details()[1]), JSON.stringify(k.details()));
     });
@@ -9419,6 +9446,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const k = await refusedKid(['parental-refusal'], { server: 'http://SRV:80' });
         k.sdkRequest('http://SRV:80/Items?ParentId=films');
         await wait(20);
+        await until(() => k.told === 1 && k.route() === '/login');
         check('0.17 parental-refusal: the server\'s address with its default port: still this server\'s refusal, told', k.told === 1 && k.route() === '/login', `${k.told} ${k.route()}`);
     });
     test('parental-refusal', async check => {
