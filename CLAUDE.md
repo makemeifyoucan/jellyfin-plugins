@@ -17,9 +17,10 @@ Ledger first (below), and record DogEar's fix in its entry, beside Web Client Fi
 plugins split by player, not by detecting each other:
 - Web Client Fixes' fixes act only on Jellyfin's own players and elements, and leave other plugins' players alone.
 - DogEar's fixes act only on its own player.
-- Neither plugin looks for the other. A hook both of them wrap (`Events.trigger`, `pm.seekMs` and the like) is wrapped
-  once by each: each marks its own wrapper so it never wraps twice, keeps the marks of the function it replaces, passes
-  the call on to whatever it found there, and acts only for its own player. Either one can load first.
+- Neither plugin looks for the other. A hook both of them wrap (`Events.trigger`, playbackManager's `play`, `stop`,
+  `seekMs` and the like) is wrapped once by each, which passes the call on to whatever it found there and acts only for
+  its own player. Where a plugin checks a mark on its own wrapper (DogEar's `__dogearStop` on `Events.trigger`), the
+  other plugin's wrapper keeps it (Web Client Fixes' `keepMarks`). Either one can load first.
 So both can run at the same time without either needing the other.
 
 A patch both plugins need is written twice, once in each plugin for its own players. The code is never shared, and
