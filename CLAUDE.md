@@ -13,11 +13,13 @@ Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugi
 
 The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
 bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
-Ledger first, and note there that DogEar covers its own player. The two plugins split by player, not by detecting each
-other:
+Ledger first (below), and record DogEar's fix in its entry, beside Web Client Fixes' own if there is one. The two
+plugins split by player, not by detecting each other:
 - Web Client Fixes' fixes act only on Jellyfin's own players and elements, and leave other plugins' players alone.
 - DogEar's fixes act only on its own player.
-- Neither plugin looks for the other, and hooks both of them wrap stay idempotent.
+- Neither plugin looks for the other. A hook both of them wrap (`Events.trigger`, `pm.seekMs` and the like) is wrapped
+  once by each: each marks its own wrapper so it never wraps twice, keeps the marks of the function it replaces, passes
+  the call on to whatever it found there, and acts only for its own player. Either one can load first.
 So both can run at the same time without either needing the other.
 
 A patch both plugins need is written twice, once in each plugin for its own players. The code is never shared, and
@@ -31,8 +33,7 @@ neither conversation edits the other plugin's folder. Whichever plugin fixes it 
 
 Once the first fix is in, put a copy of it in that item: the commit, the code, its tests, and which parts are specific
 to its own players. The other conversation adapts the copy rather than pasting it. When it already has its own fix,
-it compares the two and takes what it missed. Record both fixes in the ledger entry. A fix only one plugin needs gets
-no copy.
+it compares the two and takes what it missed. A fix only one plugin needs gets no copy.
 
 ## Each plugin alone; all together only for the final check before a release
 
@@ -48,6 +49,18 @@ When your plugin conflicts with Web Client Fixes (in a test, a live check or on 
 that changes: add a `wcf-` item to *Plugin TODOs* naming the conflict and the change it needs, and tell the user. Don't
 work around it in your plugin.
 
+## Several agents at once
+
+A conversation that runs several agents at the same time (one fix each, say) gives each its own git worktree:
+- Each agent works, builds, tests and commits only in its worktree, and doesn't push. The conversation stacks their
+  commits on its branch and checks the result. Never `git stash`: the stash is shared by every worktree.
+- Full test suites (many are timing-based), `./build.sh` and the live checks take turns through one lock file, so a
+  timing test never runs under another agent's load and only one live server (port 8096) runs at a time. Use
+  `flock -o <lock> bash -c '…'`: without `-o`, the Jellyfin server that `tools/live-server.sh` starts holds the lock
+  after the run ends. A live check stops its server however it ends (`trap "./tools/live-server.sh stop" EXIT`).
+- Run those in the background with a long `timeout`: a background Bash run is stopped after 30 minutes by default, and
+  a full build with its suites, plus the wait for the lock, can take longer.
+
 ## The cloud environment
 
 Start conversations for this repository in the **jellyfin-plugins** cloud environment (chosen when the conversation
@@ -57,19 +70,21 @@ Jellyfin 12.4 server to `/tmp/jellyfin-live` (where `tools/live-server.sh` looks
 GitHub, `repo.jellyfin.org` and all twelve of Jellyfin's download mirrors, so `tools/live-server.sh` can run a real
 Jellyfin. The session's GitHub access reaches other repositories through git (clones of public ones work) but not
 their release or archive downloads: jellyfin-web's `npm ci` stops on `classlist.js`, a GitHub tarball for old browsers;
-to run jellyfin-web's own tests or build, drop that one package (Node 24 and npm 11 are expected; `npx npm@11 ci
---engine-strict=false` works on Node 22). A conversation in the Default
-environment lacks these: say so to the user rather than working around it.
+to run jellyfin-web's own tests or build, drop that one package (Node 24 and npm 11 are expected;
+`npx npm@11 ci --engine-strict=false` works on Node 22). A conversation in the Default environment lacks these: say so
+to the user rather than working around it.
 
 Check a settings page or a device script you change in a real Jellyfin, with your plugin alone
-(`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`; README *Checking the
-plugins in a real Jellyfin*). Before a release that changes one, check it again with every plugin installed (the final
-check, above), and say in the pull request what was checked live, alone and together, and what still needs a device.
+(`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`, and the plugin's own
+live checks where it has them, such as `node DogEar/tools/live-player.js`; README *Checking the plugins in a real
+Jellyfin*). Before a release that changes one, check it again with every plugin installed (the final check, above),
+and say in the pull request what was checked live, alone and together, and what still needs a device.
 
 ## Releasing a plugin version: the usual process
 
-Follow the steps in `README.md` under *Releasing*, every time and in that order. The GitHub release is created before
-the pull request is merged. In a Claude session:
+Release only when the user asks; until then, fixes wait on the branch as open `release` items in *Plugin TODOs*
+(below). Follow the steps in `README.md` under *Releasing*, every time and in that order. The GitHub release is created
+before the pull request is merged. In a Claude session:
 
 - **Claude sessions can't create GitHub releases**: the API refuses ("Creating, editing, or deleting releases is not
   permitted for this session type"). At step 5, send the user the exact zip and notes file from `artifacts/` (as files
@@ -83,11 +98,13 @@ the pull request is merged. In a Claude session:
 - **Never merge before the release exists and checks out** (README step 6: tag on the head commit, zip MD5 equal to
   `manifest.json`). Merge through the API with `merge_method=merge` and `sha` set to the head SHA from
   `git rev-parse HEAD`; never type a SHA by hand.
-- **Run `./build.sh --manifest` once per version.** After that, rebuild without `--manifest` and expect `unchanged`.
-  A published version that reports `CHANGED` is refused by the packager: leave it, and never `--replace` a version
-  that has been published.
-- **After merging**, verify README step 8, close the items the release shipped in *Plugin TODOs* (below), then
-  fast-forward the working branch to `main`.
+- **Run `./build.sh --manifest` once per version.** After that, rebuild without `--manifest` and expect `unchanged`
+  until the release. Once the plugin changes after a release, rebuilds report the released version `CHANGED`: that is
+  expected until the next version is set. `--manifest` refuses a `CHANGED` version: bump the version instead, and never
+  `--replace` a version that has been published.
+- **After merging**, verify README step 8, close the items the release shipped in *Plugin TODOs* (below), set the
+  ledger entries of the fixes it shipped to `fixed` with `fix` and `since` (below), then fast-forward the working
+  branch to `main`.
 - In pull request text, put jellyfin issue references in code spans (`` `jellyfin-web #1234` ``), so GitHub doesn't add
   mention notes to jellyfin's public issues.
 
@@ -96,16 +113,18 @@ the pull request is merged. In a Claude session:
 Every plugin's settings page, new plugins' included, follows the design in `README.md` under *Settings pages*. The
 fuller record is the user's design system in Claude, https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE (Artifact tool,
 `read` its `project/README.md`; it also covers the plugin images in `tools/plugin-images.html`). Read both before you
-build or change a page, start a new plugin's page from that pattern, and give it a jsdom test in `tests/js/page.test.js`.
-When a page needs something the design doesn't cover yet, say so to the user and add it to both, so the next
-conversation finds it.
+build or change a page, start a new plugin's page from that pattern, and give it a jsdom test in
+`tests/js/page.test.js`. When a page needs something the design doesn't cover yet, say so to the user and add it to
+both, so the next conversation finds it.
 
 ## Web Client Fixes: the bug ledger
 
-Web Client Fixes keeps a record of every Jellyfin bug it has looked at, in the user's **WCF Bug Ledger** page in Claude:
-https://claude.ai/artifact/14npUcc6S6n5mNATo2JxMu. Read and write it with the ArtifactData tool, collection `bugs`. There
-is one document per fix (`fix-<fix id>`, with every issue it covers) and one per other bug (`web-N`, `android-N`,
-`server-N`). Each document has a `status`:
+Web Client Fixes keeps a record of every Jellyfin bug it has looked at, in the user's **WCF Bug Ledger** page in
+Claude: https://claude.ai/artifact/14npUcc6S6n5mNATo2JxMu. Read and write it with the ArtifactData tool, collection
+`bugs`. There is one document per fix (`fix-<fix id>`, with every issue it covers) and one per other bug, named after
+its first issue (`web-N`, `android-N`, `server-N`). A bug nobody reported has empty `issues` and, until a fix covers
+it, an id from the part it hits and a short slug (`web-<slug>`, `android-<slug>`, `server-<slug>`). Each document has
+a `status`:
 - `fixed`: a fix ships
 - `chosen`: picked to implement
 - `candidate`: still being weighed
@@ -115,10 +134,12 @@ is one document per fix (`fix-<fix id>`, with every issue it covers) and one per
 The page's *How the ledger is kept* section names the fields.
 
 - **Before proposing or researching a bug**, look it up: `query` with `where` `[["issues", "array-contains",
-  "jellyfin-web #1234"]]` (or `jellyfin-android #N`, `jellyfin #N`). Skip bugs already `rejected` unless something
-  has changed, and say what changed.
+  "jellyfin-web #1234"]]` (or `jellyfin-android #N`, `jellyfin #N`). A bug nobody reported can't be found that way, so
+  also `list` the collection (with `out_dir`) and search the titles and notes for the symptom. Skip bugs already
+  `rejected` unless something has changed, and say what changed.
 - **Record every verdict**, whether a new candidate, a rejection or a fix shipped, with `set` (a new document) or
-  `update` (passing `if_version`). Set `updated` to today and `by` to your branch.
+  `update` (passing `if_version`; on a version conflict, as in *Plugin TODOs* below). Set `updated` to today and `by`
+  to your branch.
 - When a release ships a fix, set its bug to `fixed` with `fix` and `since`.
 - This is a record, not open work: the work itself still goes in *Plugin TODOs*.
 
@@ -130,12 +151,19 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 *How the list is kept* names the fields. Don't commit TODO notes to the repository.
 
 - **At the start of a conversation**, read your plugin's open items: `query` with `where`
-  `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`.
+  `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`. `plugin` is
+  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe` or `All plugins`.
 - **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the
-  plugin it is for (`wcf-`, `dogear-`, `hlp-`, or `all-`), and that plugin's name as `plugin`. Give it `status` `open`,
-  today's date as `added` and `updated`, and your branch as `by`, and write `details` so another conversation can pick
-  it up without this one. Batch several items into one `batch` call (one approval for the user).
-- **Change or close an item** with `update`, passing the `version` you read as `if_version`. When a release ships an
-  item, after the merge set `status` to `done`, `closedIn` to the release tag, and `updated` to today. An item waiting
-  on a device closes once it has been checked on one.
-- **Leave other plugins' items alone** unless the user asks; if your work changes one, say so to the user.
+  plugin it is for (`wcf-`, `dogear-`, `hlp-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
+  `kind` (`release`, `device`, `known`, `idea` or `upstream`), `status` `open`, today's date as `added` and `updated`,
+  and your branch as `by`, and write `details` so another conversation can pick it up without this one. Batch several
+  items into one `batch` call (one approval for the user).
+- **Change or close an item** with `update` (or `str_replace` for a small change to a long `details`), passing the
+  `version` you read as `if_version`. Other conversations write the same documents: when a write is refused because
+  the version moved, read the item again and redo the change on what is there now, never over it.
+- **A fix committed but not yet released** keeps its item `open`, with `kind` `release` and a note in `details`: "Done
+  in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after the merge set
+  `status` to `done`, `closedIn` to the release tag, and `updated` to today. An item waiting on a device closes once it
+  has been checked on one.
+- **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
+  it over (above); if your work changes one, say so to the user.
