@@ -114,6 +114,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether, in Jellyfin Desktop, the player an episode left behind when it ended with the next one queued and autoplay off is stopped once the video page closes, instead of keeping the window black (jellyfin-desktop #634).</summary>
     public bool FixEpisodeEnd { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a space typed in a field over the Now Playing page (the playlist editor's Name, say) is typed, and a checkbox there ticks, instead of jellyfin-web taking the space bar for play/pause (not reported).</summary>
+    public bool FixQueueSpace { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether a favourite changed while its item plays is sent again when the server's stop report undid it (jellyfin #14981, jellyfin-web #8595).</summary>
     public bool FixPlayingFavorite { get; set; } = true;
 

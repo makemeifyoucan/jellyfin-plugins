@@ -47,7 +47,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,dashboard-live,home-rows,shuffle-order,library-flash,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,user-policy,dashboard-live,home-rows,shuffle-order,library-flash,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -67,11 +67,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (eleven were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (fourteen were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
 // app-notification, dashboard-pages, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
 // which its Waiting says it waits for.
-var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
 CheckEqual("catalogue: evidence-checked but app-links, app-notification, dashboard-pages, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-notification:none,dashboard-pages:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
@@ -426,6 +426,7 @@ Check("0.15 retire: an upgrade checks home-rows, shuffle-order and stream-positi
 Check("0.15 retire: an upgrade checks the six newer fixes too", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.16 retire: an upgrade checks the four new fixes too", new[] { "tv-header", "kde-media-keys", "user-policy", "server-name" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.17 retire: an upgrade checks the six new fixes too", new[] { "cast-rejoin", "tv-guide-scroll", "episode-end", "ui-language", "cast-repair", "parental-refusal" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
+Check("retire: an upgrade checks queue-space too (a copy of the space shows what Jellyfin does with it)", S(pr, "queue-space").Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains("queue-space"));
 Check("0.15 retire: ...but not app-links (checking would mean trapping the app): it simply stays on", S(pr, "app-links").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("app-links") && !pr.Modes(pconf).Check.Contains("app-links"));
 Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
 var knownPages = CatalogWith("dashboard-pages", f => f with { FixedIn = new Version(12, 9) });

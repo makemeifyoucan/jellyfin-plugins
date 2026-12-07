@@ -515,6 +515,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="queue-space">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixQueueSpace"><span>Space can't be typed in a field on Now Playing (keyboards)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">On Now Playing, a space typed in a field of a window opened over it, such as the playlist's name after Save, plays or pauses instead and isn't typed, and the space bar doesn't tick a checkbox there.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Now Playing takes the space bar on the whole page for play and pause, unless a button has the focus, and a window opened over it leaves the page open beneath. While Now Playing is open, the fix keeps a space pressed in a field (a text box, a list, a checkbox) from reaching Now Playing, so it types or ticks as usual; on the page itself, its sliders and its buttons, the space bar still plays and pauses. Every browser, Jellyfin Desktop, and the apps that use the web client, with a keyboard; phones' on-screen keyboards mostly aren't affected. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                             </tbody>
                             <tbody class="wcfGroup">
                                 <tr class="wcfGroupHead"><td colspan="4"><h4 class="wcfGroupTitle">Every device</h4></td></tr>
