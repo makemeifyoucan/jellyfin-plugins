@@ -5900,9 +5900,10 @@
     // item page's choice, the one remembered from the item before, or the file's. Until then they are the tracks of the
     // player's previous item (none on its first), so the change asks this item for that track number: another language,
     // a commentary, a subtitle burned in, or one it hasn't (the server then picks its default, losing a track chosen on
-    // the item page); stream-early then keeps what the change asked for. Seen live on 12.4: Alpha (audio track 2) played,
-    // then Delta, its quality changed as it loaded: the change asked Delta for its track 2. (The retry after a failed
-    // first play isn't hit: a play that fails runs onPlaybackStarted before onPlaybackError retries.)
+    // the item page); stream-early then keeps what the change asked for. Seen live on 12.4, Delta's quality changed as it
+    // loaded: opened with its English track (1) picked after Alpha (track 2), the change asked for track 2 (French);
+    // after Alpha with subtitles on (stream 0), it asked Delta for subtitle stream 0, its video stream. (The retry after
+    // a failed first play isn't hit: a play that fails runs onPlaybackStarted before onPlaybackError retries.)
     // Here each of Jellyfin's own players' play is wrapped as it is registered (the first item included), and its
     // getDeviceProfile: the first stream of an item (a play that isn't a reload) is noted with the tracks the player had
     // and its media source's, which it is given at once, as onPlaybackStarted will (only where the fix is on). A
