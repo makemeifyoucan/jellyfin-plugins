@@ -1421,13 +1421,20 @@
     // player, which never becomes current). The next play throws in onPlaybackChanging
     // (currentItem(activePlayer).ServerId on null), playInternal's catch-all swallows it, and nothing resets the
     // state: no audio or video plays until the app restarts. One of Jellyfin's own local players that is current with
-    // nothing loaded is that leftover; it is cleared before every play, and once it has sat idle 3 s, looked at when
-    // playbackManager announces a stop (the leftover forms right then) and when the app comes back to the front: no timer
-    // runs between. Another plugin's player left current with nothing loaded is that plugin's to let go: neither cleared
-    // nor judged.
+    // nothing loaded is that leftover. It forms in one place: onPlaybackChanging (whichever way the play came:
+    // playbackManager.play, nextTrack, the queue) stops the player for the new item, clears the stream it held, and
+    // announces the stop naming that item. Switched on, the fix lets it go right there, at a stop that leaves one of these
+    // players current with nothing loaded for an item of a media type it doesn't play (canPlayMediaType: the audio
+    // player, for a video), and counts it once that change has landed with no player current. Where the new item's
+    // player becomes current as it plays (the app set to Jellyfin's web player), the let go only came a moment early, and
+    // isn't counted; a change to an item the same player plays never qualifies. A leftover formed some other way (a video
+    // player's, for a video the app's player takes), or before the fix found playbackManager, is cleared before every
+    // play, and once it has sat idle 3 s, looked at when playbackManager announces a stop and when the app comes back to
+    // the front: no timer runs between. Another plugin's player left current with nothing loaded is that plugin's to let
+    // go: neither cleared nor judged.
     // Every change of item looks the same for a moment: playbackManager stops the old item (onPlaybackChanging sets its
     // streamInfo to null and announces the stop) and sets the new one only once the server has answered (getItem,
-    // PlaybackInfo), so while a play is under way nothing is judged or cleared: from playbackManager.play until the
+    // PlaybackInfo), so while a play is under way the looks judge and clear nothing: from playbackManager.play until the
     // promise it returns settles (it settles once the new item is set, or the play failed), and from a stop that names a
     // next item (nextTrack and the queue go round play()) until playbackManager announces playbackstart,
     // playbackcancelled or playbackerror; 15 s at most either way. The bug's own play (a video handed to the app's
@@ -1435,9 +1442,11 @@
     // Checking: a video started while audio played in Jellyfin's own player is the situation behind the bug. Six seconds
     // on (or once that play has settled), the audio player having let go (it isn't current any more) is a clean pass;
     // still current with nothing loaded is the bug. Watching (off): only that leftover is cleared, once seen, which is
-    // all this fix ever does; it just gets reported as well.
+    // all this fix ever does; it just gets reported as well. Neither lets go at the stop: that would hide whether
+    // Jellyfin lets go by itself.
     var PLAY_SETTLES = 15000; // a play under way longer than this no longer holds the judgement back
     var staleSince = 0, staleRepairs = 0, staleCheck = null;
+    var staleLetGo = null; // switched on: { pm, player } let go at onPlaybackChanging's stop, until that change has landed
     var playsUnderWay = [], changeUnderWay = 0; // the start of each play() not settled yet; of a change of item announced
 
     // Whether a play is under way (see above), forgetting those past PLAY_SETTLES.
@@ -1458,6 +1467,7 @@
         }
         lookForLeftover();
         checkStaleOutcome();
+        countStaleLetGo();
     }
 
     function isStale(pm) {
@@ -1480,6 +1490,35 @@
         staleRepairs++;
         applied('stale-player', what);
         return true;
+    }
+
+    // playbackManager's playbackstop naming a next item (onPlaybackChanging's, the one that leaves the leftover): the
+    // player it names, current with nothing loaded, let go if it doesn't play that item's media type.
+    function stoppedForAnother(pm, info) {
+        var player = info.player;
+        try {
+            if (!info.nextMediaType || pm._currentPlayer !== player || !isStale(pm) || player.canPlayMediaType(info.nextMediaType)) {
+                return;
+            }
+        } catch (e) {
+            return; // nothing to tell by: left to the looks
+        }
+        pm._currentPlayer = null;
+        staleLetGo = { pm: pm, player: player };
+    }
+
+    // The change a player was let go at is over: it has landed (no play under way), or (over) another play begins.
+    // Counted if no player is current then, Jellyfin having left it there (the new item in the app's own player, or not
+    // played at all), unless Jellyfin has stopped since (see the playbackstop listener).
+    function countStaleLetGo(over) {
+        var l = staleLetGo;
+        if (!l || (!over && playUnderWay())) {
+            return;
+        }
+        staleLetGo = null;
+        if (!l.pm._currentPlayer) {
+            applied('stale-player', 'stopped for another player (' + (l.player.name || l.player.id || 'player') + ')');
+        }
     }
 
     function audioPlaying(pm) {
@@ -1534,6 +1573,7 @@
             if (checking('stale-player')) {
                 noteInterruption(pm, options);
             }
+            countStaleLetGo(true);
             if (!playUnderWay()) {
                 clearLeftover(pm, 'before play'); // during another play, its change of item is what looks like one
             }
@@ -1556,8 +1596,9 @@
             }, settled);
         }, play);
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
-        // asynchronous bitrate detection), and it announces that stop: look then. Played by id, the item wasn't at hand
-        // in play(): the stop also says what plays next. A stop that names a next item starts a change of item.
+        // asynchronous bitrate detection), and it announces that stop: let go then (switched on), or look. Played by id,
+        // the item wasn't at hand in play(): the stop also says what plays next. A stop that names a next item starts a
+        // change of item.
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             if (staleCheck && info && info.player === staleCheck.player && info.nextMediaType === 'Video') {
                 staleCheck.video = true;
@@ -1565,6 +1606,11 @@
             if (info && info.nextItem) {
                 changeUnderWay = Date.now();
                 capPlay();
+                if (fixing('stale-player')) {
+                    stoppedForAnother(pm, info);
+                }
+            } else {
+                staleLetGo = null; // Jellyfin stopped (a Stop meanwhile, say), which lets go by itself: not counted
             }
             lookForLeftover();
         });
@@ -5717,8 +5763,9 @@
     // failed play's cleanup of the player it failed in (playAfterBitrateDetect, for an item not from the server or a
     // book). In a gap it would hold the next item and, Jellyfin hearing no stop from a player holding nothing, be taken
     // for the bug. One exception: with no player current, a stop naming the player the gap or move began from is the
-    // user's. A player let go as onPlaybackChanging's stop leaves it current with nothing loaded (DogEar lets its own go
-    // there) is let go without a playerchange, so the now-playing bar's Stop still names it.
+    // user's. A player let go as onPlaybackChanging's stop leaves it current with nothing loaded (stale-player lets
+    // Jellyfin's go there in the Android app, DogEar its own) is let go without a playerchange, so the now-playing bar's
+    // Stop still names it.
     // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
     // ExoPlayer: getPlaylist) moves on by itself, and only those players' plays are wrapped. Another plugin's player that
     // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
