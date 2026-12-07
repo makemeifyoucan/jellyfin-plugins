@@ -35,8 +35,9 @@
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
         hub.seek = hub.setRate = hub.setGain = function () {};
-        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = function () { return false; };
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = function () { return false; };
         hub.contextState = function () { return 'none'; };
+        hub.lastStop = function () { return 0; };
     }
 
     function jellyfin(part) {
@@ -54,18 +55,15 @@
     var state = {
         detail: null,          // BookDetailDto of the book currently playing / shown in the player
         itemId: null,          // file item id playing
-        fileIndex: 0,
-        pos: 0,                // ticks inside current file
+        fileIndex: 0,          // the place last known in the book (see place): a file of it,
+        pos: 0,                // and the ticks into that file
         paused: true,
         playing: false,        // something from a book is loaded in the player
-        seekTarget: null,      // book ticks a seek is going to (null: none)
-        lastSeekAt: 0,         // when the last seek was made
-        switching: null,       // {at, target}: a change of file or book on its way (see look)
+        planned: null,         // {at, file, same, placed, over}: the last start playBook asked for (see planPending)
         resolving: false,      // the playing file's book is being loaded
-        stopAsked: 0,          // when playback stopped with nothing to play next (see look)
-        creditsAllowed: null,  // {book, index, at}: a credits chapter the listener picked on purpose
+        creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        endedBook: null,       // book id whose last file the element played to its end (the book's end, see onStopped)
+        endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
         resolveFailed: null    // {id, at}: the playing file whose book couldn't be loaded (retryResolve)
     };
@@ -305,14 +303,16 @@
     }
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, a speed picked in Jellyfin's own
-    // controls, a file played to its end, and its diagnostics. Once jellyfin-web has made it (ready), its playback
-    // events are hooked.
+    // controls, a file played to its end, how a start went, a seek landed, and its diagnostics. Once jellyfin-web has
+    // made it (ready), its playback events are hooked.
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             return cfg && state.detail && fileIndexOf(playingId()) >= 0 ? rewindSeconds(awayMs) : 0;
         };
         hub.rateChosen = onRateChosen;
         hub.ended = onFileEnded;
+        hub.started = onStarted;
+        hub.seeked = onSeeked;
         hub.log = diag;
         hub.ready = function () {
             hookPlayer();
@@ -378,7 +378,7 @@
         onPlayer('play pause ended stalled emptied waiting', function (a, name) {
             diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: playingId(), webAudio: hub.contextState() + (hub.boostOn() ? ', boost on' : '') });
         });
-        onPlayer('seeked playing pause emptied', function (a, name) { responded(name); });
+        onPlayer('seeked pause emptied', function (a, name) { responded(name); });
         onPlayer('error', function (a) {
             var err = a.error;
             diag('audio error', { code: err && err.code, kind: err && MEDIA_ERRORS[err.code], msg: err && err.message, item: playingId() });
@@ -420,17 +420,10 @@
         }
         var a = audioEl();
         if (!a) {
-            if (state.playing || state.itemId) {
-                // Between two files the player holds nothing for a moment (Jellyfin asks the server how to stream the
-                // next one). Jellyfin named what plays next (or playBook did): wait for it, however long it takes to
-                // start, unless it stopped since with nothing to play next (hookPlaybackEvents).
-                if (state.switching && state.stopAsked < state.switching.at && notYet(state.switching.at + 20000)) {
-                    return;
-                }
-                state.stopAsked = 0;
-                state.switching = null;
-                state.playing = false;
-                state.paused = true;
+            // A stop is handled as Jellyfin stops (hookPlaybackEvents). Between two files the player holds nothing for
+            // a moment (Jellyfin asks the server how to stream the next one): a switch on its way. Empty otherwise, it
+            // stopped without a word (the safety net).
+            if (!switching()) {
                 onStopped();
             }
             return;
@@ -469,8 +462,8 @@
                     return loadDetail(bookId, true).then(function (d) {
                         if (state.itemId === id) {
                             state.detail = d;
-                            state.pos = 0; // not the last book's, in a file of the same index
-                            locateFile(id);
+                            state.fileIndex = Math.max(0, fileIndexOf(id));
+                            state.pos = 0; // not the last book's place, should the player let go of the file unread
                             state.playing = true;
                             applySavedRate();
                             applySavedBoost();
@@ -487,7 +480,6 @@
                 });
                 return;
             }
-            locateFile(id);
             applySavedRate();
             applySavedBoost();
         }
@@ -497,28 +489,24 @@
         }
 
         state.playing = true;
-        // Until the player has switched to the file playBook planned, the old one is still loaded: reading it back would
-        // undo the planned position, and acting on it (credits, the end, the sleep timer) would act on the wrong place.
-        var sw = state.switching;
-        if (sw) {
-            if (id !== sw.target && notYet(sw.at + 20000)) {
-                render();
-                return;
-            }
-            state.switching = null;
+        // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
+        // planned once known (place), and acting on the old one (credits, the end, the sleep timer) would act on the
+        // wrong place.
+        if (planPending()) {
+            render();
+            return;
         }
-        locateFile(id);
+        if (seekLandedInPlan) {
+            seekLandedInPlan = false;
+            sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
+        }
         var wasPaused = state.paused, resumed = wasPaused && !a.paused;
         state.paused = a.paused;
         if (!wasPaused && a.paused) {
             pauseSleep();
         } else if (resumed) {
             resumeSleep();
-        }
-
-        state.pos = livePos();
-        if (resumed) {
-            bedtimeSleep(); // once the position is the book's ("end of chapter" is this chapter's end)
+            bedtimeSleep();
         }
 
         checkSleep();
@@ -526,17 +514,78 @@
         render();
     }
 
+    // Whether a start playBook asked for is still on its way: while the server works out where it starts (20 s at
+    // most), then until its first file plays, as long as player.js says the change is under way (changing). A start in
+    // the file playing (a bookmark, a place in it) is on its way for as long as the change is: the old stream plays on
+    // meanwhile, until Jellyfin has the server's answer for the new one. A Stop since (Jellyfin's too: player.js tells)
+    // has ended it.
+    function planPending() {
+        var p = state.planned;
+        if (p && !p.over && hub.lastStop() <= p.at
+            && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
+            return true;
+        }
+        if (p) {
+            p.over = true; // once over it stays so (a later change of item isn't this start's)
+        }
+        return false;
+    }
+
+    // Whether that start is on its way with its place known: from the place it was asked for, in the book loaded, or
+    // from the server's answer (playBook). Where the book is then is that place, not the old stream's (place).
+    function planPlaced() {
+        return planPending() && !!state.planned.placed;
+    }
+
+    // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
+    // at once. Its plan, should the server answer afterwards, isn't played (playBook). A play of it already on its way
+    // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
+    // reached.
+    function dropPlan(bookId) {
+        var p = state.planned;
+        if (planPending() && (!bookId || p.book === normId(bookId))) {
+            p.over = true;
+            p.dropped = Date.now();
+        }
+    }
+
+    // jellyfin-web plays what it was asked even after a Stop (a play on its way waits for the server's word on how to
+    // stream the file, and nothing cancels it). The player refuses such a play (see "a stop between two items" in
+    // player.js), once it watches playbackManager (from its first play in the page); a start DogEar dropped that lands
+    // all the same, within the 20 s such a play can take, is stopped: one the book's end dropped without a Stop
+    // (bookEnded), or the page's first.
+    function stopDropped() {
+        var p = state.planned;
+        if (p && p.dropped && Date.now() - p.dropped < 20000 && p.file && playingId() === p.file) {
+            p.dropped = 0;
+            diag('start after it was dropped: stopped');
+            askStop();
+        }
+    }
+
+    // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
+    // settles, and from a stop that names a next item until playbackstart, playbackcancelled, playbackerror or a Stop
+    // that ends it; looked at again when it gives up at the latest).
+    function changing() {
+        return notYet(hub.changing());
+    }
+
+    // A change of file or book on its way: DogEar's (playBook), or Jellyfin's while the book plays here (the next file,
+    // an item replacing it). The player holds the old file, or nothing, until the new one plays.
+    function switching() {
+        return planPending() || (!!(state.playing || state.itemId) && changing());
+    }
+
     // ------------------------------------------------------------------ when to look at the player
 
     // The player is looked at when something happens to the element (a file loaded or emptied, play, pause, a seek, a
-    // speed change, the end) or to Jellyfin's playback (a start, a stop), and at the next moment that matters: each check
-    // that waits names its moment (notYet), and nextMoment adds the timer's and the book's (the next chapter, the sleep
-    // timer's end, the book's end, the up-next countdown). While credits are skipped the book ends where its end credits
-    // start (that moment); otherwise its end is Jellyfin's stop at the end of its last file. While the player
-    // is open its time is shown each second of the stream (timeupdate). A slow check stays as a safety net, should an
-    // event be missed.
+    // speed change, the end) or to Jellyfin's playback (a start, a stop, a start that failed), and at the next moment
+    // that matters: each check that waits names its moment (notYet), and nextMoment adds the timer's and the book's
+    // (the next chapter, the sleep timer's end, the book's end, the up-next countdown). While credits are skipped the
+    // book ends where its end credits start (that moment); otherwise its end is Jellyfin's stop at the end of its last
+    // file. While the player is open its time is shown each second of the stream (timeupdate). A slow check stays as a
+    // safety net, should an event be missed.
     var SAFETY_MS = 10000;
-    var SEEK_SETTLE_MS = 2500; // right after a seek the element can still report the old position
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
     var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
@@ -574,28 +623,55 @@
         tickSoon();
     });
 
-    // Jellyfin's own word on playback, sent as the player stops. Between two files, and when a new item replaces the
-    // playing one, it names the next item (playbackmanager.js, onPlaybackStopped and onPlaybackChanging): a switch,
-    // waited for (see look). A stop with nothing to play next here (its Stop, the end of the queue, an error, or
-    // something DogEar's player doesn't play) is a stop.
+    // Jellyfin's own word on playback, sent as the player stops: whether something plays next (playbackmanager.js,
+    // onPlaybackStopped and onPlaybackChanging). Something DogEar's player plays (the book's next file, or an item that
+    // replaces the playing one) is a switch: look waits for it while player.js says the change is under way, and looks
+    // again as it starts or fails (a Stop before the book's next file plays comes as a stop: player.js has jellyfin-web
+    // stop, and keeps the file from playing, see "a stop between two items" there). Nothing to play next here (Stop,
+    // the end of the queue, an error, or something DogEar's player doesn't play) is the book's stop, handled at once,
+    // with what the player said of the file's end just before it stopped (onFileEnded). Either way, when what plays
+    // next isn't one of the book's files (queuedAfter), the book's end only marks it finished: that item follows it,
+    // not the next book of the series. (When another player takes the next item, jellyfin-web sends this stop again as
+    // it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
         var events = jellyfin('events') || window.Events;
         if (!events) {
             return;
         }
-        events.on(pm, 'playbackstart', tickSoon);
+        ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
+            events.on(pm, type, tickSoon);
+        });
+        events.on(pm, 'playbackstart', stopDropped);
         events.on(pm, 'playbackstop', function (e, info) {
-            var player = hub.player, next = info && info.nextItem;
+            var player = hub.player;
             if (player && info && info.player && info.player !== player) {
                 return; // another player's (a video, music, a cast)
             }
-            if (next && next.Id && (!player || player.canPlayItem(next))) {
-                state.switching = state.switching || { at: Date.now(), target: normId(next.Id) };
-            } else {
-                state.stopAsked = Date.now();
+            var queued = queuedAfter(info);
+            if (!nextHere(info)) {
+                onStopped(queued);
+            } else if (queued && bookOver()) {
+                bookEnded(true); // it plays here (another book's file): the book that ended is only marked finished
             }
+            state.endedBook = null; // the end the player told of belongs to this stop
             tickSoon();
         });
+    }
+
+    // What Jellyfin plays next on DogEar's player, as its stop names it: null when nothing, or another player's item.
+    function nextHere(info) {
+        var next = info && info.nextItem, player = hub.player;
+        return next && next.Id && (!player || player.canPlayItem(next)) ? next : null;
+    }
+
+    // Whether what Jellyfin plays next, as its stop names it, isn't one of the book's files: an item added to its queue
+    // by hand (Add to queue, Play next; DogEar's own Play queues only the book's files), or one started in the book's
+    // place. A video, music or another book, it follows the book whichever player takes it (a video only when the user
+    // has Jellyfin play the next episode automatically; otherwise Jellyfin stops there, and so does DogEar: what comes
+    // after the book was the user's choice).
+    function queuedAfter(info) {
+        var next = info && info.nextItem;
+        return !!(next && next.Id && fileIndexOf(normId(next.Id)) < 0);
     }
 
     function scheduleWake() {
@@ -679,15 +755,52 @@
         return f ? f.BookStartTicks : 0;
     }
 
+    // Where the player DogEar follows is in the book at this moment: a file of the loaded book and the ticks into it.
+    // The book's file playing here: where the player is in it (hub.position: right at any moment for every kind of
+    // stream, and where a seek goes from the moment it is asked). The book playing on the device controlled from here:
+    // its last report, moved on at its speed since. Otherwise the place last known (state.fileIndex and state.pos): the
+    // start playBook planned, while it is on its way with its place known (planPlaced: the old stream plays on
+    // meanwhile); the end of a file played to its end, until the next one plays (onFileEnded); else where the player was
+    // when last read, kept at each reading for when it lets go of the file.
+    function place() {
+        var at = null;
+        if (remoteOn()) {
+            at = placeAt(movedOn(remote.last, remote.got));
+        } else {
+            var i = fileIndexOf(playingId());
+            if (i >= 0 && !planPlaced()) {
+                at = { file: i, pos: filePos(i) };
+            }
+        }
+        if (at) {
+            state.fileIndex = at.file;
+            state.pos = at.pos;
+        }
+        return { file: state.fileIndex, pos: state.pos };
+    }
+
+    // The file and position a book position is at (kept short of the book's end, inBook).
+    function placeAt(bookTicks) {
+        var t = inBook(bookTicks), i = indexAt(state.detail.Files, t);
+        return { file: i, pos: t - fileStart(i) };
+    }
+
+    // Where the player is in the book's file playing (its index), within the file's length.
+    function filePos(i) {
+        var len = state.detail.Files[i].RuntimeTicks, pos = Math.max(0, hub.position() || 0);
+        return len > 0 ? Math.min(pos, len) : pos;
+    }
+
     function bookPos() {
-        return fileStart(state.fileIndex) + state.pos;
+        var at = place();
+        return fileStart(at.file) + at.pos;
     }
 
     function currentChapter() {
-        var list = chapters(), found = null;
+        var list = chapters(), at = place(), found = null;
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
-            if (c.FileIndex < state.fileIndex || (c.FileIndex === state.fileIndex && c.StartTicks <= state.pos + 5000)) {
+            if (c.FileIndex < at.file || (c.FileIndex === at.file && c.StartTicks <= at.pos + 5000)) {
                 found = c;
             } else {
                 break;
@@ -703,57 +816,49 @@
         return audioEl() ? hub.rate() : 1;
     }
 
-    // Where the player is in the file playing (it knows, for every kind of stream).
-    function livePos() {
-        return inFile(hub.position() || 0);
-    }
-
-    // A position within the playing file.
-    function inFile(pos) {
-        var f = state.detail && state.detail.Files[state.fileIndex];
-        return f && f.RuntimeTicks > 0 ? Math.max(0, Math.min(pos, f.RuntimeTicks)) : Math.max(0, pos);
-    }
-
-    // The player played a file to its end (hub.ended, before it stops: Jellyfin then goes on to the next file or stops).
-    // A file played to its end counts as heard to its end (the chapter ticks, the player's time), and the book's last
-    // file ends the book (onStopped), even short of the length Jellyfin measured: a VBR file's real length can fall a
-    // minute or more short of it. The player tells a stream cut short (a transcode stopped, the server restarting) from
-    // the end of the file, as the server does (PlaybackMonitor.LastFileEndTicks): that one ends nothing.
+    // The player played a file to its end (hub.ended, just before it stops: Jellyfin then goes on to the next file or
+    // stops, see hookPlaybackEvents). A file played to its end counts as heard to its end (the chapter ticks, the
+    // player's time), and the book's last file ends the book (bookOver), even short of the length Jellyfin measured: a
+    // VBR file's real length can fall a minute or more short of it. The player tells a stream cut short (a transcode
+    // stopped, the server restarting) from the end of the file, as the server does (PlaybackMonitor.LastFileEndTicks):
+    // that one ends nothing.
     function onFileEnded(info) {
         var d = state.detail, i = fileIndexOf(normId(info.itemId)), f = d && d.Files[i];
         state.endedBook = null;
         if (!f || !info.full) {
             return;
         }
-        if (i === state.fileIndex && f.RuntimeTicks > 0) {
-            state.pos = f.RuntimeTicks;
+        if (f.RuntimeTicks > 0 && !planPlaced()) {
+            state.fileIndex = i;
+            state.pos = f.RuntimeTicks; // the place kept until the next file plays (a start planned meanwhile wins)
         }
         if (i === d.Files.length - 1) {
             state.endedBook = d.Book.Id;
         }
     }
     onPlayer('playing', function () {
-        state.endedBook = null; // playing again
+        state.endedBook = null; // playing again: the stop after that end has gone by, even one never heard
     });
 
-    onPlayer('seeking', function () {
-        state.lastSeekAt = Date.now();
-        // Where it lands in the book (the player's position is already the new one); see checkSleep.
-        var i = fileIndexOf(playingId()), at = hub.position();
-        state.seekTarget = i >= 0 && at != null ? fileStart(i) + at : null;
-    });
+    // A seek landed (hub.seeked): the element's own in direct play, a transcode's new stream from there. From the moment
+    // it was asked the player was already where it went (hub.position), and so the checks were; the landing is what
+    // "End of chapter" waits for (checkSleep): a jump that got past its end moves it (sleepJumped). Called from inside the
+    // player (a transcode's new stream being set up): the rest is for the look it brings straight after, at the place
+    // landed. That look ends the book at skipped end credits even when no look came while the seek was on its way: the
+    // Next of a device controlling this one is a seek to their start (nextChapter). A seek that lands while a start
+    // playBook planned is on its way (one in the file playing: the plan's new stream can be sought before it starts) is
+    // a jump too, tested once that start has played (look), where the player is then.
+    var seekLandedInPlan = false;
 
-    // The position now, for an action that needs it. Only the position: a pause or a resume is look's to see (the sleep
-    // timer and bedtime act on the change).
-    function syncNow() {
-        if (remoteOn()) {
-            remoteSync();
-            return;
+    function onSeeked() {
+        if (!remoteOn() && fileIndexOf(playingId()) >= 0) {
+            if (planPending()) {
+                seekLandedInPlan = true;
+            } else {
+                sleepJumped();
+            }
         }
-        if (audioEl() && state.detail && playingId() === state.itemId) {
-            locateFile(state.itemId);
-            state.pos = livePos();
-        }
+        tickSoon();
     }
 
     // The loaded book's files by item id (normalized), built once per book: the player looks a file up on every event.
@@ -779,29 +884,32 @@
         return i === undefined ? -1 : i;
     }
 
-    // The file playing now. Another file than the one the position was read in starts from its beginning as far as is
-    // known, until its position is read: what is drawn before that (the new file's speed redraws the player) would
-    // otherwise put the listener as far into it as they were into the last one, and tick the chapter just begun.
-    // A planned start (playBook) sets the file and the position together, so its file is no change here.
-    function locateFile(id) {
-        var i = fileIndexOf(id);
-        if (i >= 0 && i !== state.fileIndex) {
-            state.fileIndex = i;
-            state.pos = 0;
-        }
-    }
-
     // Within this of a file's end it counts as finished (the server's ResumeCalculator.EndToleranceTicks).
     var END_TOLERANCE_TICKS = 3 * TICKS;
 
-    function onStopped() {
-        hideUpNext();
+    // Whether the book is at its end as its file stops on this device: the file look last saw (state.itemId) is one of
+    // its files (not so for a book shown from another device, or for the last book while a new one's file is looked up),
+    // and the player played its last file to the end just before (endedBook), or it stopped within the end tolerance.
+    function bookOver() {
         var d = state.detail;
-        if (d && (state.endedBook === d.Book.Id || bookPos() >= d.Book.DurationTicks - END_TOLERANCE_TICKS)) {
-            bookEnded(); // played to the very end
+        return fileIndexOf(state.itemId) >= 0 && !remoteOn() && (state.endedBook === d.Book.Id || bookPos() >= d.Book.DurationTicks - END_TOLERANCE_TICKS);
+    }
+
+    // The book stopped, with nothing to play next here: as Jellyfin stopped (hookPlaybackEvents), or found by look (an
+    // empty player, no change under way). queued: another player plays what Jellyfin queued after it (queuedAfter).
+    function onStopped(queued) {
+        if (remoteOn() || (!state.playing && !state.itemId)) {
+            return; // no book played on this device (the one shown can be another device's), or its stop was handled
+        }
+        state.playing = false;
+        state.paused = true;
+        hideUpNext();
+        if (bookOver()) {
+            bookEnded(queued); // played to the very end
         }
         state.endedBook = null;
         state.itemId = null;
+        seekLandedInPlan = false; // a jump to test once a start plays: none will, here
         clearSleep();
         render();
         updateBar();
@@ -839,7 +947,7 @@
             return credits;
         }
         var last = d.Files.length - 1, len = audioEl() ? hub.fileLength() : 0;
-        if (state.fileIndex === last && len > 0 && playingId() === normId(d.Files[last].ItemId)) {
+        if (place().file === last && len > 0 && playingId() === normId(d.Files[last].ItemId)) {
             return fileStart(last) + len;
         }
         return d.Book.DurationTicks;
@@ -866,19 +974,34 @@
         return at;
     }
 
+    // The credits chapter picked on purpose, as long as it holds (null once it doesn't): it plays until the position is
+    // in a chapter that isn't credits, other than a moment before the one picked (a stream from its start can begin at
+    // the frame before, a transcode's). Where the book plays each look keeps it (checkCreditsAndUpNext), paused too;
+    // on a device that controls another, where look doesn't run, each second's watch does (watchRemote), at the
+    // position reported from there. Next keeps it first, on either: it can come before them.
+    function creditsPick(d) {
+        var allowed = state.creditsAllowed, pick = allowed && chapters()[allowed.index];
+        var c = currentChapter(), pos = bookPos();
+        var early = !!pick && pos < pick.BookStartTicks && pos >= pick.BookStartTicks - TICKS;
+        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !early))) {
+            state.creditsAllowed = null;
+        }
+        return state.creditsAllowed;
+    }
+
     // Credits skipped, and "Up next" in the book's last seconds. While credits are skipped the book ends where its end
     // credits start: it is marked finished there, then the next book starts or playback stops. Otherwise it ends with
     // its last file, end credits included (the stop there, onStopped).
     function checkCreditsAndUpNext() {
         var d = state.detail;
-        if (!d || state.paused || notYet(state.lastSeekAt + SEEK_SETTLE_MS)) {
-            return; // right after a seek the position can still be the old one
+        if (!d) {
+            return;
+        }
+        var allowed = creditsPick(d); // paused too: a seek can take the position out of the pick
+        if (state.paused) {
+            return;
         }
         var c = currentChapter(), pos = bookPos();
-        var allowed = state.creditsAllowed;
-        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !notYet(allowed.at + 3000)))) {
-            state.creditsAllowed = allowed = null;
-        }
         var credits = skippedCreditsStart(d) >= 0, m = endMoments(d);
         if (pos < m.reset) {
             state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
@@ -920,18 +1043,21 @@
     }
 
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
-    // finished, then start the next book of the series if there is one. If it still plays (at the end credits), with no
-    // next book, playback stops there. (The server doesn't let Jellyfin's stop report that follows reopen it, see
-    // BookService.JustFinished.)
-    function bookEnded() {
+    // finished, then start the next book of the series if there is one. If it still plays (at the end credits, not at
+    // its stop: onStopped), with no next book, playback stops there, unless a start of another book is on its way (it
+    // replaces the book, and a Stop would stop it too). queued: at its stop, Jellyfin goes on to an item that isn't one
+    // of its files (queuedAfter), which plays instead: the book is only marked finished. (The server doesn't let
+    // Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
+    function bookEnded(queued) {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
             return;
         }
         state.endHandledFor = d.Book.Id;
-        var next = autoNext(d);
+        dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
+        var next = queued ? null : autoNext(d);
         hideUpNext();
-        if (!next && audioEl()) {
+        if (!next && !queued && state.playing && audioEl() && !planPending()) {
             askStop();
             toast('Finished: ' + d.Book.Title);
         }
@@ -949,7 +1075,7 @@
     // Jellyfin drops those without a word when that connection is closed (phones after sleep, Wi-Fi/mobile switches, the
     // app coming back from the background): the connection is reopened first, and if the server says the device isn't
     // connected, reopened again and the command retried.
-    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop', Unpause: 'unpause' };
+    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop' };
 
     function localPlayer() {
         var pm = playbackManager();
@@ -1011,9 +1137,6 @@
         var pm = localPlayer(), fn = pm && pm[LOCAL_COMMANDS[command]];
         diag('control', { c: command, t: ticks, local: typeof fn === 'function' });
         expectResponse(command);
-        if (command === 'Stop') {
-            state.stopAsked = Date.now(); // a stop, not the gap between two files (look)
-        }
         if (typeof fn === 'function') {
             try {
                 fn.apply(pm, command === 'Seek' ? [ticks] : []);
@@ -1028,7 +1151,7 @@
     // ---- how long the player takes to respond: logged, and reported when it's slow
 
     var SLOW_MS = 3000;
-    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'], Unpause: ['playing'] };
+    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'] };
     var awaiting = null; // {command, at}
 
     function expectResponse(command) {
@@ -1055,7 +1178,8 @@
     }
 
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
-    // stop on phones) are worked around in player.js (see "Jellyfin's bugs" there), which also wraps pm.play.
+    // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
+    // bugs" there), which also wraps playbackManager's play, stop, nextTrack, previousTrack and setCurrentPlaylistItem.
     function startLocally(pm, plan) {
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
@@ -1067,13 +1191,18 @@
         }
     }
 
-    // A few seconds after Play, check that the book really started; retry once, then report.
-    var playToken = 0;
+    // A start playBook asked for, from its plan until the player has told how it went (onStarted), a minute at most:
+    // {plan, retry, ids (the book's files), file (the one it starts in), at, until, loaded, told, started}. One the
+    // listener stopped or paused meanwhile isn't watched.
+    var startWatch = null;
+    var START_MS = 8000, START_WATCH_MS = 60000;
 
-    // Watches the first seconds after Play. Only a book that never reached the player is sent again; one that
-    // arrived but doesn't move gets its audio output woken up; one that was stopped or paused is left alone.
+    // A book that hasn't reached the player 8 s after its plan is sent again once, then reported; but not while
+    // jellyfin-web is still on its way to it (it waits for the server's word on how to stream the file): a start under
+    // way isn't stuck. How a book that reached the player starts is the player's: it wakes the sound path wherever
+    // Android put it to sleep, starts at the next tap a book the Android app refused, and tells DogEar (hub.started).
+    // One there whose start it still hasn't told 8 s on (its stream sends nothing, and no error) is reported.
     function watchStart(plan, retry) {
-        var token = ++playToken;
         if (!plan.ItemIds || !plan.ItemIds.length) {
             return;
         }
@@ -1084,65 +1213,82 @@
             sendDiagnostics('player not loaded');
             return;
         }
-        var startedAt = Date.now(), pressedAt = plan.pressedAt || startedAt, seen = false, t0 = 0, woke = 0;
-        (function poll() {
-            if (token !== playToken) {
-                return; // stopped, or something else was started since
-            }
-            if (!playingHere()) {
-                // Jellyfin sent the book to the device this page controls (Cast to device): it never reaches this
-                // page's element, so sending it again would only restart it there.
-                diag('playing on another device; not watched');
+        var w = startWatch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), file: normId(plan.ItemIds[plan.StartIndex || 0]), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
+        setTimeout(function () { startTimedOut(w); }, START_MS);
+    }
+
+    function startTimedOut(w) {
+        if (startWatch !== w || w.told) {
+            return;
+        }
+        if (hub.lastStop() > w.at) {
+            startWatch = null; // stopped since (Jellyfin's Stop too: the player keeps the start from playing after it)
+            return;
+        }
+        if (!playingHere()) {
+            // Jellyfin sent the book to the device this page controls (Cast to device): it never reaches this page's
+            // player, so sending it again would only restart it there.
+            diag('playing on another device; not watched');
+            startWatch = null;
+            return;
+        }
+        if (playingOneOf(w.ids)) {
+            if (!w.loaded) {
+                w.loaded = true; // there, its start not settled yet: the player tells how it goes
+                setTimeout(function () { startTimedOut(w); }, START_MS);
                 return;
             }
-            var a = audioEl(), loaded = playingOneOf(plan.ItemIds), waited = Date.now() - startedAt;
-            if (loaded && !seen) {
-                seen = true;
-                t0 = a.currentTime || 0;
-            }
-            if (seen && !loaded) {
-                diag('stopped before it got going; no retry');
-                return;
-            }
-            if (loaded && Math.abs((a.currentTime || 0) - t0) > 0.25) {
-                diag('started', { ms: Date.now() - pressedAt });
-                if (Date.now() - pressedAt > SLOW_MS + 1000) {
-                    sendDiagnostics('slow start: ' + Math.round((Date.now() - pressedAt) / 100) / 10 + ' s');
+            diag('loaded, not started', { ms: Date.now() - w.plan.pressedAt, webAudio: hub.contextState() });
+            sendDiagnostics('book loaded but not started');
+            return;
+        }
+        if (w.loaded) {
+            startWatch = null; // there, then gone before it started: stopped, not sent again
+            return;
+        }
+        var underWay = hub.changing() - Date.now();
+        if (underWay > 0) {
+            setTimeout(function () { startTimedOut(w); }, underWay); // until jellyfin-web gives up at the latest
+            return;
+        }
+        diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
+        if (!w.retry.tried) {
+            w.retry.tried = true;
+            w.retry.run().then(function () {
+                if (startWatch === w) {
+                    watchStart(w.plan, w.retry); // unless stopped, paused or replaced meanwhile
                 }
-                return;
-            }
-            if (loaded && a.paused && waited > 1500) {
-                diag('paused before starting', { webAudio: hub.contextState() });
-                wakeSoundPath('paused before starting');
-                return; // the listener (or the system) paused it: their call
-            }
-            if (waited < 8000) {
-                setTimeout(poll, 500);
-                return;
-            }
-            if (!seen) {
-                diag('not started after 8 s', { retry: retry.tried });
-                if (!retry.tried) {
-                    retry.tried = true;
-                    retry.run().then(function () { watchStart(plan, retry); });
-                    return;
-                }
-                toast('Playback didn\'t start on this device. Please try again.');
-                sendDiagnostics('book did not start');
-                return;
-            }
-            // Loaded and "playing" but the clock isn't moving: the audio output is asleep.
-            if (woke < 2) {
-                woke++;
-                diag('loaded but not moving', { webAudio: hub.contextState(), t: a.currentTime });
-                wakeSoundPath('not moving');
-                startedAt = Date.now() - 4000; // look again in 4 s
-                setTimeout(poll, 500);
-                return;
-            }
+            });
+            return;
+        }
+        startWatch = null;
+        toast('Playback didn\'t start on this device. Please try again.');
+        sendDiagnostics('book did not start');
+    }
+
+    // How the watched start went, as the player tells it (hub.started, see tellStart in player.js): timed from Play once
+    // it plays (and reported when slow), and, should Android keep its sound path asleep through the player's wakes, the
+    // listener told. Only a stream of the file it starts in, asked for since, is this start's: not the stream it
+    // replaces (jellyfin-web stops it as it changes items, which interrupts it if it was still starting), nor a stream
+    // change of the file still playing while this start waits for the server.
+    function onStarted(info) {
+        var w = startWatch, id = info && normId(info.itemId);
+        if (!w || id !== w.file || !(info.asked >= w.at) || Date.now() > w.until) {
+            return;
+        }
+        var ms = Date.now() - w.plan.pressedAt;
+        diag('start ' + info.outcome, { ms: ms, webAudio: hub.contextState() });
+        w.told = true;
+        if (info.outcome === 'asleep') {
+            startWatch = null;
             toast('The audio on this device is stuck. Tap play, or reopen the app if it stays silent.');
-            sendDiagnostics('book loaded but not moving');
-        })();
+            sendDiagnostics('book started, sound path asleep');
+        } else if (info.outcome === 'started' && !w.started) {
+            w.started = true;
+            if (ms > SLOW_MS + 1000) {
+                sendDiagnostics('slow start: ' + Math.round(ms / 100) / 10 + ' s');
+            }
+        }
     }
 
     function playBook(bookId, opts) {
@@ -1163,7 +1309,17 @@
             });
             return loadDetail(bookId).then(function () {}, function () { toast('Could not start playback'); });
         }
-        var switching = state.switching = { at: Date.now(), target: null }; // see look
+        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null }; // see planPending
+        startWatch = null; // the last start, if it is still watched, gives way to this one
+        // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
+        var chosen = detailIs(bookId) && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
+        var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
+            : detailIs(bookId) && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks) : null;
+        if (there) {
+            state.fileIndex = there.file;
+            state.pos = there.pos;
+            planned.placed = true;
+        }
         var q = {};
         if (opts.chapterIndex != null) {
             q.chapterIndex = opts.chapterIndex;
@@ -1178,18 +1334,30 @@
         if (pm) {
             q.deliver = false; // we start it here; the server only works out where
         }
-        wakeSoundPath('play pressed'); // while the tap still counts
+        // The player's sound path, wherever Android put it to sleep: woken while the tap still counts (the book plays
+        // only once the server has answered). The player wakes it at every play too.
+        hub.wake('play pressed');
         var pressedAt = Date.now();
+        // Overtaken before the server has answered: by a newer start, by DogEar's Stop or the book's end (dropPlan), or
+        // by a Stop from Jellyfin's own controls or a remote (player.js tells when playbackManager was last asked to
+        // stop).
+        var overtaken = function () {
+            return state.planned !== planned || planned.dropped || hub.lastStop() > pressedAt;
+        };
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
         // The book's details don't depend on the Play request (it changes nothing they show): asked for alongside it.
         var detail = loadDetail(bookId, true);
         detail.catch(function () {});
         return (pm ? send() : viaServer(send)).then(function (plan) {
+            if (overtaken()) {
+                return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
+            }
             if (plan && !plan.Error && plan.ItemIds) {
-                switching.target = normId(plan.ItemIds[plan.StartIndex || 0]);
+                planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
+                planned.same = planned.file === playingId();
             } else {
-                switching.at = 0; // nothing to wait for
+                planned.at = 0; // nothing to wait for
             }
             if (plan && plan.Error) {
                 toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
@@ -1215,20 +1383,24 @@
                 }
             });
             return detail.then(function (d) {
+                if (overtaken()) {
+                    return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), or a Stop
+                }
                 state.detail = d;
                 state.fileIndex = plan.StartIndex || 0;
                 state.pos = plan.StartPositionTicks || 0;
-                state.lastSeekAt = Date.now();
-                state.seekTarget = bookPos();
+                planned.placed = true;
                 var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
-                state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index, at: Date.now() } : null;
+                state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
                 if (opts.chapterIndex != null) {
                     retargetSleep(); // a chapter picked
+                } else {
+                    sleepJumped(); // a start at another place (a seek across files, a bookmark)
                 }
                 render();
             });
         }, function () {
-            switching.at = 0;
+            planned.at = 0;
             toast('Could not start playback');
         });
     }
@@ -1257,18 +1429,20 @@
             remoteDo('seek', { n: targetBookTicks }, { pos: targetBookTicks });
             return;
         }
-        var start = fileStart(state.fileIndex);
-        var f = state.detail.Files[state.fileIndex];
-        if (f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
-            seekInFile(targetBookTicks - start);
+        // While a start is on its way with its place known (planPlaced) the place is where it goes, not the old stream
+        // still playing: a seek then is a new start, as one into another file is.
+        var at = place(), start = fileStart(at.file);
+        var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
+        if (f && !planPlaced() && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
+            seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
+        } else if (credits >= 0 && targetBookTicks >= credits) {
+            bookEnded(); // skipped end credits in another file: a start there would play them until the first look
         } else {
             playBook(state.detail.Book.Id, { bookPositionTicks: targetBookTicks });
         }
     }
 
     function seekInFile(ticks) {
-        state.lastSeekAt = Date.now();
-        state.seekTarget = fileStart(state.fileIndex) + ticks;
         if (audioEl()) {
             if (hub.player.seekable()) {
                 expectResponse('Seek'); // the element's own seek (a transcode gets a new stream instead, with no seeked)
@@ -1277,13 +1451,11 @@
         } else {
             control('Seek', ticks);
         }
-        state.pos = ticks;
+        state.pos = ticks; // the place last known, while the player isn't read (a start on its way, another player)
         render();
     }
 
-    // The chapter and skip commands read the position themselves (syncNow), wherever they are called from.
     function skip(seconds) {
-        syncNow();
         if (remoteDogEar()) {
             remoteDo('skip', { n: seconds }, { pos: Math.max(0, bookPos() + seconds * TICKS) }); // from where it really is there
             return;
@@ -1302,41 +1474,37 @@
             }
             return; // or another book does, still loading here
         }
-        var a = audioEl();
-        if (!a) {
+        if (!audioEl()) {
             if (state.detail) {
                 playBook(state.detail.Book.Id);
             }
             return;
         }
-        if (a.paused) {
-            wakeSoundPath('play pressed');
-            var p = a.play();
-            if (p && p.catch) {
-                p.catch(function () { control('Unpause'); });
-            }
+        // Through the player, as Jellyfin's own controls: it wakes the sound path as the book plays and logs a play the
+        // browser refuses (in the Android app a book whose start was refused plays at the next tap).
+        if (hub.player.paused()) {
+            hub.player.unpause();
         } else {
-            playToken++; // paused on purpose: no start-up retry
-            a.pause();
+            startWatch = null; // paused on purpose: no start-up retry
+            hub.player.pause();
         }
     }
 
     // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
     function goChapter(index, auto) {
-        syncNow(); // the file playing now
         var list = chapters();
         if (!state.detail || index < 0 || index >= list.length) {
             return;
         }
         var c = list[index];
         if (!auto && c.IsCredits) {
-            state.creditsAllowed = { book: state.detail.Book.Id, index: index, at: Date.now() };
+            state.creditsAllowed = { book: state.detail.Book.Id, index: index };
         }
         if (remoteDogEar()) {
             remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
-        if (c.FileIndex === state.fileIndex && audioEl()) {
+        if (c.FileIndex === place().file && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
@@ -1345,7 +1513,6 @@
     }
 
     function prevChapter() {
-        syncNow();
         var c = currentChapter();
         if (!c) {
             return;
@@ -1357,10 +1524,15 @@
     }
 
     function nextChapter() {
-        syncNow();
-        var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = state.detail ? skippedCreditsStart(state.detail) : -1;
+        var d = state.detail;
+        if (!d) {
+            return;
+        }
+        creditsPick(d);
+        var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
         if (next && credits >= 0 && next.BookStartTicks >= credits) {
-            // The end credits, skipped: the book ends there (on the device playing it, at the seek).
+            // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
+            // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked).
             if (remoteDogEar()) {
                 seekBook(credits);
             } else {
@@ -1377,7 +1549,8 @@
             return;
         }
         clearSleep();
-        playToken++; // the listener stopped it: no start-up retry
+        startWatch = null; // the listener stopped it: no start-up retry
+        dropPlan();
         askStop();
         refreshShelfSoon();
     }
@@ -1399,12 +1572,6 @@
     // never on iOS (Web Audio breaks speed and pitch there).
     function boostSupported() {
         return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable());
-    }
-
-    // The player's sound path, where Android put it to sleep (player.js, "the sound path's sleep"): woken before a book
-    // starts, while the tap still counts, and when a start looks frozen. The player itself wakes it at every play.
-    function wakeSoundPath(reason) {
-        return hub.wake(reason);
     }
 
     function setBoost(on, fromTap) {
@@ -1551,7 +1718,6 @@
     function setSleep(option, how) {
         var bedtime = how === 'bedtime';
         if (option === 'chapter') {
-            syncNow(); // the chapter playing now (away from the player, the position is only read at moments that matter)
             if (!currentChapter()) {
                 toast('Sleep timer: no chapter is playing');
                 return;
@@ -1587,7 +1753,7 @@
         }
         if (option === 'chapter') {
             var c = currentChapter();
-            return { mode: 'chapter', book: state.detail.Book.Id, end: chapterEnd(c), at: now };
+            return { mode: 'chapter', book: state.detail.Book.Id, end: chapterEnd(c) };
         }
         var t = { mode: 'time', endAt: now + option * 60000 };
         return state.paused ? Object.assign(t, { left: option * 60000, pausedAt: now }) : t;
@@ -1711,7 +1877,14 @@
         var c = sleep && sleep.mode === 'chapter' && currentChapter();
         if (c) {
             sleep.end = chapterEnd(c);
-            sleep.at = Date.now();
+        }
+    }
+
+    // After a jump (a seek landed, a start at another place): "End of chapter" passed by a jump (Next, a skip, Jellyfin's
+    // own slider), not by listening, ends with the chapter it landed in.
+    function sleepJumped() {
+        if (sleep && sleep.mode === 'chapter' && bookPos() >= sleep.end - TICKS / 2) {
+            retargetSleep();
         }
     }
 
@@ -1752,19 +1925,9 @@
             }
             due = left <= 0;
         } else if (sleep.mode === 'chapter') {
-            if (state.lastSeekAt > sleep.at) {
-                if (notYet(state.lastSeekAt + SEEK_SETTLE_MS)) {
-                    return; // right after a seek the position can still be the old one
-                }
-                sleep.at = Date.now();
-                // Where the jump landed (the player's own jumps, Jellyfin's slider in direct play), else where it is
-                // now: a jump to just before the end that has played past it since still pauses there.
-                var landed = state.seekTarget != null ? state.seekTarget : bookPos();
-                if (landed >= sleep.end - TICKS / 2) {
-                    retargetSleep(); // got past the end by a jump (Next, Jellyfin's own slider), not by listening
-                }
-            }
-            due = bookPos() >= sleep.end - TICKS / 2;
+            // Past the end by listening. A seek on its way counts once it lands, where a jump past the end moves it
+            // (onSeeked): until then the player is already where the seek goes.
+            due = !hub.seeking() && bookPos() >= sleep.end - TICKS / 2;
         }
         if (due) {
             a.pause();
@@ -1821,7 +1984,7 @@
                     prevPress = false;
                     return prevChapter(); // the bar's Previous (see below)
                 }
-                var b = barChapters() && (remoteOn() || isHere(player)) && barChapter();
+                var b = barChapters() && (remoteOn() || isHere(player)) && chapterInto();
                 if (b) {
                     return seekInChapter(b.c, Math.floor(b.c.DurationTicks * percent / 100));
                 }
@@ -1849,6 +2012,10 @@
             };
             pm.seekMs.__abpChapters = true;
         }
+        // Only while the book's file plays or is paused (here, or on the device controlled from here), or DogEar's own
+        // start of another of its files is on its way (planPending: the player holds nothing until it plays). Otherwise,
+        // between two items, a nextTrack is jellyfin-web's own, going on through its queue (onPlaybackStopped), to the
+        // book's next file or to an item queued after the book.
         ['nextTrack', 'previousTrack'].forEach(function (name) {
             var orig = pm[name];
             if (typeof orig !== 'function') {
@@ -1856,7 +2023,7 @@
             }
             pm[name] = function () {
                 prevPress = false;
-                if (chapterNavActive()) {
+                if (chapterNavActive() && (audioEl() || remoteOn() || planPending())) {
                     return name === 'nextTrack' ? nextChapter() : prevChapter();
                 }
                 return orig.apply(pm, arguments);
@@ -2002,21 +2169,21 @@
 
     // jellyfin-web's data for the file playing here again, at the position now (at its speed: fileAtSpeed).
     function sendFilePosition() {
-        var a = audioEl();
+        var a = audioEl(), i = fileIndexOf(playingId());
         if (a && playingId() === normId(nativeInfo.itemId)) {
-            nativeUpdate.call(window.NativeShell, fileAtSpeed(nativeData({ position: Math.round(livePos() / (TICKS / 1000)), isPaused: !!a.paused })));
+            var pos = i >= 0 ? filePos(i) : hub.position() || 0;
+            nativeUpdate.call(window.NativeShell, fileAtSpeed(nativeData({ position: Math.round(pos / (TICKS / 1000)), isPaused: !!a.paused })));
         }
     }
 
     // Writes the chapter into the media controls when it changed, the position jumped from where they would have moved
     // it, the speed changed or playback paused or went on; puts jellyfin-web's own back when they no longer show it.
-    // force: jellyfin-web is writing them now (paused: what it says), so the position is read afresh. Returns whether
-    // they show the chapter.
+    // force: jellyfin-web is writing them now (paused: what it says). Returns whether they show the chapter.
     function syncMediaControls(force, paused) {
         if (!sessionHooked() && !nativeUpdate) {
             return false;
         }
-        var b = controlsChapters() && (force ? barChapter() : chapterInto());
+        var b = controlsChapters() && chapterInto();
         if (!b || !(b.c.DurationTicks > 0)) {
             if (controlsShown) {
                 controlsShown = null;
@@ -2025,7 +2192,7 @@
             return false;
         }
         var r = rate(), p = paused == null ? !!state.paused : paused, s = controlsShown;
-        if (!force && s && (!audioEl() || state.switching)) {
+        if (!force && s && (!audioEl() || switching())) {
             return true; // between two files: left as they are until the next one plays (look waits for it)
         }
         var newChapter = !s || s.c !== b.c; // a book's details loaded again are new chapters too (an edit can rename them)
@@ -2184,7 +2351,6 @@
         if (op === 'play') {
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
         } else if (mine) {
-            syncNow();
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
@@ -2210,18 +2376,15 @@
         return boostSupported() && hub.contextState() !== 'none';
     }
 
-    // What the playing device tells its remotes: which page it is, the book, the position in it (while a seek settles,
-    // where it went, moved on since: what the element will say once it has), pause, speed, voice boost and the sleep
-    // timer.
+    // What the playing device tells its remotes: which page it is, the book, the position in it (where a seek goes, from
+    // the moment it is asked: the player knows), pause, speed, voice boost and the sleep timer.
     function remoteReport() {
         var d = state.detail;
         if (!state.playing || !d || !playingHere()) {
             return { tab: TAB, book: null };
         }
-        var pos = state.seekTarget != null && Date.now() - state.lastSeekAt < SEEK_SETTLE_MS
-            ? movedOn({ pos: state.seekTarget, paused: state.paused, rate: rate() }, state.lastSeekAt) : bookPos();
         return {
-            tab: TAB, book: d.Book.Id, pos: Math.max(0, Math.floor(pos)), paused: !!state.paused, rate: rate(),
+            tab: TAB, book: d.Book.Id, pos: Math.max(0, Math.floor(bookPos())), paused: !!state.paused, rate: rate(),
             boost: boostOn(), boostOk: boostSwitchable(), sleep: sleepReport(sleep)
         };
     }
@@ -2234,7 +2397,7 @@
         if (!ids.length) {
             return;
         }
-        if (state.switching) {
+        if (switching()) {
             reported.owed = reported.owed || !!force;
             return;
         }
@@ -2286,7 +2449,7 @@
     }
 
     // Each second: follows Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there,
-    // keeps its position by Jellyfin's session data, and moves the shown position on.
+    // keeps its position by Jellyfin's session data, moves the shown position on, and keeps a credits pick by it.
     function watchRemote() {
         var p = remotePlayer(), now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
@@ -2312,7 +2475,8 @@
             showRemoteBook(); // its book didn't load: again
         }
         if (remoteOn()) {
-            syncNow();
+            syncRemotePause();
+            creditsPick(state.detail);
             var page = topScreen();
             if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
                 render(); // the time on the open player, the chapter playing on the book's page
@@ -2441,7 +2605,7 @@
     function showRemote() {
         state.playing = true;
         state.itemId = null;
-        syncNow();
+        syncRemotePause();
         render();
     }
 
@@ -2464,13 +2628,12 @@
         });
     }
 
-    // Where the book is on that device now: its last report (or Jellyfin's session data), moved on at its speed since.
-    // And whether it's paused: look doesn't watch a player there.
-    function remoteSync() {
-        var r = remote.last, at = remoteAt(movedOn(r, remote.got));
-        state.paused = !!r.paused;
-        state.fileIndex = at.file;
-        state.pos = at.pos;
+    // Whether the book followed there is paused, as its last report (or Jellyfin's session data) says: look doesn't
+    // watch a player there. Where it is there, place reads at each moment.
+    function syncRemotePause() {
+        if (remoteOn()) {
+            state.paused = !!remote.last.paused;
+        }
     }
 
     // A position, moved on at its speed since it was taken.
@@ -2490,13 +2653,12 @@
             }
             return false;
         }
-        syncNow();
         var before = to.last, got = to.got, sleepAt = to.sleepAt, shown = null;
         if (changes) {
             shown = to.last = Object.assign({}, before, { pos: bookPos() }, changes);
             to.got = Date.now();
             to.sleepAt = 'sleep' in changes ? to.got : sleepAt;
-            syncNow();
+            syncRemotePause();
             render();
         }
         sendRemote(to.id, op, Object.assign({ tab: to.tab, book: state.detail.Book.Id }, data)).then(function (s) {
@@ -2508,17 +2670,11 @@
                 to.last = before;
                 to.got = got;
                 to.sleepAt = sleepAt;
-                syncNow();
+                syncRemotePause();
                 render();
             }
         });
         return true;
-    }
-
-    // The file and position a book position is at.
-    function remoteAt(bookTicks) {
-        var t = inBook(bookTicks), i = indexAt(state.detail.Files, t);
-        return { file: i, pos: t - fileStart(i) };
     }
 
     // The sleep timer to show: this device's, or the controlled device's as it last reported it.
@@ -4210,11 +4366,8 @@
     }
 
     function chapterMenu(d, c, anchor) {
-        var playingThis = playingBook(d.Book.Id);
-        if (playingThis) {
-            syncNow(); // away from the player the position is only read at moments that matter
-        }
-        var here = state.pos, hereInBook = playingThis ? bookPos() : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
+        var playingThis = playingBook(d.Book.Id), at = place();
+        var here = at.pos, hereInBook = playingThis ? fileStart(at.file) + at.pos : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
             { id: 'mark', name: 'Mark listened up to here', icon: 'check' },
@@ -4226,7 +4379,7 @@
                 // Its start moves to where the book is playing, between the chapters around it in the same file (a file's
                 // first chapter starts the file).
                 var prev = d.Chapters[c.Index - 1], next = d.Chapters[c.Index + 1];
-                if (playingThis && state.fileIndex === c.FileIndex && !firstOfFile && here > prev.StartTicks
+                if (playingThis && at.file === c.FileIndex && !firstOfFile && here > prev.StartTicks
                     && here !== c.StartTicks && (!next || next.FileIndex !== c.FileIndex || here < next.StartTicks)) {
                     items.push({ id: 'move', name: 'Move start here', asideText: fmt(hereInBook), icon: 'my_location' });
                 }
@@ -4309,8 +4462,7 @@
 
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
-        syncNow();
-        var d = state.detail, fileIndex = state.fileIndex, at = state.pos, c = currentChapter();
+        var d = state.detail, here = place(), fileIndex = here.file, at = here.pos, c = currentChapter();
         if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
             toast('A chapter already starts here');
             return Promise.resolve();
@@ -4322,7 +4474,7 @@
         }
         return promptDialog({
             title: 'Add chapter here', label: 'Title', submitText: L('Add', 'Add'),
-            description: 'Starts at ' + fmt(bookPos()) + (c ? ', in "' + c.Title + '"' : '') + '.'
+            description: 'Starts at ' + fmt(fileStart(fileIndex) + at) + (c ? ', in "' + c.Title + '"' : '') + '.'
         }).then(function (text) {
             if (text === null) {
                 return null;
@@ -5046,7 +5198,6 @@
             return;
         }
         e.preventDefault();
-        syncNow();
         switch (btn.getAttribute('data-act')) {
             case 'info': openBook(d.Book.Id); break;
             case 'chapters':
@@ -5096,7 +5247,7 @@
         pushBookLinks(items, b);
         if (cfg.IsAdmin) {
             items.push({ divider: true });
-            if (chaptersAreMarks(d) && state.pos > 0) {
+            if (chaptersAreMarks(d) && place().pos > 0) {
                 items.push({ id: 'chapter', name: 'Add chapter here', asideText: fmt(bookPos()), icon: 'playlist_add' });
             }
             items.push({ id: 'edit', name: L('EditMetadata', 'Edit metadata'), icon: 'edit' });
@@ -5175,9 +5326,8 @@
         if (!state.detail) {
             return Promise.resolve();
         }
-        syncNow();
-        var c = currentChapter();
-        return saveBookmark(state.detail, state.fileIndex, state.pos, c ? c.Title + ' @ ' + fmt(bookPos() - c.BookStartTicks) : '');
+        var at = place(), c = currentChapter();
+        return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(fileStart(at.file) + at.pos - c.BookStartTicks) : '');
     }
 
     function saveBookmark(d, fileIndex, positionTicks, note) {
@@ -5232,9 +5382,9 @@
     // fileToo, the file's when the bar doesn't follow the chapter: while another device plays the book, Jellyfin moves
     // its bar only when that device reports (every 10 s or so), so this runs each second.
     function paintBar(fileToo) {
-        var b = barChapters() && barChapter();
-        var f = !b && fileToo && state.detail && state.detail.Files[state.fileIndex];
-        var into = b ? b.into : state.pos, length = b ? b.c.DurationTicks : f ? f.RuntimeTicks : 0;
+        var b = barChapters() && chapterInto(), at = place();
+        var f = !b && fileToo && state.detail && state.detail.Files[at.file];
+        var into = b ? b.into : at.pos, length = b ? b.c.DurationTicks : f ? f.RuntimeTicks : 0;
         if (!b && !(length > 0)) {
             return;
         }
@@ -5251,14 +5401,7 @@
         setText(barNode('time', '.nowPlayingBar .nowPlayingBarCurrentTime'), barText);
     }
 
-    // The chapter playing and how far into it, read from the element now (Jellyfin's bar is ahead of the plugin's
-    // event-driven position away from the player).
-    function barChapter() {
-        syncNow();
-        return chapterInto();
-    }
-
-    // The chapter playing and how far into it, at the position last read.
+    // The chapter playing and how far into it.
     function chapterInto() {
         var c = currentChapter();
         return c ? { c: c, into: Math.max(0, Math.min(c.DurationTicks, bookPos() - c.BookStartTicks)) } : null;
@@ -5295,7 +5438,7 @@
                     if (!c || !ranges || runtime == null || !(c.DurationTicks > 0)) {
                         return fileBuffered.apply(this, arguments);
                     }
-                    var shift = fileStart(state.fileIndex) - c.BookStartTicks, len = c.DurationTicks;
+                    var shift = fileStart(place().file) - c.BookStartTicks, len = c.DurationTicks;
                     var cut = function (t) { return Math.max(0, Math.min(len, t + shift)); };
                     return fileBuffered.call(this, ranges.map(function (r) { return { start: cut(r.start), end: cut(r.end) }; })
                         .filter(function (r) { return r.end > r.start; }), len, position == null ? position : cut(position));

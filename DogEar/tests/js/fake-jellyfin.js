@@ -51,7 +51,13 @@
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
  * resetSubtitleOffset false), getCurrentTicks. options.videoPlayer stands for the Android app's own video player: it
  * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
- * playlist, never becomes current (records: videoPlays).
+ * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
+ * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
+ * holds it until it ends (pm.jellyfinEnded()) or stops, and then names the next item as onPlaybackStopped does
+ * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended.
+ * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
+ * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
+ * PlaylistItemId, given as the queue is set) return nothing.
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -576,8 +582,9 @@ function makePlaybackManager(window, player, options) {
     let sessions = 0;
     const pm = {
         player: null, reports: [], stops: [], stopCalls: 0, streamInfos: [], changes: [], nativeSeeks: [], errors: [], messages: [],
-        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], failedPlays: []
+        playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], jellyfinPlays: [], failedPlays: []
     };
+    let playlistItems = 0;
     // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
     // a fresh page has no such property until then.
     function setCurrent(p) {
@@ -724,10 +731,13 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(pm, 'playbackcancelled');
         return window.Promise.reject(e);
     }
+    // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
+    function takes(item, playOptions) {
+        return player.canPlayMediaType(item.MediaType) && (!player.canPlayItem || player.canPlayItem(item, playOptions || {}));
+    }
     function playAfterBitrateDetect(item, playOptions, onStarted) {
         const startPosition = playOptions.startPositionTicks;
-        // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
-        const mine = player.canPlayMediaType(item.MediaType) && (!player.canPlayItem || player.canPlayItem(item, playOptions));
+        const mine = takes(item, playOptions);
         let promise = window.Promise.resolve();
         if (current) {
             playNextAfterEnded = false;
@@ -739,6 +749,10 @@ function makePlaybackManager(window, player, options) {
                 onStarted();
                 pm.videoPlays.push(item.Id);
             });
+        }
+        if (!mine && own) {
+            // the device profile asked for its play too (a test can hold it, as for this player's)
+            return window.Promise.all([promise, player.getDeviceProfile(item)]).then(() => own.play(item, onStarted));
         }
         if (!mine) {
             return promise.then(() => {
@@ -773,6 +787,9 @@ function makePlaybackManager(window, player, options) {
             .catch(e => { pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) }); });
     }
     function onPlaybackChanging(newItem, samePlayer) {
+        if (current === own) {
+            return own.changing(newItem);
+        }
         const state = getPlayerState();
         const serverId = pm.currentItem(current).ServerId; // throws for a player left current with nothing loaded
         Events.off(player, 'stopped', onPlaybackStopped);
@@ -816,7 +833,18 @@ function makePlaybackManager(window, player, options) {
         if (errorOccurred) {
             pm.messages.push('PlaybackError' + displayErrorCode);
         } else if (nextItem) {
-            later().then(() => pm.nextTrack()); // apiClient.getCurrentUser() first
+            // apiClient.getCurrentUser() first: a video only with the user's EnableNextEpisodeAutoPlay. When another player
+            // takes the next item, a second 'playbackstop' follows, naming the queue's entry ({item, index}), not the item.
+            later().then(() => {
+                if (options.nextEpisodeAutoPlay !== false || info.nextMediaType !== 'Video') {
+                    pm.nextTrack();
+                    if (!takes(nextItem.item, nextItem.item.playOptions)) {
+                        const again = { player, state, nextItem, nextMediaType: info.nextMediaType };
+                        pm.stops.push(again);
+                        Events.trigger(pm, 'playbackstop', [again]);
+                    }
+                }
+            });
         }
     }
     function onPlaybackError(e, error) {
@@ -907,6 +935,76 @@ function makePlaybackManager(window, player, options) {
         Events.on(player, 'stopped', onPlaybackStopped);
         return pm;
     };
+    // ---- Jellyfin's own player (options.jellyfinPlayer)
+    const own = options.jellyfinPlayer ? {
+        name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true, item: null, holds: false, listening: true,
+        play(item, onStarted) {
+            own.item = item;
+            own.holds = true;
+            pm.jellyfinPlays.push(item.Id);
+            onStarted();
+            setCurrent(own);
+            playNextAfterEnded = true;
+            Events.trigger(pm, 'playbackstart', [own, {}]);
+        },
+        stop() {
+            if (own.holds) {
+                own.holds = false;
+                if (own.listening) {
+                    own.stopped();
+                }
+            }
+            return window.Promise.resolve();
+        },
+        // onPlaybackStopped, for this player
+        stopped() {
+            const nextItem = playNextAfterEnded ? nextItemInfo() : null;
+            const info = { player: own, state: {}, nextItem: nextItem ? nextItem.item : null, nextMediaType: nextItem ? nextItem.item.MediaType : null };
+            if (!nextItem) {
+                pm.playlist = [];
+                pm.index = -1;
+            }
+            pm.stops.push(info);
+            Events.trigger(pm, 'playbackstop', [info]);
+            if (!nextItem) {
+                own.item = null;
+                setCurrent(null);
+                return;
+            }
+            later().then(() => {
+                pm.nextTrack();
+                if (takes(nextItem.item, nextItem.item.playOptions)) { // the next item in another player: named again, its queue entry
+                    const again = { player: own, state: {}, nextItem, nextMediaType: info.nextMediaType };
+                    pm.stops.push(again);
+                    Events.trigger(pm, 'playbackstop', [again]);
+                }
+            });
+        },
+        // onPlaybackChanging, for this player
+        changing(newItem) {
+            own.listening = false;
+            return own.stop(true).then(() => {
+                own.item = null;
+                own.listening = true;
+                const info = { player: own, state: {}, nextItem: newItem, nextMediaType: newItem.MediaType };
+                pm.stops.push(info);
+                Events.trigger(pm, 'playbackstop', [info]);
+            });
+        }
+    } : null;
+    pm.jellyfinPlayer = own;
+    pm.jellyfinEnded = function () {
+        own.holds = false;
+        own.stopped();
+    };
+
+    function setPlaylist(items, index) {
+        items.forEach(item => {
+            item.PlaylistItemId = item.PlaylistItemId || 'playlistItem' + (playlistItems++);
+        });
+        pm.playlist = items;
+        pm.index = index;
+    }
     pm.play = function (o) {
         const items = (o.items || o.ids.map(id => (options.library || {})[id])).slice();
         let index = o.startIndex || 0;
@@ -918,15 +1016,14 @@ function makePlaybackManager(window, player, options) {
             return Promise.reject(new Error('nothing to play'));
         }
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
-        return later().then(() => playInternal(first, first.playOptions, () => { pm.playlist = items; pm.index = index; }));
+        return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
     pm.nextTrack = function () {
         const next = nextItemInfo();
         if (next) {
             const playOptions = next.item.playOptions || { fullscreen: true };
-            return playInternal(next.item, playOptions, () => { pm.index = next.index; });
+            playInternal(next.item, playOptions, () => { pm.index = next.index; });
         }
-        return Promise.resolve();
     };
     pm.previousTrack = function () {
         const i = pm.index - 1;
@@ -934,15 +1031,22 @@ function makePlaybackManager(window, player, options) {
         if (i >= 0 && item) {
             const playOptions = item.playOptions || { fullscreen: true };
             playOptions.startPositionTicks = 0;
-            return playInternal(item, playOptions, () => { pm.index = i; });
+            playInternal(item, playOptions, () => { pm.index = i; });
         }
-        return Promise.resolve();
     };
-    pm.stop = function () {
+    pm.setCurrentPlaylistItem = function (playlistItemId) {
+        const i = pm.playlist.findIndex(item => item.PlaylistItemId === playlistItemId);
+        if (i >= 0) {
+            const item = pm.playlist[i];
+            playInternal(item, item.playOptions || { fullscreen: true }, () => { pm.index = i; });
+        }
+    };
+    pm.stop = function (p) {
         pm.stopCalls++;
-        if (current) {
+        p = p || current;
+        if (p) {
             playNextAfterEnded = false;
-            return current.stop(true, true);
+            return p.stop(true, true);
         }
         return Promise.resolve();
     };
