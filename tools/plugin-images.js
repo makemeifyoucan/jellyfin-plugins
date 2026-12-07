@@ -2,7 +2,7 @@
 // Renders tools/plugin-images.html to each plugin's image.png (1280×720), the picture Jellyfin shows for the plugin
 // in Dashboard › Plugins and the Catalog (build.yaml's `image`, published as the manifest's imageUrl).
 //
-//   node tools/plugin-images.js            write DogEar/image.png, WebClientFixes/image.png, HomeLoadProbe/image.png
+//   node tools/plugin-images.js            write each plugin's image.png (DogEar, WebClientFixes, HomeLoadProbe, ServerControlInterface)
 //   node tools/plugin-images.js --guides   the same with the band Jellyfin's cards crop away marked (for checking)
 //
 // Needs Playwright with Chromium (npm i playwright; npx playwright install chromium) and the Inter font for the same
@@ -12,7 +12,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 
 const root = path.resolve(__dirname, '..');
-const plugins = { dogear: 'DogEar', webclientfixes: 'WebClientFixes', homeloadprobe: 'HomeLoadProbe' };
+const plugins = { dogear: 'DogEar', webclientfixes: 'WebClientFixes', homeloadprobe: 'HomeLoadProbe', servercontrolinterface: 'ServerControlInterface' };
 const guides = process.argv.includes('--guides');
 
 (async () => {

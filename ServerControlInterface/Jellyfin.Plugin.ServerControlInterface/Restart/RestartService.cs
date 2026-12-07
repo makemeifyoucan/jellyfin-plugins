@@ -1,0 +1,289 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Session;
+using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Restart;
+
+/// <summary>
+/// One per server start. Gives the start its own id (so a page can tell a restarted server from one that never went
+/// down), records each stop and start in the history, keeps a scheduled restart, and restarts the server.
+/// </summary>
+public sealed class RestartService : IHostedService, IDisposable
+{
+    private static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PlanTick = TimeSpan.FromSeconds(5);
+
+    private readonly ISystemManager _system;
+    private readonly IServerApplicationHost _host;
+    private readonly ISessionManager _sessions;
+    private readonly ITaskManager _tasks;
+    private readonly IPluginManager _plugins;
+    private readonly IHostApplicationLifetime _lifetime;
+    private readonly ILogger<RestartService> _logger;
+    private readonly object _lock = new();
+    private Timer? _timer;
+    private DateTime _lastPlanCheck;
+    private RestartPlan? _plan;
+    private StopRecord? _asked;
+    private int _restarting;
+
+    public RestartService(
+        ISystemManager system,
+        IServerApplicationHost host,
+        ISessionManager sessions,
+        ITaskManager tasks,
+        IPluginManager plugins,
+        IApplicationPaths paths,
+        IHostApplicationLifetime lifetime,
+        ILogger<RestartService> logger)
+    {
+        _system = system;
+        _host = host;
+        _sessions = sessions;
+        _tasks = tasks;
+        _plugins = plugins;
+        _lifetime = lifetime;
+        _logger = logger;
+        History = new RestartHistory(Path.Combine(paths.PluginConfigurationsPath, "ServerControlInterface"), logger);
+    }
+
+    /// <summary>Gets this start's id: a new one each time the server starts, in-process restarts included.</summary>
+    public string BootId { get; } = Guid.NewGuid().ToString("N");
+
+    public DateTime StartedUtc { get; } = DateTime.UtcNow;
+
+    /// <summary>Gets when this start finished (Jellyfin answered requests again), or null while it is starting.</summary>
+    public DateTime? ReadyUtc { get; private set; }
+
+    public RestartHistory History { get; }
+
+    public RestartPlan? Plan
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _plan;
+            }
+        }
+    }
+
+    /// <summary>Gets a value indicating whether the server runs in a container (Docker, Podman), where a shutdown is often followed by a fresh start.</summary>
+    public static bool InContainer =>
+        string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase)
+        || File.Exists("/.dockerenv") || File.Exists("/run/.containerenv");
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _lifetime.ApplicationStopping.Register(OnStopping);
+        _timer = new Timer(_ => OnTick(), null, Tick, Tick);
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+    }
+
+    /// <summary>Restarts the server in a moment (after the answer to the request that asked has gone out).</summary>
+    public void RestartSoon(string? by, string how)
+    {
+        if (Interlocked.Exchange(ref _restarting, 1) == 1)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            _asked = new StopRecord { Kind = "restart", By = by, How = how };
+            _plan = null;
+        }
+
+        _logger.LogInformation("Server Control Interface: restarting ({How}, asked by {By})", how, by ?? "a schedule");
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+            _system.Restart();
+        });
+    }
+
+    public void Schedule(RestartPlan plan)
+    {
+        lock (_lock)
+        {
+            _plan = plan;
+            _lastPlanCheck = DateTime.MinValue; // its first warning goes out at the next tick
+        }
+
+        _logger.LogInformation("Server Control Interface: restart scheduled ({Mode}, {At}, by {By})", plan.Mode, plan.AtUtc, plan.By);
+    }
+
+    public bool Cancel()
+    {
+        lock (_lock)
+        {
+            var had = _plan is not null;
+            _plan = null;
+            return had;
+        }
+    }
+
+    /// <summary>What is happening on the server, for the Restart dialog and the settings page.</summary>
+    public ServerSnapshot Snapshot()
+    {
+        var plugins = _plugins.Plugins;
+        return new ServerSnapshot
+        {
+            BootId = BootId,
+            StartedUtc = StartedUtc,
+            ReadyUtc = ReadyUtc,
+            InContainer = InContainer,
+            PendingRestart = _host.HasPendingRestart,
+            WaitingPlugins = plugins.Where(p => p.Manifest.Status is PluginStatus.Restart or PluginStatus.Deleted)
+                .Select(p => new PluginLine { Name = p.Name, Version = p.Version.ToString(), Status = p.Manifest.Status.ToString() }).ToList(),
+            FailedPlugins = plugins.Where(p => p.Manifest.Status is PluginStatus.Malfunctioned or PluginStatus.NotSupported)
+                .Select(p => new PluginLine { Name = p.Name, Version = p.Version.ToString(), Status = p.Manifest.Status.ToString() }).ToList(),
+            Streams = Playing().Select(s => new StreamLine
+            {
+                User = s.UserName,
+                Device = s.DeviceName,
+                Client = s.Client,
+                Title = Title(s),
+                Paused = s.PlayState?.IsPaused == true,
+                Transcoding = s.TranscodingInfo is { } t && !(t.IsVideoDirect && t.IsAudioDirect)
+            }).ToList(),
+            Tasks = _tasks.ScheduledTasks.Where(t => t.State == TaskState.Running)
+                .Select(t => new TaskLine { Name = t.Name, Progress = t.CurrentProgress }).ToList(),
+            Plan = PlanLine.From(Plan),
+            TypicalSeconds = History.TypicalSeconds,
+            History = History.Entries.Reverse().Take(10).Select(HistoryLine.From).ToList(),
+            CountdownMinutes = Math.Clamp(Plugin.Config.CountdownMinutes, 1, 1440),
+            ViewerMessage = Plugin.Config.ViewerMessage ?? string.Empty
+        };
+    }
+
+    private static string? Title(SessionInfo s)
+    {
+        var item = s.NowPlayingItem;
+        if (item is null)
+        {
+            return null;
+        }
+
+        return string.IsNullOrEmpty(item.SeriesName) ? item.Name : item.SeriesName + " · " + item.Name;
+    }
+
+    private IEnumerable<SessionInfo> Playing() => _sessions.Sessions.Where(s => s.NowPlayingItem is not null);
+
+    private void OnTick()
+    {
+        try
+        {
+            if (ReadyUtc is null && _host.CoreStartupHasCompleted)
+            {
+                OnReady();
+            }
+
+            var now = DateTime.UtcNow;
+            RestartPlan? plan;
+            lock (_lock)
+            {
+                plan = _plan;
+                if (plan is null || ReadyUtc is null || now - _lastPlanCheck < PlanTick)
+                {
+                    return;
+                }
+
+                _lastPlanCheck = now;
+            }
+
+            var step = plan.Next(now, Playing().Any(), _tasks.ScheduledTasks.Any(t => t.State == TaskState.Running));
+            if (step == PlanStep.Warn && plan.AtUtc is { } at)
+            {
+                _ = WarnAsync(plan, $"Jellyfin restarts {RestartPlan.MinutesLeft(now, at)}. {plan.Message}".Trim());
+            }
+            else if (step == PlanStep.Restart && ReferenceEquals(Plan, plan))
+            {
+                RestartSoon(plan.By, plan.Mode.ToString().ToLowerInvariant());
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Server Control Interface: check failed");
+        }
+    }
+
+    private void OnReady()
+    {
+        ReadyUtc = DateTime.UtcNow;
+        var stop = History.TakeStopping();
+        if (stop is null && !History.Existed)
+        {
+            // The plugin's first start on this server: nothing of its own to compare with.
+            History.Add(new RestartEntry { StartedUtc = StartedUtc, ReadyUtc = ReadyUtc.Value, Kind = "first" });
+            return;
+        }
+
+        History.Add(new RestartEntry
+        {
+            StoppedUtc = stop?.AtUtc,
+            StartedUtc = StartedUtc,
+            ReadyUtc = ReadyUtc.Value,
+            Kind = stop?.Kind ?? "unexpected",
+            By = stop?.By,
+            How = stop?.How,
+            FailedPlugins = _plugins.Plugins.Where(p => p.Manifest.Status is PluginStatus.Malfunctioned or PluginStatus.NotSupported)
+                .Select(p => p.Name + " " + p.Version).ToList()
+        });
+    }
+
+    private void OnStopping()
+    {
+        StopRecord record;
+        lock (_lock)
+        {
+            record = _asked ?? new StopRecord();
+        }
+
+        record.AtUtc = DateTime.UtcNow;
+        record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
+        History.WriteStopping(record);
+    }
+
+    private async Task WarnAsync(RestartPlan plan, string text)
+    {
+        var command = new MessageCommand { Header = "Restart", Text = text, TimeoutMs = 15000 };
+        foreach (var session in _sessions.Sessions.Where(s => s.IsActive).ToList())
+        {
+            try
+            {
+                await _sessions.SendMessageCommand(null!, session.Id, command, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // A client that can't show messages (or has just gone) misses the warning; the rest still get it.
+                _logger.LogDebug(ex, "Server Control Interface: couldn't warn {Device}", session.DeviceName);
+            }
+        }
+
+        _logger.LogInformation("Server Control Interface: warned viewers ({Mode}): {Text}", plan.Mode, text);
+    }
+}

@@ -1,0 +1,423 @@
+// The page script (sci.js) in a simulated jellyfin-web (jsdom), against a fake server that restarts: it goes down,
+// answers 503 while it starts, and comes back with a new boot id.
+// Run: node sci.test.js (jsdom from the repository's node_modules)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
+
+const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms = 2000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+        if (fn()) { return true; }
+        await wait(10);
+    }
+    return !!fn();
+}
+
+// Closed only once its pending answers are in: a promise settling into a closed window has no location.
+async function shut(w) {
+    await wait(80);
+    (w.w || w).close();
+}
+
+class Loader extends ResourceLoader {
+    fetch(url) {
+        return url.includes('/ServerControlInterface/sci.js') ? Promise.resolve(Buffer.from(code)) : null;
+    }
+}
+
+function statusOf(server) {
+    return {
+        BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
+        WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
+        Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
+        CountdownMinutes: 7, ViewerMessage: 'Back soon.'
+    };
+}
+
+// A fake Jellyfin: up, down (connection refused), starting (503), then up with a new boot id.
+function makeServer() {
+    return {
+        boot: 'boot-1', state: 'up', admin: true, waiting: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }], failed: [],
+        streams: [], tasks: [], plan: null, typical: 20, history: [], requests: [], restartRequests: 0
+    };
+}
+
+function respond(status, body) {
+    return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
+}
+
+async function open(opts = {}) {
+    const server = opts.server || makeServer();
+    const errors = [];
+    const navigations = [];
+    const vc = new VirtualConsole();
+    vc.on('jsdomError', e => {
+        if (/navigation/i.test(e.message)) { navigations.push(e.message); } else { errors.push(e.message); }
+    });
+    vc.on('error', e => errors.push(String(e)));
+    const query = opts.query || 'v=0.1.0.0&replace=1&card=1&reload=1';
+    const html = `<!DOCTYPE html><html><head><title>Dashboard</title><script defer src="http://srv/ServerControlInterface/sci.js?${query}"></script></head>
+        <body><div id="reactRoot"><div id="dashboardPage"><button id="restart" type="button"><svg data-testid="RestartAltIcon"></svg>Restart</button>
+        <button id="scan" type="button">Scan</button></div></div></body></html>`;
+    const xhrSent = [];
+    const dom = new JSDOM(html, {
+        url: 'http://srv/web/index.html' + (opts.hash === undefined ? '#/dashboard' : opts.hash),
+        runScripts: 'dangerously', resources: new Loader(), pretendToBeVisual: true, virtualConsole: vc,
+        beforeParse(w) {
+            w.SCI_TEST_TIMING = { poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000 };
+            if (opts.session) {
+                w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
+            }
+            w.ApiClient = {
+                accessToken: () => 'tok',
+                getCurrentUserId: () => 'u1',
+                getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
+            };
+            // jellyfin-web's own fetch, as jsdom has none: the fake server.
+            w.fetch = (input, init) => {
+                const url = String(input);
+                const method = (init && init.method) || 'GET';
+                server.requests.push({ method, url, body: init && init.body, auth: init && init.headers && init.headers.Authorization });
+                if (server.state === 'down') {
+                    return Promise.reject(new TypeError('Failed to fetch'));
+                }
+                if (server.state === 'starting') {
+                    return respond(503, {});
+                }
+                if (/\/ServerControlInterface\/Ping/.test(url)) {
+                    return server.noPlugin ? respond(404, {}) : respond(200, { bootId: server.boot, ready: true });
+                }
+                if (/\/System\/Info\/Public/.test(url)) {
+                    return respond(200, { Id: 'x' });
+                }
+                if (/\/ServerControlInterface\/Status/.test(url)) {
+                    const answer = statusOf(server);
+                    return server.statusDelay ? new Promise(r => setTimeout(r, server.statusDelay)).then(() => respond(200, answer)) : respond(200, answer);
+                }
+                if (/\/ServerControlInterface\/Restart/.test(url) && method === 'POST') {
+                    const body = JSON.parse(init.body);
+                    server.lastBody = body;
+                    if (body.Mode === 'now') {
+                        server.restartRequests++;
+                        return respond(204, null);
+                    }
+                    server.plan = { Mode: body.Mode, AtUtc: body.Mode === 'idle' ? null : new Date(Date.now() + 5 * 60000).toISOString(), By: 'admin' };
+                    return respond(200, server.plan);
+                }
+                if (/\/ServerControlInterface\/Restart/.test(url) && method === 'DELETE') {
+                    server.plan = null;
+                    return respond(204, null);
+                }
+                if (/\/System\/Restart/.test(url) && method === 'POST') {
+                    server.restartRequests++;
+                    return respond(204, null);
+                }
+                return respond(404, {});
+            };
+            // XMLHttpRequest's send, recorded (the script keeps the one it finds).
+            w.XMLHttpRequest.prototype.send = function () { xhrSent.push(this); };
+            // A WebSocket that never connects; tests deliver its messages.
+            w.sockets = [];
+            w.WebSocket = class FakeSocket extends w.EventTarget {
+                constructor(url) { super(); this.url = url; w.sockets.push(this); }
+            };
+            w.WebSocket.OPEN = 1;
+        }
+    });
+    const w = dom.window;
+    // Jellyfin's own click handler, at React's root.
+    const reactClicks = [];
+    w.document.getElementById('reactRoot').addEventListener('click', e => reactClicks.push(e.target.id || e.target.tagName));
+    await until(() => w.ServerControlInterface);
+    await until(() => w.ServerControlInterface.state().admin !== null);
+    await wait(30);
+    const card = () => w.document.getElementById('sciCard');
+    const dialog = () => w.document.querySelector('.sciDialog');
+    const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    return { w, doc: w.document, server, errors, navigations, reactClicks, xhrSent, card, dialog, click, dom };
+}
+
+async function restartThrough(t, opts = {}) {
+    const { server, card } = t;
+    // The server takes a moment to go down, then refuses, then starts, then is back with a new boot id.
+    await wait(40);
+    check('restart: card shows shutting down', card() && /restarting/i.test(card().textContent) && /Shutting down/.test(card().textContent), card() && card().textContent);
+    server.state = 'down';
+    await until(() => /offline/i.test(card().querySelector('b').textContent));
+    check('restart: offline stage', /Jellyfin is offline/.test(card().textContent), card().textContent);
+    check('restart: the tab title follows it', /↻ Restarting \d+:\d\d · Jellyfin/.test(t.doc.title), t.doc.title);
+    server.state = 'starting';
+    await until(() => /starting/i.test(card().querySelector('b').textContent));
+    check('restart: starting stage (Jellyfin\'s 503)', /Jellyfin is starting/.test(card().textContent), card().textContent);
+    check('restart: the current step is marked', card().querySelector('[aria-current="step"]').textContent === 'Starting');
+    server.boot = 'boot-2';
+    server.failed = opts.failed || [];
+    server.waiting = [];
+    server.history = [{ Seconds: 23.4, Kind: 'restart', ReadyUtc: new Date().toISOString() }];
+    server.statusDelay = 100;
+    server.state = 'up';
+    await until(() => /back/i.test(card().querySelector('b').textContent));
+    server.statusDelay = 0;
+    check('back: says it is checking the plugins until the server answers, no Done yet', /Checking the plugins/.test(card().textContent) &&
+        !card().querySelector('[data-sci="done"]'), card().textContent);
+    await until(() => !/Checking the plugins/.test(card().textContent));
+}
+
+(async () => {
+    {
+        const t = await open();
+        const { w, doc, server, card, dialog, click, reactClicks } = t;
+        check('load: exposes its API, knows the user is an administrator and the boot id',
+            w.ServerControlInterface.state().admin === true && w.ServerControlInterface.state().knownBoot === 'boot-1', JSON.stringify(w.ServerControlInterface.state()));
+        check('load: sockets are still sockets', new w.WebSocket('ws://srv/socket') instanceof w.WebSocket);
+
+        // Jellyfin's Restart button opens the dialog, and Jellyfin's own handler never sees the click.
+        click(doc.querySelector('#restart svg'));
+        check('button: the dialog opens', !!dialog());
+        check('button: Jellyfin\'s own handler doesn\'t run', reactClicks.length === 0, reactClicks.join());
+        click(doc.getElementById('scan'));
+        check('button: other buttons are untouched', reactClicks.join() === 'scan', reactClicks.join());
+        await until(() => /Waiting for this restart/.test(dialog().textContent));
+        check('dialog: names the plugins waiting for the restart', /DogEar 0\.9\.2\.0/.test(dialog().textContent), dialog().textContent);
+        check('dialog: nobody watching -> Now is picked', dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        check('dialog: the button says what it does', dialog().querySelector('[data-act="go"]').textContent === 'Restart now');
+        check('dialog: the message comes from the settings, hidden for Now',
+            dialog().querySelector('[data-part="message"]').value === 'Back soon.' && dialog().querySelector('[data-part="messageBox"]').hidden);
+        check('dialog: minutes from the settings', dialog().querySelector('[data-part="minutes"]').value === '7');
+        click(dialog().querySelector('[data-mode="countdown"]'));
+        check('dialog: picking a countdown shows the message and names the time', !dialog().querySelector('[data-part="messageBox"]').hidden &&
+            dialog().querySelector('[data-act="go"]').textContent === 'Restart in 7 minutes', dialog().querySelector('[data-act="go"]').textContent);
+        click(dialog().querySelector('[data-mode="now"]'));
+        click(dialog().querySelector('[data-act="go"]'));
+        await until(() => server.restartRequests === 1);
+        const post = server.requests.find(r => r.method === 'POST');
+        check('dialog: Now asks the plugin to restart, signed in', post && /ServerControlInterface\/Restart$/.test(post.url) && post.auth === 'MediaBrowser Token="tok"', JSON.stringify(post));
+        check('dialog: closes', await until(() => !dialog()));
+
+        // A reload during the restart: the browser asks first.
+        await restartThrough(t);
+        check('back: says so, with the server\'s own time', /Jellyfin is back/.test(card().textContent) && /Restarted in 23 seconds/.test(card().textContent), card().textContent);
+        check('back: every plugin loaded', /Every plugin loaded/.test(card().textContent), card().textContent);
+        check('back: reload offered and counting down', /Reloading the page in/.test(card().textContent) && !!card().querySelector('[data-sci="stay"]'));
+        check('back: title', doc.title === '✓ Jellyfin is back', doc.title);
+        await until(() => t.navigations.length > 0, 1000);
+        check('back: the page reloads itself', t.navigations.length === 1, t.navigations.join());
+        check('back: the report is kept for after the reload', JSON.parse(w.sessionStorage.getItem('sci-restart')).phase === 'report');
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(w);
+    }
+    {
+        // During a restart, leaving asks first.
+        const t = await open();
+        t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
+        const ws = new t.w.WebSocket('ws://srv/socket?api_key=tok');
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(30);
+        check('socket: a restart from anywhere is followed', t.card() && /restarting/i.test(t.card().textContent));
+        const before = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(before);
+        check('leaving during a restart: the browser asks first', before.defaultPrevented);
+        // A plugin fails to load: the report says so, in error text.
+        await restartThrough(t, { failed: [{ Name: 'Broken', Version: '1.0.0.0', Status: 'Malfunctioned' }] });
+        check('failed plugin: named', /A plugin failed to load/.test(t.card().textContent) && /Broken 1\.0\.0\.0/.test(t.card().textContent) &&
+            !!t.card().querySelector('li.sciError'), t.card().textContent);
+        check('failed plugin: title warns', /a plugin failed/.test(t.doc.title), t.doc.title);
+        t.click(t.card().querySelector('[data-sci="stay"]'));
+        check('stay: no reload, the report stays', t.navigations.length === 0 && /Broken/.test(t.card().textContent) && !!t.card().querySelector('[data-sci="done"]'));
+        await wait(400);
+        check('stay: a report with a failure doesn\'t go away by itself', !!t.card());
+        t.click(t.card().querySelector('[data-sci="done"]'));
+        check('done: card gone', !t.card() && t.w.sessionStorage.getItem('sci-restart') === null);
+        const after = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(after);
+        check('leaving afterwards: no question', !after.defaultPrevented);
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // Jellyfin's own restart request, sent with XMLHttpRequest (the SDK's axios): held for the dialog.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        let aborted = false;
+        xhr.abort = () => { aborted = true; };
+        xhr.send();
+        check('xhr: held, the dialog opens', t.xhrSent.length === 0 && !!t.dialog());
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        check('xhr: Cancel aborts it, the dialog closes', aborted && !t.dialog() && t.xhrSent.length === 0);
+        const other = new t.w.XMLHttpRequest();
+        other.open('GET', 'http://srv/System/Info');
+        other.send();
+        check('xhr: other requests go straight through', t.xhrSent.length === 1);
+        const again = new t.w.XMLHttpRequest();
+        again.open('POST', 'http://srv/System/Restart');
+        again.send();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        check('xhr: Now lets Jellyfin\'s own request go', t.xhrSent.length === 2 && t.xhrSent[1] === again && t.server.restartRequests === 0);
+
+        // Jellyfin's older ApiClient sends with fetch: held the same way.
+        let settled = null;
+        t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { settled = 'sent ' + r.status; }, e => { settled = e.name; });
+        await wait(20);
+        check('fetch: held, the dialog opens', settled === null && !!t.dialog() && t.server.restartRequests === 0);
+        await until(() => t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => settled !== null);
+        check('fetch: scheduled instead, Jellyfin\'s request is cancelled', settled === 'AbortError' && t.server.restartRequests === 0 && t.server.lastBody.Mode === 'idle', settled);
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent));
+        check('plan: the scheduled restart shows in the corner', /When nobody is watching/.test(t.card().textContent), t.card() && t.card().textContent);
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card());
+        check('plan: Cancel removes it on the server', t.server.plan === null && t.server.requests.some(r => r.method === 'DELETE'));
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // Someone is watching: the dialog picks a warning first, and says what Now would do.
+        const server = makeServer();
+        server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Show · Episode', Transcoding: true }];
+        server.tasks = [{ Name: 'Scan media library', Progress: 60.4 }];
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => /Sam/.test(t.dialog().textContent));
+        check('watching: names who and what', /1 person is watching/.test(t.dialog().textContent) && /Living room TV: Show · Episode/.test(t.dialog().textContent) &&
+            /transcoding/.test(t.dialog().textContent), t.dialog().textContent);
+        check('watching: names running tasks', /Scan media library \(60%\)/.test(t.dialog().textContent));
+        check('watching: a warning first is picked', t.dialog().querySelector('[data-mode="countdown"]').getAttribute('aria-checked') === 'true');
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        check('watching: Now says it stops the stream', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now, stopping 1 stream');
+        // Keyboard: arrows move the choice, Escape closes.
+        const radio = t.dialog().querySelector('[data-mode="now"]');
+        radio.focus();
+        radio.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        check('keyboard: arrow picks the next choice', t.dialog().querySelector('[data-mode="idle"]').getAttribute('aria-checked') === 'true');
+        t.click(t.dialog().querySelector('[data-mode="at"]'));
+        check('at: names the time', /^Restart at /.test(t.dialog().querySelector('[data-act="go"]').textContent) && /Viewers are warned 5 minutes before/.test(t.dialog().textContent));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.server.lastBody);
+        const atTime = new Date(t.server.lastBody.At);
+        check('at: sends a time in the next 24 hours', t.server.lastBody.Mode === 'at' && atTime > Date.now() && atTime - Date.now() <= 24 * 3600 * 1000 && t.server.lastBody.Message === 'Back soon.', JSON.stringify(t.server.lastBody));
+        t.w.ServerControlInterface.openRestartDialog();
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        check('keyboard: Escape closes', !t.dialog());
+        await shut(t);
+    }
+    {
+        // Lost connection: the socket closes, the server is gone; it comes back as the same start.
+        const t = await open();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card());
+        check('lost: says the connection is lost, no stages', /Lost the connection/.test(t.card().textContent) && !t.card().querySelector('.sciSteps'), t.card() && t.card().textContent);
+        const before = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(before);
+        check('lost: leaving isn\'t held (it may never come back)', !before.defaultPrevented);
+        t.server.state = 'up';
+        await until(() => /Connected again/.test(t.card() ? t.card().textContent : ''));
+        check('lost: the same start answers: connected again, no reload', t.navigations.length === 0);
+        await until(() => !t.card(), 4000);
+        check('lost: then the card goes', !t.card());
+        await shut(t);
+    }
+    {
+        // The restart never happens: the server keeps answering as the same start.
+        const t = await open();
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await until(() => t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now');
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card() && /didn't restart/.test(t.card().textContent), 2000);
+        check('no restart: says so after a while', /didn't restart/.test(t.card().textContent), t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // Shutdown in Docker: stopped, then started again by Docker's restart policy.
+        const t = await open();
+        await t.w.ServerControlInterface.refresh();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerShuttingDown' }) }));
+        await wait(30);
+        check('shutdown: says shutting down', /shutting down/.test(t.card().textContent));
+        t.server.state = 'down';
+        await until(() => /stopped/.test(t.card().textContent));
+        check('shutdown: stopped, may start again in Docker', /Jellyfin has stopped/.test(t.card().textContent) && /Docker or Podman may start it again/.test(t.card().textContent), t.card().textContent);
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => /started again/.test(t.card().textContent));
+        check('shutdown: started again', /Jellyfin started again/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
+        // Reloaded after the card's reload: the report shows, then goes.
+        const t = await open({ session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: [], stillWaiting: [] } });
+        check('after reload: the report shows', t.card() && /Jellyfin is back/.test(t.card().textContent) && /Restarted in 21 seconds/.test(t.card().textContent), t.card() && t.card().textContent);
+        await until(() => !t.card(), 1500);
+        check('after reload: it goes by itself when all is well', !t.card());
+        await shut(t);
+    }
+    {
+        // Reloaded by hand while the server was still starting: it carries on.
+        const server = makeServer();
+        server.state = 'starting';
+        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 5000, phase: 'offline', oldBoot: 'boot-1', wentDown: true } });
+        await until(() => t.card() && /starting/.test(t.card().textContent));
+        check('resumed: carries on following', /Jellyfin is starting/.test(t.card().textContent), t.card() && t.card().textContent);
+        server.boot = 'boot-2';
+        server.state = 'up';
+        await until(() => /back/.test(t.card().querySelector('b').textContent));
+        check('resumed: and sees it back', /Jellyfin is back/.test(t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Not an administrator: nothing is held or shown.
+        const server = makeServer();
+        server.admin = false;
+        const t = await open({ server, hash: '#/home' });
+        t.click(t.doc.querySelector('#restart'));
+        check('non-admin: the click reaches Jellyfin', !t.dialog() && t.reactClicks.join() === 'restart');
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(30);
+        check('non-admin: no card (Jellyfin\'s own notice is enough)', !t.card());
+        check('non-admin: never asks for the server\'s state', !t.server.requests.some(r => /Status/.test(r.url)));
+        await shut(t);
+    }
+    {
+        // Both switches off for one: replace=0 leaves the button alone; card=0 shows nothing.
+        const t = await open({ query: 'v=1&replace=0&card=0&reload=1' });
+        t.click(t.doc.querySelector('#restart'));
+        check('replace off: Jellyfin\'s button works as before', !t.dialog() && t.reactClicks.join() === 'restart');
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(30);
+        check('card off: no card', !t.card());
+        await shut(t);
+    }
+    {
+        // The plugin is gone after the restart (404 on its Ping), but Jellyfin is up.
+        const t = await open();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        t.server.state = 'down';
+        await until(() => /offline/.test(t.card().querySelector('b').textContent));
+        t.server.noPlugin = true;
+        t.server.state = 'up';
+        await until(() => /back/.test(t.card().querySelector('b').textContent));
+        check('no plugin after: back, and says the plugin didn\'t load', /didn't load after the restart/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

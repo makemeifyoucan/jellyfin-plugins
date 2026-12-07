@@ -1,0 +1,119 @@
+using System.Text.Json;
+using Jellyfin.Plugin.ServerControlInterface.Configuration;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Web;
+using Microsoft.Extensions.Logging.Abstractions;
+
+int pass = 0, fail = 0;
+void Check(string name, bool ok, string? detail = null)
+{
+    if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
+}
+
+// ---------------- Inject (pure)
+const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
+var config = new PluginConfiguration();
+var injected = ScriptInjectionStartupFilter.Inject(Page, "0.1.0.0", config);
+var tagAt = injected.IndexOf("../ServerControlInterface/sci.js?v=0.1.0.0&replace=1&card=1&reload=1", StringComparison.Ordinal);
+Check("inject: tag with the settings", tagAt > 0, injected);
+Check("inject: before jellyfin-web's first script, so its holds are in place first", tagAt < injected.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
+Check("inject: deferred", injected.Contains("<script defer src=\"../ServerControlInterface/sci.js", StringComparison.Ordinal));
+Check("inject: once", ScriptInjectionStartupFilter.Inject(injected, "0.1.0.0", config) == injected);
+var off = new PluginConfiguration { ReplaceRestartButton = false, ReloadWhenBack = false };
+Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0", StringComparison.Ordinal));
+Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(config) && ScriptInjectionStartupFilter.Wanted(off));
+Check("inject: not wanted with both parts off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
+Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
+Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
+
+// ---------------- RestartPlan: idle
+var t0 = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+var idle = RestartPlan.Idle(t0, "admin");
+Check("idle: waits while someone watches", idle.Next(t0, true, false) == PlanStep.Wait && idle.IdleSinceUtc is null);
+Check("idle: waits while a task runs", idle.Next(t0.AddSeconds(5), false, true) == PlanStep.Wait && idle.IdleSinceUtc is null);
+Check("idle: idle starts the clock", idle.Next(t0.AddSeconds(10), false, false) == PlanStep.Wait && idle.IdleSinceUtc == t0.AddSeconds(10));
+Check("idle: a pause shorter than 30 s doesn't restart", idle.Next(t0.AddSeconds(35), false, false) == PlanStep.Wait);
+Check("idle: playing again resets the clock", idle.Next(t0.AddSeconds(38), true, false) == PlanStep.Wait && idle.IdleSinceUtc is null);
+idle.Next(t0.AddSeconds(40), false, false);
+Check("idle: 30 s idle restarts", idle.Next(t0.AddSeconds(70), false, false) == PlanStep.Restart);
+Check("idle: never warns", idle.AtUtc is null);
+
+// ---------------- RestartPlan: countdown
+var cd = RestartPlan.Countdown(t0, 5, "Back soon.", "admin");
+Check("countdown: at = now + 5 min", cd.AtUtc == t0.AddMinutes(5));
+Check("countdown: warns at once", cd.Next(t0, true, false) == PlanStep.Warn);
+Check("countdown: a warning is used up", cd.Next(t0.AddSeconds(5), true, false) == PlanStep.Wait);
+Check("countdown: warns again a minute before", cd.Next(t0.AddMinutes(4), true, false) == PlanStep.Warn);
+Check("countdown: then waits", cd.Next(t0.AddMinutes(4.5), true, false) == PlanStep.Wait);
+Check("countdown: restarts at the time, whoever watches", cd.Next(t0.AddMinutes(5), true, true) == PlanStep.Restart);
+var late = RestartPlan.Countdown(t0, 5, "", null);
+Check("countdown: a late check sends one warning for both due", late.Next(t0.AddMinutes(4.2), false, false) == PlanStep.Warn && late.Next(t0.AddMinutes(4.3), false, false) == PlanStep.Wait);
+var one = RestartPlan.Countdown(t0, 1, "", null);
+Check("countdown: 1 minute warns once", one.Next(t0, false, false) == PlanStep.Warn && one.Next(t0.AddSeconds(30), false, false) == PlanStep.Wait && one.Next(t0.AddMinutes(1), false, false) == PlanStep.Restart);
+Check("countdown: minutes clamped to a day", RestartPlan.Countdown(t0, 100000, "", null).AtUtc == t0.AddDays(1) && RestartPlan.Countdown(t0, 0, "", null).AtUtc == t0.AddMinutes(1));
+
+// ---------------- RestartPlan: at
+var at = RestartPlan.At(t0, t0.AddHours(2), "", null);
+Check("at: no warning hours ahead", at.Next(t0, true, false) == PlanStep.Wait && at.Next(t0.AddMinutes(114), true, false) == PlanStep.Wait);
+Check("at: warns 5 minutes before", at.Next(t0.AddMinutes(115), true, false) == PlanStep.Warn);
+Check("at: and 1 minute before", at.Next(t0.AddMinutes(119), true, false) == PlanStep.Warn);
+Check("at: restarts at the time", at.Next(t0.AddHours(2), false, false) == PlanStep.Restart);
+var soon = RestartPlan.At(t0, t0.AddMinutes(3), "", null);
+Check("at: under 5 minutes ahead warns at once", soon.Next(t0, false, false) == PlanStep.Warn);
+var threw = 0;
+foreach (var bad in new[] { t0, t0.AddMinutes(-1), t0.AddDays(1).AddMinutes(1) })
+{
+    try { RestartPlan.At(t0, bad, "", null); } catch (ArgumentOutOfRangeException) { threw++; }
+}
+
+Check("at: refuses the past and beyond 24 hours", threw == 3);
+Check("words: minutes left", RestartPlan.MinutesLeft(t0, t0.AddMinutes(5)) == "in 5 minutes" && RestartPlan.MinutesLeft(t0, t0.AddSeconds(50)) == "in 1 minute" && RestartPlan.MinutesLeft(t0, t0.AddSeconds(5)) == "in 1 minute");
+
+// ---------------- RestartHistory
+var dir = Directory.CreateTempSubdirectory().FullName;
+var history = new RestartHistory(dir, NullLogger.Instance);
+Check("history: new folder, nothing before", !history.Existed && history.Entries.Count == 0 && history.TypicalSeconds is null);
+Check("history: no stop record -> null", history.TakeStopping() is null);
+history.WriteStopping(new StopRecord { AtUtc = t0, Kind = "restart", By = "admin", How = "idle" });
+var taken = history.TakeStopping();
+Check("history: stop record read back", taken is { Kind: "restart", By: "admin", How: "idle" } && taken.AtUtc == t0);
+Check("history: stop record used once", history.TakeStopping() is null && !File.Exists(history.StopPath));
+foreach (var s in new[] { 10.0, 30, 20, 40, 25 })
+{
+    history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(s) });
+}
+
+Check("history: typical is the median of the last 5", history.TypicalSeconds == 25, history.TypicalSeconds?.ToString());
+history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddHours(3) });
+history.Add(new RestartEntry { StartedUtc = t0, ReadyUtc = t0.AddSeconds(5), Kind = "unexpected" });
+history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(200), Kind = "shutdown" });
+Check("history: a server off for hours, a crash and a shutdown don't count", history.TypicalSeconds == 25, history.TypicalSeconds?.ToString());
+history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(50) });
+Check("history: the newest restart moves it", history.TypicalSeconds == 30, history.TypicalSeconds?.ToString());
+Check("history: seconds from the stop", history.Entries[^1].Seconds == 50 && history.Entries[^3].Seconds is null);
+var again = new RestartHistory(dir, NullLogger.Instance);
+Check("history: saved and read back", again.Existed && again.Entries.Count == 9 && again.TypicalSeconds == 30);
+for (var i = 0; i < 40; i++)
+{
+    again.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(i) });
+}
+
+Check("history: capped, oldest dropped", again.Entries.Count == RestartHistory.MaxEntries && again.Entries[^1].Seconds == 39);
+Check("history: no temp file left", !File.Exists(again.FilePath + ".tmp"));
+Check("history: camelCase JSON on disk", File.ReadAllText(again.FilePath).Contains("\"readyUtc\"", StringComparison.Ordinal));
+File.WriteAllText(again.FilePath, "{not json");
+File.WriteAllText(again.StopPath, "[1,2]");
+var broken = new RestartHistory(dir, NullLogger.Instance);
+Check("history: unreadable files start fresh", broken.Entries.Count == 0 && broken.TakeStopping() is null);
+
+// ---------------- Snapshot lines
+var line = HistoryLine.From(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(12.345), Kind = "restart", FailedPlugins = { "X 1.0" } });
+Check("snapshot: seconds rounded, plugins kept", line.Seconds == 12.3 && line.FailedPlugins.Count == 1);
+var planLine = PlanLine.From(RestartPlan.Countdown(t0, 2, "m", "admin"));
+Check("snapshot: plan words", planLine is { Mode: "countdown", By: "admin", Message: "m" } && planLine.AtUtc == t0.AddMinutes(2));
+Check("snapshot: no plan -> null", PlanLine.From(null) is null);
+var json = JsonSerializer.Serialize(new ServerSnapshot { Plan = planLine });
+Check("snapshot: serialises", json.Contains("\"Plan\"", StringComparison.Ordinal));
+
+Console.WriteLine($"\n{pass} passed, {fail} failed");
+return fail == 0 ? 0 : 1;

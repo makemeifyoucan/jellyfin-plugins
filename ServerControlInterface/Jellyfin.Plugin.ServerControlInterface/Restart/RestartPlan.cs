@@ -1,0 +1,128 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Restart;
+
+/// <summary>How a scheduled restart waits.</summary>
+public enum PlanMode
+{
+    /// <summary>Until nothing is playing and no scheduled task is running, for <see cref="RestartPlan.IdleFor"/>.</summary>
+    Idle,
+
+    /// <summary>A number of minutes, warning everyone first.</summary>
+    Countdown,
+
+    /// <summary>A time of day, warning everyone a few minutes before.</summary>
+    At
+}
+
+/// <summary>What a scheduled restart does at one check.</summary>
+public enum PlanStep
+{
+    Wait,
+    Warn,
+    Restart
+}
+
+/// <summary>
+/// A scheduled restart, kept by the server (not the browser that asked for it) until it restarts or is cancelled.
+/// Kept in memory only: any restart before it, for whatever reason, does what it was for.
+/// </summary>
+public sealed class RestartPlan
+{
+    /// <summary>How long the server must be idle before an idle restart, so a pause between two episodes doesn't count.</summary>
+    public static readonly TimeSpan IdleFor = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long before a restart at a set time viewers are first warned.</summary>
+    public static readonly TimeSpan WarnBefore = TimeSpan.FromMinutes(5);
+
+    private readonly List<DateTime> _warnings;
+
+    private RestartPlan(PlanMode mode, DateTime createdUtc, DateTime? atUtc, string message, string? by)
+    {
+        Mode = mode;
+        CreatedUtc = createdUtc;
+        AtUtc = atUtc;
+        Message = message;
+        By = by;
+        _warnings = new List<DateTime>();
+        if (atUtc is { } at)
+        {
+            // Now (or WarnBefore ahead of a set time), then a minute before.
+            var first = mode == PlanMode.At && at - createdUtc > WarnBefore ? at - WarnBefore : createdUtc;
+            _warnings.Add(first);
+            if (at - TimeSpan.FromMinutes(1) > first.AddSeconds(30))
+            {
+                _warnings.Add(at - TimeSpan.FromMinutes(1));
+            }
+        }
+    }
+
+    public PlanMode Mode { get; }
+
+    public DateTime CreatedUtc { get; }
+
+    /// <summary>Gets the time of the restart, or null for an idle restart.</summary>
+    public DateTime? AtUtc { get; }
+
+    public string Message { get; }
+
+    public string? By { get; }
+
+    /// <summary>Gets since when the server has been idle, while an idle restart waits.</summary>
+    public DateTime? IdleSinceUtc { get; private set; }
+
+    public static RestartPlan Idle(DateTime nowUtc, string? by) => new(PlanMode.Idle, nowUtc, null, string.Empty, by);
+
+    public static RestartPlan Countdown(DateTime nowUtc, int minutes, string message, string? by)
+        => new(PlanMode.Countdown, nowUtc, nowUtc.AddMinutes(Math.Clamp(minutes, 1, 24 * 60)), message, by);
+
+    /// <summary>A restart at a time in the next 24 hours.</summary>
+    public static RestartPlan At(DateTime nowUtc, DateTime atUtc, string message, string? by)
+    {
+        if (atUtc <= nowUtc || atUtc > nowUtc.AddDays(1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(atUtc), "The time must be in the next 24 hours.");
+        }
+
+        return new(PlanMode.At, nowUtc, atUtc, message, by);
+    }
+
+    /// <summary>The words "in N minutes" for a warning sent at <paramref name="nowUtc"/>.</summary>
+    public static string MinutesLeft(DateTime nowUtc, DateTime atUtc)
+    {
+        var minutes = (int)Math.Max(1, Math.Round((atUtc - nowUtc).TotalMinutes));
+        return minutes == 1 ? "in 1 minute" : $"in {minutes} minutes";
+    }
+
+    /// <summary>What to do at a check. A warning due is used up by the call that returns it.</summary>
+    public PlanStep Next(DateTime nowUtc, bool anyonePlaying, bool taskRunning)
+    {
+        if (Mode == PlanMode.Idle)
+        {
+            if (anyonePlaying || taskRunning)
+            {
+                IdleSinceUtc = null;
+                return PlanStep.Wait;
+            }
+
+            IdleSinceUtc ??= nowUtc;
+            return nowUtc - IdleSinceUtc >= IdleFor ? PlanStep.Restart : PlanStep.Wait;
+        }
+
+        if (nowUtc >= AtUtc)
+        {
+            return PlanStep.Restart;
+        }
+
+        var due = _warnings.Where(w => w <= nowUtc).ToList();
+        if (due.Count > 0)
+        {
+            _warnings.RemoveAll(w => w <= nowUtc); // one warning for all those due: a late check doesn't send two
+            return PlanStep.Warn;
+        }
+
+        return PlanStep.Wait;
+    }
+}

@@ -153,9 +153,9 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 
 - **At the start of a conversation**, read your plugin's open items: `query` with `where`
   `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`. `plugin` is
-  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe` or `All plugins`.
+  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe`, `Server Control Interface` or `All plugins`.
 - **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the
-  plugin it is for (`wcf-`, `dogear-`, `hlp-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
+  plugin it is for (`wcf-`, `dogear-`, `hlp-`, `sci-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
   `kind` (`release`, `device`, `known`, `idea` or `upstream`), `status` `open`, today's date as `added` and `updated`,
   and your branch as `by`, and write `details` so another conversation can pick it up without this one. Batch several
   items into one `batch` call (one approval for the user).

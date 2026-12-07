@@ -8,6 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -32,6 +33,7 @@ plugin's README has the details.
   sources you leave switched on in its settings (Audible and Audnexus, iTunes, Open Library, Google Books).
 - Devices report to your own server only: playback diagnostics (DogEar), which fix stepped in (Web Client Fixes), and
   load times while the probe is on (Home Load Probe).
+- Server Control Interface sends nothing anywhere. Its restart warnings go to your own viewers' screens.
 
 ## Build
 
@@ -157,6 +159,17 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   line of the player's own text names it: Jellyfin's Material `cast` icon at 1.3em in `--jf-palette-text-secondary`,
   then the device's name as Jellyfin's cast menu gives it ("Chrome"), with "Playing on Chrome" as its tooltip. No
   colour of its own: Jellyfin's cast button in the header already shows the connection in the accent.
+- **The corner card:** a status card fixed bottom right (above Jellyfin's now playing bar when it shows), first used by
+  Server Control Interface's restart card. `--jf-palette-background-paper`, a 1px divider border, 8px radius, 22em wide
+  (full width under 40em). A heading line with a dot in front (warning while in progress, success when done,
+  error-light on a failure), a tabular clock and a × to hide it. Steps under it are a row of labels on 3px bars:
+  done in the accent, the current one in warning with its label in `ink` and `aria-current="step"`. Actions sit bottom
+  right, the main one in the accent. It is `role="status"`, so screen readers hear each change.
+- **A dialog of the plugin's own:** where jellyfin-web's dialog isn't loaded (the React dashboard), as Server Control
+  Interface's Restart dialog: a centred `--jf-palette-background-paper` panel, 34em wide, on a dark backdrop, with
+  `role="dialog"`, `aria-modal`, focus kept inside, and Escape or the backdrop to cancel. A choice inside it uses *A
+  choice of one, with descriptions* (below). The main button names exactly what it will do ("Restart in 5 minutes",
+  "Restart now, stopping 2 streams").
 - **A choice of one, with descriptions** (DogEar's *Combine or convert*): Jellyfin's own radio (`emby-radio`) loads
   only with the pages that use it and has no line for a description, so each option is a `listItem listItem-button`
   with `role="radio"` and `aria-checked`, in a `role="radiogroup"` under an `h2.sectionTitle`: Jellyfin's Material

@@ -1,0 +1,123 @@
+using System;
+using System.Reflection;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Api;
+
+/// <summary>The page script, the server's state, and restarting. All under /ServerControlInterface.</summary>
+[ApiController]
+[Route("ServerControlInterface")]
+public sealed class ServerControlController : ControllerBase
+{
+    private readonly RestartService _restart;
+
+    public ServerControlController(RestartService restart)
+    {
+        _restart = restart;
+    }
+
+    /// <summary>The page script. Asked for with ?v=&lt;version&gt;, so a copy never changes.</summary>
+    [HttpGet("sci.js")]
+    [AllowAnonymous]
+    public ActionResult GetScript()
+    {
+        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(typeof(Plugin).Namespace + ".Web.sci.js");
+        if (stream is null)
+        {
+            return NotFound();
+        }
+
+        Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
+        return File(stream, "application/javascript; charset=utf-8");
+    }
+
+    /// <summary>
+    /// This start's id, asked for every second while a page follows a restart. Anonymous, so it answers whatever became
+    /// of the page's sign-in; it tells nothing about the server but that it restarted. While Jellyfin starts, its own
+    /// startup page answers 503 instead.
+    /// </summary>
+    [HttpGet("Ping")]
+    [AllowAnonymous]
+    public ActionResult Ping()
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new { bootId = _restart.BootId, ready = _restart.ReadyUtc is not null });
+    }
+
+    /// <summary>What is happening on the server: streams, tasks, plugins waiting for a restart, the scheduled restart, the last restarts.</summary>
+    [HttpGet("Status")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<ServerSnapshot> Status()
+    {
+        Response.Headers.CacheControl = "no-store";
+        return _restart.Snapshot();
+    }
+
+    /// <summary>Restarts now, or schedules a restart: when nobody is watching, in some minutes, or at a time.</summary>
+    [HttpPost("Restart")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult Restart([FromBody] RestartRequest request)
+    {
+        var by = User.Identity?.Name;
+        var now = DateTime.UtcNow;
+        var message = (request.Message ?? Plugin.Config.ViewerMessage ?? string.Empty).Trim();
+        if (message.Length > 500)
+        {
+            message = message[..500];
+        }
+
+        switch ((request.Mode ?? string.Empty).ToLowerInvariant())
+        {
+            case "now":
+                _restart.RestartSoon(by, "now");
+                return NoContent();
+            case "idle":
+                _restart.Schedule(RestartPlan.Idle(now, by));
+                return Ok(PlanLine.From(_restart.Plan));
+            case "countdown":
+                if (request.Minutes is not (>= 1 and <= 1440))
+                {
+                    return BadRequest("Minutes must be 1 to 1440.");
+                }
+
+                _restart.Schedule(RestartPlan.Countdown(now, request.Minutes.Value, message, by));
+                return Ok(PlanLine.From(_restart.Plan));
+            case "at":
+                if (request.At is not { } at || at.UtcDateTime <= now || at.UtcDateTime > now.AddDays(1))
+                {
+                    return BadRequest("The time must be in the next 24 hours.");
+                }
+
+                _restart.Schedule(RestartPlan.At(now, at.UtcDateTime, message, by));
+                return Ok(PlanLine.From(_restart.Plan));
+            default:
+                return BadRequest("Mode must be now, idle, countdown or at.");
+        }
+    }
+
+    /// <summary>Cancels the scheduled restart.</summary>
+    [HttpDelete("Restart")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult CancelRestart()
+    {
+        return _restart.Cancel() ? NoContent() : StatusCode(StatusCodes.Status404NotFound);
+    }
+}
+
+public sealed class RestartRequest
+{
+    /// <summary>Gets or sets "now", "idle", "countdown" or "at".</summary>
+    public string? Mode { get; set; }
+
+    public int? Minutes { get; set; }
+
+    /// <summary>Gets or sets the time of an "at" restart, with its offset (the browser's local time).</summary>
+    public DateTimeOffset? At { get; set; }
+
+    /// <summary>Gets or sets the message for viewers' screens, after the time left; the settings' message when absent.</summary>
+    public string? Message { get; set; }
+}
