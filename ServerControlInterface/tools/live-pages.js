@@ -1,8 +1,9 @@
 'use strict';
-// Opens the plugin's Sessions and Server health pages in the real Jellyfin tools/live-server.sh started, on desktop and
+// Opens the plugin's Sessions, Server health and Server log pages in the real Jellyfin tools/live-server.sh started, on desktop and
 // phone, with something on them: a short video (made with ffmpeg) in a new library, a second "device" that says it
 // plays it, and a second library whose folder is removed afterwards, so Server health has a missing folder to report.
-// Then it stops that playback from the Sessions page and sends a message to everyone, and saves screenshots.
+// Then it stops that playback from the Sessions page and sends a message to everyone, searches, filters and follows the
+// server log, and saves screenshots.
 //   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 //   node ServerControlInterface/tools/live-pages.js <out-dir>
 // Uses the Playwright that comes with the cloud container, and ffmpeg from the PATH.
@@ -155,6 +156,38 @@ async function signIn(page) {
             const server = await page.locator('#SciHealthPage #sciServer').textContent();
             check(`${device}: server facts: version and ffmpeg`, /12\.\d+\.\d+/.test(server) && /ffmpeg/.test(server), server);
             await page.screenshot({ path: path.join(out, `${device}-health.png`), fullPage: true });
+
+            // Server log: the newest entries of today's log; search and the level filter go to the server; following
+            // shows a failed sign-in as it comes in.
+            await page.goto(BASE + '#/configurationpage?name=ServerControlLog', { waitUntil: 'networkidle' });
+            await page.waitForFunction(() => document.querySelectorAll('#SciLogPage #sciEntries tbody tr').length > 0, null, { timeout: 20000 });
+            const file = await page.locator('#SciLogPage #sciFile').inputValue();
+            check(`${device}: Server log opens today's log`, /^log_\d{8}\.log$/.test(file) && /^Today/.test(await page.locator('#SciLogPage #sciFile option:checked').textContent()), file);
+            check(`${device}: newest entries, with time and level`, /The newest \d+ entries/.test(await page.locator('#SciLogPage #sciSummary').textContent()) &&
+                /\d\d:\d\d:\d\d/.test(await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()));
+            await page.fill('#SciLogPage #sciSearch', 'Jellyfin version');
+            await page.press('#SciLogPage #sciSearch', 'Enter');
+            await page.waitForFunction(() => /matching/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+            check(`${device}: search finds the startup line`, /Jellyfin version: "?12\./.test(await page.locator('#SciLogPage #sciEntries').textContent()), await page.locator('#SciLogPage #sciSummary').textContent());
+            await page.fill('#SciLogPage #sciSearch', '');
+            await page.press('#SciLogPage #sciSearch', 'Enter');
+            await page.selectOption('#SciLogPage #sciLevel', 'Warning');
+            await page.waitForFunction(() => /warnings and errors/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+            const levels = await page.locator('#SciLogPage #sciEntries tbody tr td:nth-child(2)').allTextContents();
+            check(`${device}: Warnings and errors shows only those`, levels.every(l => /Warning|Error|Fatal/.test(l)), levels.slice(0, 5).join(','));
+            await page.screenshot({ path: path.join(out, `${device}-log.png`) });
+            if (device === 'desktop') {
+                await page.selectOption('#SciLogPage #sciLevel', '');
+                await page.waitForFunction(() => /^The newest/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+                await page.locator('#SciLogPage label:has(#sciFollow)').click();
+                await sleep(2500);
+                await fetch(SERVER + '/Users/AuthenticateByName', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth('Log check') },
+                    body: JSON.stringify({ Username: 'sci-nobody', Pw: 'wrong' }) });
+                const came = await page.waitForFunction(() => [...document.querySelectorAll('#SciLogPage #sciEntries tbody tr.sciNew')].some(r => /sci-nobody/.test(r.textContent)), null, { timeout: 15000 }).then(() => true, () => false);
+                check('desktop: following shows a failed sign-in as it comes in, marked', came, (await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()).slice(0, 200));
+                await page.screenshot({ path: path.join(out, 'desktop-log-follow.png') });
+                await page.locator('#SciLogPage label:has(#sciFollow)').click();
+            }
             check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
             await context.close();
         }

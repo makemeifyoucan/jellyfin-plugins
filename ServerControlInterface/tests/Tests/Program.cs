@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Primitives;
@@ -244,6 +245,53 @@ var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, stri
 Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);
 var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Finishing = { new FinishingDevice { DeviceId = "tv" } } });
 Check("maint: the state round-trips", JsonSerializer.Deserialize<MaintenanceState>(stateJson)!.Finishing.Single().DeviceId == "tv");
+
+// ---------------- The log reader (pure)
+const string LogText =
+    "[2026-12-07 08:00:00.000 +00:00] [INF] [1] Main: Jellyfin version: \"12.4.0\"\n" +
+    "[2026-12-07 08:00:01.000 +00:00] [DBG] [2] Emby.Server.Implementations.Thing: quiet detail\n" +
+    "[2026-12-07 08:01:00.000 +00:00] [ERR] [12] MediaBrowser.Providers.Manager.ProviderManager: Error downloading image\n" +
+    "System.Net.Http.HttpRequestException: Connection refused\n" +
+    "   at System.Net.Http.Something()\n" +
+    "[2026-12-07 08:02:00.000 +00:00] [WRN] [13] Jellyfin.Server.Startup: Slow start\r\n" +
+    "[2026-12-07 08:03:00.000 +00:00] [FTL] [1] Main: Database is locked\n" +
+    "[2026-12-07 08:04:00.000 +00:00] [INF] [1] Main: still writ";
+LogPage ReadLog(string text, string? level = null, string? q = null, long? before = null, long? after = null, int limit = 100)
+    => LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)), "log_20261207.log", level, q, before, after, limit);
+var all = ReadLog(LogText);
+Check("log: entries newest first, an unfinished last line left out", all.Entries.Count == 5 && all.Entries[0].Message == "Database is locked" && all.Entries[^1].Message.StartsWith("Jellyfin version", StringComparison.Ordinal),
+    string.Join(" | ", all.Entries.Select(e => e.Message)));
+var err = all.Entries.Single(e => e.Level == "Error");
+Check("log: an error keeps its exception and stack as detail", err.Detail == "System.Net.Http.HttpRequestException: Connection refused\n   at System.Net.Http.Something()" && err.Source == "ProviderManager"
+    && err.FullSource == "MediaBrowser.Providers.Manager.ProviderManager" && err.Time == "2026-12-07 08:01:00.000 +00:00", err.Detail);
+Check("log: a Windows line end taken off", all.Entries.Single(e => e.Level == "Warning").Message == "Slow start");
+Check("log: offsets are where entries start in bytes", all.Entries[^1].Offset == 0 && all.Entries.Single(e => e.Level == "Debug").Offset == LogText.IndexOf("[2026-12-07 08:00:01", StringComparison.Ordinal));
+Check("log: level filter", string.Join(",", ReadLog(LogText, "Warning").Entries.Select(e => e.Level)) == "Fatal,Warning,Error");
+Check("log: search in message, source and detail, any case", ReadLog(LogText, q: "STARTUP").Entries.Single().Level == "Warning" && ReadLog(LogText, q: "connection refused").Entries.Single().Level == "Error"
+    && ReadLog(LogText, q: "nothing like this").Entries.Count == 0);
+var firstTwo = ReadLog(LogText, limit: 2);
+Check("log: a page of the newest, saying more are older", firstTwo.Entries.Count == 2 && firstTwo.More && firstTwo.Entries[0].Level == "Fatal");
+var olderPage = ReadLog(LogText, before: firstTwo.Entries[^1].Offset, limit: 2);
+Check("log: paging back from the last entry shown", olderPage.Entries.Count == 2 && olderPage.Entries[0].Level == "Error" && olderPage.More && !ReadLog(LogText, before: olderPage.Entries[^1].Offset, limit: 2).More);
+var grown = LogText + "ing\n[2026-12-07 08:05:00.000 +00:00] [ERR] [1] Main: New error\nSystem.Exception: boom\n";
+var followed = ReadLog(grown, after: all.Last);
+Check("log: following from the last entry read: it again (finished now), and the new ones", followed.Entries.Count == 3 && followed.Entries[0].Message == "New error" && followed.Entries[0].Detail == "System.Exception: boom"
+    && followed.Entries[2].Offset == all.Last && followed.Entries[2].Level == "Fatal", string.Join(" | ", followed.Entries.Select(e => e.Message)));
+var quiet = ReadLog(grown, "Fatal", after: all.Last);
+Check("log: a quiet filter still moves on to the last entry read", quiet.Entries.Single().Level == "Fatal" && quiet.Last == grown.IndexOf("[2026-12-07 08:05", StringComparison.Ordinal));
+Check("log: size for following on", all.Size == System.Text.Encoding.UTF8.GetByteCount(LogText));
+var ffmpegLog = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ffmpeg version 7.1\n\nStream #0:0: Video: h264\n")), "FFmpeg.Transcode-x.log", "Error", null, null, null, 100);
+Check("log: another format: each line an entry without a level, shown at every level", ffmpegLog.Entries.Count == 2 && ffmpegLog.Entries.All(e => e.Level is null) && ffmpegLog.Entries[0].Message.StartsWith("Stream", StringComparison.Ordinal));
+var big = new string('x', 10000);
+var long1 = ReadLog("[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: " + big + "\n" + string.Join("\n", Enumerable.Repeat(big, 3)) + "\n");
+Check("log: long messages and details cut", long1.Entries[0].Message.Length == LogReader.MaxMessage + 1 && long1.Entries[0].Detail!.Length <= LogReader.MaxDetail + 1);
+Check("log: only bare log names", LogReader.SafeName("log_20261207.log") && LogReader.SafeName("FFmpeg.Transcode-2026.log") && !LogReader.SafeName("../config/system.xml") && !LogReader.SafeName("a/log.log")
+    && !LogReader.SafeName(".jellyfin-log") && !LogReader.SafeName("data.db") && !LogReader.SafeName(null));
+Check("log: levels from what a page sends", LogReader.MinLevel("warning") == "Warning" && LogReader.MinLevel("") is null && LogReader.MinLevel("loud") is null);
+Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
+    new LogFileLine { Name = "FFmpeg.Transcode-z.log", Kind = "ffmpeg", ModifiedUtc = t0.AddHours(2) },
+    new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
+    new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

@@ -81,7 +81,7 @@ async function open(answers) {
         const log = [...doc.querySelectorAll('#sciLog tbody tr')];
         check('log: groups with counts, fatal marked, exception shown', log.length === 2 && /Fatal: Database is locked/.test(log[0].textContent) && /14/.test(log[1].textContent) &&
             /HttpRequestException/.test(log[1].textContent), log.map(r => r.textContent).join(' / '));
-        check('log: points at the whole log', /Dashboard › Logs/.test(doc.querySelector('#sciLog').textContent));
+        check('log: points at the Server log page', /Server log \(in the side panel\)/.test(doc.querySelector('#sciLog').textContent));
         const server = doc.querySelector('#sciServer').textContent;
         check('server: version, uptime, ffmpeg, acceleration in words, crashes', /12\.4\.0/.test(server) && /1 day 2h/.test(server) && /7\.1\.1/.test(server) && /jellyfin-ffmpeg/.test(server) &&
             /None: converting uses the CPU/.test(server) && /Crashes in 30 days.*2/.test(server), server);

@@ -8,7 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
-| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -137,8 +137,8 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
   beside the words for something in progress or needing attention, and a failure is error-light text.
-- **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions* and *Server
-  health*) are pages of their own in the dashboard's side panel, in its Server section (`EnableInMainMenu`,
+- **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions*, *Server
+  health* and *Server log*) are pages of their own in the dashboard's side panel, in its Server section (`EnableInMainMenu`,
   `MenuSection = "server"`, a Material icon), each with an intro saying what it shows. A page that shows live state
   says how often it updates and only asks the server while it is open and the tab is in front; a page that checks
   something slow asks once when opened and has a **Check again** button beside its heading.
@@ -188,6 +188,14 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   loading spinner included (hidden while the screen shows). A heading saying what is going on, the administrator's
   words, what happens next ("This page carries on by itself when it's over"), and one way out named by what it's for
   ("Sign in as an administrator"). It goes by itself when the reason is gone, back to where the user was.
+- **Filters above a long table** (Server Control Interface's *Server log*): one wrapping flex row of Jellyfin's own
+  fields with their labels (`emby-select`s, a search `emby-input` given twice the room, an `emby-checkbox` last), which
+  stack on phones. Filtering and searching run on the server, a search when typing pauses (400 ms) or at Enter. Under
+  the row, one sentence says what is shown ("The newest 200 entries: warnings and errors, matching "image"."), and
+  nothing found says so in the same words. More comes from a **Show older** `button-link` under the table, not paging.
+- **A table that follows:** a *Follow* checkbox adds what's new at the top, each new row marked by a 3px
+  `--jf-palette-primary-main` left border, and says so in the sentence ("Following: new entries come in at the top.").
+  It asks only while the page is open and the tab is in front, and keeps a bounded number of rows.
 - **A dialog of the plugin's own:** where jellyfin-web's dialog isn't loaded (the React dashboard), as Server Control
   Interface's Restart dialog: a centred `--jf-palette-background-paper` panel, 34em wide, on a dark backdrop, with
   `role="dialog"`, `aria-modal`, focus kept inside, and Escape or the backdrop to cancel. A choice inside it uses *A

@@ -1,10 +1,11 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
-Admin control of a Jellyfin server from its dashboard, in four parts. **Restarting**: you choose when Jellyfin
+Admin control of a Jellyfin server from its dashboard, in five parts. **Restarting**: you choose when Jellyfin
 restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
 is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
 message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
+log. **Server log**: Jellyfin's log to search, filter and follow, each error with its exception. **Maintenance mode**:
+only administrators can use Jellyfin while you work on it; everyone else sees your message.
 Only administrators see any of it (but the maintenance screen).
 
 ## Install
@@ -122,6 +123,24 @@ worst first, each with what to do about it; then the detail:
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
+## Server log
+
+Dashboard › Server log: Jellyfin's log, newest first, an entry with its details (an error's exception, a stack trace)
+kept together under **Details** rather than spread over many lines.
+
+- **File:** today's log is open; the earlier days are listed by day ("Yesterday", then the date) with their sizes, and
+  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)*.
+- **Show** everything, or information and above (no debug), or warnings and errors, or errors only. **Search** looks in
+  the message, the source and the details, case aside; it starts when you pause typing, or at Enter. Both run on the
+  server over the whole file, so a search finds an entry from the morning without paging back to it.
+- The newest 200 entries come first; **Show older** adds the 200 before them. Levels are words: errors in error colour,
+  warnings with a dot, debug faded. *Where* is the short name of what wrote it, the full name as its tip. Times are the
+  log's own (the server's clock).
+- **Follow** (today's log only) asks every 2 seconds for what's new and adds it at the top, marked; an entry that grew
+  since (its exception written after it) is updated in place. At midnight it moves on to the new day's file. It asks
+  only while the page is open and the tab is in front.
+- A file over 64 MB is read from its end. *Dashboard › Logs* (the link in the intro) has the file as it is.
+
 ## Maintenance mode
 
 Dashboard › Server Control Interface, under *Maintenance mode*: a message for viewers, what happens to what is playing,
@@ -145,7 +164,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Sessions`,
-  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Maintenance` (POST, DELETE), administrators
+  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Log/Files`, `Log` (`file`, `level`, `q`,
+  `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked

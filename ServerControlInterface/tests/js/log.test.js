@@ -1,0 +1,174 @@
+// The Server log page (logPage.html) in a simulated jellyfin-web dashboard (jsdom), against a fake log: files, entries
+// with their details, the level and search filters, Show older, following (and a new day's file), odd answers.
+// Run: node log.test.js (jsdom from the repository's node_modules)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+const today = 'log_' + ymd(new Date()) + '.log';
+const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
+const tomorrow = 'log_' + ymd(new Date(Date.now() + 86400000)) + '.log';
+
+function entry(offset, level, message, more) {
+    return Object.assign({ Offset: offset, Time: '2026-12-07 08:' + String(offset % 60).padStart(2, '0') + ':05.123 +00:00', Level: level, Source: 'ProviderManager',
+        FullSource: 'MediaBrowser.Providers.Manager.ProviderManager', Message: message }, more || {});
+}
+
+// A fake server: a log of entries at offsets, answering like LogReader.Read.
+function makeServer() {
+    const log = [entry(0, 'Information', 'Jellyfin version: 12.4.0'), entry(100, 'Debug', 'quiet'), entry(200, 'Error', 'Error downloading image', { Detail: 'System.Net.Http.HttpRequestException: refused\n   at X()' }),
+        entry(300, 'Warning', 'Slow start'), entry(400, 'Fatal', 'Database is locked')];
+    return {
+        files: [{ Name: today, Size: 620000, ModifiedUtc: new Date().toISOString(), Kind: 'server' }, { Name: 'FFmpeg.Transcode-abc.log', Size: 2048, ModifiedUtc: new Date().toISOString(), Kind: 'ffmpeg' },
+            { Name: yesterday, Size: 3 * 1048576, ModifiedUtc: new Date(Date.now() - 86400000).toISOString(), Kind: 'server' }],
+        log, asked: [], fails: false,
+        answer(url) {
+            const u = new URL(url);
+            this.asked.push(u);
+            if (this.fails) { return Promise.reject(new Error('500')); }
+            if (u.pathname.endsWith('/Log/Files')) { return Promise.resolve(this.files); }
+            const rank = ['Verbose', 'Debug', 'Information', 'Warning', 'Error', 'Fatal'];
+            const level = u.searchParams.get('level'), q = (u.searchParams.get('q') || '').toLowerCase();
+            const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = 2;
+            let found = this.log.filter(e => (!level || rank.indexOf(e.Level) >= rank.indexOf(level)) && (!q || (e.Message + e.Source + (e.Detail || '')).toLowerCase().includes(q)));
+            if (after !== null) {
+                found = found.filter(e => e.Offset >= +after);
+                return Promise.resolve({ File: u.searchParams.get('file'), Entries: found.slice().reverse(), More: false, Last: this.log[this.log.length - 1].Offset });
+            }
+            if (before !== null) { found = found.filter(e => e.Offset < +before); }
+            const page = found.slice(-limit).reverse();
+            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log[this.log.length - 1].Offset, Cut: !!this.cut });
+        }
+    };
+}
+
+async function open(server) {
+    const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlLog', runScripts: 'outside-only', pretendToBeVisual: true });
+    const w = dom.window;
+    const shown = { loading: 0 };
+    w.SCI_TEST_LOG_EVERY = 40;
+    w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
+    w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
+    const errors = [];
+    w.addEventListener('error', e => errors.push(e.message));
+    w.onunhandledrejection = e => errors.push(String(e.reason));
+    for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
+    const pageEl = w.document.querySelector('#SciLogPage');
+    pageEl.dispatchEvent(new w.Event('pageshow'));
+    await wait(50);
+    const doc = w.document;
+    return { w, doc, shown, errors, rows: () => [...doc.querySelectorAll('#sciEntries tbody tr')], close: () => { pageEl.dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
+}
+const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.get(name));
+
+(async () => {
+    {
+        const server = makeServer();
+        const { w, doc, shown, errors, rows, close } = await open(server);
+        const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.textContent);
+        check('files: days in words with sizes, conversions apart, today picked', options.join('|') === 'Today (605 KB)|Yesterday (3.0 MB)|FFmpeg.Transcode-abc.log (2 KB)' &&
+            doc.querySelector('#sciFile').value === today && doc.querySelectorAll('#sciFile optgroup').length === 2, options.join('|'));
+        check('entries: the newest page, newest first', rows().length === 2 && /Database is locked/.test(rows()[0].textContent) && /Slow start/.test(rows()[1].textContent));
+        check('entries: the log\'s time, levels as words (fatal in error text, warning with a dot)', /08:40:05/.test(rows()[0].textContent) && rows()[0].querySelector('.sciError').textContent === 'Fatal' &&
+            !!rows()[1].querySelector('.sciDot') && /Warning/.test(rows()[1].textContent));
+        check('entries: where, short, the full name as its tip', rows()[0].querySelector('[title="MediaBrowser.Providers.Manager.ProviderManager"]').textContent === 'ProviderManager');
+        check('phone labels on each cell after the first', rows()[0].querySelectorAll('.sciLabel').length === 3);
+        check('summary: newest, and Show older offered', /^The newest 2 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide'));
+        check('the file as it is: Jellyfin\'s own Logs page', doc.querySelector('#sciRaw').getAttribute('href') === '#/dashboard/logs/' + today);
+        check('follow offered for today\'s log', !doc.querySelector('#sciFollow').disabled);
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        check('Show older: asks before the last one shown, adds below', asked(server, 'before').pop() === '300' && rows().length === 4 && /Error downloading image/.test(rows()[2].textContent));
+        const details = rows()[2].querySelector('details.sciDetail');
+        check('details: an exception under a Details toggle', !!details && details.querySelector('summary.button-link').textContent === 'Details' && /HttpRequestException: refused\n   at X\(\)/.test(details.querySelector('pre').textContent));
+        check('debug faded', !!rows()[3].querySelector('.sciNothing'));
+        doc.querySelector('#sciLevel').value = 'Warning';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('level: asked of the server, the page starts again', asked(server, 'level').pop() === 'Warning' && rows().length === 2 && /warnings and errors/.test(doc.querySelector('#sciSummary').textContent));
+        doc.querySelector('#sciSearch').value = 'image';
+        doc.querySelector('#sciSearch').dispatchEvent(new w.Event('input'));
+        await wait(100);
+        check('search: waits for typing to pause', asked(server, 'q').pop() !== 'image');
+        await wait(400);
+        check('search: then asks, with the level', asked(server, 'q').pop() === 'image' && rows().length === 1 && /: warnings and errors, matching "image"\./.test(doc.querySelector('#sciSummary').textContent), doc.querySelector('#sciSummary').textContent);
+        doc.querySelector('#sciSearch').value = 'nothing like it';
+        doc.querySelector('#sciSearch').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter' }));
+        await wait(20);
+        check('search: Enter at once; nothing found says so', asked(server, 'q').pop() === 'nothing like it' && rows().length === 0 && /^No entries: warnings and errors, matching "nothing like it"\./.test(doc.querySelector('#sciSummary').textContent));
+        check('spinner gone, no errors', shown.loading === 0 && errors.length === 0, errors.join(' | '));
+        check('design: colours only from Jellyfin\'s theme', !/style="[^"]*color/.test(html) &&
+            (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
+        check('design: one style block scoped under the page id', (html.match(/<style>/g) || []).length === 1 &&
+            html.split('<style>')[1].split('</style>')[0].split('\n').filter(l => /\{/.test(l) && !/@media/.test(l)).every(l => /#SciLogPage/.test(l)));
+        doc.querySelector('#sciFile').value = yesterday;
+        doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('another day: no following, its own link', doc.querySelector('#sciFollow').disabled && asked(server, 'file').pop() === yesterday && doc.querySelector('#sciRaw').getAttribute('href') === '#/dashboard/logs/' + yesterday);
+        close();
+    }
+    {
+        // Following: new entries at the top, marked; the last one read again, replaced rather than repeated.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log[4].Detail = 'grew';
+        server.log.push(entry(500, 'Error', 'New error'));
+        await wait(80);
+        check('follow: asks from the last entry read', asked(server, 'after').includes('400'), asked(server, 'after').join(','));
+        check('follow: the new entry on top, marked; the grown one replaced, not repeated', /New error/.test(rows()[0].textContent) && rows()[0].classList.contains('sciNew') &&
+            rows().filter(r => /Database is locked/.test(r.textContent)).length === 1 && !rows()[1].classList.contains('sciNew') && /grew/.test(rows()[1].textContent), rows().map(r => r.textContent.slice(0, 40)).join(' / '));
+        check('follow: says so', /Following: new entries come in at the top\./.test(doc.querySelector('#sciSummary').textContent));
+        // A new day: the server starts tomorrow's file; following moves to it.
+        server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        server.log = [entry(0, 'Information', 'A new day')];
+        await wait(150);
+        check('follow: a new day\'s file takes over', doc.querySelector('#sciFile').value === tomorrow && /A new day/.test(rows()[0].textContent), doc.querySelector('#sciFile').value);
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        const n = server.asked.length;
+        await wait(120);
+        check('follow off: no more asking, marks gone', server.asked.length === n && !doc.querySelector('.sciNew'));
+        check('follow: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        const server = makeServer();
+        server.log = [{ Offset: 0, Message: '<b>ffmpeg</b> version 7.1' }, entry(10, 'Error', '<img src=x onerror=alert(1)>', { Detail: '<script>bad()</script>', FullSource: '"><b>' })];
+        server.cut = true;
+        const { doc, errors, rows, close } = await open(server);
+        check('odd: escaped everywhere', !doc.querySelector('#sciEntries img, #sciEntries b, #sciEntries script') && /<img src=x/.test(rows()[0].textContent) && /<b>ffmpeg<\/b>/.test(rows()[1].textContent));
+        check('odd: a line without time or level leaves those cells empty', rows()[1].querySelectorAll('.sciEmpty').length === 3);
+        check('odd: a very large file says only its end is read', /only its last 64 MB are read/.test(doc.querySelector('#sciSummary').textContent));
+        check('odd: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        const server = makeServer();
+        server.files = [];
+        const { doc, errors, close } = await open(server);
+        check('no files: says so', doc.querySelector('#sciSummary').textContent === 'No log files.' && errors.length === 0);
+        close();
+    }
+    {
+        const server = makeServer();
+        server.fails = true;
+        const { doc, errors, shown, close } = await open(server);
+        check('server error: says so, spinner gone', /Couldn't list the log files/.test(doc.querySelector('#sciEntries .sciError').textContent) && shown.loading === 0 && errors.length === 0);
+        close();
+    }
+    await wait(150);
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})();

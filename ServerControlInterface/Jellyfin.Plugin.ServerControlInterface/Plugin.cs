@@ -68,6 +68,15 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 EnableInMainMenu = true,
                 MenuSection = "server",
                 MenuIcon = "monitor_heart"
+            },
+            new PluginPageInfo
+            {
+                Name = "ServerControlLog",
+                DisplayName = "Server log",
+                EmbeddedResourcePath = GetType().Namespace + ".Configuration.logPage.html",
+                EnableInMainMenu = true,
+                MenuSection = "server",
+                MenuIcon = "receipt_long"
             }
         };
     }

@@ -6,7 +6,7 @@ framework: "net10.0"
 owner: "DogEar"
 category: "Administration"
 image: "image.png"
-overview: "Restart when it suits you, see who plays what and how, what needs a look, and keep viewers out while you work"
+overview: "Restart when it suits you, see who plays what and how, what needs a look, read the log, and keep viewers out while you work"
 description: >
   Replaces the dashboard's Restart button with a dialog that shows who is watching, which tasks are running and which
   plugins are waiting for the restart, and lets you restart now, when nobody is watching, after warning viewers, or at
@@ -14,10 +14,11 @@ description: >
   reports how long it took and any plugin that failed to load, and reloads the page once Jellyfin is back. Sessions
   shows who plays what and how the server delivers it (converting and why, in words), the server's CPU and memory,
   and stops playback or messages everyone. Server health reports low disks, missing library folders, plugins and
-  tasks that failed, crashes and errors in the log. Maintenance mode lets only administrators in while you work (it
+  tasks that failed, crashes and errors in the log. Server log searches, filters and follows Jellyfin's log, each
+  error with its exception. Maintenance mode lets only administrators in while you work (it
   stays on through restarts), stops or lets finish what is playing, and shows everyone else your message on a
   maintenance screen that carries on by itself when it's over.
 artifacts:
   - "Jellyfin.Plugin.ServerControlInterface.dll"
 changelog: >
-  0.1.0.0: first version. A Restart dialog in place of Jellyfin's (now, when nobody is watching, in a few minutes with a warning on viewers' screens, or at a set time), a corner card that follows every restart to the end, a settings page with the scheduled restart and the recent restarts, a Sessions page (who plays what and how, the server's load, Stop and Message everyone) a Server health page (disks, missing folders, failed plugins and tasks, crashes, log errors), and maintenance mode (only administrators in, a maintenance screen for everyone else).
+  0.1.0.0: first version. A Restart dialog in place of Jellyfin's (now, when nobody is watching, in a few minutes with a warning on viewers' screens, or at a set time), a corner card that follows every restart to the end, a settings page with the scheduled restart and the recent restarts, a Sessions page (who plays what and how, the server's load, Stop and Message everyone) a Server health page (disks, missing folders, failed plugins and tasks, crashes, log errors), a Server log page (search, filter by level, follow, each error with its exception), and maintenance mode (only administrators in, a maintenance screen for everyone else).
