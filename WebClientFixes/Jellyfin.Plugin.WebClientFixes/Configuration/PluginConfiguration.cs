@@ -75,6 +75,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Stop pressed while jellyfin-web moves on to the next item in the queue (a song, chapter or episode ending with another after it, Next, or another item picked) stops playback, instead of being lost while the next item plays (not reported).</summary>
     public bool FixNextStop { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether a stream change made while a new item's first stream loads (a seek in a transcode, a quality, audio or subtitle change) asks for that item's audio and subtitle tracks, instead of the previous item's (not reported).</summary>
+    public bool FixEarlyTracks { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, in the Android app, a video the app's web view refused to start without a tap (SyncPlay, "Play on") starts at the next tap (jellyfin-android #2259).</summary>
     public bool FixAppAutoplay { get; set; } = true;
 

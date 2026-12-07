@@ -729,6 +729,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="early-tracks">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixEarlyTracks"><span>Wrong audio or subtitles after a change as an item opens</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Changing quality, audio or subtitles, or seeking, while a new song or video is still opening switches to the previous item's audio and subtitle track numbers: another language, a commentary, or subtitles burned in.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin sets the new item's audio and subtitle tracks only once it has started playing. A change made before then (a quality or track change, a seek in a video that is converted on the fly) asks the server for the tracks the previous item had, by number, and on another item that number can be another language, a commentary, a subtitle to burn in, or one it doesn't have. A track picked on the item's page is lost the same way. The fix gives the player the new item's tracks as it starts to load, as Jellyfin does a moment later. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

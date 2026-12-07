@@ -8013,6 +8013,95 @@ function fakePm(extra = {}) {
         runs.forEach(t => t.w.close());
     });
 
+    // ================================================================ early-tracks (not reported)
+    // playbackManager 12.4 as a new item opens on a player that played another, the player registered first
+    // (pluginManager's 'registered', playbackManager's listener making it local): playAfterBitrateDetect makes the item's
+    // first stream (its media source's defaults: the tracks that play asked for) the player's and hands it to
+    // player.play; once that play settles, onPlaybackStarted sets the player's tracks from that media source. A
+    // changeStream meanwhile calls player.getDeviceProfile(item, { isRetry }) and, as it answers, asks the server for the
+    // player's audio and subtitle tracks (asked) unless it was given one, keeping them, with the secondary subtitles, as
+    // the player's. Alpha: audio 2, subtitles 4. opts.first: the player's first item (no tracks before), its tracks
+    // chosen on the item page (audio 3, subtitles 5); opts.same: the new item's tracks are Alpha's; opts.picked: an audio
+    // track picked as it loads (setAudioStreamIndex: changeStream given it, the player's set right after); opts.set:
+    // Jellyfin sets the new item's tracks before the change; opts.late: the change made once it has started;
+    // opts.player: another plugin's player.
+    async function earlyTrackChanges(fixes, opts = {}) {
+        const s = await setup(fixes, { before: win => { win.Events = jellyfinEvents(); } });
+        const ev = s.w.Events, pm = fakePm(), pluginManager = {}, loads = [], asked = [];
+        ev.on(pluginManager, 'registered', (e, plugin) => { if (plugin.isLocalPlayer !== false) { plugin.isLocalPlayer = true; } });
+        const player = Object.assign({
+            id: 'htmlvideoplayer', name: 'Html Video Player', profiles: 0,
+            getDeviceProfile() { this.profiles++; return Promise.resolve({}); },
+            play() { return new Promise(resolve => loads.push(resolve)); }
+        }, opts.player);
+        ev.trigger(pluginManager, 'registered', [player]);
+        const source = (audio, sub) => ({ DefaultAudioStreamIndex: audio, DefaultSubtitleStreamIndex: sub, DefaultSecondarySubtitleStreamIndex: -1 });
+        const open = (id, mediaSource) => {
+            const si = { item: { Id: id }, mediaSource, url: 'http://srv/Videos/' + id + '/master.m3u8' };
+            player.streamInfo = si;
+            const played = player.play(si).then(() => {
+                player.streamInfo = si;
+                Object.assign(player, { audioStreamIndex: mediaSource.DefaultAudioStreamIndex, subtitleStreamIndex: mediaSource.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: mediaSource.DefaultSecondarySubtitleStreamIndex });
+                si.started = true;
+                ev.trigger(pm, 'playbackstart', [player, {}]);
+            });
+            return played;
+        };
+        if (!opts.first) {
+            const alpha = open('alpha', source(2, 4));
+            loads.shift()();
+            await alpha;
+        }
+        const want = opts.first ? source(3, 5) : opts.same ? source(2, 4) : source(1, -1);
+        const delta = open('delta', want);
+        const atOpen = [player.audioStreamIndex, player.subtitleStreamIndex, player.secondarySubtitleStreamIndex].join(' ');
+        if (opts.set) { Object.assign(player, { audioStreamIndex: want.DefaultAudioStreamIndex, subtitleStreamIndex: want.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: -1 }); }
+        if (opts.late) { loads.shift()(); await delta; }
+        const params = opts.picked ? { AudioStreamIndex: 7 } : {};
+        const changed = player.getDeviceProfile(player.streamInfo.item, { isRetry: false }).then(() => {
+            const audio = params.AudioStreamIndex == null ? player.audioStreamIndex : params.AudioStreamIndex;
+            const sub = player.subtitleStreamIndex, second = player.secondarySubtitleStreamIndex;
+            asked.push(audio + ' ' + sub);
+            Object.assign(player, { audioStreamIndex: audio, subtitleStreamIndex: sub, secondarySubtitleStreamIndex: second });
+        });
+        if (opts.picked) { player.audioStreamIndex = 7; }
+        await changed;
+        if (!opts.late) { loads.shift()(); await delta; }
+        await wait(10);
+        return Object.assign(s, { player, atOpen, asked: asked.join() });
+    }
+    test('early-tracks', async check => {
+        // A change as Delta opens after Alpha: fixed, it asks for Delta's tracks (Delta given them as its play began);
+        // checking and watching, Jellyfin's tracks are the bug, put right before the change reads them; off, the change
+        // asks for Alpha's (the bug the fix is for). The player's first item, its tracks chosen on the item page: the
+        // change asks for them, not the server's defaults (none asked).
+        const runs = await Promise.all([['f=early-tracks'], ['f=&c=early-tracks'], ['f=&w=early-tracks'], ['f='], ['f=early-tracks', { first: true }], ['f=', { first: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
+        const [fixed, asked, watched, off, first, firstOff] = runs;
+        check('early-tracks: a change as an item opens asks for its tracks, not the previous item\'s, counted once', fixed.asked === '1 -1' && appliedCount(fixed.w, 'early-tracks') === 1 &&
+            /previous item's audio and subtitle tracks/.test(appliedDetails(fixed.w, 'early-tracks')[0]), `${fixed.asked} ${appliedCount(fixed.w, 'early-tracks')}`);
+        check('early-tracks: ...given them as its play began (before onPlaybackStarted, which sets the same); checking and off, the player keeps the previous item\'s until then', fixed.atOpen === '1 -1 -1' && asked.atOpen === '2 4 -1' && off.atOpen === '2 4 -1',
+            `${fixed.atOpen} | ${asked.atOpen} | ${off.atOpen}`);
+        check('early-tracks check: the bug, once, and the change asks for the item\'s tracks', checks(asked.posts).join() === 'early-tracks:bug' && asked.asked === '1 -1' && appliedCount(asked.w, 'early-tracks') === 1, `${checks(asked.posts)} ${asked.asked}`);
+        check('early-tracks watch: the bug reported, the fix back on, and that change put right', checks(watched.posts).join() === 'early-tracks:bug' && watched.asked === '1 -1' && watched.w.__webClientFixes.modes['early-tracks'] === 'fix', `${checks(watched.posts)} ${watched.asked}`);
+        check('early-tracks: off: the change asks for the previous item\'s tracks (the bug the fix is for)', off.asked === '2 4' && !checks(off.posts).length, off.asked);
+        check('early-tracks: the player\'s first item: the change asks for the tracks chosen for it, not none', first.asked === '3 5' && firstOff.asked === 'undefined undefined', `${first.asked} | ${firstOff.asked}`);
+        runs.forEach(t => t.w.close());
+    });
+    test('early-tracks', async check => {
+        // Left alone: the same tracks on both items; a track picked as it loads (the change given it, the subtitles the
+        // item's); a change once it has started; another plugin's player. Checking, Jellyfin setting the item's tracks
+        // before the change: a clean pass.
+        const runs = await Promise.all([['f=&c=early-tracks', { same: true }], ['f=early-tracks', { picked: true }], ['f=&c=early-tracks', { late: true }], ['f=early-tracks', { player: { id: 'otherplayer', name: 'Other Player' } }],
+            ['f=&c=early-tracks', { set: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
+        const [same, picked, late, other, set] = runs;
+        check('early-tracks: the same tracks on both items, or a change once the item has started: nothing counted or judged', [same, late].every(t => !appliedCount(t.w, 'early-tracks') && !checks(t.posts).length) && same.asked === '2 4' && late.asked === '1 -1',
+            [same, late].map(t => `${t.asked} ${checks(t.posts)}`).join(' | '));
+        check('early-tracks: a track picked as the item loads: the change asks for it, with the item\'s subtitles', picked.asked === '7 -1', picked.asked);
+        check('early-tracks: another plugin\'s player: its play and getDeviceProfile left as they are', !Object.prototype.hasOwnProperty.call(other.player, '__wcfTracksPlay') && other.asked === '2 4' && !appliedCount(other.w, 'early-tracks'), other.asked);
+        check('early-tracks check: Jellyfin giving the item its tracks before the change: a clean pass, nothing counted', checks(set.posts).join() === 'early-tracks:clean' && set.asked === '1 -1' && !appliedCount(set.w, 'early-tracks'), checks(set.posts).join());
+        runs.forEach(t => t.w.close());
+    });
+
     // ================================================================ next-stop (not reported)
     // playbackManager 12.4 as it moves on to the next item in the queue, keeping its data for a player on the player itself
     // (getPlayerData returns the player): streamInfo. A player's 'stopped' goes to onPlaybackStopped: with
