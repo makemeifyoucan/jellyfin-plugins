@@ -50,6 +50,24 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 EnableInMainMenu = true,
                 MenuSection = "server",
                 MenuIcon = "settings_power"
+            },
+            new PluginPageInfo
+            {
+                Name = "ServerControlSessions",
+                DisplayName = "Sessions",
+                EmbeddedResourcePath = GetType().Namespace + ".Configuration.sessionsPage.html",
+                EnableInMainMenu = true,
+                MenuSection = "server",
+                MenuIcon = "cast_connected"
+            },
+            new PluginPageInfo
+            {
+                Name = "ServerControlHealth",
+                DisplayName = "Server health",
+                EmbeddedResourcePath = GetType().Namespace + ".Configuration.healthPage.html",
+                EnableInMainMenu = true,
+                MenuSection = "server",
+                MenuIcon = "monitor_heart"
             }
         };
     }

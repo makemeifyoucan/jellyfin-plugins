@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Server health</title>
+</head>
+<body>
+<div id="SciHealthPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #SciHealthPage .sciIntro { margin: 0 0 2em; }
+        #SciHealthPage .sciGroup { margin-bottom: 2em; }
+        #SciHealthPage .sciGroup > .sectionTitle,
+        #SciHealthPage .sciHead > .sectionTitle { font-weight: 700; }
+        #SciHealthPage .sciGroup > .sectionTitle { margin: 0 0 1em; }
+        #SciHealthPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        #SciHealthPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciHealthPage .sciFindings { list-style: none; padding: 0; margin: 0 0 .5em; }
+        #SciHealthPage .sciFindings li { margin: 0 0 .6em; }
+        #SciHealthPage .sciNothing { opacity: .7; }
+        #SciHealthPage .sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciHealthPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
+            background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciHealthPage .sciTable { overflow-x: auto; }
+        #SciHealthPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #SciHealthPage .sciTable .detailTableHeaderCell,
+        #SciHealthPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciHealthPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciHealthPage .sciTable p { margin: 0 0 .2em; }
+        #SciHealthPage .sciPath { overflow-wrap: anywhere; }
+        #SciHealthPage .sciLabel { display: none; }
+        /* Phones: each row becomes a block, with the column names beside the values. */
+        @media all and (max-width: 40em) {
+            #SciHealthPage .sciTable thead { display: none; }
+            #SciHealthPage .sciTable table,
+            #SciHealthPage .sciTable tbody,
+            #SciHealthPage .sciTable tr { display: block; }
+            #SciHealthPage .sciTable tbody tr { padding: .6em 0; }
+            #SciHealthPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciHealthPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
+            #SciHealthPage .sciTable .sciEmpty { display: none; }
+            #SciHealthPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
+            /* The server's facts stay two columns: a name and its value. */
+            #SciHealthPage .sciFacts table { display: table; }
+            #SciHealthPage .sciFacts tbody { display: table-row-group; }
+            #SciHealthPage .sciFacts tbody tr { display: table-row; }
+            #SciHealthPage .sciFacts .detailTableBodyCell,
+            #SciHealthPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
+        }
+    </style>
+    <div data-role="content">
+        <div class="content-primary">
+            <div class="sectionTitleContainer flex align-items-center sciHead">
+                <h2 class="sectionTitle">Server health</h2>
+                <button is="emby-button" type="button" class="raised" id="sciCheck"><span>Check again</span></button>
+            </div>
+            <p class="sciIntro">What needs a look: disks running low, library folders that aren't there, plugins and tasks that failed,
+                crashes, and errors in the server's log.</p>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
+                <ul id="sciFindings" class="sciFindings"></ul>
+                <div id="sciChecked" class="fieldDescription"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Storage</h3>
+                <div id="sciStorage"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Scheduled tasks that failed</h3>
+                <div id="sciTasks"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Errors in the server's log</h3>
+                <div id="sciLog"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Server</h3>
+                <div id="sciServer"></div>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var page = document.querySelector('#SciHealthPage');
+            var report = null;
+
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            function list(x) { return Array.isArray(x) ? x : []; }
+            function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function size(bytes) {
+                if (bytes == null || !isFinite(bytes) || bytes < 0) { return null; }
+                var gb = bytes / 1073741824;
+                return gb >= 1024 ? (gb / 1024).toFixed(1) + ' TB' : gb >= 1 ? gb.toFixed(1) + ' GB' : Math.round(bytes / 1048576) + ' MB';
+            }
+            function when(iso) {
+                var d = new Date(iso);
+                return isNaN(d) || d.getFullYear() < 2000 ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+            }
+            function since(iso) {
+                var ms = Date.now() - new Date(iso).getTime();
+                if (!isFinite(ms) || ms < 0) { return ''; }
+                var m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+                return d ? plural(d, 'day', 'days') + ' ' + (h % 24) + 'h' : h ? h + 'h ' + (m % 60) + 'm' : m < 1 ? 'Under 1m' : m + 'm';
+            }
+            // The server sends levels as numbers (0 ok, 1 warning, 2 error) or names, depending on its JSON settings.
+            function level(x) { return x === 2 || x === 'Error' ? 2 : x === 1 || x === 'Warning' ? 1 : 0; }
+            function marked(lv, html) { return lv === 2 ? '<span class="sciError">' + html + '</span>' : lv === 1 ? '<span class="sciDot"></span>' + html : html; }
+
+            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            function table(heads, rows) {
+                var named = heads.some(Boolean);
+                return '<div class="sciTable"><table class="detailTable">' + (named ? '<thead><tr>' +
+                    heads.map(function (h) { return '<th class="detailTableHeaderCell">' + esc(h) + '</th>'; }).join('') +
+                    '</tr></thead>' : '') + '<tbody>' + rows.map(function (r) {
+                        return '<tr>' + r.map(function (cell, i) {
+                            var empty = cell === '' || cell == null;
+                            return '<td class="detailTableBodyCell' + (empty ? ' sciEmpty' : '') + '">' +
+                                (i && heads[i] ? '<span class="sciLabel secondaryText">' + esc(heads[i]) + '</span>' : '') + (empty ? '' : cell) + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
+            function drawVerdict() {
+                var findings = list(report.Findings);
+                var errors = findings.filter(function (f) { return level(f.Level) === 2; }).length;
+                var warnings = findings.filter(function (f) { return level(f.Level) === 1; }).length;
+                q('sciVerdict').textContent = !findings.length ? 'Everything looks fine'
+                    : [errors ? plural(errors, 'problem', 'problems') : null, warnings ? plural(warnings, 'thing', 'things') + ' to look at' : null].filter(Boolean).join(' and ');
+                q('sciFindings').innerHTML = findings.map(function (f) {
+                    return '<li>' + marked(level(f.Level), esc(f.Text)) + '</li>';
+                }).join('');
+                q('sciChecked').textContent = report.CheckedUtc ? 'Checked ' + when(report.CheckedUtc) + '.' : '';
+            }
+
+            function drawStorage() {
+                var disks = list(report.Disks), missing = list(report.Missing);
+                var html = '';
+                if (disks.length) {
+                    html += table(['Disk', 'Free', 'Folders'], disks.map(function (d, i) {
+                        var free = size(d.FreeBytes), total = size(d.TotalBytes);
+                        var pct = d.TotalBytes > 0 ? Math.round(d.FreeBytes / d.TotalBytes * 100) : null;
+                        return [
+                            esc('Disk ' + (i + 1)) + (d.StorageType ? '<p class="secondaryText">' + esc(d.StorageType) + '</p>' : ''),
+                            marked(level(d.Level), esc((free || '?') + (total ? ' of ' + total : '') + (pct !== null ? ' (' + pct + '%)' : ''))),
+                            list(d.Folders).map(function (f) {
+                                return '<p>' + esc(f.Label) + ' <span class="secondaryText sciPath">' + esc(f.Path) + '</span></p>';
+                            }).join('')
+                        ];
+                    }));
+                } else if (!report.StorageTimedOut) {
+                    html += '<p class="sciNothing">No disks reported.</p>';
+                }
+                if (missing.length) {
+                    html += '<p class="sciError">Not there:</p>' + missing.map(function (f) {
+                        return '<p class="sciError">' + esc(f.Label) + ' <span class="sciPath">' + esc(f.Path) + '</span></p>';
+                    }).join('');
+                }
+                if (report.StorageTimedOut) {
+                    html += '<p><span class="sciDot"></span>A drive or share didn\'t answer in time, so storage couldn\'t be checked.</p>';
+                }
+                html += '<div class="fieldDescription">The server\'s own folders need room for the database, images and conversions: a disk with any of them ' +
+                    'is a problem under 2 GB free, and worth a look under 10 GB or 5%. A disk with only libraries is a problem under 1 GB.</div>';
+                q('sciStorage').innerHTML = html;
+            }
+
+            function drawTasks() {
+                var tasks = list(report.FailedTasks);
+                q('sciTasks').innerHTML = tasks.length
+                    ? table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
+                        return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
+                    })) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
+                    : '<p class="sciNothing">None: every task worked the last time it ran.</p>';
+            }
+
+            function drawLog() {
+                var groups = list(report.LogErrors);
+                q('sciLog').innerHTML = groups.length
+                    ? table(['Last', 'Times', 'Where', 'Message'], groups.map(function (g) {
+                        return [esc(when(g.LastUtc)), esc(String(g.Count)), esc(g.Source),
+                            (g.Fatal ? '<span class="sciError">Fatal: </span>' : '') + esc(g.Message) +
+                            (g.Exception ? '<p class="secondaryText">' + esc(g.Exception) + '</p>' : '')];
+                    })) + '<div class="fieldDescription">The last 24 hours, alike errors together. Many come and go, a metadata site not answering for one; ' +
+                        'one that repeats is worth a look. Dashboard › Logs has the whole log.</div>'
+                    : '<p class="sciNothing">No errors in the last 24 hours.</p>';
+            }
+
+            function drawServer() {
+                var hw = report.HardwareAcceleration;
+                var hwWords = !hw ? null : String(hw).toLowerCase() === 'none' ? 'None: converting uses the CPU (Dashboard › Playback › Transcoding)' : hw;
+                var rows = [
+                    ['Version', esc(report.ServerVersion || '')],
+                    ['Running for', esc(since(report.StartedUtc)) + (report.StartedUtc ? ' <span class="secondaryText">since ' + esc(when(report.StartedUtc)) + '</span>' : '')],
+                    ['ffmpeg', report.FfmpegPath ? esc(report.FfmpegVersion || 'found') + ' <span class="secondaryText sciPath">' + esc(report.FfmpegPath) + '</span>' : '<span class="sciError">Not found</span>'],
+                    ['Hardware acceleration', esc(hwWords || '')],
+                    ['Crashes in 30 days', report.UncleanStarts ? marked(1, esc(String(report.UncleanStarts))) : '<span class="sciNothing">None</span>']
+                ];
+                q('sciServer').innerHTML = table(['', ''], rows.map(function (r) { return ['<span>' + esc(r[0]) + '</span>', r[1]]; })).replace('class="sciTable"', 'class="sciTable sciFacts"');
+            }
+
+            function draw() {
+                if (!report) {
+                    q('sciVerdict').textContent = 'Couldn\'t check the server';
+                    q('sciFindings').innerHTML = '';
+                    ['sciStorage', 'sciTasks', 'sciLog', 'sciServer'].forEach(function (id) { q(id).innerHTML = ''; });
+                    return;
+                }
+                drawVerdict();
+                drawStorage();
+                drawTasks();
+                drawLog();
+                drawServer();
+            }
+
+            function check() {
+                q('sciCheck').disabled = true;
+                q('sciVerdict').textContent = 'Checking…';
+                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Health')).then(function (r) {
+                    report = r && typeof r === 'object' ? r : null;
+                }, function () {
+                    report = null;
+                }).then(function () {
+                    q('sciCheck').disabled = false;
+                    draw();
+                });
+            }
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                check().then(function () { Dashboard.hideLoadingMsg(); });
+            });
+            q('sciCheck').addEventListener('click', check);
+        })();
+    </script>
+</div>
+</body>
+</html>

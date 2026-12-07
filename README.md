@@ -8,7 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
-| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -33,7 +33,7 @@ plugin's README has the details.
   sources you leave switched on in its settings (Audible and Audnexus, iTunes, Open Library, Google Books).
 - Devices report to your own server only: playback diagnostics (DogEar), which fix stepped in (Web Client Fixes), and
   load times while the probe is on (Home Load Probe).
-- Server Control Interface sends nothing anywhere. Its restart warnings go to your own viewers' screens.
+- Server Control Interface sends nothing anywhere. Its restart warnings and messages go to your own viewers' screens, and Server health reads the server's own log files where they are.
 
 ## Build
 
@@ -137,6 +137,23 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
   beside the words for something in progress or needing attention, and a failure is error-light text.
+- **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions* and *Server
+  health*) are pages of their own in the dashboard's side panel, in its Server section (`EnableInMainMenu`,
+  `MenuSection = "server"`, a Material icon), each with an intro saying what it shows. A page that shows live state
+  says how often it updates and only asks the server while it is open and the tab is in front; a page that checks
+  something slow asks once when opened and has a **Check again** button beside its heading.
+- **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
+  about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
+  to look at have the warning dot. The heading above counts them in words ("2 problems and 1 thing to look at"), or
+  says "Everything looks fine" with nothing under it. The detail sections follow, each with a faded line when it has
+  nothing to show ("None: every task worked the last time it ran.").
+- **An action on one row:** a button at the row's end ("Stop…", the ellipsis because it asks first) opens a form in a
+  row under it, across every column: an optional field, then the action named by what it does ("Stop playback") and a
+  way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves
+  that table alone. A row that can't take the action says why in faded words instead of a button ("Takes no
+  commands").
+- **Facts:** names and values (a version, a path, "Running for") are a two-column `detailTable` with no header row,
+  the name in the first column; they stay two columns on phones.
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
   padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
   column names beside the values (Home Load Probe's `table()` helper). In a switch table the result's cells go under

@@ -1,0 +1,340 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.System;
+using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Health;
+
+/// <summary>A sentence for the top of the health page, with how serious it is.</summary>
+public sealed class Finding
+{
+    public Level Level { get; set; }
+
+    /// <summary>Gets or sets the part it is about: Storage, Libraries, Plugins, Tasks, Transcoding, Restarts, Log.</summary>
+    public string Area { get; set; } = string.Empty;
+
+    public string Text { get; set; } = string.Empty;
+}
+
+public sealed class HealthReport
+{
+    public DateTime CheckedUtc { get; set; }
+
+    public List<Finding> Findings { get; set; } = new();
+
+    public int Errors { get; set; }
+
+    public int Warnings { get; set; }
+
+    public List<DiskLine> Disks { get; set; } = new();
+
+    /// <summary>Gets or sets folders that weren't there (a library on a drive or share that isn't mounted).</summary>
+    public List<FolderLine> Missing { get; set; } = new();
+
+    /// <summary>Gets or sets a value indicating whether the storage check gave up waiting (a drive that doesn't answer).</summary>
+    public bool StorageTimedOut { get; set; }
+
+    public List<TaskFailure> FailedTasks { get; set; } = new();
+
+    public List<LogGroup> LogErrors { get; set; } = new();
+
+    public string? FfmpegPath { get; set; }
+
+    public string? FfmpegVersion { get; set; }
+
+    public string? HardwareAcceleration { get; set; }
+
+    public string? ServerVersion { get; set; }
+
+    public DateTime StartedUtc { get; set; }
+
+    public int UncleanStarts { get; set; }
+}
+
+public sealed class TaskFailure
+{
+    public string Name { get; set; } = string.Empty;
+
+    public DateTime EndUtc { get; set; }
+
+    public string? Error { get; set; }
+}
+
+/// <summary>Checks the server: disks, library folders, plugins, scheduled tasks, ffmpeg, crashes and the log's errors.</summary>
+public sealed class HealthService
+{
+    /// <summary>The longest the storage check waits: a share that doesn't answer would otherwise hold the page.</summary>
+    public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>The most of each log file read, from its end.</summary>
+    public const int LogTailBytes = 4 * 1024 * 1024;
+
+    private readonly ISystemManager _system;
+    private readonly IServerApplicationHost _host;
+    private readonly IPluginManager _plugins;
+    private readonly ITaskManager _tasks;
+    private readonly IMediaEncoder _encoder;
+    private readonly IServerConfigurationManager _config;
+    private readonly IApplicationPaths _paths;
+    private readonly RestartService _restart;
+    private readonly ILogger<HealthService> _logger;
+
+    public HealthService(
+        ISystemManager system,
+        IServerApplicationHost host,
+        IPluginManager plugins,
+        ITaskManager tasks,
+        IMediaEncoder encoder,
+        IServerConfigurationManager config,
+        IApplicationPaths paths,
+        RestartService restart,
+        ILogger<HealthService> logger)
+    {
+        _system = system;
+        _host = host;
+        _plugins = plugins;
+        _tasks = tasks;
+        _encoder = encoder;
+        _config = config;
+        _paths = paths;
+        _restart = restart;
+        _logger = logger;
+    }
+
+    /// <summary>The words for a number of bytes: "812 MB", "4.2 GB", "1.8 TB".</summary>
+    public static string Size(long bytes)
+    {
+        if (bytes >= 1024 * HealthRules.GB)
+        {
+            return (bytes / (1024.0 * HealthRules.GB)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " TB";
+        }
+
+        return bytes >= HealthRules.GB
+            ? (bytes / (double)HealthRules.GB).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB"
+            : (bytes / (1024.0 * 1024)).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " MB";
+    }
+
+    /// <summary>The findings from what was checked, worst first. Pure, for tests.</summary>
+    public static List<Finding> Findings(HealthReport r, IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    {
+        var f = new List<Finding>();
+        foreach (var d in r.Disks.Where(d => d.Level != Level.Ok))
+        {
+            var names = string.Join(", ", d.Folders.Select(x => x.Label).Distinct());
+            f.Add(new Finding
+            {
+                Level = d.Level,
+                Area = "Storage",
+                Text = $"The disk with {names} has {Size(d.FreeBytes)} free" + (d.TotalBytes > 0 ? $" of {Size(d.TotalBytes)}." : ".") +
+                    (d.Folders.Any(x => x.Label == "Transcodes") ? " Converting needs room there, or playback stops." : string.Empty)
+            });
+        }
+
+        foreach (var m in r.Missing)
+        {
+            f.Add(new Finding
+            {
+                Level = Level.Error,
+                Area = m.Server ? "Storage" : "Libraries",
+                Text = $"{m.Label}: {m.Path} isn't there." + (m.Server ? string.Empty : " Is the drive or share mounted (in Docker, the volume)? Until it is, the library looks empty.")
+            });
+        }
+
+        if (r.StorageTimedOut)
+        {
+            f.Add(new Finding { Level = Level.Warning, Area = "Storage", Text = $"The storage check didn't finish within {StorageWait.TotalSeconds:0} seconds: a drive or share isn't answering." });
+        }
+
+        foreach (var p in plugins)
+        {
+            if (p.Status is PluginStatus.Malfunctioned or PluginStatus.NotSupported)
+            {
+                f.Add(new Finding
+                {
+                    Level = Level.Error,
+                    Area = "Plugins",
+                    Text = $"{p.Name} {p.Version} " + (p.Status == PluginStatus.NotSupported ? "isn't made for this Jellyfin version." : "failed to load.") + " Dashboard › Plugins shows it."
+                });
+            }
+            else if (p.Status is PluginStatus.Restart or PluginStatus.Deleted)
+            {
+                f.Add(new Finding { Level = Level.Warning, Area = "Plugins", Text = $"{p.Name} {p.Version} waits for a restart to be " + (p.Status == PluginStatus.Deleted ? "removed." : "loaded.") });
+            }
+        }
+
+        if (pendingRestart && !plugins.Any(p => p.Status is PluginStatus.Restart or PluginStatus.Deleted))
+        {
+            f.Add(new Finding { Level = Level.Warning, Area = "Restarts", Text = "Jellyfin needs a restart to apply changes." });
+        }
+
+        foreach (var t in r.FailedTasks)
+        {
+            f.Add(new Finding { Level = Level.Warning, Area = "Tasks", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." });
+        }
+
+        if (string.IsNullOrEmpty(r.FfmpegPath))
+        {
+            f.Add(new Finding { Level = Level.Error, Area = "Transcoding", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." });
+        }
+
+        if (r.UncleanStarts > 0)
+        {
+            f.Add(new Finding
+            {
+                Level = Level.Warning,
+                Area = "Restarts",
+                Text = (r.UncleanStarts == 1 ? "Jellyfin started once" : $"Jellyfin started {r.UncleanStarts} times") +
+                    " without stopping cleanly in the last 30 days: a crash, a power cut, or the container being killed."
+            });
+        }
+
+        var fatal = r.LogErrors.Where(g => g.Fatal).Sum(g => g.Count);
+        if (fatal > 0)
+        {
+            f.Add(new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." });
+        }
+
+        return f.OrderByDescending(x => x.Level).ToList();
+    }
+
+    public async Task<HealthReport> CheckAsync()
+    {
+        var now = DateTime.UtcNow;
+        var report = new HealthReport
+        {
+            CheckedUtc = now,
+            FfmpegPath = _encoder.EncoderPath,
+            FfmpegVersion = _encoder.EncoderVersion?.ToString(),
+            HardwareAcceleration = HardwareAcceleration(),
+            ServerVersion = _host.ApplicationVersionString,
+            StartedUtc = _restart.StartedUtc,
+            UncleanStarts = _restart.History.Entries.Count(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)),
+            FailedTasks = _tasks.ScheduledTasks
+                .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
+                .Select(t => new TaskFailure { Name = t.Name, EndUtc = t.LastExecutionResult.EndTimeUtc, Error = t.LastExecutionResult.ErrorMessage })
+                .OrderByDescending(t => t.EndUtc).ToList()
+        };
+
+        var storage = Task.Run(Folders);
+        if (await Task.WhenAny(storage, Task.Delay(StorageWait)).ConfigureAwait(false) == storage)
+        {
+            var folders = await storage.ConfigureAwait(false);
+            report.Disks = HealthRules.Disks(folders);
+            report.Missing = folders.Where(f => !f.Found).ToList();
+        }
+        else
+        {
+            report.StorageTimedOut = true;
+        }
+
+        report.LogErrors = await Task.Run(() => ReadLog(now)).ConfigureAwait(false);
+        var plugins = _plugins.Plugins.Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
+        report.Findings = Findings(report, plugins, _host.HasPendingRestart);
+        report.Errors = report.Findings.Count(x => x.Level == Level.Error);
+        report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
+        return report;
+    }
+
+    private string? HardwareAcceleration()
+    {
+        try
+        {
+            return _config.GetEncodingOptions().HardwareAccelerationType.ToString();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            return null;
+        }
+    }
+
+    private List<FolderLine> Folders()
+    {
+        var info = _system.GetSystemStorageInfo();
+        var list = new List<FolderLine>();
+        void Add(string label, FolderStorageInfo? folder, bool server)
+        {
+            if (folder is null || string.IsNullOrEmpty(folder.Path))
+            {
+                return;
+            }
+
+            list.Add(new FolderLine
+            {
+                Label = label,
+                Path = folder.Path,
+                Server = server,
+                Found = Directory.Exists(folder.ResolvedPath ?? folder.Path),
+                FreeBytes = folder.FreeSpace,
+                UsedBytes = folder.UsedSpace,
+                DeviceId = folder.DeviceId,
+                StorageType = folder.StorageType
+            });
+        }
+
+        Add("Server data", info.ProgramDataFolder, true);
+        Add("Metadata", info.InternalMetadataFolder, true);
+        Add("Cache", info.CacheFolder, true);
+        Add("Image cache", info.ImageCacheFolder, true);
+        Add("Transcodes", info.TranscodingTempFolder, true);
+        Add("Logs", info.LogFolder, true);
+        foreach (var library in info.Libraries ?? Array.Empty<LibraryStorageInfo>())
+        {
+            foreach (var folder in library.Folders ?? Array.Empty<FolderStorageInfo>())
+            {
+                Add(library.Name, folder, false);
+            }
+        }
+
+        return list;
+    }
+
+    private List<LogGroup> ReadLog(DateTime nowUtc)
+    {
+        var lines = new List<string>();
+        foreach (var name in HealthRules.LogFileNames(nowUtc).Reverse())
+        {
+            var path = Path.Combine(_paths.LogDirectoryPath, name);
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                // Jellyfin keeps writing the file: read it shared, from its last few megabytes.
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var skip = Math.Max(0, stream.Length - LogTailBytes);
+                stream.Seek(skip, SeekOrigin.Begin);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                if (skip > 0)
+                {
+                    reader.ReadLine(); // the cut line
+                }
+
+                string? line;
+                while ((line = reader.ReadLine()) is not null)
+                {
+                    lines.Add(line);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
+            }
+        }
+
+        return HealthRules.ScanLog(lines, nowUtc.AddHours(-24)).Take(50).ToList();
+    }
+}

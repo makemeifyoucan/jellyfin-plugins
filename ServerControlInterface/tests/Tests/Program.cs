@@ -1,5 +1,9 @@
 using System.Text.Json;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
+using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Session;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -114,6 +118,95 @@ Check("snapshot: plan words", planLine is { Mode: "countdown", By: "admin", Mess
 Check("snapshot: no plan -> null", PlanLine.From(null) is null);
 var json = JsonSerializer.Serialize(new ServerSnapshot { Plan = planLine });
 Check("snapshot: serialises", json.Contains("\"Plan\"", StringComparison.Ordinal));
+
+// ---------------- Server load (pure)
+Check("load: one core busy of four = 25%", ServerLoad.CpuPercent(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 4) == 25);
+Check("load: capped at 100", ServerLoad.CpuPercent(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1), 2) == 100);
+Check("load: nothing measured = 0", ServerLoad.CpuPercent(TimeSpan.FromSeconds(1), TimeSpan.Zero, 4) == 0 && ServerLoad.CpuPercent(TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(1), 4) == 0);
+var mem = ServerLoad.ParseMemInfo("MemTotal:       16303112 kB\nMemFree:  100 kB\nMemAvailable:    8151556 kB\n");
+Check("load: meminfo in bytes", mem.Total == 16303112L * 1024 && mem.Available == 8151556L * 1024);
+Check("load: meminfo missing keys", ServerLoad.ParseMemInfo("junk") == (null, null));
+Check("load: cgroup bytes", ServerLoad.ParseCgroupBytes("4294967296\n") == 4294967296L);
+Check("load: cgroup max = no limit", ServerLoad.ParseCgroupBytes("max\n") is null && ServerLoad.ParseCgroupBytes(null) is null && ServerLoad.ParseCgroupBytes("0") is null);
+
+// ---------------- Sessions (pure)
+var reasons = SessionsService.ReasonNames(TranscodeReason.VideoCodecNotSupported | TranscodeReason.ContainerBitrateExceedsLimit);
+Check("sessions: reason flags as names", reasons.Count == 2 && reasons.Contains("VideoCodecNotSupported") && reasons.Contains("ContainerBitrateExceedsLimit"), string.Join(",", reasons));
+Check("sessions: no reasons", SessionsService.ReasonNames(0).Count == 0);
+Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == "DirectPlay" && SessionsService.How(null, null) == "DirectPlay");
+Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == "DirectStream");
+Check("sessions: converting video", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true }) == "Transcode");
+Check("sessions: both copied = remux", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = true }) == "Remux");
+Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
+
+// ---------------- Health: disks
+const long G = HealthRules.GB;
+Check("disk: server folders, 1 GB = error", HealthRules.DiskLevel(1 * G, 500 * G, true) == Level.Error);
+Check("disk: server folders, 8 GB = warning", HealthRules.DiskLevel(8 * G, 500 * G, true) == Level.Warning);
+Check("disk: server folders, under 5% = warning", HealthRules.DiskLevel(20 * G, 1000 * G, true) == Level.Warning);
+Check("disk: server folders, plenty = ok", HealthRules.DiskLevel(100 * G, 500 * G, true) == Level.Ok);
+Check("disk: libraries only, 3 GB = warning, 0.5 GB = error, 6 GB = ok", HealthRules.DiskLevel(3 * G, 8000 * G, false) == Level.Warning && HealthRules.DiskLevel(G / 2, 8000 * G, false) == Level.Error && HealthRules.DiskLevel(6 * G, 8000 * G, false) == Level.Ok);
+Check("disk: not measured = ok", HealthRules.DiskLevel(-1, 0, true) == Level.Ok);
+var folders = new List<FolderLine>
+{
+    new() { Label = "Server data", Path = "/config", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
+    new() { Label = "Anime", Path = "/config/anime", DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
+    new() { Label = "Cache", Path = "/cache", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
+    new() { Label = "Movies", Path = "/media/movies", DeviceId = "b", FreeBytes = 2 * G, UsedBytes = 3998 * G },
+    new() { Label = "Shows", Path = "/media/shows", Found = false },
+    new() { Label = "Music", Path = "/music", FreeBytes = 600 * G, UsedBytes = 400 * G },
+};
+var disks = HealthRules.Disks(folders);
+Check("disks: grouped by device, missing left out", disks.Count == 3 && disks.Sum(d => d.Folders.Count) == 5);
+Check("disks: worst first", disks[0].Folders[0].Label == "Movies" && disks[0].Level == Level.Warning && disks[0].TotalBytes == 4000 * G);
+Check("disks: server folders first in a disk", string.Join(",", disks.First(d => d.Id == "a").Folders.Select(f => f.Label)) == "Cache,Server data,Anime" && disks.First(d => d.Id == "a").Level == Level.Ok);
+Check("disks: unknown device grouped by path", disks.Any(d => d.Id == "/music"));
+
+// ---------------- Health: the log
+var log = new[]
+{
+    "[2026-12-07 08:00:00.000 +00:00] [INF] [1] Main: Starting",
+    "[2026-12-07 08:01:00.000 +00:00] [ERR] [12] MediaBrowser.Providers.Manager.ProviderManager: Error downloading image \"https://a/1.jpg\" for 3f2b8c1d4e5f60718293a4b5c6d7e8f9",
+    "System.Net.Http.HttpRequestException: Connection refused (a:443)",
+    "   at System.Net.Http.Something()",
+    "[2026-12-07 08:02:00.000 +00:00] [ERR] [13] MediaBrowser.Providers.Manager.ProviderManager: Error downloading image \"https://b/2.jpg\" for 0a2b8c1d4e5f60718293a4b5c6d7e8f9",
+    "[2026-12-07 08:03:00.000 +00:00] [FTL] [1] Main: Database is locked at /config/data/library.db",
+    "[2026-12-05 08:03:00.000 +00:00] [ERR] [1] Old: Too old to count",
+    "a line in another format",
+};
+var groups = HealthRules.ScanLog(log, new DateTime(2026, 12, 6, 8, 30, 0, DateTimeKind.Utc));
+Check("log: alike errors grouped, old ones and info left out", groups.Count == 2, string.Join(" | ", groups.Select(g => g.Source + ":" + g.Message)));
+Check("log: latest first, fatal marked", groups[0].Fatal && groups[0].Source == "Main");
+var dl = groups[1];
+Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == "ProviderManager" && dl.Message.Contains("2.jpg", StringComparison.Ordinal) && dl.LastUtc == new DateTime(2026, 12, 7, 8, 2, 0, DateTimeKind.Utc));
+var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
+Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
+Check("log: file names, tomorrow to yesterday", string.Join(",", HealthRules.LogFileNames(t0)) == "log_20261208.log,log_20261207.log,log_20261206.log");
+
+// ---------------- Health: findings
+Check("size: words", HealthService.Size(812L * 1024 * 1024) == "812 MB" && HealthService.Size(4 * G + G / 5) == "4.2 GB" && HealthService.Size(1843L * G) == "1.8 TB");
+var fine = new HealthReport { FfmpegPath = "/usr/lib/jellyfin-ffmpeg/ffmpeg" };
+Check("findings: nothing wrong, nothing said", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), false).Count == 0);
+var sick = new HealthReport
+{
+    Disks = { new DiskLine { FreeBytes = G, TotalBytes = 100 * G, Level = Level.Error, Folders = { new FolderLine { Label = "Transcodes" } } } },
+    Missing = { new FolderLine { Label = "Shows", Path = "/media/shows" } },
+    FailedTasks = { new TaskFailure { Name = "Scan Media Library" } },
+    UncleanStarts = 2,
+    LogErrors = { new LogGroup { Fatal = true, Count = 3 } },
+};
+var plugins = new[] { ("Broken", "1.0", PluginStatus.Malfunctioned), ("New", "2.0", PluginStatus.Restart), ("Fine", "1.0", PluginStatus.Active) };
+var found = HealthService.Findings(sick, plugins, true);
+Check("findings: errors before warnings", found.Count > 0 && found.TakeWhile(f => f.Level == Level.Error).Count() == found.Count(f => f.Level == Level.Error));
+Check("findings: the full disk names its folders and why", found.Any(f => f.Text.StartsWith("The disk with Transcodes has 1.0 GB free of 100.0 GB.", StringComparison.Ordinal) && f.Text.Contains("playback stops", StringComparison.Ordinal)));
+Check("findings: missing library asks about the mount", found.Any(f => f.Area == "Libraries" && f.Text.Contains("/media/shows", StringComparison.Ordinal) && f.Text.Contains("mounted", StringComparison.Ordinal)));
+Check("findings: ffmpeg missing is an error", found.Any(f => f.Area == "Transcoding" && f.Level == Level.Error));
+Check("findings: plugins", found.Any(f => f.Text.StartsWith("Broken 1.0 failed to load", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("New 2.0 waits for a restart", StringComparison.Ordinal)) && !found.Any(f => f.Text.StartsWith("Fine", StringComparison.Ordinal)));
+Check("findings: a pending restart isn't said twice when a plugin explains it", !found.Any(f => f.Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal)));
+Check("findings: pending restart alone", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal));
+Check("findings: tasks, crashes, fatal errors", found.Any(f => f.Text.Contains("Scan Media Library", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("Jellyfin started 2 times", StringComparison.Ordinal)) && found.Any(f => f.Text.Contains("3 fatal errors", StringComparison.Ordinal)));
+var hjson = JsonSerializer.Serialize(new HealthReport());
+Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

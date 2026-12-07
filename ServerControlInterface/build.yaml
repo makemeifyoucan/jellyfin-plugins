@@ -6,13 +6,16 @@ framework: "net10.0"
 owner: "DogEar"
 category: "Administration"
 image: "image.png"
-overview: "Restart Jellyfin when it suits you, and know when it's back"
+overview: "Restart when it suits you, see who plays what and how, and what needs a look"
 description: >
   Replaces the dashboard's Restart button with a dialog that shows who is watching, which tasks are running and which
   plugins are waiting for the restart, and lets you restart now, when nobody is watching, after warning viewers, or at
   a set time. While Jellyfin restarts, a card in the corner follows each stage (shutting down, offline, starting, back),
-  reports how long it took and any plugin that failed to load, and reloads the page once Jellyfin is back.
+  reports how long it took and any plugin that failed to load, and reloads the page once Jellyfin is back. Sessions
+  shows who plays what and how the server delivers it (converting and why, in words), the server's CPU and memory,
+  and stops playback or messages everyone. Server health reports low disks, missing library folders, plugins and
+  tasks that failed, crashes and errors in the log.
 artifacts:
   - "Jellyfin.Plugin.ServerControlInterface.dll"
 changelog: >
-  0.1.0.0: first version. A Restart dialog in place of Jellyfin's (now, when nobody is watching, in a few minutes with a warning on viewers' screens, or at a set time), a corner card that follows every restart to the end, and a settings page with the scheduled restart and the recent restarts.
+  0.1.0.0: first version. A Restart dialog in place of Jellyfin's (now, when nobody is watching, in a few minutes with a warning on viewers' screens, or at a set time), a corner card that follows every restart to the end, a settings page with the scheduled restart and the recent restarts, a Sessions page (who plays what and how, the server's load, Stop and Message everyone) and a Server health page (disks, missing folders, failed plugins and tasks, crashes, log errors).

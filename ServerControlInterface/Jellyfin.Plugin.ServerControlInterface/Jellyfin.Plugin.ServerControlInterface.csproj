@@ -35,8 +35,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Remove="Configuration\configPage.html;Web\sci.js" />
+    <None Remove="Configuration\configPage.html;Configuration\sessionsPage.html;Configuration\healthPage.html;Web\sci.js" />
     <EmbeddedResource Include="Configuration\configPage.html" />
+    <EmbeddedResource Include="Configuration\sessionsPage.html" />
+    <EmbeddedResource Include="Configuration\healthPage.html" />
     <EmbeddedResource Include="Web\sci.js" />
   </ItemGroup>
 

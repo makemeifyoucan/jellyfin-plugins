@@ -1,4 +1,6 @@
+using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -15,6 +17,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // One per server start: an in-process restart builds a new container, so a new boot id (statics would survive it).
         serviceCollection.AddSingleton<RestartService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<RestartService>());
+        serviceCollection.AddSingleton<SessionsService>(); // keeps the last CPU sample between looks
+        serviceCollection.AddSingleton<HealthService>();
         serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
     }
 }

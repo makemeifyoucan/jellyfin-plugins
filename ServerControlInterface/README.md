@@ -1,8 +1,10 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
-Admin control of a Jellyfin server from its dashboard. Its first part is about restarting. You choose when Jellyfin
-restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. Only
-administrators see any of it.
+Admin control of a Jellyfin server from its dashboard, in three parts. **Restarting**: you choose when Jellyfin
+restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
+is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
+message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
+log. Only administrators see any of it.
 
 ## Install
 
@@ -83,13 +85,53 @@ Below the settings, **Scheduled restart** shows the waiting restart and the plug
 whom, and whether every plugin loaded. Starts without a clean stop (a crash or a power cut) are marked. The history is
 kept in `plugins/configurations/ServerControlInterface/history.json` (the last 30).
 
+## Sessions
+
+Dashboard › Sessions (in the side panel's Server section). It updates every 5 seconds while it is open and the tab is
+in front.
+
+- **Server load:** how many play and how many are converted, the CPU Jellyfin uses and the CPU its conversions
+  (ffmpeg) use, as a share of all cores, and the memory free. In Docker the memory is the container's limit when it has
+  one.
+- **Playing:** one row per device: who, which device and app, over the internet or at home, what and where in it, and
+  how it gets there. *Direct play* (the device plays the file), *Direct stream* (sent as it is), *Repackaged* (the same
+  video and audio in another file type: light work), or *Converting*: what to what ("Video HEVC 4K HDR10 → H.264
+  1080p", "Audio kept"), the bitrate, whether the graphics hardware does it, and why, in words ("the bitrate is over
+  the limit"), with a hint where one helps (the limit is the app's quality setting or the user's streaming limit).
+- **Stop…** opens a line under the row for an optional message on their screen, then *Stop playback*. Devices that
+  take no commands (some apps, DLNA) say so instead.
+- **Signed in, not playing:** the rest, with when they were last active.
+- **Message everyone:** shown for 20 seconds on every device that can show messages; it says how many it reached.
+
+## Server health
+
+Dashboard › Server health. It checks when opened, and again with **Check again**. At the top is what needs a look,
+worst first, each with what to do about it; then the detail:
+
+- **Storage:** each disk with the folders on it, the server's own (data, metadata, cache, images, transcodes, logs) and
+  the libraries'. A disk with any of the server's folders is a problem under 2 GB free and worth a look under 10 GB or
+  5%: the database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
+  under 5 GB. A library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a
+  drive or share that doesn't answer within 10 seconds is said so.
+- **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
+  asking for.
+- **Scheduled tasks that failed** the last time they ran, with the error.
+- **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
+  aside), how many times and when last, with the exception's first line. Fatal ones are a problem.
+- **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
+  acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
+
 ## How it works
 
 - The server half gives each start of the server its own id and records each stop and start (in-process restarts
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
-  `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), administrators
-  only.
+  `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Sessions`,
+  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, administrators only.
+- Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
+  time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup. Health
+  uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of the day's log
+  files.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart button's
   click before Jellyfin's handler, and holds restart requests. During a restart it asks `Ping` once a second, and at
@@ -102,8 +144,9 @@ kept in `plugins/configurations/ServerControlInterface/history.json` (the last 3
 ./build.sh --plugin ServerControlInterface
 ```
 
-Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection) and `tests/js` (the page
-script in jsdom against a fake server that restarts, and the settings page).
+Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection, the load and session words,
+the disk levels, the log grouping and the health findings) and `tests/js` (the page script in jsdom against a fake
+server that restarts, the settings page, and the Sessions and Server health pages).
 
 In a real Jellyfin, with this plugin alone:
 
@@ -111,9 +154,16 @@ In a real Jellyfin, with this plugin alone:
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
+node ServerControlInterface/tools/live-pages.js out
 ./tools/live-server.sh stop
 ```
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
 after it, and saves screenshots.
+
+`live-pages.js` gives the server something to show: a short video made with ffmpeg in a new library, a second
+"device" (with a live connection, as a real app has) that says it plays it, and a library whose folder is then removed.
+On a desktop and a phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message
+everyone, both received by the device) and Server health (the missing folder, the disks, the server's facts), saves
+screenshots, and removes the libraries again.
