@@ -8125,7 +8125,9 @@ function fakePm(extra = {}) {
     // opts.precheck: playInternal's checks before playAfterBitrateDetect (runInterceptors, detectBitrate) held
     // (precheck()); opts.fade: the audio player's stop(true) fades out first (fade(): its end, then 'stopped' and
     // destroy), and a stop during a fade cancels it (cancelFadeTimeout: that fade's promise never settles). Next is
-    // pm.nextTrack() (playInternal with the queue's next item), a pick pick(item) (pm.play, then playInternal).
+    // pm.nextTrack() (playInternal with the queue's next item), a pick pick(item) (pm.play, then playInternal). kind
+    // 'book': a book in another plugin's player (book: its stop does nothing without a source, unless opts.bookHears,
+    // as DogEar's own fix for a stop between two items has it fire 'stopped'), then a song in Jellyfin's audio player.
     async function nextStops(fixes, kind, opts = {}) {
         const s = await setup(fixes, { before: win => {
             win.Events = jellyfinEvents();
@@ -8154,6 +8156,14 @@ function fakePm(extra = {}) {
             destroy() { if (!this.played) { throw new TypeError('Cannot read properties of undefined (reading \'removeEventListener\')'); } this.src = null; }
         };
         if (opts.ownQueue) { audio.getPlaylist = () => Promise.resolve([]); }
+        const book = {
+            id: 'dogearplayer', name: 'DogEar', isLocalPlayer: true, src: null, plays: 0, played: false,
+            currentSrc() { return this.src; },
+            play(si) { this.plays++; this.src = si.url; return held(loads); },
+            stop() { if (this.src || opts.bookHears) { this.ends(); } return Promise.resolve(); },
+            ends() { this.src = null; ev.trigger(this, 'stopped', [{ src: null }]); },
+            destroy() { this.src = null; }
+        };
         const video = {
             id: 'htmlvideoplayer', name: 'Video Player', isLocalPlayer: true, src: null, given: null, plays: 0, destroyed: false,
             currentSrc() { return this.given; },
@@ -8171,12 +8181,13 @@ function fakePm(extra = {}) {
         const items = {
             audio: [{ Id: 'song1', MediaType: 'Audio' }, { Id: 'song2', MediaType: 'Audio' }],
             video: [{ Id: 'ep1', MediaType: 'Video' }, { Id: 'ep2', MediaType: 'Video' }],
-            mix: [{ Id: 'film1', MediaType: 'Video' }, { Id: 'song1', MediaType: 'Audio' }]
+            mix: [{ Id: 'film1', MediaType: 'Video' }, { Id: 'song1', MediaType: 'Audio' }],
+            book: [{ Id: 'book1', MediaType: 'Audio', book: true }, { Id: 'song1', MediaType: 'Audio' }]
         }[kind];
         let onStopped = null;
         class PlaybackManager {
             constructor() { Object.assign(this, { _currentPlayer: null, _playNextAfterEnded: false, queue: items.slice(), index: 0, reports: [], starts: [], stops: 0 }); }
-            getPlayers() { return [audio, video]; }
+            getPlayers() { return [audio, video, book]; }
             getCurrentPlayer() { return this._currentPlayer; }
             getPlayerState(p) { const si = p && p.streamInfo; return { NowPlayingItem: si ? { Id: si.item.Id } : null, PlayState: {} }; }
             play() { return Promise.resolve(); }
@@ -8189,7 +8200,7 @@ function fakePm(extra = {}) {
                 return Promise.resolve();
             }
             nextInfo() { const i = this.index + 1; return i < this.queue.length ? { item: this.queue[i], index: i } : null; }
-            playerFor(item) { return item.MediaType === 'Video' ? video : audio; }
+            playerFor(item) { return item.book ? book : item.MediaType === 'Video' ? video : audio; }
             onPlaybackStopped(player) {
                 const state = this.getPlayerState(player), si = player.streamInfo;
                 const next = this._playNextAfterEnded ? this.nextInfo() : null;
@@ -8253,7 +8264,7 @@ function fakePm(extra = {}) {
         }
         const pm = new PlaybackManager();
         onStopped = function () { pm.onPlaybackStopped(this); };
-        [audio, video].forEach(p => ev.on(p, 'stopped', onStopped));
+        [audio, video, book].forEach(p => ev.on(p, 'stopped', onStopped));
         ev.on(pm, 'playbackstop', (e, info) => { if (!info.nextItem) { pm.stops++; } });
         // The first item playing.
         const first = pm.playerFor(items[0]);
@@ -8266,7 +8277,7 @@ function fakePm(extra = {}) {
         const step = async fn => { fn(); await wait(10); };
         const next = pm.playerFor(items[1]);
         return Object.assign(s, {
-            pm, audio, video, first, next,
+            pm, audio, video, book, first, next,
             ends: () => step(() => first.ends()),
             user: () => step(() => users.shift().resolve()),
             fetch: () => step(() => fetches.shift().resolve()),
@@ -8279,7 +8290,7 @@ function fakePm(extra = {}) {
             pick: item => step(() => { pm.play({ ids: [item.Id] }); pm.playInternal(item, { item, index: 0, queue: [item] }); }),
             // Stopped as any Stop: one playbackstop naming no next item, the queue reset, nothing current, nothing loaded
             // or reported playing after the first item, no spinner.
-            stopped: () => pm.stops === 1 && !pm.queue.length && !pm._currentPlayer && !audio.src && !video.src && pm.starts.join() === items[0].Id && !w.Loading.shown
+            stopped: () => pm.stops === 1 && !pm.queue.length && !pm._currentPlayer && !audio.src && !video.src && !book.src && pm.starts.join() === items[0].Id && !w.Loading.shown
         });
     }
     const nextStopDetail = t => `stops ${t.pm.stops} queue ${t.pm.queue.length} current ${t.pm._currentPlayer && t.pm._currentPlayer.id} src ${t.audio.src || t.video.src} starts ${t.pm.starts} spinner ${t.w.Loading.shown}`;
@@ -8389,6 +8400,26 @@ function fakePm(extra = {}) {
         check('next-stop: another player\'s playbackstop naming nothing next as the Stop settles: the Stop still carried out', !other.pm.queue.length && !other.pm._currentPlayer && other.audio.plays === 0 && appliedCount(other.w, 'next-stop') === 1,
             nextStopDetail(other));
         [failing, other].forEach(t => t.w.close());
+    });
+    test('next-stop', async check => {
+        // A book in another plugin's player, then a song in Jellyfin's audio player: Stop while the song is fetched. With
+        // that plugin's own fix (its player fires 'stopped' empty, as DogEar's does) Jellyfin stops, but the song's play
+        // under way goes on: the song plays after the Stop. The fix holds the song (its play not started), and leaves the
+        // other player alone: nothing handed to it, nothing judged. Without such a fix there, the Stop is that plugin's to
+        // carry out: the song still held, the other player left as it is.
+        const runs = await Promise.all([['f=next-stop', { bookHears: true }], ['f=', { bookHears: true }], ['f=&c=next-stop', {}]].map(([f, o]) => nextStops(f, 'book', o)));
+        const [fixed, off, deaf] = runs;
+        let handed = 0;
+        for (const t of runs) { await t.ends(); await t.user(); }
+        deaf.w.Events.on(deaf.book, 'stopped', () => { handed++; }); // from the Stop on
+        for (const t of runs) { await t.stop(); await t.fetch(); }
+        check('next-stop: a book in another plugin\'s player, Stop while the song next is fetched: Jellyfin stopped by that plugin, the song\'s play coming after not started, counted once', fixed.stopped() && fixed.audio.plays === 0 && appliedCount(fixed.w, 'next-stop') === 1,
+            nextStopDetail(fixed));
+        await off.probe(); await off.load();
+        check('next-stop: off: the song plays after the Stop (the bug the fix is for)', off.pm.starts.join() === 'book1,song1' && off.pm.stops === 1, nextStopDetail(off));
+        check('next-stop: another plugin\'s player hearing nothing: the song still held, nothing handed to that player, only the song\'s play judged', deaf.audio.plays === 0 && !handed && deaf.pm._currentPlayer === deaf.book && checks(deaf.posts).join() === 'next-stop:bug',
+            `${nextStopDetail(deaf)} handed ${handed} ${checks(deaf.posts)}`);
+        runs.forEach(t => t.w.close());
     });
     const FILM = { Id: 'film9', MediaType: 'Video' };
     test('next-stop', async check => {

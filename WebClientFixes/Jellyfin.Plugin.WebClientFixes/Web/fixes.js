@@ -5710,10 +5710,12 @@
     // listening to that player's 'stopped': it listens again once its stop has ended), the Stop waits for it, 2 s at
     // most, and then is one in the new item's gap. A move begun after the Stop drops it (a pick after the Stop is the
     // user's).
-    // Only Jellyfin's own players whose queue playbackManager runs: another plugin's player that playbackManager drives
-    // handles a stop between its items itself, and a player with a queue of its own (the Android app's ExoPlayer:
-    // getPlaylist) moves on by itself; so a gap opens only at a playbackstop of the others, and only their plays are
-    // wrapped. mpv's players (Jellyfin Desktop) stop as jellyfin-web's do.
+    // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
+    // ExoPlayer: getPlaylist) moves on by itself, and only those players' plays are wrapped. Another plugin's player that
+    // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
+    // in it is left to that player (nothing judged, nothing handed to it), and only the next item's play coming after
+    // the Stop in one of Jellyfin's players is held (a book in DogEar's player, then a song: DogEar has Jellyfin stop,
+    // but the song's play already under way went on). mpv's players (Jellyfin Desktop) stop as jellyfin-web's do.
     // Checking: a Stop in the gap (or a move) that Jellyfin set aside, or after which the new item was about to play, is
     // the bug (and repaired); a Stop in the gap Jellyfin carried out although the player held nothing (where a buggy
     // Jellyfin hears nothing: the audio player after an item's end), with no play of the next item answered within 10 s,
@@ -5760,14 +5762,24 @@
         return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
     }
 
+    // Another plugin's local player whose queue playbackManager runs (DogEar's for books, say).
+    function otherQueuedPlayer(player) {
+        return !!player && player.isLocalPlayer === true && typeof player.getPlaylist !== 'function' && !jellyfinPlayer(player);
+    }
+
     // stop: Jellyfin's playbackManager.stop.
     function onNextStop(pm, info, stop) {
-        if (!info || !queuedPlayer(info.player)) {
+        var other = !!info && otherQueuedPlayer(info.player);
+        if (!info || (!other && !queuedPlayer(info.player))) {
             return;
         }
-        info.player.__wcfPlaying = null;
+        if (!other) {
+            info.player.__wcfPlaying = null;
+        }
         if (!info.nextItem) {
-            stopsWithoutNext++;
+            if (!other) {
+                stopsWithoutNext++;
+            }
             return;
         }
         var next = nextOf(info);
@@ -5778,6 +5790,7 @@
         move = null; // its gap from here
         if (!gap || gap.item !== next) {
             gap = newGap(next);
+            gap.other = other;
         }
         wrapNextPlays(pm);
         if (m && m.stopped) {
@@ -5879,8 +5892,11 @@
         });
     }
 
-    // A playbackManager.stop in the gap, once it has settled.
+    // A playbackManager.stop in the gap, once it has settled. Another plugin's player's stop is that plugin's to carry out.
     function stoppedInGap(g) {
+        if (g.other) {
+            return;
+        }
         if (stopsWithoutNext > g.heard) {
             if (g.empty && checking('next-stop')) {
                 setTimeout(function () {
@@ -5930,8 +5946,8 @@
         if (stopsWithoutNext > g.heard) {
             return true;
         }
-        if (g.picked || !listening(player, 'stopped') || !window.Events || typeof window.Events.trigger !== 'function') {
-            return false; // the user's pick goes on; or Jellyfin isn't listening (onPlaybackChanging's own stop, under way)
+        if (g.other || g.picked || !listening(player, 'stopped') || !window.Events || typeof window.Events.trigger !== 'function') {
+            return false; // another plugin's player; the user's pick goes on; or Jellyfin isn't listening (onPlaybackChanging's own stop, under way)
         }
         player.streamInfo = null;
         try {
