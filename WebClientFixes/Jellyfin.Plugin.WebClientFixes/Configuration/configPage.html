@@ -691,7 +691,52 @@
                                             <div class="fieldDescription checkboxFieldDescription">Pressing Stop while the video reloads for a quality, audio or subtitle change, or for a seek in a converted video, doesn't stop it: it plays on, or the player stays as if it were still playing.</div>
                                             <details class="fieldDescription checkboxFieldDescription wcfMore">
                                                 <summary class="button-link focusable">Details</summary>
-                                                <div>Each of these changes makes the player load the video again. Until the new stream has started, Jellyfin sets a Stop aside: it doesn't tell the server, doesn't close the player, and then starts the new stream anyway. The fix carries out a Stop pressed then at once: the new stream doesn't start, and the video stops as with any Stop, the server keeping where you were. A Stop pressed just before the reload begins is caught too. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                                <div>Each of these changes makes the player load the video again. Until the new stream has started, Jellyfin sets a Stop aside: it doesn't tell the server, doesn't close the player, and then starts the new stream anyway. The fix carries out a Stop pressed then at once: the new stream doesn't start, and the video stops as with any Stop, the server keeping where you were. A Stop pressed just before the reload begins is caught too, and so is something else picked straight after such a change, with or without a Stop, for the same player or another (a song while a video's quality changes): the old video no longer plays over it, and the next video keeps its own audio and subtitle tracks. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="stream-early">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixStreamEarly"><span>A change made as playback starts forgotten</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A quality, audio or subtitle change, a seek in a converted video, or the retry after a video fails to play, made before the video (or song) has started, plays, but Jellyfin goes back to the first stream's details: the dashboard shows the wrong playback method, and the next change leaves the server converting the old stream for a while.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin notes the stream it started once that stream begins to play. A change made before then plays its own stream, which cuts the first one short, and Jellyfin notes the first one anyway, over the change. From then on it reports the first stream's playback method and session, at the next change stops the first stream's conversion instead of the one playing, and in a conversion that starts where it was asked to, shows and saves positions off by the gap between the two. The fix keeps the change's stream as the one playing, with the audio and subtitle tracks and the quality it asked for. Every browser, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="next-stop">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextStop"><span>Stop ignored as the next song or episode starts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pressing Stop just as a song, chapter or episode ends and the next one in the queue is about to start doesn't stop: the next one plays anyway, or Jellyfin and the server show it playing with nothing on screen.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Between two items Jellyfin keeps the queue and the player while it fetches the next item, which takes a moment longer on a slow connection. A Stop pressed then reaches a player that holds nothing, so Jellyfin doesn't hear it: the queue stays and the next item plays. Where Jellyfin does hear it, the next item, already on its way, still starts; pressed while that item loads, Jellyfin and the server have it playing with nothing loaded. The same goes once Next, or something else picked, has stopped the item playing. The fix carries out a Stop pressed in that moment as any other: the next item doesn't start, even if something else is picked straight after, the queue is cleared and the player closes. A Stop pressed the very moment after Next, before Jellyfin has stopped the item playing, isn't covered yet. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="early-tracks">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixEarlyTracks"><span>Wrong audio or subtitles after a change as an item opens</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Changing quality, audio or subtitles, or seeking, while a new song or video is still opening switches to the previous item's audio and subtitle track numbers: another language, a commentary, or subtitles burned in.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin sets the new item's audio and subtitle tracks only once it has started playing. A change made before then (a quality or track change, a seek in a video that is converted on the fly) asks the server for the tracks the previous item had, by number, and on another item that number can be another language, a commentary, a subtitle to burn in, or one it doesn't have. A track picked on the item's page is lost the same way. The fix gives the player the new item's tracks as it starts to load, as Jellyfin does a moment later. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
                                             </details>
                                         </div>
                                     </td>

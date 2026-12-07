@@ -100,14 +100,14 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
     [GeneratedRegex(@"\(Linux; Android [^;)]*; ([^;)]+?)(?: Build/[^;)]*)?(?:; wv)?\)", RegexOptions.CultureInvariant)]
     private static partial Regex AndroidModel();
 
-    private static Task Watch(HttpContext context, Func<Task> next)
+    private static Task Watch(HttpContext context, RequestDelegate next)
     {
         var request = context.Request;
         // Most of Jellyfin's API GETs have a query: only a script's path is looked at further.
         if (!Plugin.Config.FixAppScriptCache || !HttpMethods.IsGet(request.Method) || !request.QueryString.HasValue
             || request.Path.Value?.EndsWith(".bundle.js", StringComparison.OrdinalIgnoreCase) != true)
         {
-            return next();
+            return next(context);
         }
 
         var path = (request.PathBase + request.Path).Value ?? string.Empty;
@@ -115,19 +115,19 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         var target = RedirectTarget(path, query);
         if (target is null)
         {
-            if (IsFixedShape(path, query) && FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current) == FixMode.Checking
+            if (IsFixedShape(path, query) && FixRetirement.ModeNow(FixId) == FixMode.Checking
                 && SignedIn(context) is { } clean)
             {
                 FixRetirement.Current?.Record(FixId, CheckResult.Clean, clean.DeviceId, clean.Device, "the Android app asked for jellyfin-web's main script without a new URL");
             }
 
-            return next();
+            return next(context);
         }
 
-        var mode = FixRetirement.ModeOf(FixId, Plugin.Config, FixRetirement.Current);
+        var mode = FixRetirement.ModeNow(FixId);
         if (mode is null)
         {
-            return next(); // retired
+            return next(context); // retired
         }
 
         var signIn = SignedIn(context);

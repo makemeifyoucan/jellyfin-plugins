@@ -125,7 +125,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
     }
 
     // The page only (IsIndex).
-    private async Task InjectAsync(HttpContext context, Func<Task> next)
+    private async Task InjectAsync(HttpContext context, RequestDelegate next)
     {
         ScriptModes? modes = null;
         try
@@ -140,7 +140,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
 
         if (modes is null || !modes.Any)
         {
-            await next().ConfigureAwait(false);
+            await next(context).ConfigureAwait(false);
             return;
         }
 
@@ -161,7 +161,7 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
             try
             {
                 // Errors of the rest of the pipeline are its own: they pass through untouched (a 500 stays a 500).
-                await next().ConfigureAwait(false);
+                await next(context).ConfigureAwait(false);
             }
             finally
             {
