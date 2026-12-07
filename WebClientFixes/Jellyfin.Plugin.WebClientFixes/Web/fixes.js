@@ -1426,9 +1426,11 @@
     // announces the stop naming that item. Switched on, the fix lets it go right there, at a stop that leaves one of these
     // players current with nothing loaded for an item of a media type it doesn't play (canPlayMediaType: the audio
     // player, for a video), and counts it once that change is over (landed, or another play begun) with no player
-    // current and no stop of Jellyfin's since. Where the new item's player becomes current as it plays (the app set to
+    // current and no stop of that player's since. Where the new item's player becomes current as it plays (the app set to
     // Jellyfin's web player), the let go only came a moment early, and isn't counted; a change to an item the same player
-    // plays never qualifies. A leftover formed some other way (a video player's, for a video the app's player takes), or
+    // plays never qualifies. Where playbackManager gives up on the new item (cancelPlayback: the server refused it, say),
+    // Jellyfin would have let go by itself, and found none current: the player change it would have announced
+    // (playerchange, which the media session and the now-playing bar follow) is announced, and nothing counted. A leftover formed some other way (a video player's, for a video the app's player takes), or
     // before the fix found playbackManager, is cleared before every play, and once it has sat idle 3 s, looked at when
     // playbackManager announces a stop and when the app comes back to the front: no timer runs between. Another plugin's
     // player left current with nothing loaded is that plugin's to let go: neither cleared nor judged.
@@ -1508,6 +1510,19 @@
         }
         pm._currentPlayer = null;
         staleLetGo = player;
+    }
+
+    // playbackManager gave up on the new item (cancelPlayback) after a let go at the stop: the change announced as
+    // removeCurrentPlayer would have (see above), not counted.
+    function cancelledAfterLetGo(pm) {
+        var player = staleLetGo;
+        if (!player || pm._currentPlayer) {
+            return;
+        }
+        staleLetGo = null;
+        try {
+            window.Events.trigger(pm, 'playerchange', [null, null, player]);
+        } catch (e) { /* announced as far as it got */ }
     }
 
     // Counts the let go at the stop (see above) once its change is over: landed (no play under way), or (over) another
@@ -1611,14 +1626,17 @@
                 if (fixing('stale-player')) {
                     stoppedForAnother(pm, info);
                 }
-            } else {
-                staleLetGo = null; // Jellyfin stopped (a Stop meanwhile, say), which lets go by itself: not counted
+            } else if (info && info.player === staleLetGo) {
+                staleLetGo = null; // Jellyfin stopped it (a Stop meanwhile, say), which lets go by itself: not counted
             }
             lookForLeftover();
         });
         // The new item started, or playbackManager gave up on it (cancelPlayback, onPlaybackError).
         ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
             onPlaybackEvent(pm, type, function () {
+                if (type === 'playbackcancelled') {
+                    cancelledAfterLetGo(pm);
+                }
                 if (changeUnderWay) {
                     changeUnderWay = 0;
                     playLanded();
@@ -5769,10 +5787,13 @@
     // Jellyfin's go there in the Android app, DogEar its own) is let go without a playerchange, so the now-playing bar's
     // Stop still names it. A Stop naming none then (the Android app's notification, a remote's Stop) is for one of
     // Jellyfin's players the gap or move began from, and Jellyfin's stop is given that player, as the bar's Stop gives
-    // it: with none current, Jellyfin's own stop would do nothing, and a Stop before a video the app's player takes
-    // (whose play nothing holds) would be lost. Another plugin's player is left to that plugin.
+    // it: with none current, Jellyfin's own stop would do nothing, and the Stop would be lost. Another plugin's player is
+    // left to that plugin.
     // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
-    // ExoPlayer: getPlaylist) moves on by itself, and only those players' plays are wrapped. Another plugin's player that
+    // ExoPlayer: getPlaylist) moves on by itself, and no gap opens at its items' ends. Once a gap or move is open, its
+    // play is wrapped too: playbackManager hands it the new list once the server has answered (sendPlaybackListToPlayer),
+    // and it never becomes current nor announces playbackstart, so that play ends the gap or move, and after a Stop in
+    // it isn't started, as a held item's play. Another plugin's player that
     // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
     // in it is left to that player (nothing judged, nothing handed to it), and only the next item's play coming after
     // the Stop in one of Jellyfin's players is held (a book in DogEar's player, then a song: DogEar has Jellyfin stop,
@@ -5808,12 +5829,14 @@
         }
     }
 
-    // Each of those players' play wrapped before the next item plays (it may play in another of them: a song after a
-    // video).
+    // Each of Jellyfin's own players' play wrapped before the next item plays (it may play in another of them: a song
+    // after a video, a film in the Android app's player).
     function wrapNextPlays(pm) {
         pm.getPlayers().forEach(function (player) {
             if (queuedPlayer(player)) {
                 onPlay(player, '__wcfNextPlay', nextPlay);
+            } else if (jellyfinPlayer(player)) {
+                onPlay(player, '__wcfNextPlay', ownQueuePlay);
             }
         });
     }
@@ -6048,6 +6071,26 @@
             stepped(g, done);
         } catch (e) { /* not started all the same */ }
         return new Promise(noop);
+    }
+
+    // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
+    // gap of an item it holds, or the move, is over; the held gap's item, or any after a Stop in the move, isn't started.
+    function ownQueuePlay(options, play, player) {
+        var held = heldGap && playsItem(options, heldGap.item) ? heldGap : null, m = move;
+        if (gap && playsItem(options, gap.item)) {
+            gap = null;
+        }
+        if (m) {
+            move = null;
+            if (m.stopped && !held) {
+                return heldPlay(m, play, player, options, 'Stop pressed just after Next or a pick: the new item played after it', 'kept an item from playing after a Stop pressed just after Next or a pick');
+            }
+        }
+        if (held) {
+            heldGap = null; // its one play
+            return heldPlay(held, play, player, options, 'Stop pressed as the next item was starting: its play came after the Stop', 'kept the next item from playing after a Stop pressed as it was starting');
+        }
+        return play();
     }
 
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
