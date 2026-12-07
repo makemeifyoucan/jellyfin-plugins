@@ -20,6 +20,11 @@ other:
 - Neither plugin looks for the other, and hooks both of them wrap stay idempotent.
 So both can run at the same time without either needing the other.
 
+When such a bug also hits Jellyfin's own players (it usually does), it goes to both plugins: DogEar fixes it for its own
+player, and a `wcf-` item in *Plugin TODOs* has Web Client Fixes fix it for Jellyfin's own players. Once DogEar's fix
+is in, put a copy of it in that item (the commit, the code, its tests, and which parts are specific to DogEar's player),
+for Web Client Fixes' conversation to adapt, and record both in the ledger entry.
+
 ## Each plugin alone; all together only for the final check before a release
 
 Build, test and run your plugin on its own, with none of the other plugins built, tested or installed beside it:
