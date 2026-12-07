@@ -937,6 +937,9 @@ var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Represent
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 store.AddBookmark(user.Id, mxBook.Id, 0, TimeSpan.FromSeconds(1).Ticks, "first file");
 store.SaveSettings(user.Id, mxBook.Id, null, null, true, mxBook.KeyAt(0));
+// Its chapters are its files: the first one converted and the one left as it is renamed
+Check("convert each: chapters renamed", svc.EditChapters(mxBook, new[] { Ce(0, 0, "Opening"), Ce(1, 0, "02 Two"), Ce(2, 0, "Epilogue") }) is null
+    && overrides.Get(mxDir)?.Chapters?.Titles is { Count: 2 });
 Check("convert each: the files' codecs", string.Join(",", await combiner.CodecsAsync(mxBook, default)) == "aac,mp3");
 Check("convert each: starts", await combiner.StartAsync(mxBook, false, AudioFormat.Mp3, default) is null);
 var mxStatus = await Done(mxBook.Id);
@@ -959,6 +962,36 @@ Check("convert each: position moved to the same place in the new file", store.Ge
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
+var mxEdit = overrides.Get(mxDir);
+var mxTitles = string.Join("|", svc.GetChapters(mxNew, out _).Select(c => c.Title));
+Check("convert each: the renamed chapters follow the new files, the file left as it is keeps its own", mxTitles == "Opening|02 Two|Epilogue" && mxEdit?.ChaptersFor(mxNew) is not null
+    && mxEdit.FirstFile == mxNew.KeyAt(0), mxTitles + " " + mxEdit?.FirstFile);
+
+// The edit follows the files: markers and titles by the new number (found by path), dropped when combined, left alone when
+// it wasn't set on the old files
+FileKey Fk(long size, string name) => new(size, name);
+List<ChapterMark> Marks(params string[] titles) => titles.Select((t, i) => new ChapterMark { Start = i * 100, Title = t }).ToList();
+var ffOld = new FileKey?[] { Fk(3, "a.m4a"), Fk(5, "b.mp3") };
+var ffBook = new Book { Key = "/ff", Id = Guid.NewGuid(), LibraryId = libId, Representative = mxRep, Title = "F", DateAdded = DateTime.UtcNow,
+    Files = new[] { FileItem("/ff/b.mp3", 6), FileItem("/ff/a.mp3", 6) }, Keys = new FileKey?[] { Fk(5, "b.mp3"), Fk(9, "a.mp3") } };
+var ffMove = new M4bCombiner.PendingMigration { NewPaths = new() { "/ff/a.mp3", "/ff/b.mp3" }, OldKeys = ffOld.ToList() };
+BookOverride FfEdit(params FileKey?[] files) => new() { FirstFileSize = 3, FirstFileName = "a.m4a",
+    Chapters = new ChapterEdit { Files = files.ToList(), Marks = new() { [1] = Marks("B1", "B2") }, Titles = new() { [0] = "A" } } };
+var ffEach = FfEdit(ffOld);
+M4bCombiner.FollowFiles(ffEach, ffMove, ffBook);
+Check("follow files: converted each, by the new number", ffEach.ChaptersFor(ffBook) is { } ffC && ffC.Marks!.Keys.Single() == 0 && ffC.Marks[0][1].Title == "B2"
+    && ffC.Titles![1] == "A" && ffEach.FirstFile == Fk(5, "b.mp3"));
+var ffOne = new Book { Key = "/ff", Id = Guid.NewGuid(), LibraryId = libId, Representative = mxRep, Title = "F", DateAdded = DateTime.UtcNow,
+    Files = new[] { FileItem("/ff/F.m4b", 12) }, Keys = new FileKey?[] { Fk(14, "f.m4b") } };
+var ffCombined = FfEdit(ffOld);
+M4bCombiner.FollowFiles(ffCombined, new M4bCombiner.PendingMigration { NewPaths = new() { "/ff/F.m4b" }, OldKeys = ffOld.ToList() }, ffOne);
+Check("follow files: combined, the chapters are the new file's own", ffCombined.Chapters is null && ffCombined.FirstFile == Fk(14, "f.m4b"));
+var ffNotOld = FfEdit(Fk(5, "b.mp3"), Fk(9, "a.mp3"));
+var ffBefore = FfEdit(ffOld);
+M4bCombiner.FollowFiles(ffNotOld, ffMove, ffBook);
+M4bCombiner.FollowFiles(ffBefore, new M4bCombiner.PendingMigration { NewPaths = ffMove.NewPaths }, ffBook);
+Check("follow files: an edit not set on the old files, or a migration from before the keys were kept, left alone",
+    ffNotOld.Chapters!.Marks!.ContainsKey(1) && ffNotOld.Chapters.Files[0] == Fk(5, "b.mp3") && ffBefore.Chapters!.Files.SequenceEqual(ffOld) && ffBefore.Chapters.Titles![0] == "A");
 Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
 Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none" && combiner.Status(mxRep.Id).State == "none");
 

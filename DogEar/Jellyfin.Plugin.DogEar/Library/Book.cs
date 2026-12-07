@@ -54,6 +54,9 @@ public sealed class Book
     /// <summary>The path-independent key of the file at <paramref name="index"/>, if known.</summary>
     public FileKey? KeyAt(int index) => index >= 0 && index < Keys.Count ? Keys[index] : null;
 
+    /// <summary>The path-independent keys of all its files, in order (null where unknown).</summary>
+    public List<FileKey?> FileKeys() => Enumerable.Range(0, Files.Count).Select(KeyAt).ToList();
+
     /// <summary>Where the file at <paramref name="index"/> starts in the book, in ticks.</summary>
     public long StartOf(int index) => Files.Take(index).Sum(f => f.RunTimeTicks ?? 0);
 

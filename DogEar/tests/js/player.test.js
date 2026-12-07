@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps } = require('./fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/player.js'), 'utf8');
 const TICKS = 10000000;
@@ -80,11 +80,7 @@ function answerCanPlayType(w, types) {
 // NativeInterface on the page), pm (playbackManager options), beforeLoad(w). t.clock(ms) moves Date.now on and runs the
 // timers of a second or more that fall due (shorter ones run as usual).
 async function setup(o = {}) {
-    const errors = [];
-    const virtualConsole = new VirtualConsole();
-    virtualConsole.on('jsdomError', e => errors.push(String(e && (e.stack || e.message || e))));
-    const dom = new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>', { url: 'http://srv/web/index.html', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole });
-    const w = dom.window;
+    const { w, errors } = newPage();
     if (o.userAgent) {
         Object.defineProperty(w.navigator, 'userAgent', { value: o.userAgent, configurable: true });
     }
@@ -165,6 +161,92 @@ async function setup(o = {}) {
         close: () => w.close()
     };
 }
+// A page at jellyfin-web's address. errors: what it threw.
+function newPage() {
+    const errors = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', e => errors.push(String(e && (e.stack || e.message || e))));
+    const dom = new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>', { url: 'http://srv/web/index.html', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole });
+    return { w: dom.window, errors };
+}
+// The page's XMLHttpRequest, answering a turn later with config(url): { status, body }, or null for a failed request.
+// asked: each request's url and headers.
+function answerRequests(w, config, asked) {
+    w.XMLHttpRequest = function () {
+        const xhr = this, headers = {};
+        let url = null;
+        xhr.open = (method, u) => { url = u; };
+        xhr.setRequestHeader = (name, value) => { headers[name] = value; };
+        xhr.send = () => setTimeout(() => {
+            asked.push({ url, headers });
+            const a = config(url);
+            if (!a) {
+                xhr.onerror();
+                return;
+            }
+            xhr.status = a.status;
+            xhr.responseText = a.body;
+            xhr.onload();
+        }, 0);
+    };
+}
+// jellyfin-web's start, as far as its plugins go (index.ts init and loadPlugins, pluginManager.loadPlugin): player.js is
+// on the page first; window.Events is set as jellyfin-web's script runs (its load event comes after); then, a few
+// requests later, every name on the plugin list is loaded at once, each from window, made with jellyfin-web's parts and
+// registered ('registered' triggered on pluginManager). OtherPlugin stands for the rest (the Android app's are on window
+// too). o: config (the server's answer to a request, see answerRequests: config.json without the player by default),
+// eventsFirst (window.Events there before player.js runs), wrapFirst (another plugin's wrapper on Events.trigger from the
+// moment window.Events is set, as Web Client Fixes puts its own), fail (a name whose loading fails).
+async function startLikeJellyfin(list, o = {}) {
+    const { w, errors } = newPage();
+    installFakeMedia(w);
+    const rec = { logs: [], ready: [] }, asked = [];
+    const hub = w.__dogearPlayer = { log: (event, data) => rec.logs.push({ event, data }), ready: p => rec.ready.push(p) };
+    answerRequests(w, o.config || (() => ({ status: 200, body: '{"plugins":["OtherPlugin"]}' })), asked);
+    w.OtherPlugin = () => Promise.resolve(function OtherPlugin() { this.id = 'other'; this.type = 'general'; });
+    let Events = o.eventsFirst ? eventsOf(w) : null;
+    let trigger = Events && Events.trigger;
+    w.eval(SRC);
+    await turns(3);
+    if (!Events) {
+        Events = eventsOf(w); // as jellyfin-web's script runs (index.ts init)
+        if (o.wrapFirst) {
+            const inner = Events.trigger;
+            Events.trigger = function () { return inner.apply(this, arguments); };
+        }
+        trigger = Events.trigger;
+        const script = w.document.createElement('script');
+        w.document.head.appendChild(script);
+        script.dispatchEvent(new w.Event('load')); // once it has run
+    }
+    await turns(3); // jellyfin-web's requests before its plugins (translations, fonts, config.json)
+    const loads = [], afterRegistered = [], afterAsked = [];
+    const pluginManager = {
+        plugins: [],
+        async loadPlugin(spec) {
+            loads.push(spec);
+            if (spec === o.fail) {
+                throw new Error('no ' + spec);
+            }
+            const definition = await w[spec];
+            const PluginClass = await definition();
+            if (spec === 'DogEarPlayer') {
+                afterAsked.push(w.Events.trigger);
+            }
+            const plugin = new PluginClass(makeDeps(w, null, { profile: browserProfile() }));
+            if (this.plugins.some(p => p.id === plugin.id)) {
+                return spec;
+            }
+            this.plugins.push(plugin);
+            Events.trigger(this, 'registered', [plugin]);
+            afterRegistered.push(Events.trigger);
+            return spec;
+        }
+    };
+    await Promise.all(list.map(spec => pluginManager.loadPlugin(spec)));
+    await turns(10);
+    return { w, hub, rec, Events, trigger, pluginManager, loads, afterRegistered, afterAsked, asked, errors, close: () => w.close() };
+}
 const reportsOf = (t, kind, itemId) => t.pm.reports.filter(r => r.kind === kind && (!itemId || r.ItemId === itemId));
 const lastProgress = t => last(reportsOf(t, 'progress'));
 function done(t, name) {
@@ -208,6 +290,65 @@ function done(t, name) {
         t.w.eval(SRC);
         check('registration: loading the script again keeps the first', t.w.DogEarPlayer === first);
         done(t, 'registration');
+    }
+
+    // ---------------------------------------------------------------- left out of jellyfin-web's plugin list
+    for (const list of [['DogEarPlayer', 'OtherPlugin'], ['OtherPlugin', 'DogEarPlayer']]) {
+        const t = await startLikeJellyfin(list);
+        const name = 'on the list (' + list.join(', ') + ')';
+        const players = t.pluginManager.plugins.filter(p => p.id === 'dogearplayer');
+        check(name + ': made once, by jellyfin-web', players.length === 1 && t.hub.player === players[0] && t.rec.ready.length === 1
+            && JSON.stringify(t.loads) === JSON.stringify(list), t.loads);
+        check(name + ': nothing added, config.json not read', t.hub.added === undefined && t.asked.length === 0, t.hub.added);
+        check(name + ': Events.trigger as it was once the player is asked for (only the stop guard on it after)', t.afterAsked[0] === t.trigger
+            && t.Events.trigger.__dogearStop === true);
+        const Player = await t.w.DogEarPlayer();
+        check(name + ': made again, the one there is the answer', new Player(makeDeps(t.w, null, {})) === t.hub.player && t.rec.ready.length === 1);
+        check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
+        t.close();
+    }
+    {
+        const t = await startLikeJellyfin(['DogEarPlayer', 'OtherPlugin'], { wrapFirst: true });
+        check('on the list, another plugin\'s wrapper on Events.trigger first: DogEar\'s watch off it again once the player is asked for', t.afterAsked[0] === t.trigger
+            && !t.hub.added && t.errors.length === 0, t.errors);
+        t.close();
+    }
+    for (const how of ['', 'eventsFirst', 'wrapFirst']) {
+        const t = await startLikeJellyfin(['OtherPlugin'], { [how]: true });
+        const name = 'left out' + ({ eventsFirst: ' (window.Events there before player.js)', wrapFirst: ' (another plugin\'s wrapper on Events.trigger first)' }[how] || '');
+        const players = t.pluginManager.plugins.filter(p => p.id === 'dogearplayer');
+        check(name + ': the player adds itself, loaded the way jellyfin-web loads its own', players.length === 1 && t.hub.player === players[0]
+            && t.rec.ready.length === 1 && JSON.stringify(t.loads) === '["OtherPlugin","DogEarPlayer"]', t.loads);
+        check(name + ': with jellyfin-web\'s parts', t.hub.deps && typeof t.hub.deps.appHost.getDeviceProfile === 'function' && t.hub.deps.events === t.Events);
+        check(name + ': why, for the diagnostics, with config.json read again the way jellyfin-web reads it',
+            t.hub.added === 'jellyfin-web\'s plugin list didn\'t name it; config.json read again: 200, doesn\'t name it'
+            && JSON.stringify(t.asked) === '[{"url":"config.json","headers":{"Cache-Control":"no-store"}}]', { added: t.hub.added, asked: t.asked });
+        check(name + ': Events.trigger as it was once the first plugin is registered', t.afterRegistered[0] === t.trigger);
+        t.Events.trigger(t.pluginManager, 'registered', [{ id: 'late' }]);
+        await turns(10);
+        check(name + ': added once', t.loads.filter(n => n === 'DogEarPlayer').length === 1, t.loads);
+        check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
+        t.close();
+    }
+    {
+        const answer = (status, body) => () => ({ status, body });
+        let t = await startLikeJellyfin(['OtherPlugin'], { config: answer(200, '{"plugins":["DogEarPlayer"]}') });
+        check('left out: config.json that names it now', /config\.json read again: 200, names it$/.test(t.hub.added), t.hub.added);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { config: answer(502, '<html>Bad gateway</html>') });
+        check('left out: config.json not JSON, and how long', /config\.json read again: 502, not JSON \(24 characters\)$/.test(t.hub.added), t.hub.added);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { config: answer(200, '') });
+        check('left out: config.json empty', /config\.json read again: 200, not JSON \(0 characters\)$/.test(t.hub.added), t.hub.added);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { config: () => null });
+        check('left out: config.json failing', /config\.json read again: failed$/.test(t.hub.added) && t.hub.player, t.hub.added);
+        check('left out: nothing thrown in the page (config.json failing)', t.errors.length === 0, t.errors);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { fail: 'DogEarPlayer' });
+        check('left out: adding it failing is said too', !t.hub.player && /; adding it failed: no DogEarPlayer/.test(t.hub.added), t.hub.added);
+        check('left out: nothing thrown in the page (failed)', t.errors.length === 0, t.errors);
+        t.close();
     }
 
     // ---------------------------------------------------------------- device profile
@@ -582,6 +723,185 @@ function done(t, name) {
         check('seek before the metadata: lands with the new stream from there, heard once', t.pm.streamInfos.length === 2 && t.hub.seeking() === false
             && JSON.stringify(t.rec.seeked) === JSON.stringify([{ from: 10 * MIN, to: 20 * MIN }]), t.rec.seeked);
         done(t, 'seek before metadata');
+    }
+    // A transcode of a1 (30 min, b2 after it) from `from` minutes, played `played` s, then a seek to `to` minutes whose new
+    // stream waits for g.release().
+    async function seekWithStreamHeld(from, played, to) {
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: from * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, played - 0.5);
+        t.pm.seek(to * MIN);
+        await turns();
+        return { t, el, A, B, g };
+    }
+    // The old stream running out before a seek's new stream comes (jellyfin-web sets isChangingStream only once the
+    // server has answered for it): no end of the file, until the seek is late.
+    for (const how of ['at the file\'s end', 'cut short']) {
+        // A seek back from near the end, or a stream cut short meanwhile: neither is the end, nor an error to retry.
+        const { t, el, A, g } = await seekWithStreamHeld(how === 'cut short' ? 10 : 25, 270, 20);
+        t.media.finish(el);
+        await turns();
+        check(`seek (transcode), the old stream ${how} before the new one: no end, no error, the player where the seek goes`, t.rec.ended.length === 0
+            && reportsOf(t, 'stopped').length === 0 && t.pm.stops.length === 0 && t.pm.errors.length === 0 && t.player.isChangingStream === false
+            && t.hub.seeking() === true && t.hub.position() === 20 * MIN && logged(t, 'end before a seek\'s stream').length === 1,
+        { ended: t.rec.ended, errors: t.pm.errors, pos: t.hub.position() });
+        g.release();
+        await turns();
+        const si = t.pm.streamInfos[1];
+        check(`seek (transcode), the old stream ${how} before the new one: the seek lands with the new stream, which plays`, t.pm.streamInfos.length === 2
+            && si.item === A && si.playerStartPositionTicks === 20 * MIN && t.player.currentSrc() === si.url && t.player.paused() === false
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN, { streams: t.pm.streamInfos.length, seeked: t.rec.seeked });
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 9.5);
+        check(`seek (transcode), the old stream ${how} before the new one: on from there in the same file`, near(t.hub.position(), 1210 * S)
+            && t.hub.item() === A && t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, { pos: t.hub.position(), ended: t.rec.ended });
+        done(t, `seek: old stream ${how}`);
+    }
+    {
+        // No new stream comes (the server never answers): once the seek is late, the end is the old stream's after all.
+        const { t, el, B, g } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        t.clock(14000);
+        await turns();
+        check('the old stream at its end, no new stream: no end while the seek is on its way', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0
+            && t.hub.seeking() === true, t.rec.ended);
+        t.clock(1000);
+        const stop = reportsOf(t, 'stopped', 'a1');
+        check('the old stream at its end, no new stream: once the seek is late, the end of the file', logged(t, 'seek late').length === 1 && t.rec.ended.length === 1
+            && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 30 * MIN && stop.length === 1 && stop[0].PositionTicks === 30 * MIN
+            && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B, { ended: t.rec.ended, stop: stop.map(r => r.PositionTicks) });
+        await turns();
+        check('the old stream at its end, no new stream: then the next file plays', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B
+            && t.player.currentSrc() === t.pm.streamInfos[1].url);
+        g.release();
+        await turns();
+        check('the old stream at its end, no new stream: coming after all, it isn\'t played', t.pm.streamInfos.length === 3 && t.hub.item() === B
+            && t.player.currentSrc() === t.pm.streamInfos[1].url && t.rec.seeked.length === 0 && t.rec.ended.length === 1, t.pm.streamInfos.map(s => s.item.Id));
+        done(t, 'seek: old stream ended, no new stream');
+    }
+    {
+        // The old stream failing (the old transcode stopped) before the new one comes: no error for jellyfin-web to retry
+        // from the old place; the seek lands with the new stream.
+        const { t, el, A, g } = await seekWithStreamHeld(10, 270, 20);
+        t.media.fail(el, 2);
+        await turns();
+        check('seek (transcode), the old stream failing before the new one: no error, the player where the seek goes', t.pm.errors.length === 0
+            && t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0 && t.hub.position() === 20 * MIN
+            && logged(t, 'error before a seek\'s stream').length === 1, { errors: t.pm.errors, pos: t.hub.position() });
+        g.release();
+        await turns();
+        check('seek (transcode), the old stream failing before the new one: the seek lands with the new stream, which plays', t.pm.streamInfos.length === 2
+            && t.pm.streamInfos[1].item === A && t.player.currentSrc() === t.pm.streamInfos[1].url && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN
+            && t.pm.errors.length === 0, { streams: t.pm.streamInfos.length, seeked: t.rec.seeked });
+        t.clock(15000);
+        check('seek (transcode), the old stream failing before the new one: nothing more once the seek would have been late', t.pm.errors.length === 0
+            && t.rec.ended.length === 0, t.pm.errors);
+        done(t, 'seek: old stream failed');
+    }
+    {
+        // No new stream comes: once the seek is late, the old stream's error is jellyfin-web's to answer after all.
+        const { t, el } = await seekWithStreamHeld(10, 270, 20);
+        t.media.fail(el, 2);
+        t.clock(14000);
+        await turns();
+        check('the old stream failing, no new stream: no error while the seek is on its way', t.pm.errors.length === 0, t.pm.errors);
+        t.clock(1000);
+        check('the old stream failing, no new stream: once the seek is late, the error', logged(t, 'seek late').length === 1 && t.pm.errors.length === 1
+            && t.pm.errors[0].type === 'NETWORK_ERROR', t.pm.errors);
+        done(t, 'seek: old stream failed, no new stream');
+    }
+    {
+        // A second seek while the end waits: it waits for the second one, late 15 s after it was asked.
+        const { t, el, B, g } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        t.clock(5000);
+        t.pm.seek(22 * MIN);
+        t.clock(10000);
+        await turns();
+        check('a second seek while the end waits: no end when the first is late', t.rec.ended.length === 0 && t.hub.seeking() === true
+            && t.hub.position() === 22 * MIN, { ended: t.rec.ended, pos: t.hub.position() });
+        t.clock(5000);
+        check('a second seek while the end waits: the end once it is late too', t.rec.ended.length === 1 && t.rec.ended[0].full === true
+            && reportsOf(t, 'stopped', 'a1').length === 1, t.rec.ended);
+        g.release();
+        await turns();
+        check('a second seek while the end waits: neither stream is played after it', t.pm.streamInfos.length === 4 && t.hub.item() === B
+            && t.rec.seeked.length === 0, t.pm.streamInfos.map(s => s.item.Id));
+        done(t, 'seek: second seek while the end waits');
+    }
+    {
+        // A Stop while the end waits: heard as ever, and no end; the seek's stream, coming after, isn't played.
+        const { t, el, B, g } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        await turns();
+        await t.pm.stop();
+        check('a Stop while the end waits: heard, not an end', t.rec.ended.length === 0 && reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1
+            && t.pm.stops[0].nextItem === null && t.pm.getCurrentPlayer() === null && t.hub.item() === null && t.hub.seeking() === false, t.rec.ended);
+        t.clock(15000);
+        g.release();
+        await turns();
+        check('a Stop while the end waits: nothing after it', t.rec.ended.length === 0 && t.pm.stops.length === 1 && t.pm.streamInfos.length === 2
+            && el.getAttribute('src') === null && t.hub.item() === null && t.rec.seeked.length === 0, { ended: t.rec.ended, streams: t.pm.streamInfos.length });
+        done(t, 'seek: stop while the end waits');
+    }
+    {
+        // A seek to the file's end while the end waits: its new stream ends at once, and that is the end.
+        const { t, el, B, g } = await seekWithStreamHeld(25, 240, 30);
+        t.media.finish(el);
+        await turns();
+        const waited = t.rec.ended.length === 0;
+        g.release();
+        await turns();
+        t.media.finish(el);
+        check('a seek to the end while the end waits: the new stream\'s end is the end of the file', waited && t.rec.seeked.length === 1
+            && t.rec.seeked[0].to === 30 * MIN && t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 30 * MIN
+            && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B, { waited, seeked: t.rec.seeked, ended: t.rec.ended });
+        await turns();
+        check('a seek to the end while the end waits: then the next file plays', last(t.pm.streamInfos).item === B && t.hub.item() === B);
+        done(t, 'seek: to the end while the end waits');
+    }
+    {
+        // Direct play: a seek asked before the element could seek goes through a new stream too, and the file running out
+        // before it comes waits for it the same way.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (isStatic(url) ? null : undefined), pm: { delay: 300 } });
+        t.pm.play({ items: [A, B], startPositionTicks: 29 * MIN }).catch(() => {});
+        for (let i = 0; i < 100 && !t.pm.streamInfos.length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        const el = t.el();
+        t.hub.seek(20 * MIN);
+        t.media.metadata(el, 1800);
+        await turns();
+        t.media.finish(el);
+        check('direct, a seek through a new stream: the file running out before it is no end', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0
+            && t.hub.position() === 20 * MIN, t.rec.ended);
+        for (let i = 0; i < 100 && t.pm.streamInfos.length < 2; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        await turns();
+        check('direct, a seek through a new stream: lands with it, in the same file', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === A
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN && t.rec.ended.length === 0 && t.hub.item() === A, t.rec.seeked);
+        done(t, 'seek: direct through a new stream, file ran out');
+    }
+    {
+        // The element's own seek to the end (direct play) brings no new stream: the end it runs into is the file's.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 29 * MIN });
+        await turns();
+        const el = t.el();
+        t.pm.seek(30 * MIN);
+        t.media.finish(el); // before the element's 'seeked'
+        check('direct, the element\'s own seek to the end: the end of the file', t.rec.ended.length === 1 && t.rec.ended[0].full === true
+            && t.rec.ended[0].ticks === 30 * MIN && logged(t, 'end before a seek\'s stream').length === 0, t.rec.ended);
+        await turns();
+        check('direct, the element\'s own seek to the end: the next file plays', last(t.pm.streamInfos).item === B);
+        done(t, 'seek: direct to the end');
     }
 
     // ---------------------------------------------------------------- ends
