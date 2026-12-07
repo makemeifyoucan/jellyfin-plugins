@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.9.2.0",
+        "changelog": "Stop, starts and seeks hold up better. A Stop pressed between two of a book's files, or while a book's file loads (just after Play, Next, Previous or a pick from the queue; from DogEar, Jellyfin's controls, the Android notification or a remote), stops the book, and the file no longer plays after it. A start overtaken by a newer start, a Stop or the book's end no longer plays, and a change of file that fails counts as a stop at once instead of after 20 s. An item added to Jellyfin's queue after a book (Add to queue, Play next) plays after it and the book is marked finished, instead of DogEar starting the next book of the series over it. A seek counts where it lands from the moment it is asked, in direct play and in a transcode: skipped credits, Up next and the sleep timer's End of chapter act on the new place at once instead of 2.5 s later, two skips in a row across files go 30 s and then 30 s more however slow the server, and Next from Cast to device on the last chapter before skipped end credits ends the book before any of the credits play. The player tells DogEar how each start went instead of DogEar checking twice a second, so a slow start is no longer sent a second time while the first is on its way, and DogEar's play button pauses and plays through the player as Jellyfin's own controls do. In the Android app, the sound path Android keeps asleep is woken at each play and tried again twice, and DogEar's player lets go at once after a video in the app's own player instead of up to 3 s later.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.9.2.0/dogear_0.9.2.0.zip",
+        "checksum": "d9bca9396a8bc4e237735a43e66c4c4f",
+        "timestamp": "2026-12-07T07:08:56Z"
+      },
+      {
         "version": "0.9.1.0",
         "changelog": "fixes from a review of the whole plugin. If DogEar's player fails to load with the page (a network blip), DogEar's home rows and pages still work and books play in Jellyfin's own player; before, the rows and pages didn't appear. A slow seek is reported in the server log again, as before 0.9.0.0. The plugin's code was also reorganised and tidied, with no other change in behaviour intended: a page under another one is fetched again when it shows instead of at once, the home rows and the chapter list are redrawn only when something in them changed, and the smart rewind steps are kept in one place on the server.",
         "targetAbi": "12.0.0.0",
