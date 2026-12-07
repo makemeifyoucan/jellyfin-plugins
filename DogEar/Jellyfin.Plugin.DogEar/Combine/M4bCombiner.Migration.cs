@@ -21,7 +21,14 @@ public sealed partial class M4bCombiner
 {
     private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
-        var m = new PendingMigration { NewPath = newPaths[0], NewPaths = newPaths.ToList(), OldBookId = book.Id, OldFileIds = book.Files.Select(f => f.Id).ToList() };
+        var m = new PendingMigration
+        {
+            NewPath = newPaths[0],
+            NewPaths = newPaths.ToList(),
+            OldBookId = book.Id,
+            OldFileIds = book.Files.Select(f => f.Id).ToList(),
+            OldKeys = book.FileKeys()
+        };
         foreach (var user in _users.GetUsers())
         {
             var rp = _books.GetResume(book, user);
@@ -128,6 +135,9 @@ public sealed partial class M4bCombiner
 
         if (_overrides.Get(book.Key) is { } o)
         {
+            FollowFiles(o, m, book);
+            _overrides.Set(book.Key, o);
+            BookService.ChaptersChanged();
             try
             {
                 await _books.ReapplyAsync(book, o, CancellationToken.None).ConfigureAwait(false);
@@ -140,6 +150,38 @@ public sealed partial class M4bCombiner
 
         _store.Flush();
         _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
+    }
+
+    /// <summary>
+    /// Moves a book's edit (<paramref name="o"/>, changed in place) to its new files: tied to the new first file, as a
+    /// rename finds it by that, and the admin's chapters set on the new files when they were set on the old ones. A
+    /// combined file was made with the book's chapters, so they are its own now. Files converted each on their own, or
+    /// kept as they were, keep their markers and titles by their new number: a kept file's edit is only there.
+    /// <paramref name="book"/> is the book of the new files (as <see cref="ApplyPendingAsync"/> finds it).
+    /// </summary>
+    public static void FollowFiles(BookOverride o, PendingMigration m, Book book)
+    {
+        o.TieTo(book.KeyAt(0), replace: true);
+        if (o.Chapters is not { } c || !c.Fits(m.OldKeys))
+        {
+            return; // no edit, or not one of the old files (set on the new ones already, or out of date)
+        }
+
+        if (m.Paths.Count != m.OldKeys.Count)
+        {
+            o.Chapters = null; // combined
+            return;
+        }
+
+        // Converted each on their own: the old file i is m.Paths[i] now.
+        var files = book.Files.Select(f => f.Path).ToList();
+        var at = m.Paths.Select(p => files.IndexOf(p)).ToList();
+        o.Chapters = new ChapterEdit
+        {
+            Files = book.FileKeys(),
+            Marks = c.Marks?.ToDictionary(kv => at[kv.Key], kv => kv.Value),
+            Titles = c.Titles?.ToDictionary(kv => at[kv.Key], kv => kv.Value)
+        };
     }
 
     // Called under _pendingLock.
@@ -181,6 +223,9 @@ public sealed partial class M4bCombiner
         public Guid OldBookId { get; set; }
 
         public List<Guid> OldFileIds { get; set; } = new();
+
+        /// <summary>Gets or sets the old files' keys, in the book's order (empty in entries written before they were kept).</summary>
+        public List<FileKey?> OldKeys { get; set; } = new();
 
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 
