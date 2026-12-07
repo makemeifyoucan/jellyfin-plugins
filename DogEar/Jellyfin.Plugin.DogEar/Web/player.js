@@ -342,11 +342,14 @@
         // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
         // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
         // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
-        // sleep"): silent, stuck.
-        function tellStart(streamInfo, outcome) {
+        // sleep"): silent, stuck. With when its play() was called (asked), so DogEar can tell an older stream's from its
+        // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
+        var playAskedAt = 0; // the latest play()'s
+
+        function tellStart(streamInfo, outcome, asked) {
             if (typeof hub.started === 'function') {
                 try {
-                    hub.started({ itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome });
+                    hub.started({ itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
                 } catch (e) {
                     setTimeout(function () { throw e; }, 0);
                 }
@@ -411,11 +414,11 @@
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
 
-        // A seek asked, to ms in the file (element: the element's own), from where the player is (where the seek before
+        // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before
         // it goes, if one is on its way).
-        function seeking(ms, element) {
+        function seeking(ms, own) {
             var s = seekOnItsWay();
-            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!element };
+            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own };
         }
 
         // The seek on its way (not late), or null.
@@ -498,6 +501,7 @@
             pausedAt = 0;
             errorsLive = false;
             startAsleep = streamInfo; // DogEar is told should it start into a sound path that stays asleep
+            var asked = playAskedAt = Date.now();
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
                 cutShort = null;
             }
@@ -543,7 +547,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                tellStart(streamInfo, 'started');
+                tellStart(streamInfo, 'started', asked);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -551,13 +555,13 @@
                     if (name === 'notallowederror' && opts === streamInfo) {
                         startAtTap(streamInfo);
                     }
-                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted');
+                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', asked);
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
                 }
                 if (opts === streamInfo) {
                     failStart = null;
                 }
-                tellStart(streamInfo, 'failed');
+                tellStart(streamInfo, 'failed', asked);
                 throw e;
             });
         };
@@ -882,7 +886,7 @@
             if (sleepWakes >= WAKES_WHILE_PLAYING) {
                 log('sound path still asleep', { state: graph.ctx.state });
                 if (startAsleep && startAsleep === opts) {
-                    tellStart(startAsleep, 'asleep');
+                    tellStart(startAsleep, 'asleep', playAskedAt);
                 }
                 startAsleep = null;
                 return;
@@ -1144,8 +1148,8 @@
         // resolved or rejected (and tries a transcode after a rejection). Left pending, it is forgotten: the stream
         // jellyfin-web set on this player is taken back, and the loading spinner it shows for that play hidden. Any
         // other play plays as usual, one asked for before that play arrives included. A Stop while a
-        // playbackManager.play is under way is left as it is: DogEar would start a book stopped before it reached the
-        // player again (its start watch).
+        // playbackManager.play is under way is left as it is: that play is a new start, not jellyfin-web going on by
+        // itself, and DogEar stops one of its own starts that lands after its Stop (stopDropped in audiobooks.js).
         var stopAsked = false; // within playbackManager.stop: this player's stop() is a Stop
         var named = null; // the next item jellyfin-web's latest stop named
         var stopEnded = null; // the change a Stop ended ({ item, at }): a play of that item on its way isn't played
@@ -1158,6 +1162,7 @@
 
         function stopBetween() {
             log('stop between two items');
+            self.isChangingStream = false; // a stream change of the file that ended would leave it unheard too
             changeAt = 0;
             stopEnded = named ? { item: named, at: Date.now() } : null;
             fire('stopped', [{ src: null }]);

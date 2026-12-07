@@ -1058,6 +1058,16 @@ function done(t, name) {
         await t.pm.stop();
         await turns();
         check('started: interrupted by a stop before it played', starts.slice(5).join() === 'q1 interrupted', starts);
+        const asked = [];
+        t.hub.started = info => { starts.push(info.itemId + ' ' + info.outcome); asked.push(info.asked); };
+        const before = t.w.Date.now();
+        t.pm.play({ items: [P] }); // its metadata not in yet
+        await turns();
+        t.clock(5);
+        await t.pm.play({ items: [A] }); // replaced before it played: jellyfin-web stops it first
+        await turns();
+        check('started: each told with when its play() was asked (a replaced one with its own, older time)', starts.slice(6).join() === 'p1 interrupted,a1 started'
+            && asked[0] === before && asked[1] === before + 5, { starts: starts.slice(6), asked, before });
         done(t, 'started');
     }
     {
@@ -1524,6 +1534,20 @@ function done(t, name) {
         await turns();
         check('...: that file asked for later plays', t.hub.item() === B && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1);
         done(t, 'stop between files before nextTrack');
+    }
+    {
+        // ... with a stream change of the file that ended on its way (a transcode's seek just before its end, or a skip
+        // back in the gap): jellyfin-web has set isChangingStream, which leaves a stop unheard too.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        t.media.finish(t.el());
+        t.player.isChangingStream = true;
+        await t.pm.stop();
+        check('stop between two files during a stream change of the ended one: heard all the same', t.pm.stops.length === 2 && t.pm.stops[1].nextItem === null
+            && t.player.isChangingStream === false && t.pm.getCurrentPlayer() === null, t.pm.stops.map(s => s.nextItem && s.nextItem.Id));
+        done(t, 'stop between files during a stream change');
     }
     {
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');

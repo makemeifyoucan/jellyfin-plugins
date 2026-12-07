@@ -769,9 +769,10 @@ function jellyfinBar(w, pm, player) {
     // ---------------- a skip while a start in another file is on its way, the server still working out where: from the
     // place it goes to, and a new start (the old stream, still playing, isn't where the book goes)
     {
-        const { w, calls, doc, pmOptions } = await setup('#/home', { __play: (plan, q) => new Promise(resolve => setTimeout(() => resolve(q.bookPositionTicks == null ? plan
+        const { w, calls, doc, pmOptions, pm } = await setup('#/home', { __play: (plan, q) => new Promise(resolve => setTimeout(() => resolve(q.bookPositionTicks == null ? plan
             : Object.assign(plan, { StartIndex: Math.floor(q.bookPositionTicks / (5 * MIN)), StartPositionTicks: q.bookPositionTicks % (5 * MIN) })), 300)) });
         const a = await addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
+        const starts = recordPlays(pm);
         await wait(1300);
         await openQueue(w);
         const player = doc.querySelector('.abp-player');
@@ -783,6 +784,47 @@ function jellyfinBar(w, pm, player) {
         const plays = calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').map(c => Number(c.query.bookPositionTicks) / TICKS);
         check('a skip while a start is on its way: a new start, from where that one goes', plays.join() === '280,250' && a.currentTime === 10, { plays, t: a.currentTime });
         await wait(400); // the server's answers, before the page goes
+        check('...: the start it replaced isn\'t played when the server answers it, only the newer one', starts.length === 1
+            && starts[0].startIndex === 0 && starts[0].startPositionTicks === 250 * TICKS, starts.map(o => o.startIndex + ':' + o.startPositionTicks / TICKS));
+        w.close();
+    }
+
+    // A Stop while a start is on its way: that start doesn't play, whether the server hasn't answered it yet (its plan
+    // isn't played) or jellyfin-web is already on its way to the file (it plays what it was asked even after a Stop:
+    // stopped as it lands).
+    {
+        const { w, doc } = await setup('#/home', { __play: (plan, q) => new Promise(resolve => setTimeout(() => resolve(Object.assign(plan,
+            { StartIndex: Math.floor(q.bookPositionTicks / (5 * MIN)), StartPositionTicks: q.bookPositionTicks % (5 * MIN) })), 300)) });
+        const { pm } = w.__t;
+        await addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
+        const starts = recordPlays(pm);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1: the server works out where
+        await wait(50);
+        player.querySelector('[data-act="stop"]').click();
+        await wait(500);
+        check('Stop before the server answered a start: its plan isn\'t played', starts.length === 0 && pm.stopCalls === 1 && !w.__t.hub.item(), starts.length);
+        w.close();
+    }
+    {
+        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        const starts = recordPlays(pm);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        pmOptions.delay = 400; // jellyfin-web waits for the server's word on how to stream the file
+        player.querySelector('[data-act="back"]').click();
+        await wait(100);
+        const onItsWay = starts.length === 1;
+        player.querySelector('[data-act="stop"]').click();
+        await wait(50);
+        const stops = pm.stopCalls;
+        await wait(1500); // the file lands (jellyfin-web's two round trips: its play, then the server's PlaybackInfo)
+        check('Stop while jellyfin-web is on its way to a start\'s file: stopped as it lands', onItsWay && stops === 1 && pm.stopCalls === 2
+            && !hub.item() && pm.getCurrentPlayer() === null, { onItsWay, stops, after: pm.stopCalls, item: hub.item() && hub.item().Id });
         w.close();
     }
 
@@ -2345,6 +2387,27 @@ function jellyfinBar(w, pm, player) {
         check('asleep: reported with the context state once the player gave up', report && report.body.Reason === 'book started, sound path asleep'
             && report.body.Events.some(e => e.includes('start asleep') && e.includes('suspended')), report && report.body.Reason);
         check('asleep: listener told', /stuck/.test(doc.body.textContent));
+        w.close();
+    }
+    {
+        // Only a stream of the file the watched start begins in, asked for since, counts: while a start into part 1 waits
+        // for the server, a stream change of part 2, still playing (a transcode's seek from Jellyfin's slider), and an
+        // older stream of part 1 (one that start replaced, interrupted as jellyfin-web stops it) are told too, and aren't
+        // that start's.
+        const { w, doc, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        await wait(1300);
+        await openQueue(w);
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player [data-act="back"]').click(); // a start in part 1
+        await wait(50);
+        const t0 = Date.now() - 1000;
+        hub.started({ itemId: multiFiles[1].ItemId, outcome: 'started', asked: Date.now() }); // part 2's new stream
+        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'interrupted', asked: t0 }); // an older stream of part 1 (a start it replaced)
+        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'asleep', asked: Date.now() }); // then part 1's start, into a sound path kept asleep
+        await wait(50);
+        check('start watch: another file\'s stream isn\'t the start\'s, the start file\'s outcome is', /stuck/.test(doc.body.textContent));
+        await wait(800);
         w.close();
     }
 
