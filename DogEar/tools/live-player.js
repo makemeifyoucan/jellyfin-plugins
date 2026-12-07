@@ -329,16 +329,59 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         check('the book\'s end: the last file\'s stop report says its end', stops(f2, desktopFrom).length >= 1 && stops(f2, desktopFrom).every(r => near(r.pos, files[1].rt, 0.3)), stops(f2, desktopFrom));
 
         // 12. jellyfin-web #8900: a video the Android app plays in its own player leaves DogEar's player current with
-        // nothing loaded, and jellyfin-web's next play fails on it. Set up here by hand, on a page whose first play was
-        // the book: DogEar lets go of it, and the next play plays.
-        await page.evaluate(() => { const hub = window.__dogearPlayer; hub.deps.playbackManager._currentPlayer = hub.player; });
-        const leftoverFrom = playerLog.length;
-        await page.evaluate(async id => {
+        // nothing loaded, and jellyfin-web's next play fails on it. On a page whose first play was the book: one left over
+        // some other way (set up here by hand) is let go before the next play, and that play plays.
+        const playFile = id => page.evaluate(async id => {
             const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
             await window.__dogearPlayer.deps.playbackManager.play({ items: [item] });
-        }, f1);
+        }, id);
+        await page.evaluate(() => { const hub = window.__dogearPlayer; hub.deps.playbackManager._currentPlayer = hub.player; });
+        const leftoverFrom = playerLog.length;
+        await playFile(f1);
         await playingItem(f1);
         check('a leftover player (jellyfin-web #8900): let go, and the next play plays', playerLog.slice(leftoverFrom).some(l => /let go of the leftover player "before play"/.test(l)), playerLog.slice(leftoverFrom));
+        // Then a video while the file plays, in a stand-in for the app's own player (it keeps its own playlist, so
+        // jellyfin-web never makes it current): jellyfin-web's change of item stops DogEar's player and announces it,
+        // naming the video, and DogEar lets go right there. The next play plays with nothing left to let go.
+        const videoFrom = playerLog.length;
+        const v = await page.evaluate(async () => {
+            const hub = window.__dogearPlayer, pm = hub.deps.playbackManager, c = window.ApiClient, players = pm.getPlayers();
+            const plays = [], atStop = [];
+            const app = {
+                name: 'App video player (stand-in)', type: 'mediaplayer', id: 'liveappvideo', priority: -1, isLocalPlayer: true,
+                getPlaylist: () => Promise.resolve([]),
+                canPlayMediaType: type => type === 'Video',
+                canPlayItem: () => true,
+                getDeviceProfile: item => hub.player.getDeviceProfile(item),
+                play: options => { plays.push(options.items.map(i => i.Type)); return Promise.resolve(); },
+                stop: () => Promise.resolve(),
+                destroy: () => {}
+            };
+            const view = (await c.getJSON(c.getUrl('Users/' + c.getCurrentUserId() + '/Views'))).Items[0]; // a real item, not a book
+            const video = Object.assign({}, view, { Type: 'Video', MediaType: 'Video', IsFolder: false });
+            const onStop = (e, info) => {
+                if (info && info.nextItem === video) {
+                    const current = pm.getCurrentPlayer();
+                    atStop.push(current ? current.id : null);
+                }
+            };
+            players.push(app);
+            players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
+            hub.deps.events.on(pm, 'playbackstop', onStop);
+            try {
+                await pm.play({ items: [video], fullscreen: false });
+            } finally {
+                hub.deps.events.off(pm, 'playbackstop', onStop);
+                players.splice(players.indexOf(app), 1);
+            }
+            const current = pm.getCurrentPlayer();
+            return { plays, atStop, current: current ? current.id : null };
+        });
+        check('a video in the app\'s own player (stand-in): DogEar lets go at the stop jellyfin-web makes for it', v.plays.length === 1 && v.atStop.length === 1 && v.atStop[0] === null
+            && v.current === null && playerLog.slice(videoFrom).some(l => /let go of the leftover player "stopped for another player"/.test(l)), { v, log: playerLog.slice(videoFrom) });
+        await playFile(f1);
+        await playingItem(f1);
+        check('...and the next play plays, with nothing left to let go before it', playerLog.slice(videoFrom).filter(l => /let go of the leftover player/.test(l)).length === 1, playerLog.slice(videoFrom));
         await pm('stop');
         await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
 

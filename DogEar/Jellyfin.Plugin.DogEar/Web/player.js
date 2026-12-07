@@ -891,30 +891,19 @@
 
         // ---- a leftover player after a video (the Android app, jellyfin-web #8900)
 
-        // Starting a video while a book plays makes playbackManager stop this player with its 'stopped' event unbound;
-        // the video goes to the app's own player, which never becomes current, so this player stays current with nothing
-        // loaded. The next play throws inside jellyfin-web (onPlaybackChanging reads currentItem(...).ServerId), which
-        // swallows it: nothing plays until the app restarts. This player, current with nothing loaded, is let go: before
-        // each play, 3 s after playbackManager announced a stop or a play landed, and 3 s after the page comes back to the
-        // front. Every change of item looks the same for a moment (the old item stopped, the new one set only once the
-        // server has answered), so nothing is judged while a play is under way: from playbackManager.play until its
-        // promise settles, and from a stop that names a next item until playbackstart, playbackcancelled, playbackerror
-        // or a Stop that ends it (see "a stop between two items"); 15 s at most either way. DogEar asks the same
-        // (hub.changing): its book's player, empty then, is between two items, not stopped.
-        var PLAY_SETTLES = 15000;
-        var watchedPm = null, playsUnderWay = [], changeAt = 0, leftoverLook = null;
-
-        // Until when a play is under way at the latest (Date.now's ms), 0 when none is.
-        function playUnderWay() {
-            var now = Date.now();
-            playsUnderWay = playsUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
-            if (changeAt && now - changeAt >= PLAY_SETTLES) {
-                changeAt = 0;
-            }
-            var latest = Math.max.apply(Math, playsUnderWay.concat(changeAt));
-            return latest > 0 ? latest + PLAY_SETTLES : 0;
-        }
-
+        // Starting a video while a book plays has playbackManager stop this player with its 'stopped' event unbound
+        // (onPlaybackChanging, whichever way the play came: playbackManager.play, nextTrack, the queue): it clears the
+        // stream it held for this player, then announces the stop, naming the video as the next item. The video goes to
+        // the app's own player, which keeps its own playlist and never becomes current, so this player stays current with
+        // nothing loaded. The next play throws inside jellyfin-web (onPlaybackChanging reads currentItem(...).ServerId),
+        // which swallows it: nothing plays until the app restarts. jellyfin-web leaves this player so nowhere else, and
+        // that stop is always heard here (from this player's first play on, before it can be the one stopped): this player
+        // is let go right there, at a stop of its own that names an item it doesn't play (canPlayItem) and leaves it
+        // current with nothing loaded. Where that item's player becomes current as it plays (Jellyfin's own, in a
+        // browser), it is let go only a moment before jellyfin-web would replace it. A change to another book, or to the
+        // book's next file (whose first stop leaves jellyfin-web holding the file that ended), never qualifies. Should a
+        // player be left over some other way all the same, it is let go before the next play, unless a change of item is
+        // under way, when this player looks the same for a moment (see "changes of item").
         function leftover(pm) {
             try {
                 return !opts && pm._currentPlayer === self && !pm.currentItem(self);
@@ -924,24 +913,41 @@
         }
 
         function letGo(pm, why) {
-            if (!leftover(pm) || playUnderWay()) {
-                return false;
+            if (leftover(pm)) {
+                pm._currentPlayer = null;
+                log('let go of the leftover player', why);
             }
-            pm._currentPlayer = null;
-            log('let go of the leftover player', why);
-            return true;
         }
 
-        function lookForLeftover(pm, why) {
-            clearTimeout(leftoverLook);
-            leftoverLook = setTimeout(function () {
-                leftoverLook = null;
-                if (leftover(pm) && playUnderWay()) {
-                    lookForLeftover(pm, why); // again once the play has landed (or no longer holds it back)
-                    return;
-                }
-                letGo(pm, why);
-            }, 3000);
+        // playbackManager's 'playbackstop': this player stopped for an item another player plays.
+        function stoppedForAnother(pm, info) {
+            if (info && info.player === self && info.nextItem && !self.canPlayItem(info.nextItem)) {
+                letGo(pm, 'stopped for another player');
+            }
+        }
+
+        // ---- changes of item
+
+        // Every change of item looks the same for a moment: the old item stopped, the new one set only once the server has
+        // answered, this player holding nothing, or the old item, until it plays. jellyfin-web is changing items from
+        // playbackManager.play until its promise settles, and from a stop that names a next item until playbackstart,
+        // playbackcancelled, playbackerror or a Stop that ends it (see "a stop between two items"); 15 s at most either
+        // way, as some changes end with no event at all (onPlaybackStopped goes on to a video only with the user's
+        // autoplay on, and to nothing when the user can't be fetched). DogEar asks it (hub.changing: its book's player,
+        // empty then, is between two items, not stopped), and so do a Stop between two items and the look for a leftover
+        // player before each play.
+        var PLAY_SETTLES = 15000;
+        var watchedPm = null, playsUnderWay = [], changeAt = 0;
+
+        // Until when a change of item is under way at the latest (Date.now's ms), 0 when none is.
+        function changeUnderWay() {
+            var now = Date.now();
+            playsUnderWay = playsUnderWay.filter(function (at) { return now - at < PLAY_SETTLES; });
+            if (changeAt && now - changeAt >= PLAY_SETTLES) {
+                changeAt = 0;
+            }
+            var latest = Math.max.apply(Math, playsUnderWay.concat(changeAt));
+            return latest > 0 ? latest + PLAY_SETTLES : 0;
         }
 
         // Hooked at this player's first play, the earliest it can be left over (or between two items). Its play() and
@@ -956,7 +962,9 @@
             watchStop(pm);
             var play = pm.play;
             pm.play = function () {
-                letGo(pm, 'before play');
+                if (!changeUnderWay()) {
+                    letGo(pm, 'before play');
+                }
                 var at = Date.now(), result;
                 playsUnderWay.push(at);
                 var settled = function () {
@@ -967,7 +975,6 @@
                     if (changeAt >= at) {
                         changeAt = 0; // the change of item this play announced has landed with it
                     }
-                    lookForLeftover(pm, 'after a play');
                 };
                 try {
                     result = play.apply(this, arguments);
@@ -986,7 +993,7 @@
                 if (info && info.nextItem) {
                     changeAt = Date.now();
                 }
-                lookForLeftover(pm, 'idle');
+                stoppedForAnother(pm, info);
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function () {
@@ -1023,7 +1030,7 @@
         // Whether jellyfin-web is going on to the next item by itself: a change of item under way, and no
         // playbackManager.play (so a stop named that item, and it hasn't started).
         function goingOn() {
-            return playUnderWay() > 0 && !playsUnderWay.length;
+            return changeUnderWay() > 0 && !playsUnderWay.length;
         }
 
         function stopBetween() {
@@ -1239,9 +1246,6 @@
             if (elementPlays()) {
                 wake('back in front');
             }
-            if (watchedPm) {
-                lookForLeftover(watchedPm, 'back in front');
-            }
         });
 
         // ---- for DogEar (audiobooks.js)
@@ -1329,9 +1333,9 @@
             return wake(reason || 'asked');
         };
 
-        // Until when jellyfin-web may still be changing items (see "a leftover player after a video"), 0 when it isn't:
-        // this player holds nothing, or the old item, until the new one starts.
-        hub.changing = playUnderWay;
+        // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't: this player holds
+        // nothing, or the old item, until the new one starts.
+        hub.changing = changeUnderWay;
 
         if (typeof hub.ready === 'function') {
             hub.ready(self);

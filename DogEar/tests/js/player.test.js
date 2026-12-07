@@ -1139,82 +1139,114 @@ function done(t, name) {
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a leftover player after a video
+    const video = id => ({ Id: id, Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN });
+    const letGos = t => logged(t, 'let go of the leftover player').map(l => l.data);
     {
-        // The Android app: a video started while a book plays goes to the app's own player, which never becomes current.
-        // The book is the first play since the page loaded, when playbackManager has no _currentPlayer yet.
-        const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
+        // The Android app: a video started while a book plays goes to the app's own player, which never becomes current;
+        // jellyfin-web's change of item stops this player first, and announces it, naming the video. The book is the first
+        // play since the page loaded, when playbackManager has no _currentPlayer yet.
+        const A = book('a1', 30), B = book('b2', 20), V = video('v1');
         const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
         check('leftover: a fresh page\'s playbackManager has no current player yet', !('_currentPlayer' in t.pm));
         await t.pm.play({ items: [A] });
         await turns();
         t.media.advance(t.el(), 5);
+        let atStop = null;
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            if (info.nextItem === V) {
+                atStop = { current: t.pm.getCurrentPlayer() && (t.pm.getCurrentPlayer().id || 'a player'), item: t.hub.item(), letGos: letGos(t) };
+            }
+        });
         await t.pm.play({ items: [V] });
         await turns();
-        check('leftover: the video plays in the app\'s player, this one stopped', t.pm.videoPlays.length === 1 && t.hub.item() === null);
-        check('leftover: and is left current with nothing loaded (jellyfin-web #8900)', t.pm.getCurrentPlayer() === t.player);
-        t.clock(3000);
-        check('leftover: let go 3 s later', t.pm.getCurrentPlayer() === null && logged(t, 'let go of the leftover player').length === 1);
+        check('leftover: let go at the stop that names the video, which would leave it current with nothing loaded (jellyfin-web #8900)',
+            !!atStop && atStop.current === null && atStop.item === null && atStop.letGos.length === 1 && atStop.letGos[0] === 'stopped for another player', atStop);
+        check('leftover: the video plays in the app\'s player, this one stopped', t.pm.videoPlays.length === 1 && t.hub.item() === null && t.pm.getCurrentPlayer() === null);
         await t.pm.play({ items: [B] });
         await turns();
-        check('leftover: the next book plays', t.pm.failedPlays.length === 0 && t.hub.item() === B && t.el().paused === false, t.pm.failedPlays);
-        done(t, 'leftover idle');
+        check('leftover: the next book plays', t.pm.failedPlays.length === 0 && t.hub.item() === B && t.el().paused === false && letGos(t).length === 1, t.pm.failedPlays);
+        done(t, 'leftover video');
     }
     {
-        const A = book('a1', 30), B = book('b2', 20), V = { Id: 'v1', Name: 'Video', Type: 'Episode', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 20 * MIN };
-        const t = await setup({ items: { a1: A, b2: B }, pm: { videoPlayer: true } });
-        await t.pm.play({ items: [A] });
+        // A video queued after the book's file (the Android app, with the user's autoplay on): jellyfin-web stops the file
+        // naming the video while it still holds the file (not left over), then again as it goes on (naming the queue's
+        // entry), and its change of item stops this player once more, naming the video, the file let go of: let go there.
+        const A = book('a1', 30), V = video('v1');
+        const t = await setup({ items: { a1: A }, pm: { videoPlayer: true } });
+        await t.pm.play({ items: [A, V] });
         await turns();
-        await t.pm.play({ items: [V] });
+        const atStops = [];
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            const next = info.nextItem === V ? 'video' : info.nextItem && info.nextItem.item === V ? 'entry' : info.nextItem;
+            atStops.push({ next, current: t.pm.getCurrentPlayer() === t.player, letGos: letGos(t).length });
+        });
+        t.media.finish(t.el());
         await turns();
-        await t.pm.play({ items: [B] }); // within the 3 s
-        await turns();
-        check('leftover: let go before the next play (which would fail inside jellyfin-web)', t.pm.failedPlays.length === 0 && t.hub.item() === B
-            && logged(t, 'let go of the leftover player').some(l => l.data === 'before play'), t.pm.failedPlays);
-        done(t, 'leftover before play');
+        check('leftover: a video queued after a file: let go only at the stop that leaves it with nothing loaded',
+            JSON.stringify(atStops) === JSON.stringify([{ next: 'video', current: true, letGos: 0 }, { next: 'entry', current: true, letGos: 0 }, { next: 'video', current: false, letGos: 1 }])
+            && t.pm.videoPlays.length === 1 && t.pm.getCurrentPlayer() === null, atStops);
+        done(t, 'leftover queued video');
     }
     {
-        // Every change of item looks leftover for a moment: never judged while a play is under way.
+        // A change to another book: at its stop this player is current with nothing loaded too, the next item not set yet;
+        // it plays that item, so it is never let go, then or by a play asked for at that moment (a second tap), which a
+        // change of item under way holds back.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B } });
         await t.pm.play({ items: [A] });
         await turns();
         let during = null;
-        t.deps.events.on(t.pm, 'playbackstop', () => {
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
             if (during === null) {
-                t.clock(5000); // the look after A's play falls due here, with A stopped and B not yet set
-                during = t.pm.getCurrentPlayer();
-                t.pm.play({ items: [B] }); // and a play asked for now (a second tap) looks before it too
-                during = during === t.pm.getCurrentPlayer() ? during : 'let go';
+                during = { next: info.nextItem && info.nextItem.Id, looks: t.pm.getCurrentPlayer() === t.player && t.hub.item() === null && t.pm.currentItem(t.player) === null };
+                t.pm.play({ items: [B] });
+                during.kept = t.pm.getCurrentPlayer() === t.player;
             }
         });
         await t.pm.play({ items: [B] });
         await turns();
-        check('leftover: not let go during a change of item', during === t.player && logged(t, 'let go of the leftover player').length === 0);
-        t.clock(5000);
-        check('leftover: nor once the new item plays', t.pm.getCurrentPlayer() === t.player && t.hub.item() === B && logged(t, 'let go of the leftover player').length === 0);
+        check('leftover: a change to another book is never let go, at its stop or by a play asked for then', !!during && during.next === 'b2' && during.looks && during.kept
+            && letGos(t).length === 0, during);
+        check('leftover: and the new book plays', t.pm.getCurrentPlayer() === t.player && t.hub.item() === B && letGos(t).length === 0);
         await t.pm.stop();
-        t.clock(5000);
-        check('leftover: nothing to do after a plain stop', t.pm.getCurrentPlayer() === null && logged(t, 'let go of the leftover player').length === 0);
+        check('leftover: nothing to do after a plain stop', t.pm.getCurrentPlayer() === null && letGos(t).length === 0);
         done(t, 'leftover change');
     }
     {
-        // A file played to its end with the next one queued: jellyfin-web goes on with nextTrack (not play), and this
-        // player looks leftover between the two as well.
+        // A file played to its end with the next one queued: jellyfin-web goes on with nextTrack (not play), and its change
+        // of item stops this player again, naming the next file, with nothing loaded: never let go.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B } });
         await t.pm.play({ items: [A, B] });
         await turns();
-        let stops = 0;
-        t.deps.events.on(t.pm, 'playbackstop', () => {
-            if (++stops === 2) {
-                t.clock(5000); // A ended, and stopped again for B; B not yet set
-            }
+        const atStops = [];
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            atStops.push({ next: info.nextItem && info.nextItem.Id, holds: !!t.pm.currentItem(t.player) });
         });
         t.media.finish(t.el());
         await turns();
-        check('leftover: not let go between a file played to its end and the next', stops === 2 && t.hub.item() === B && t.pm.getCurrentPlayer() === t.player
-            && logged(t, 'let go of the leftover player').length === 0, { stops, item: t.hub.item() && t.hub.item().Id });
+        check('leftover: never let go between a file played to its end and the next', JSON.stringify(atStops) === JSON.stringify([{ next: 'b2', holds: true }, { next: 'b2', holds: false }])
+            && t.hub.item() === B && t.pm.getCurrentPlayer() === t.player && letGos(t).length === 0, atStops);
         done(t, 'leftover next file');
+    }
+    {
+        // A player left over some other way (set up by hand here) is let go before the next play, which would fail inside
+        // jellyfin-web; not at another player's stop, and not while the change of item that stop named may be under way.
+        const A = book('a1', 30), B = book('b2', 20), V = video('v1');
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await turns();
+        t.pm._currentPlayer = t.player;
+        t.deps.events.trigger(t.pm, 'playbackstop', [{ player: { id: 'other' }, nextItem: V }]);
+        check('leftover: not let go at another player\'s stop', t.pm.getCurrentPlayer() === t.player && letGos(t).length === 0);
+        t.clock(15000); // that change never came: given up
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('leftover: let go before the next play (which would fail inside jellyfin-web)', t.pm.failedPlays.length === 0 && t.hub.item() === B
+            && letGos(t).length === 1 && letGos(t)[0] === 'before play', t.pm.failedPlays);
+        done(t, 'leftover before play');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop between two items
