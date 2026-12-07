@@ -193,6 +193,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.22.2.0",
+        "changelog": "Android app, with the app's own video player: after a song, Jellyfin's audio player is let go the moment Jellyfin stops it for a video, rather than about 3 seconds after the video starts (jellyfin-web #8900), so a song played soon after a video reached with Next or autoplay now plays, where for up to 15 seconds it did nothing. Stop from the notification or a remote while that video is starting now stops it: the video no longer opens after the Stop. A Stop sent long after, as a theme song ends, is no longer taken for one pressed as the video started. Every web player: a stop Jellyfin sends itself to a player that isn't the one playing (as a remote device takes over, or after a play that failed) is left to Jellyfin, where the Stop fix took it for yours and kept the next item from playing. The script devices get is about 38 KB with Brotli for its 46 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.22.2.0/webclientfixes_0.22.2.0.zip",
+        "checksum": "6be9d279d8bc3aa95cbc01ce6eac8ae6",
+        "timestamp": "2026-12-07T09:59:09Z"
+      },
+      {
         "version": "0.22.1.0",
         "changelog": "Stop pressed just after Next, Previous or picking another item, before Jellyfin has stopped the one playing, now stops: the new item no longer plays after the Stop, and pressed while a song fades out for a video just picked, it no longer leaves the song paused with the spinner turning and the server still showing it playing. A Stop pressed as an item in another plugin's player ends (a book in DogEar's), with a song queued after it for Jellyfin's player, now keeps the song from playing too. The fix's description on the settings page names these cases. The script devices get is about 38 KB with Brotli for its 46 fixes.",
         "targetAbi": "12.0.0.0",
