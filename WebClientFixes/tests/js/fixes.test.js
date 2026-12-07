@@ -127,7 +127,7 @@ async function setup(fixes, opts = {}) {
     }
     // opts.events: jellyfin-web's Events (jellyfinEvents()) on the page; opts.app: the Android app's shell, with this
     // playbackManager; opts.ua: the browser's user agent; opts.react: React's root. opts.before(window): anything else,
-    // before the script runs.
+    // before the script runs; opts.after(window): right after it, while the page is still loading (a script later in it).
     if (opts.events) { w.Events = opts.events; }
     if (opts.app) { w.NativeInterface = {}; w.NavigationHelper = { playbackManager: opts.app }; }
     if (opts.ua) { Object.defineProperty(w.navigator, 'userAgent', { get: () => opts.ua, configurable: true }); }
@@ -145,6 +145,7 @@ async function setup(fixes, opts = {}) {
     }
     w.document.head.appendChild(tag);
     w.eval(SCRIPT);
+    if (opts.after) { opts.after(w); }
     return { w, doc: w.document, posts };
 }
 
@@ -4673,10 +4674,12 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     // .otherUi is another plugin's dialog. opts.fixed: a Jellyfin whose listener leaves fields alone; opts.direct: one that
     // plays or pauses some other way than playbackManager's playPause (the player's own); opts.none: no
     // listener on the document (one moved to the page, say); opts.pm false: playbackManager never found; opts.before: as
-    // setup's. reached: the keydowns that got to the document's listeners (heard: the real ones; copies: a check's).
+    // setup's, and opts.after (the fix adds its listener once the page has loaded, after both). reached: the keydowns
+    // that got to the document's listeners (heard: the real ones; copies: a check's).
     const queueSetup = async (query, opts = {}) => {
-        const s = await setup(query, { hash: '#/queue', events: jellyfinEvents(), before: opts.before });
+        const s = await setup(query, { hash: '#/queue', events: jellyfinEvents(), before: opts.before, after: opts.after });
         const { w, doc } = s;
+        if (doc.readyState === 'loading') { await new Promise(r => doc.addEventListener('DOMContentLoaded', r)); }
         s.toggles = 0;
         s.pm = Object.create(fakePm({ playPause() { s.toggles++; } })); // playPause on the prototype, as on PlaybackManager's
         if (opts.pm !== false) { w.Events.on(s.pm, 'playbackstart', () => {}); } // jellyfin-web subscribing to its events
@@ -4762,16 +4765,22 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             .map(f => 'kept a space pressed in ' + f + ' over Now Playing from play/pause').join('|'), appliedDetails(s.w, 'queue-space').join('|'));
     });
     test('queue-space', async check => {
-        // Another plugin's listener on the root element, added before this script's, stopping a space in its own fields
-        // (as DogEar's does): its space is left alone, and nothing counted.
-        let theirs = 0;
-        const s = await queueSetup(['queue-space'], { before: win => win.document.documentElement.addEventListener('keydown', e => {
-            if (e.keyCode === 32 && e.target.closest('.otherUi')) { theirs++; e.stopPropagation(); }
-        }) });
-        const e = s.key('#otherField');
-        check('queue-space: a space another listener on the root element stopped first is left alone: nothing counted', theirs === 1 && s.toggles === 0 && !e.defaultPrevented && s.count() === 0, `${theirs} ${s.toggles} ${s.count()}`);
-        s.key('#txtNewPlaylistName');
-        check('queue-space: ...Jellyfin\'s own field still typed, and counted', theirs === 1 && s.toggles === 0 && s.count() === 1);
+        // Another plugin's listener on the root element stopping a space in its own fields, added before this script runs
+        // or after it but before the page has loaded (a script later in the page): it runs first, and its space is left
+        // alone, nothing counted.
+        const theirs = [0, 0];
+        const stopOwn = i => win => win.document.documentElement.addEventListener('keydown', e => {
+            if (e.keyCode === 32 && e.target.closest('.otherUi')) { theirs[i]++; e.stopPropagation(); }
+        });
+        const runs = [await queueSetup(['queue-space'], { before: stopOwn(0) }), await queueSetup(['queue-space'], { after: stopOwn(1) })];
+        runs.forEach((s, i) => {
+            const e = s.key('#otherField');
+            const which = i ? 'added later in the page' : 'added before this script';
+            check('queue-space: a space another listener on the root element (' + which + ') stopped first is left alone: nothing counted',
+                theirs[i] === 1 && s.toggles === 0 && !e.defaultPrevented && s.count() === 0, `${theirs[i]} ${s.toggles} ${s.count()}`);
+            s.key('#txtNewPlaylistName');
+            check('queue-space: ...Jellyfin\'s own field still typed, and counted (' + which + ')', theirs[i] === 1 && s.toggles === 0 && s.count() === 1);
+        });
     });
     test('queue-space', async check => {
         const s = await queueSetup([]);
@@ -4849,7 +4858,22 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('queue-space check: tried again, and a clean pass sent again, an hour after the last', checksOf(s) === 'queue-space:clean,queue-space:clean' && s.copies() === 2, `${checksOf(s)} ${s.copies()}`);
     });
     test('queue-space', async check => {
-        // The copy stopped short of the document by a listener on the root element added after this script's (another
+        // The copy stopped and cancelled short of the document by the field's own listener (another plugin's, say), in a
+        // check or a watch: someone else's, it tells nothing; the real space typed, and in a watch left to Jellyfin.
+        const runs = await Promise.all(['f=&c=queue-space', 'f=&w=queue-space'].map(q => queueSetup(q)));
+        runs.forEach(s => {
+            s.$('#txtNewPlaylistName').addEventListener('keydown', e => { if (e.keyCode === 32 && !s.sent.includes(e)) { e.preventDefault(); e.stopPropagation(); } }); // the copy only
+            s.typed = s.key('#txtNewPlaylistName');
+        });
+        await wait(30);
+        const [checked, watched] = runs;
+        check('queue-space check: the copy cancelled by the field\'s own listener: nothing told, the space typed and counted',
+            checksOf(checked) === '' && checked.toggles === 0 && !checked.typed.defaultPrevented && checked.count() === 1, `${checksOf(checked)} ${checked.toggles} ${checked.count()}`);
+        check('queue-space watch: ...nothing told, the fix not turned on, the space left to Jellyfin', watched.posts.length === 0 && modeOf(watched.w, 'queue-space') === 'watch' && watched.toggles === 1,
+            `${watched.posts.length} ${modeOf(watched.w, 'queue-space')} ${watched.toggles}`);
+    });
+    test('queue-space', async check => {
+        // The copy stopped short of the document by a listener on the root element added after the page loaded (another
         // plugin loading later), or no playbackManager to stand in for: nothing told, the space typed and counted.
         const later = await queueSetup('f=&c=queue-space');
         later.doc.documentElement.addEventListener('keydown', e => { if (e.keyCode === 32) { e.stopPropagation(); } });

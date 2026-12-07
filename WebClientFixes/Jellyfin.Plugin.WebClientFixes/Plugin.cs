@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
+using System.Xml;
 using System.Xml.Serialization;
 using Jellyfin.Plugin.WebClientFixes.Configuration;
 using MediaBrowser.Common.Configuration;
@@ -18,19 +20,27 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// turn themselves off (Retirement/FixRetirement.cs).
 /// </summary>
 /// <remarks>
+/// <para>
+/// The plugin reads and writes its settings file itself, with its own serializer (<see cref="SaveConfiguration"/>), and
+/// never through Jellyfin's: Jellyfin keeps one serializer per type name for the whole server, so with two copies of the
+/// plugin loaded (below) whichever copy asked second would fail to read the file and, failing, write over it with nothing.
+/// The settings are read once, as the plugin is created; a file that can't be read (another program holding it, say)
+/// gives the defaults, is left as it is and is read again a minute later, until it reads or the settings are saved.
+/// </para>
+/// <para>
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
 /// dashboard starts it again in the same process); an install while it runs waits for that. Installing an older version
 /// over a newer one, though, loads both at the next start: Jellyfin marks the newer one superseded, keeps both folders
-/// because of that, and then marks it active again since nothing newer is installed. Both copies' services, middleware
-/// and controllers are then in the one server. The copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/>
-/// (the settings page and its API use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>):
-/// it passes every request on untouched, its services do nothing, and it never asks Jellyfin for its settings, which
-/// Jellyfin would read with the first copy's serializer (it keeps one per type name) and, failing, write over the
-/// settings file with nothing. <see cref="Config"/> gives that copy every switch off, which is what stands aside
-/// everything a switch gates; only what no switch gates looks at <see cref="StandsAside"/> itself (the controller, the
-/// page edit's compression, the hosted services). The plugin manager gives the first copy loaded, the older one, so the newer copy, the one
-/// that ran before the older version was installed, is the one that stands aside: from this version on, installing an
-/// older one over it is safe.
+/// because of that, and then marks it active again since nothing newer is installed. Both copies' services, middleware,
+/// controllers and pages are then in the one server. The copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/>
+/// (the settings page and its API use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>): it
+/// passes every request on untouched, its services do nothing, and it offers no page and no API. <see cref="Config"/>
+/// gives that copy every switch off, which is what stands aside everything a switch gates; only what no switch gates
+/// looks at <see cref="StandsAside"/> itself (the controller, the page edit's compression, the hosted services, the
+/// settings page). The plugin manager gives the first copy loaded, the older one, so the newer copy, the one that ran
+/// before the older version was installed, is the one that stands aside: from this version on, installing an older one
+/// over it is safe.
+/// </para>
 /// </remarks>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
@@ -38,34 +48,42 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public static readonly Guid PluginGuid = Guid.Parse("5c06f9a1-db75-4a1f-9e8a-be7e667c082d");
 
+    private const long ReadAgainAfterMs = 60_000;
+
     private static readonly PluginConfiguration Defaults = new();
 
     // What a copy that stands aside reads: every switch off, so nothing it might still look at acts.
     private static readonly PluginConfiguration Off = PluginConfiguration.AllOff();
 
+    // This copy's own: Jellyfin's is shared by every copy (see the remarks).
+    private static readonly XmlSerializer Serializer = new(typeof(PluginConfiguration));
+
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
+
+    // Reading the settings file again, saving, and new settings take turns.
+    private readonly object _settingsLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
 
-    // The settings as this copy read them itself, after Jellyfin couldn't; dropped when they are saved.
-    private PluginConfiguration? _fallback;
+    // When the settings file last failed to read (Environment.TickCount64); 0 once it has read, or the settings are saved.
+    private long _unreadAt;
 
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IPluginManager pluginManager, ILogger<Plugin> logger)
         : base(applicationPaths, xmlSerializer)
     {
         _plugins = pluginManager;
         _logger = logger;
+        Configuration = LoadSettings(); // before Jellyfin can ask for them: it never reads them itself
         Instance = this;
-        ConfigurationChanged += (_, _) => _fallback = null; // saved: Jellyfin has them again
     }
 
     public static Plugin? Instance { get; private set; }
 
     /// <summary>
     /// Gets the configuration: this copy's settings; every switch off in a copy that stands aside; the defaults before
-    /// the plugin is constructed (tests). Never throws: settings Jellyfin can't read are read here once, else the defaults.
+    /// the plugin is constructed (tests). Never throws: settings that can't be read give the defaults (see the remarks).
     /// </summary>
     public static PluginConfiguration Config => Instance?.Settings ?? Defaults;
 
@@ -97,8 +115,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
     public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
 
+    // A copy that stands aside offers no page: the dashboard would list both copies' pages.
     public IEnumerable<PluginPageInfo> GetPages()
     {
+        if (!IsCurrent)
+        {
+            return Array.Empty<PluginPageInfo>();
+        }
+
         return new[]
         {
             new PluginPageInfo
@@ -143,7 +167,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
     }
 
-    // Config's settings. A copy that stands aside never asks Jellyfin for them (see the remarks on Plugin).
+    // Config's settings: Configuration, read again a minute after the file couldn't be read.
     private PluginConfiguration Settings
     {
         get
@@ -153,41 +177,106 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 return Off;
             }
 
-            if (_fallback is { } fallback)
+            var unreadAt = Volatile.Read(ref _unreadAt);
+            if (unreadAt != 0 && Environment.TickCount64 - unreadAt >= ReadAgainAfterMs)
             {
-                return fallback;
+                ReadAgain();
             }
 
-            try
-            {
-                return Configuration;
-            }
-            catch (Exception ex)
-            {
-                // Jellyfin couldn't read them (with two copies loaded: another copy's settings type), and asking again would
-                // fail again on every request, writing the file each time: read here once, until the settings are saved.
-                var read = ReadSettingsFile();
-                if (Interlocked.CompareExchange(ref _fallback, read ?? new PluginConfiguration(), null) is null)
-                {
-                    _logger.LogError(ex, "Web Client Fixes: Jellyfin couldn't read the settings; using {What} until they are saved", read is null ? "the defaults" : "the settings file as the plugin reads it");
-                }
+            return Configuration;
+        }
+    }
 
-                return _fallback!;
+    /// <summary>Takes new settings (the settings page's save), saved with this copy's own serializer.</summary>
+    /// <param name="configuration">The new settings.</param>
+    public override void UpdateConfiguration(BasePluginConfiguration configuration)
+    {
+        lock (_settingsLock)
+        {
+            // They are the file's now: a read of the file under way has ended, and none starts again to replace them.
+            Volatile.Write(ref _unreadAt, 0);
+        }
+
+        base.UpdateConfiguration(configuration);
+    }
+
+    /// <summary>Saves the settings with this copy's own serializer, never Jellyfin's (see the remarks).</summary>
+    /// <param name="config">The settings.</param>
+    public override void SaveConfiguration(PluginConfiguration config)
+    {
+        // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail to
+        // serialize leave the file as it was.
+        using var buffer = new MemoryStream();
+        using (var writer = new StreamWriter(buffer, null, -1, true))
+        using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
+        {
+            Serializer.Serialize(xml, config);
+        }
+
+        lock (_settingsLock)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+        }
+    }
+
+    // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change); the
+    // defaults too if it can't be read, which is left as it is and read again later.
+    private PluginConfiguration LoadSettings()
+    {
+        var path = ConfigurationFilePath;
+        if (!File.Exists(path))
+        {
+            return new PluginConfiguration();
+        }
+
+        if (TryRead(path, out var settings, out var error))
+        {
+            return settings;
+        }
+
+        _unreadAt = Environment.TickCount64;
+        _logger.LogError(error, "Web Client Fixes couldn't read its settings file {Path}: using the defaults until it reads (it is read again every minute, and left as it is) or the settings are saved", path);
+        return new PluginConfiguration();
+    }
+
+    private void ReadAgain()
+    {
+        lock (_settingsLock)
+        {
+            if (_unreadAt == 0 || Environment.TickCount64 - _unreadAt < ReadAgainAfterMs)
+            {
+                return; // read or saved meanwhile, or tried just now
+            }
+
+            if (TryRead(ConfigurationFilePath, out var settings, out _))
+            {
+                Configuration = settings;
+                Volatile.Write(ref _unreadAt, 0);
+                _logger.LogInformation("Web Client Fixes read its settings file at last: its settings are in use now");
+            }
+            else
+            {
+                Volatile.Write(ref _unreadAt, Environment.TickCount64);
             }
         }
     }
 
-    // The settings file read with this copy's own serializer; null if it can't be read.
-    private PluginConfiguration? ReadSettingsFile()
+    private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)
     {
         try
         {
-            using var stream = File.OpenRead(ConfigurationFilePath);
-            return new XmlSerializer(typeof(PluginConfiguration)).Deserialize(stream) as PluginConfiguration;
+            using var stream = File.OpenRead(path);
+            using var reader = XmlReader.Create(stream);
+            settings = Serializer.Deserialize(reader) as PluginConfiguration;
+            error = settings is null ? new InvalidDataException("The settings file holds no settings") : null;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return null;
+            settings = null;
+            error = ex;
         }
+
+        return settings is not null;
     }
 }

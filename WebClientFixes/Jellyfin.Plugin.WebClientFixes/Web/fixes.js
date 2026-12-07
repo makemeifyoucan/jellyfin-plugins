@@ -3848,12 +3848,13 @@
     // is the page shown (its #nowPlayingPage without jellyfin-web's `hide`: the page's listener is there), stops at the
     // root element as it bubbles, short of the document's listeners: it types or ticks as ever, nothing cancels it,
     // nothing plays or pauses. On the page itself, its sliders and its buttons the space bar stays play/pause, as
-    // Jellyfin means it. A space whose propagation another listener on the root element stopped first (another plugin's,
-    // for its own fields, as DogEar's) is left as it is.
+    // Jellyfin means it. The listener goes on the root element once the page has loaded, after the other scripts' own: a
+    // space whose propagation another listener there stopped first (another plugin's, for its own fields) is left as it is.
     // Checking: such a space is the situation. Before it stops, a copy of it goes to the same field: an untrusted keydown
     // with keyCode 32, which types and ticks nothing, while playbackManager.playPause is a recorder, so nothing plays or
-    // pauses. Jellyfin playing or pausing, or cancelling the copy, is the bug; the copy reaching the document's listeners
-    // with neither is a clean pass; stopped short of the document (by another listener on its way) it tells nothing.
+    // pauses. Jellyfin playing or pausing, or cancelling the copy at the document, is the bug; the copy reaching the
+    // document's listeners with neither is a clean pass; stopped short of the document (by another listener on its way,
+    // cancelled or not) it tells nothing.
     // Watching (off): the same copy goes first; the bug brings the fix back on and that space is typed, else the space
     // goes on to Jellyfin as it is. A kind of field (a text input, a checkbox, a textarea...) found taken isn't tried
     // again on the page, nor one found left alone within the hour (a clean pass is sent at most once an hour): a
@@ -3924,7 +3925,8 @@
             spaceCopy = null;
             document.removeEventListener('keydown', heard);
         }
-        return played ? 'played' : copy.defaultPrevented ? 'cancelled' : reached ? 'left' : '';
+        // cancelled short of the document (a field's own listener, another plugin's) is someone else's: it tells nothing
+        return played ? 'played' : !reached ? '' : copy.defaultPrevented ? 'cancelled' : 'left';
     }
 
     // A key pressed anywhere, heard on the root element as it bubbles: after the field's and the dialog's own listeners,
@@ -3966,7 +3968,16 @@
         if (!fixing('queue-space')) {
             withPlaybackManager(noop); // foundPm, for the copy a check or a watch sends
         }
-        document.documentElement.addEventListener('keydown', onQueueSpace);
+        // Added once the page has loaded, after every script in it (other plugins' too): a listener another plugin puts on
+        // the root element for its own fields runs first, and a space it stops is left to it (cancelBubble).
+        var listen = function () {
+            document.documentElement.addEventListener('keydown', onQueueSpace);
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', listen);
+        } else {
+            listen();
+        }
     };
 
     // ################################################################## fixes for every device

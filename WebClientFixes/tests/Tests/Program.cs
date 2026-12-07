@@ -1674,7 +1674,8 @@ await favService.StopAsync(CancellationToken.None);
 // marked superseded, its folder kept for that, then marked active again since nothing newer is enabled. Both copies'
 // services, middleware and controllers are then in the one server. The copy Jellyfin's plugin manager gives for the id
 // (the first loaded, which the settings API uses too) acts; the other stands aside. Here each copy is loaded in a context
-// of its own the same way, sharing Jellyfin's and ASP.NET Core's assemblies, with Jellyfin's settings serializer as it is.
+// of its own the same way, sharing Jellyfin's and ASP.NET Core's assemblies, with Jellyfin's settings serializer as it is
+// (which neither copy uses: the plugin keeps its settings file itself).
 var notRunning = Fake<IPlugin>.Of((_, _) => null);
 var anotherRunning = Fake<IPlugin>.Of((_, _) => null);
 IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Of((m, _) => m.Name == nameof(IPluginManager.GetPlugin)
@@ -1739,7 +1740,9 @@ Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so 
     && linesB[0].StartsWith("Warning: Web Client Fixes " + pluginB.Version + " stands aside: Jellyfin runs Web Client Fixes 0.22.2.1 as well", StringComparison.Ordinal), string.Join(" | ", linesB));
 CheckEqual("copies: the copy that acts reads the settings", OffIn(copyA), "FixPauseKey");
 CheckEqual("copies: the copy that stands aside has every switch off, AutoRetire too", OffIn(copyB), allSwitches);
-Check("copies: the copy that stands aside never asked Jellyfin for the settings: the file as it was", File.ReadAllText(settingsFile) == settingsSaved);
+Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);
+Check("copies: only the copy that acts offers its settings page (the dashboard lists every copy's)",
+    ((MediaBrowser.Model.Plugins.IHasWebPages)pluginA).GetPages().Count() == 1 && !((MediaBrowser.Model.Plugins.IHasWebPages)pluginB).GetPages().Any());
 
 // In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator): B first, so its middleware is
 // outermost and sees every request first. Only the plugins' own controllers, not the tests' copy's.
@@ -1800,9 +1803,14 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     var bothScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js?v=1");
     Check("copies: fixes.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__webClientFixes", StringComparison.Ordinal), bothScript.StatusCode.ToString());
     CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "SessionActivity:1,SessionStarted:1,UserDataSaved:1");
+    // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
+    var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
+        .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("WebClientFixes/", StringComparison.Ordinal)).ToList();
+    Check("copies: the API description has each of the plugin's routes once (the copy standing aside left out)",
+        described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET WebClientFixes/fixes.js"), string.Join(" | ", described));
     Check("copies: the acting copy's retirement started (retirement.json written)", File.Exists(Path.Combine(copiesDir, "plugins", "configurations", "WebClientFixes", "retirement.json")));
     await bothApp.StopAsync();
-    Check("copies: the settings file as it was after the server ran with both (it was emptied when the second copy asked Jellyfin for it)", File.ReadAllText(settingsFile) == settingsSaved && OffIn(copyA) == "FixPauseKey");
+    Check("copies: the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && OffIn(copyA) == "FixPauseKey" && jellyfinSerializer.Uses == 0);
 
     // The copy that stands aside alone in a server (its own folders): nothing it does shows.
     var asideDir = Directory.CreateTempSubdirectory().FullName;
@@ -1816,37 +1824,71 @@ using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     Check("copies: standing aside, its services listen to nothing and write nothing", heardAside.Count == 0 && Directory.GetFileSystemEntries(asideDir, "*", SearchOption.AllDirectories).Length == 0, Heard(heardAside));
 }
 
-// What standing aside avoids, with Jellyfin's serializer as it is: its XmlSerializer for the settings type's name is the
-// acting copy's, so the other copy's read fails, and the defaults it then saves empty the file and fail too, on every look.
-var askedJellyfin = (Exception?)null;
-try
+// What keeping the file itself avoids: Jellyfin's serializer keeps one XmlSerializer per type name, so with the acting copy's
+// made first the other copy's read would fail, and the defaults it then saved would empty the file. Once the acting copy is
+// uninstalled while the server runs, the other answers Jellyfin's settings API: it has the file's settings, and saves new
+// ones with its own serializer.
+var asideSettings = In(copyB, typeof(Plugin)).GetProperty(nameof(Plugin.Configuration))!.GetValue(pluginB)!;
+var asideChanged = Activator.CreateInstance(asideSettings.GetType())!;
+foreach (var name in new[] { nameof(PluginConfiguration.FixPauseKey), nameof(PluginConfiguration.FixStalePlayer) })
 {
-    In(copyB, typeof(Plugin)).GetProperty(nameof(Plugin.Configuration))!.GetValue(pluginB);
-}
-catch (System.Reflection.TargetInvocationException ex)
-{
-    askedJellyfin = ex.InnerException;
+    asideChanged.GetType().GetProperty(name)!.SetValue(asideChanged, false);
 }
 
-Check("copies: (what it avoids) the other copy asking Jellyfin for the settings fails, and empties the file", askedJellyfin is InvalidOperationException { InnerException: InvalidCastException } && !File.ReadAllText(settingsFile).Contains("FixPauseKey", StringComparison.Ordinal), askedJellyfin?.ToString());
+((IHasPluginConfiguration)pluginB).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)asideChanged);
+var asideSaved = (PluginConfiguration?)null;
+using (var saved = File.OpenRead(settingsFile))
+{
+    asideSaved = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Deserialize(saved) as PluginConfiguration;
+}
 
-// A copy that acts, with settings Jellyfin can't read or write (a file it can't open, say): Config never throws, it reads
-// the file itself or takes the defaults, and logs it once.
+Check("copies: the copy that stood aside has the file's settings, and saves new ones the file then has, without Jellyfin's serializer",
+    !(bool)asideSettings.GetType().GetProperty(nameof(PluginConfiguration.FixPauseKey))!.GetValue(asideSettings)!
+    && asideSaved is { FixPauseKey: false, FixStalePlayer: false, FixNowPlayingStop: true } && jellyfinSerializer.Uses == 0);
+
+// A copy that acts, with a settings file it can't read (another program holding it, or broken): the defaults, logged once,
+// the file left as it is and read again a minute later; no file yet: the defaults, nothing written. Jellyfin's serializer
+// failing changes nothing.
 var copyC = new PluginCopy("Web Client Fixes C").LoadPlugin(pluginDll);
 var linesC = new List<string>();
 IPlugin? runningC = null;
 var brokenSerializer = new JellyfinXmlSerializer { Broken = true };
+IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), brokenSerializer, Manager(() => runningC), linesC);
+var readableDir = Directory.CreateTempSubdirectory().FullName;
+var readableFile = SettingsIn(readableDir);
+NewC(readableDir);
+Check("copies: Jellyfin's serializer failing: the file read all the same, nothing logged", OffIn(copyC) == "FixPauseKey" && linesC.Count == 0, string.Join(" | ", linesC));
+
 var unreadableDir = Directory.CreateTempSubdirectory().FullName;
 var unreadableFile = SettingsIn(unreadableDir);
-var unreadableSaved = File.ReadAllText(unreadableFile);
-runningC = NewPlugin(copyC, PathsIn(unreadableDir), brokenSerializer, Manager(() => runningC), linesC);
+File.WriteAllText(unreadableFile, "<PluginConfiguration><FixPauseKey>");
+var pluginC = NewC(unreadableDir);
 var offC = new[] { OffIn(copyC), OffIn(copyC), OffIn(copyC) };
-Check("copies: settings Jellyfin can't read: read from the file, logged once, the file as it was",
-    offC.All(o => o == "FixPauseKey") && linesC.Count == 1 && linesC[0].StartsWith("Error: Web Client Fixes: Jellyfin couldn't read the settings; using the settings file as the plugin reads it", StringComparison.Ordinal) && File.ReadAllText(unreadableFile) == unreadableSaved,
-    string.Join(",", offC) + " " + string.Join(" | ", linesC));
+Check("copies: a settings file that can't be read: the defaults, logged once, the file as it was",
+    offC.All(o => o.Length == 0) && linesC.Count == 1 && linesC[0].StartsWith("Error: Web Client Fixes couldn't read its settings file", StringComparison.Ordinal)
+    && File.ReadAllText(unreadableFile) == "<PluginConfiguration><FixPauseKey>", string.Join(",", offC) + " " + string.Join(" | ", linesC));
+File.Copy(readableFile, unreadableFile, true);
+var beforeMinute = OffIn(copyC);
+var unreadAt = In(copyC, typeof(Plugin)).GetField("_unreadAt", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a minute later
+Check("copies: ...read again a minute later, once it can be: its settings, and said so",
+    beforeMinute.Length == 0 && OffIn(copyC) == "FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
+    beforeMinute + " " + string.Join(" | ", linesC));
+
+File.WriteAllText(unreadableFile, "garbage");
 linesC.Clear();
-runningC = NewPlugin(copyC, PathsIn(Directory.CreateTempSubdirectory().FullName), brokenSerializer, Manager(() => runningC), linesC);
-Check("copies: settings no one can read: the defaults, logged once", OffIn(copyC) == string.Empty && OffIn(copyC) == string.Empty && linesC.Count == 1 && linesC[0].Contains("using the defaults until they are saved", StringComparison.Ordinal), string.Join(" | ", linesC));
+pluginC = NewC(unreadableDir);
+var savedC = Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
+savedC.GetType().GetProperty(nameof(PluginConfiguration.FixStalePlayer))!.SetValue(savedC, false);
+((IHasPluginConfiguration)pluginC).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)savedC);
+Check("copies: ...settings saved meanwhile replace the file and are kept (the file not read again)", (long)unreadAt.GetValue(pluginC)! == 0 && OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(unreadableFile).Contains("<FixStalePlayer>false</FixStalePlayer>", StringComparison.Ordinal) && linesC.Count == 1,
+    OffIn(copyC) + " " + string.Join(" | ", linesC));
+
+var noFileDir = Directory.CreateTempSubdirectory().FullName;
+linesC.Clear();
+NewC(noFileDir);
+Check("copies: no settings file yet: the defaults, nothing logged or written", OffIn(copyC).Length == 0 && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0,
+    OffIn(copyC) + " " + string.Join(" | ", linesC));
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
@@ -2150,12 +2192,15 @@ sealed class PluginCopy : System.Runtime.Loader.AssemblyLoadContext
 
 // Two copies: Jellyfin's settings serializer as 12.4 has it (MyXmlSerializer): one for the server, an XmlSerializer per type
 // name, made at its first use; a file opened with FileMode.Create, so emptied, before it is written. Broken: every read
-// and write fails before it opens the file (a file Jellyfin can't open).
+// and write fails before it opens the file (a file Jellyfin can't open). Uses: the files it was asked to read or write.
 sealed class JellyfinXmlSerializer : IXmlSerializer
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Xml.Serialization.XmlSerializer> _serializers = new();
+    private int _uses;
 
     public bool Broken { get; init; }
+
+    public int Uses => _uses;
 
     public object? DeserializeFromStream(Type type, Stream stream)
     {
@@ -2174,6 +2219,7 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
 
     public void SerializeToFile(object obj, string file)
     {
+        Interlocked.Increment(ref _uses);
         ThrowIfBroken();
         using var stream = new FileStream(file, FileMode.Create, FileAccess.Write);
         SerializeToStream(obj, stream);
@@ -2181,6 +2227,7 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
 
     public object? DeserializeFromFile(Type type, string file)
     {
+        Interlocked.Increment(ref _uses);
         ThrowIfBroken();
         using var stream = File.OpenRead(file);
         return DeserializeFromStream(type, stream);
