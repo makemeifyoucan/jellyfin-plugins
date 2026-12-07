@@ -39,7 +39,7 @@ function statusOf(server) {
         BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
         Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
-        CountdownMinutes: 7, ViewerMessage: 'Back soon.'
+        CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint
     };
 }
 
@@ -47,12 +47,15 @@ function statusOf(server) {
 function makeServer() {
     return {
         boot: 'boot-1', state: 'up', admin: true, waiting: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }], failed: [],
-        streams: [], tasks: [], plan: null, typical: 20, history: [], requests: [], restartRequests: 0
+        streams: [], tasks: [], plan: null, typical: 20, history: [], requests: [], restartRequests: 0, maint: null
     };
 }
 
-function respond(status, body) {
-    return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
+function respond(status, body, headers) {
+    const h = {};
+    Object.keys(headers || {}).forEach(k => { h[k.toLowerCase()] = headers[k]; });
+    return Promise.resolve({ ok: status >= 200 && status < 300, status, headers: { get: k => h[k.toLowerCase()] || null },
+        json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
 }
 
 async function open(opts = {}) {
@@ -73,12 +76,12 @@ async function open(opts = {}) {
         url: 'http://srv/web/index.html' + (opts.hash === undefined ? '#/dashboard' : opts.hash),
         runScripts: 'dangerously', resources: new Loader(), pretendToBeVisual: true, virtualConsole: vc,
         beforeParse(w) {
-            w.SCI_TEST_TIMING = { poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000 };
+            w.SCI_TEST_TIMING = { poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30 };
             if (opts.session) {
                 w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
             }
             w.ApiClient = {
-                accessToken: () => 'tok',
+                accessToken: () => (opts.noToken ? null : 'tok'),
                 getCurrentUserId: () => 'u1',
                 getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
             };
@@ -95,6 +98,17 @@ async function open(opts = {}) {
                 }
                 if (/\/ServerControlInterface\/Ping/.test(url)) {
                     return server.noPlugin ? respond(404, {}) : respond(200, { bootId: server.boot, ready: true });
+                }
+                if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'GET') {
+                    const m = server.maint;
+                    return respond(200, m && m.On ? { On: true, Message: m.Message, UntilUtc: m.UntilUtc || null } : { On: false });
+                }
+                if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'DELETE') {
+                    server.maint = { On: false, Message: server.maint ? server.maint.Message : '' };
+                    return respond(200, server.maint);
+                }
+                if (server.refuse && /\/Items/.test(url)) {
+                    return respond(403, {}, server.refuse === 'plain' ? {} : { 'X-Sci-Maintenance': '1', 'X-Application-Error-Code': 'ParentalControl' });
                 }
                 if (/\/System\/Info\/Public/.test(url)) {
                     return respond(200, { Id: 'x' });
@@ -415,6 +429,113 @@ async function restartThrough(t, opts = {}) {
         t.server.state = 'up';
         await until(() => /back/.test(t.card().querySelector('b').textContent));
         check('no plugin after: back, and says the plugin didn\'t load', /didn't load after the restart/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+
+    // ---------------- maintenance mode
+    const maintOn = { On: true, Message: 'Upgrading the disks, back by 9.', SinceUtc: new Date(Date.now() - 600000).toISOString(), By: 'admin', Mode: 'finish',
+        Finishing: ['Sam on Living room TV: Pilot'], Refused: 4 };
+    {
+        // A viewer: a refused request shows the screen, which waits, then returns to the page it was on.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = Object.assign({}, maintOn, { UntilUtc: new Date(Date.now() + 3600000).toISOString() });
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home' });
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        await until(() => t.doc.getElementById('sciMaintenance') && /back by 9/.test(t.doc.getElementById('sciMaintenance').textContent));
+        const screen = t.doc.getElementById('sciMaintenance');
+        check('maintenance: a refused request shows the screen with the message', !!screen && /Jellyfin is down for maintenance/.test(screen.textContent) && /Upgrading the disks, back by 9\./.test(screen.textContent), screen && screen.textContent);
+        check('maintenance: says until when, and that it carries on by itself', /Until about/.test(screen.textContent) && /carries on by itself/.test(screen.textContent));
+        check('maintenance: a dialog, focused, over everything', screen.querySelector('[role="dialog"][aria-modal="true"]') === t.doc.activeElement);
+        check('maintenance: jellyfin-web\'s spinner hidden while it shows', t.doc.documentElement.classList.contains('sciMaintaining'));
+        check('maintenance: the page it was on is kept', t.w.sessionStorage.getItem('sci-maintenance-return') === 'http://srv/web/index.html#/home');
+        // jellyfin-web answers ParentalControl with its sign-in page underneath.
+        t.w.history.replaceState(null, '', '#/login?serverid=x');
+        await t.w.fetch('http://srv/Items?ParentId=2');
+        check('maintenance: one screen however many refusals, the page kept stays', t.doc.querySelectorAll('#sciMaintenance').length === 1 && /#\/home$/.test(t.w.sessionStorage.getItem('sci-maintenance-return')));
+        server.state = 'down';
+        await wait(100);
+        check('maintenance: a restart meanwhile: still waiting', !!t.doc.getElementById('sciMaintenance') && t.navigations.length === 0);
+        server.state = 'up';
+        server.maint = { On: false };
+        await until(() => !t.doc.getElementById('sciMaintenance'));
+        await wait(20);
+        check('maintenance: over: the spinner is jellyfin-web\'s again', !t.doc.documentElement.classList.contains('sciMaintaining'));
+        check('maintenance: over: back to the page it was on, loaded afresh', !t.doc.getElementById('sciMaintenance') && t.w.location.hash === '#/home' && t.navigations.length === 1 &&
+            !t.w.sessionStorage.getItem('sci-maintenance-return'), t.w.location.hash + ' ' + t.navigations.length);
+        check('maintenance: no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // jellyfin-web's SDK sends with XMLHttpRequest; a refusal there shows the screen too. A 403 without the mark doesn't.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        const t = await open({ server, hash: '#/home' });
+        server.refuse = 'plain';
+        await t.w.fetch('http://srv/Items');
+        await wait(30);
+        check('maintenance: another 403 is not maintenance', !t.doc.getElementById('sciMaintenance'));
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('GET', 'http://srv/Users/u1/Items');
+        xhr.send();
+        Object.defineProperty(xhr, 'status', { value: 403 });
+        xhr.getResponseHeader = name => (/x-sci-maintenance/i.test(name) ? '1' : null);
+        xhr.dispatchEvent(new t.w.Event('load'));
+        await until(() => t.doc.getElementById('sciMaintenance'));
+        check('maintenance: an XMLHttpRequest refusal shows the screen', !!t.doc.getElementById('sciMaintenance'));
+        t.click(t.doc.querySelector('#sciMaintenance [data-act="admin"]'));
+        check('maintenance: Sign in as an administrator closes it and forgets the page', !t.doc.getElementById('sciMaintenance') && !t.w.sessionStorage.getItem('sci-maintenance-return'));
+        const asked = server.requests.filter(r => /Maintenance/.test(r.url)).length;
+        await wait(100);
+        check('maintenance: closed, it stops asking', server.requests.filter(r => /Maintenance/.test(r.url)).length === asked);
+        await shut(t);
+    }
+    {
+        // The sign-in page, served while maintenance is on.
+        const server = makeServer();
+        server.maint = maintOn;
+        const t = await open({ server, hash: '#/login', noToken: true, query: 'v=1&replace=1&card=1&reload=1&m=1' });
+        await until(() => t.card());
+        check('sign-in page: says it is down for maintenance, and only administrators can sign in', !!t.card() && /Down for maintenance/.test(t.card().textContent) &&
+            /back by 9/.test(t.card().textContent) && /Only administrators can sign in/.test(t.card().textContent) && t.card().hasAttribute('data-notice'), t.card() && t.card().textContent);
+        t.click(t.card().querySelector('[data-sci="hide"]'));
+        check('sign-in page: the notice can be hidden', !t.card());
+        await shut(t);
+    }
+    {
+        const server = makeServer();
+        server.maint = maintOn;
+        const t = await open({ server, hash: '#/login', noToken: true });
+        await wait(60);
+        check('sign-in page: without m=1, nothing asked, nothing shown', !t.card() && !server.requests.some(r => /Maintenance/.test(r.url)));
+        await shut(t);
+    }
+    {
+        // An administrator: the corner card says it is on, with Turn off.
+        const server = makeServer();
+        server.maint = Object.assign({}, maintOn);
+        const t = await open({ server });
+        await until(() => t.card());
+        const text = t.card().textContent;
+        check('admin: the corner says maintenance mode is on, since when and by whom', /Maintenance mode is on/.test(text) && /Only administrators can use Jellyfin/.test(text) && /Since .*by admin/.test(text), text);
+        check('admin: names who is finishing', /Finishing: Sam on Living room TV: Pilot/.test(text));
+        check('admin: no screen for an administrator', !t.doc.getElementById('sciMaintenance'));
+        server.plan = { Mode: 'idle', By: 'admin' };
+        await t.w.ServerControlInterface.refresh();
+        check('admin: with a scheduled restart too, both, the second spaced', /Maintenance mode is on/.test(t.card().textContent) && /Restart scheduled/.test(t.card().textContent) &&
+            t.card().querySelectorAll('.sciHead').length === 2 && t.card().querySelectorAll('.sciHead')[1].classList.contains('sciSecond'));
+        t.click(t.card().querySelector('#restart, [data-sci="planNow"]'));
+        await until(() => t.dialog() && !/Checking what is happening/.test(t.dialog().textContent));
+        check('admin: the Restart dialog says maintenance stays on through it', /Maintenance mode stays on through the restart/.test(t.dialog().textContent));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        server.plan = null;
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="maintOff"]'));
+        await until(() => !t.card());
+        check('admin: Turn off asks the server, and the card goes', server.requests.some(r => r.method === 'DELETE' && /Maintenance/.test(r.url)) && !t.card());
+        check('admin: no errors', t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
     }
 

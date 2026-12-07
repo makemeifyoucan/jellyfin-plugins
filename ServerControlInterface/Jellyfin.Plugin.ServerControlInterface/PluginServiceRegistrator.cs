@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using Jellyfin.Plugin.ServerControlInterface.Web;
@@ -19,6 +20,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<RestartService>());
         serviceCollection.AddSingleton<SessionsService>(); // keeps the last CPU sample between looks
         serviceCollection.AddSingleton<HealthService>();
+        serviceCollection.AddSingleton<MaintenanceService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
+        serviceCollection.AddTransient<IStartupFilter, MaintenanceStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
     }
 }

@@ -1,10 +1,11 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
-Admin control of a Jellyfin server from its dashboard, in three parts. **Restarting**: you choose when Jellyfin
+Admin control of a Jellyfin server from its dashboard, in four parts. **Restarting**: you choose when Jellyfin
 restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
 is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
 message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log. Only administrators see any of it.
+log. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
+Only administrators see any of it (but the maintenance screen).
 
 ## Install
 
@@ -121,13 +122,37 @@ worst first, each with what to do about it; then the detail:
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
+## Maintenance mode
+
+Dashboard › Server Control Interface, under *Maintenance mode*: a message for viewers, what happens to what is playing,
+and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Turn on maintenance mode**.
+
+- **What's playing** either stops at once, with the message on the viewer's screen, or **can finish**: each device
+  playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused.
+- **While it's on**, only administrators can use Jellyfin. Everyone else's apps get Jellyfin's own "access is
+  restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
+  the server at this time". Nobody is signed out.
+- **In the web client and the Android app**, viewers see a maintenance screen with your message (and until when). It
+  asks every 10 seconds whether it's over, then returns to the page they were on, still signed in. The sign-in page says
+  maintenance is on before anyone tries; *Sign in as an administrator* gets past the screen.
+- **It stays on through restarts**: turn it on, restart and work, then turn it off. While it's on, a card in the corner
+  of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
+  Dashboard › Activity records when it went on and off, and who did it.
+
 ## How it works
 
 - The server half gives each start of the server its own id and records each stop and start (in-process restarts
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Sessions`,
-  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, administrators only.
+  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Maintenance` (POST, DELETE), administrators
+  only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
+- Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
+  on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
+  `X-Sci-Maintenance`) unless it is an administrator's, an API key's, or from a device finishing its item. Always let
+  through: the web client's files, the plugin's own endpoints, the public server info and branding, signing out, and
+  `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads, and would forget the
+  sign-in if refused). The state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup. Health
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of the day's log
@@ -155,6 +180,7 @@ JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
+node ServerControlInterface/tools/live-maintenance.js out
 ./tools/live-server.sh stop
 ```
 
@@ -167,3 +193,10 @@ after it, and saves screenshots.
 On a desktop and a phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message
 everyone, both received by the device) and Server health (the missing folder, the disks, the server's facts), saves
 screenshots, and removes the libraries again.
+
+`live-maintenance.js` makes a viewer (a user who isn't an administrator) and two short videos. The administrator turns
+maintenance mode on from the settings page; the check confirms the viewer's playing device got the message and the stop
+command, that the server refuses the viewer's sign-in, requests and streams but not the web client or the
+administrator, that the viewer's open page shows the maintenance screen and the sign-in page the notice, that it stays
+on through a restart, and that turning it off from the corner card returns the viewer's page, still signed in. Then it
+checks *Can finish* (the playing device gets in until it plays another item) and the activity log.

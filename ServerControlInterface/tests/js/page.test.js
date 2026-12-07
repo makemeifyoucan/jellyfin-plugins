@@ -136,6 +136,41 @@ async function open(status, opts = {}) {
         check('failed save: spinner gone, says so', shown.saved === 0 && shown.loading === 0 && shown.alerts.length === 1, JSON.stringify(shown));
     }
 
+    {
+        // Maintenance mode, off: the form, with the last message; turning it on.
+        const { doc, shown, errors } = await open({ History: [], Maintenance: { On: false, Message: 'Last time\'s words.' } }, { withScript: true });
+        check('maintenance off: says Off, faded, offers the form with the last message', doc.querySelector('#sciMaint .sciNothing').textContent === 'Off.' &&
+            !doc.querySelector('#sciMaintForm').classList.contains('hide') && doc.querySelector('#sciMaintOff').classList.contains('hide') &&
+            doc.querySelector('#sciMaintMessage').value === 'Last time\'s words.');
+        doc.querySelector('#sciMaintMessage').value = '  Moving the server  ';
+        doc.querySelector('#sciMaintMode').value = 'finish';
+        doc.querySelector('#sciMaintHours').value = '4';
+        doc.querySelector('#sciMaintForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(30);
+        const sent = shown.ajax.find(a => a.type === 'POST');
+        check('maintenance on: POST with the message, the choice and the hours', !!sent && /ServerControlInterface\/Maintenance$/.test(sent.url) &&
+            JSON.stringify(JSON.parse(sent.data)) === JSON.stringify({ Message: 'Moving the server', Mode: 'finish', Hours: 4 }), sent && sent.data);
+        check('maintenance on: spinner gone, no errors', shown.loading === 0 && errors.length === 0, errors.join(' | '));
+    }
+    {
+        // Maintenance mode, on: the state in words, Turn off.
+        const m = { On: true, Message: '<b>Back</b> soon', SinceUtc: iso(now - 600000), By: 'admin', UntilUtc: iso(now + 3600000), Mode: 'finish', Finishing: ['Sam on TV: Pilot'], Refused: 12 };
+        const { doc, shown, errors } = await open({ History: [], Maintenance: m });
+        const text = doc.querySelector('#sciMaint').textContent;
+        check('maintenance on: since, by whom, with a dot', /^On since .*, by admin: only administrators can use Jellyfin\./.test(text) && !!doc.querySelector('#sciMaint .sciDot'), text);
+        check('maintenance on: the message escaped, the end, who finishes, how many kept out', /Viewers see: <b>Back<\/b> soon/.test(text) && !doc.querySelector('#sciMaint b') &&
+            /Turns off by itself/.test(text) && /Finishing what they watch: Sam on TV: Pilot/.test(text) && /Kept out 12 requests so far/.test(text), text);
+        check('maintenance on: Turn off offered, the form hidden', !doc.querySelector('#sciMaintOff').classList.contains('hide') && doc.querySelector('#sciMaintForm').classList.contains('hide'));
+        doc.querySelector('#sciMaintOff').click();
+        await wait(20);
+        check('maintenance off: DELETE', shown.ajax.some(a => a.type === 'DELETE' && /Maintenance$/.test(a.url)) && errors.length === 0);
+    }
+    {
+        const { doc } = await open({ History: [] });
+        check('maintenance: an older server without it shows nothing of it', doc.querySelector('#sciMaint').innerHTML === '' && doc.querySelector('#sciMaintForm').classList.contains('hide') &&
+            doc.querySelector('#sciMaintOff').classList.contains('hide'));
+    }
+
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

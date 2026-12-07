@@ -1,6 +1,6 @@
 /*
  * Server Control Interface: the page script, added to jellyfin-web's index.html for every device (it does nothing for
- * anyone but administrators).
+ * anyone but administrators, except show the maintenance screen).
  *
  * - The Restart dialog: the dashboard's Restart button opens it instead of Jellyfin's "Are you sure?". It shows who is
  *   watching, which tasks are running and which plugins wait for the restart, and restarts now, when nobody is
@@ -9,6 +9,10 @@
  * - The restart card: a card in the corner follows every restart (whoever started it) through its stages: shutting
  *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
  *   the page so it runs the server's current scripts.
+ *
+ * - Maintenance mode: while it is on, the server refuses everyone but administrators (403, marked X-Sci-Maintenance).
+ *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
+ *   seconds whether it is over, and then returns to where it was. The sign-in page says so before anyone tries.
  *
  * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
  * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
@@ -26,15 +30,18 @@
     var OPT = {
         replace: params.get('replace') !== '0',
         card: params.get('card') !== '0',
-        reload: params.get('reload') !== '0'
+        reload: params.get('reload') !== '0',
+        maint: params.get('m') === '1'
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = Object.assign({ poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, noRestartAfter: 45000, lostCheck: 3000 },
+    var T = Object.assign({ poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 },
         window.SCI_TEST_TIMING || {});
     var at = src.indexOf('ServerControlInterface/');
     var base = at > 0 ? src.slice(0, at) : location.origin + '/';
     var STORE = 'sci-restart';
     var PREFS = 'sci-prefs';
+    var MAINT_RETURN = 'sci-maintenance-return';
+    var MARK = 'X-Sci-Maintenance';
     var ACTIVE = { stopping: 1, offline: 1, starting: 1 };
 
     var prevFetch = window.fetch;
@@ -49,6 +56,7 @@
     var reloading = false;
     var cardHidden = false;
     var dialog = null;
+    var maint = null; // the maintenance screen, while it shows
 
     // ---------------------------------------------------------------- helpers
 
@@ -208,6 +216,13 @@
             var xhr = this;
             var args = arguments;
             var kind = xhr.__sciKind;
+            xhr.addEventListener('load', function () {
+                try {
+                    if (xhr.status === 403 && xhr.getResponseHeader(MARK)) {
+                        refused();
+                    }
+                } catch (e) { /* never in the way of the request */ }
+            });
             if (kind) {
                 xhr.addEventListener('load', function () {
                     if (xhr.status >= 200 && xhr.status < 300) {
@@ -233,12 +248,12 @@
             var url = typeof input === 'string' ? input : input && (input.url || String(input));
             var kind = requestKind(method, url);
             if (!kind) {
-                return prevFetch.apply(this, arguments);
+                return watchRefusal(prevFetch.apply(this, arguments));
             }
             var self = this;
             var args = arguments;
             var send = function () {
-                var p = prevFetch.apply(self, args);
+                var p = watchRefusal(prevFetch.apply(self, args));
                 p.then(function (r) {
                     if (r && r.ok) {
                         follow(kind);
@@ -264,6 +279,17 @@
             }
             return send();
         };
+    }
+
+    function watchRefusal(p) {
+        if (p && typeof p.then === 'function') {
+            p.then(function (r) {
+                if (r && r.status === 403 && r.headers && typeof r.headers.get === 'function' && r.headers.get(MARK)) {
+                    refused();
+                }
+            }, function () { /* the caller sees it */ });
+        }
+        return p;
     }
 
     // The dashboard's Restart button: Jellyfin's Material "restart" icon marks it in every language. Taken before
@@ -577,6 +603,132 @@
         }
     });
 
+    // ---------------------------------------------------------------- maintenance mode
+
+    function untilWords(iso) {
+        var d = iso ? new Date(iso) : null;
+        if (!d || isNaN(d)) {
+            return '';
+        }
+        return 'Until about ' + timeOfDay(d) + (d.toDateString() !== new Date().toDateString() ? ' on ' + d.toLocaleDateString([], { weekday: 'long' }) : '') + '.';
+    }
+
+    // The server refused a request for maintenance. jellyfin-web goes to its sign-in page underneath ("Access is
+    // currently restricted"); the screen covers it, and the page it was on is kept to return to.
+    function refused() {
+        if (maint) {
+            return;
+        }
+        try {
+            if (!sessionStorage.getItem(MAINT_RETURN) && !/login|selectserver/i.test(location.hash + location.pathname)) {
+                sessionStorage.setItem(MAINT_RETURN, location.href);
+            }
+        } catch (e) { /* private mode: reloads where it is */ }
+        showMaintenance();
+    }
+
+    function showMaintenance() {
+        if (!document.body) {
+            document.addEventListener('DOMContentLoaded', showMaintenance);
+            return;
+        }
+        addStyle();
+        var el = document.createElement('div');
+        el.id = 'sciMaintenance';
+        el.className = 'sciBackdrop sciMaintenance';
+        el.innerHTML = '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciMaintTitle" tabindex="-1">' +
+            '<h2 id="sciMaintTitle">Jellyfin is down for maintenance</h2>' +
+            '<p data-part="message"></p><p class="sciMuted" data-part="until" hidden></p>' +
+            '<p class="sciMuted">Only administrators can use it right now. This page carries on by itself when it\'s over.</p>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-act="admin">Sign in as an administrator</button></div></div>';
+        el.addEventListener('click', function (e) {
+            if (e.target.closest('[data-act="admin"]')) {
+                closeMaintenance();
+                try {
+                    sessionStorage.removeItem(MAINT_RETURN);
+                } catch (x) { /* none */ }
+            }
+        });
+        document.body.appendChild(el);
+        // jellyfin-web keeps trying behind it: its loading spinner (z-index 9999999) would show through.
+        document.documentElement.classList.add('sciMaintaining');
+        maint = { el: el, timer: null };
+        el.querySelector('.sciDialog').focus();
+        pollMaintenance();
+    }
+
+    function closeMaintenance() {
+        if (!maint) {
+            return;
+        }
+        clearTimeout(maint.timer);
+        maint.el.remove();
+        document.documentElement.classList.remove('sciMaintaining');
+        maint = null;
+    }
+
+    function pollMaintenance() {
+        var which = maint;
+        var again = function () {
+            if (maint === which) {
+                which.timer = setTimeout(pollMaintenance, T.maintPoll);
+            }
+        };
+        nativeFetch(base + 'ServerControlInterface/Maintenance', { cache: 'no-store' }).then(json).then(function (m) {
+            if (maint !== which) {
+                return;
+            }
+            if (m && m.On) {
+                var message = which.el.querySelector('[data-part="message"]');
+                message.textContent = m.Message || 'It will be back soon.';
+                var until = which.el.querySelector('[data-part="until"]');
+                until.textContent = untilWords(m.UntilUtc);
+                until.hidden = !until.textContent;
+                again();
+            } else {
+                endMaintenance();
+            }
+        }, again); // a restart during maintenance: keep waiting
+    }
+
+    // Over: back to the page it was on, signed in as before (nothing signed anyone out), loaded afresh.
+    function endMaintenance() {
+        var back = null;
+        try {
+            back = sessionStorage.getItem(MAINT_RETURN);
+            sessionStorage.removeItem(MAINT_RETURN);
+        } catch (e) { /* none */ }
+        closeMaintenance();
+        var target = back ? new URL(back, location.href) : null;
+        if (target && (target.pathname + target.search) !== (location.pathname + location.search)) {
+            location.replace(target.href);
+            return;
+        }
+        if (target) {
+            history.replaceState(history.state, '', target.href);
+        }
+        location.reload();
+    }
+
+    // The sign-in page, while maintenance mode is on (the page was served with m=1): say so before anyone tries.
+    function signInNotice() {
+        if (!OPT.maint || token()) {
+            return;
+        }
+        nativeFetch(base + 'ServerControlInterface/Maintenance', { cache: 'no-store' }).then(json).then(function (m) {
+            if (!m || !m.On || token() || mon) {
+                return;
+            }
+            var el = cardEl();
+            el.setAttribute('data-notice', '1');
+            el.innerHTML = '<div class="sciHead"><span class="sciDot"></span><b>Down for maintenance</b>' +
+                '<button type="button" class="sciClose" data-sci="hide" aria-label="Hide">×</button></div>' +
+                '<div class="sciDetail"><p>' + esc(m.Message || '') + '</p>' +
+                (m.UntilUtc ? '<p class="sciMuted">' + esc(untilWords(m.UntilUtc)) + '</p>' : '') +
+                '<p class="sciMuted">Only administrators can sign in right now.</p></div>';
+        }, function () { /* nothing to say */ });
+    }
+
     // ---------------------------------------------------------------- the card
 
     var STEPS = [['stopping', 'Shutting down'], ['offline', 'Offline'], ['starting', 'Starting'], ['back', 'Back']];
@@ -627,6 +779,11 @@
             '.sciField textarea{width:100%;min-height:3.5em;resize:vertical}',
             '.sciField input[type=number]{width:5em}',
             '.sciCheck{display:flex;gap:.5em;align-items:flex-start;margin-top:1em;cursor:pointer}',
+            '.sciSecond{margin-top:.9em}',
+            '.sciMaintaining .docspinner{display:none!important}',
+            '.sciMaintenance{z-index:10000000;background:var(--jf-palette-background-default,#101010)}',
+            '.sciMaintenance .sciDialog{border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12))}',
+            '.sciMaintenance .sciDialog:focus{outline:none}',
             '@media (max-width:40em){.sciCard{right:.5em;left:.5em;width:auto;max-width:none}}'
         ].join('');
         (document.head || document.documentElement).appendChild(style);
@@ -812,6 +969,16 @@
             });
         } else if (what === 'planNow') {
             openDialog(null, 'now');
+        } else if (what === 'maintOff') {
+            b.disabled = true;
+            api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
+                if (status) {
+                    status.Maintenance = line;
+                }
+                renderPlan();
+            }, function () {
+                b.disabled = false;
+            });
         }
     }
 
@@ -859,21 +1026,53 @@
             (when.toDateString() !== new Date().toDateString() ? ' tomorrow' : '');
     }
 
+    function maintenanceOn() {
+        return status && status.Maintenance && status.Maintenance.On ? status.Maintenance : null;
+    }
+
+    function maintenanceWords(m) {
+        var since = m.SinceUtc ? new Date(m.SinceUtc) : null;
+        var lines = ['Only administrators can use Jellyfin.'];
+        var who = (since && !isNaN(since) ? 'Since ' + timeOfDay(since) : 'On') + (m.By ? ', by ' + m.By : '') + '.';
+        lines.push(who + (m.UntilUtc ? ' Turns off by itself at ' + timeOfDay(new Date(m.UntilUtc)) + '.' : ''));
+        if (m.Finishing && m.Finishing.length) {
+            lines.push('Finishing: ' + m.Finishing.join('; ') + '.');
+        }
+        return lines;
+    }
+
+    // A scheduled restart and maintenance mode, in the corner of the dashboard's pages while nothing else is there.
     function renderPlan() {
         if (mon || cardHidden) {
             return;
         }
         var plan = status && status.Plan;
-        if (!plan || admin !== true || !onAdminPage()) {
-            removeCard();
+        var m = maintenanceOn();
+        if ((!plan && !m) || admin !== true || !onAdminPage()) {
+            if (admin === true) {
+                removeCard();
+            }
             return;
         }
+        var html = '';
+        if (m) {
+            var words = maintenanceWords(m);
+            html += '<div class="sciHead"><span class="sciDot"></span><b>Maintenance mode is on</b></div>' +
+                '<div class="sciDetail"><p>' + esc(words[0]) + '</p>' + words.slice(1).map(function (w) {
+                    return '<p class="sciMuted">' + esc(w) + '</p>';
+                }).join('') + '</div>' +
+                '<div class="sciActions"><button type="button" class="sciButton sciPrimary" data-sci="maintOff">Turn off</button></div>';
+        }
+        if (plan) {
+            html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>Restart scheduled</b></div>' +
+                '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
+                (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '. The server keeps it; this page can close.</p>' : '') + '</div>' +
+                '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">Cancel restart</button>' +
+                '<button type="button" class="sciButton" data-sci="planNow">Restart now…</button></div>';
+        }
         var el = cardEl();
-        el.innerHTML = '<div class="sciHead"><span class="sciDot"></span><b>Restart scheduled</b></div>' +
-            '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
-            (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '. The server keeps it; this page can close.</p>' : '') + '</div>' +
-            '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">Cancel restart</button>' +
-            '<button type="button" class="sciButton" data-sci="planNow">Restart now…</button></div>';
+        el.removeAttribute('data-notice');
+        el.innerHTML = html;
     }
 
     // ---------------------------------------------------------------- the dialog
@@ -943,6 +1142,9 @@
         }
         if (s.Plan) {
             html += '<p>Already scheduled: ' + esc(planWords(s.Plan)) + '. This replaces it.</p>';
+        }
+        if (s.Maintenance && s.Maintenance.On) {
+            html += '<p>Maintenance mode stays on through the restart: only administrators get back in.</p>';
         }
         return html;
     }
@@ -1207,6 +1409,10 @@
     }
 
     function prepare() {
+        var notice = token() && document.querySelector('#sciCard[data-notice]');
+        if (notice) {
+            notice.remove();
+        }
         checkAdmin().then(function (isAdmin) {
             if (isAdmin !== true) {
                 return;
@@ -1239,7 +1445,7 @@
     window.addEventListener('hashchange', prepare);
     window.addEventListener('popstate', prepare);
     setInterval(function () {
-        if (!document.hidden && admin === true && onAdminPage() && !mon && (status && status.Plan)) {
+        if (!document.hidden && admin === true && onAdminPage() && !mon && (status && (status.Plan || maintenanceOn()))) {
             loadStatus().catch(function () { /* next time */ });
         }
     }, T.statusEvery);
@@ -1251,13 +1457,17 @@
         refresh: loadStatus,
         options: OPT,
         state: function () {
-            return { admin: admin, knownBoot: knownBoot, mon: mon, status: status, dialog: !!dialog };
+            return { admin: admin, knownBoot: knownBoot, mon: mon, status: status, dialog: !!dialog, maintenance: !!maint };
         }
     };
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', resume);
-    } else {
+    var start = function () {
         resume();
+        signInNotice();
+    };
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
     }
 })();

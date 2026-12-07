@@ -5,7 +5,7 @@
     <title>Server Control Interface</title>
 </head>
 <body>
-<div id="ServerControlInterfacePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<div id="ServerControlInterfacePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
     <style>
         #ServerControlInterfacePage .sciIntro { margin: 0 0 2em; }
@@ -49,7 +49,8 @@
                 <div class="sectionTitleContainer flex align-items-center">
                     <h2 class="sectionTitle">Server Control Interface</h2>
                 </div>
-                <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back. Only administrators see any of it.</p>
+                <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back; keep everyone but administrators out while you work on it.
+                    Only administrators see any of it.</p>
 
                 <div class="verticalSection sciGroup">
                     <h3 class="sectionTitle">Restarting</h3>
@@ -97,6 +98,37 @@
                     <button is="emby-button" type="button" class="raised hide" id="sciCancel"><span>Cancel restart</span></button>
                 </div>
                 <div id="sciPlan" class="sciBlock"></div>
+
+                <div class="sectionTitleContainer flex align-items-center sciHead">
+                    <h3 class="sectionTitle">Maintenance mode</h3>
+                    <button is="emby-button" type="button" class="raised hide" id="sciMaintOff"><span>Turn off</span></button>
+                </div>
+                <div id="sciMaint" class="sciBlock"></div>
+                <form id="sciMaintForm" class="sciBlock hide">
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="sciMaintMessage" maxlength="500" label="Message for viewers">
+                    </div>
+                    <div class="selectContainer">
+                        <select is="emby-select" id="sciMaintMode" label="What's playing">
+                            <option value="now">Stops now, with the message on their screen</option>
+                            <option value="finish">Can finish, but nothing new starts</option>
+                        </select>
+                    </div>
+                    <div class="selectContainer">
+                        <select is="emby-select" id="sciMaintHours" label="Turns off by itself">
+                            <option value="0">No: when you turn it off</option>
+                            <option value="1">In 1 hour</option>
+                            <option value="2">In 2 hours</option>
+                            <option value="4">In 4 hours</option>
+                            <option value="8">In 8 hours</option>
+                            <option value="24">In a day</option>
+                        </select>
+                    </div>
+                    <button is="emby-button" type="submit" class="raised"><span>Turn on maintenance mode</span></button>
+                    <div class="fieldDescription">While it's on, only administrators can use Jellyfin. Everyone else sees the message (in apps
+                        that show messages, and on a maintenance screen in the web client and the Android app), and can't sign in. It stays on
+                        through restarts.</div>
+                </form>
 
                 <div class="sectionTitleContainer flex align-items-center sciHead">
                     <h3 class="sectionTitle">Recent restarts</h3>
@@ -210,13 +242,46 @@
                     : '<p class="sciNothing">No restarts yet. Each one is listed here once Jellyfin is back.</p>';
             }
 
+            function drawMaintenance() {
+                var m = status && status.Maintenance;
+                var on = !!(m && m.On);
+                q('sciMaintOff').classList.toggle('hide', !on);
+                q('sciMaintForm').classList.toggle('hide', !m || on);
+                if (!m) {
+                    q('sciMaint').innerHTML = '';
+                    return;
+                }
+                if (!on) {
+                    q('sciMaint').innerHTML = '<p class="sciNothing">Off.</p>';
+                    if (!q('sciMaintMessage').value) {
+                        q('sciMaintMessage').value = m.Message || '';
+                    }
+                    return;
+                }
+                var html = '<p><span class="sciDot"></span>On' + (m.SinceUtc ? ' since ' + esc(when(m.SinceUtc)) : '') + (m.By ? ', by ' + esc(m.By) : '') +
+                    ': only administrators can use Jellyfin.</p><p class="secondaryText">Viewers see: ' + esc(m.Message) + '</p>';
+                if (m.UntilUtc) {
+                    html += '<p class="secondaryText">Turns off by itself ' + esc(when(m.UntilUtc)) + '.</p>';
+                }
+                var finishing = list(m.Finishing);
+                if (finishing.length) {
+                    html += '<p>Finishing what they watch: ' + esc(finishing.join('; ')) + '.</p>';
+                }
+                if (m.Refused) {
+                    html += '<p class="secondaryText">Kept out ' + plural(m.Refused, 'request', 'requests') + ' so far.</p>';
+                }
+                q('sciMaint').innerHTML = html;
+            }
+
             function refresh() {
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(function (s) {
                     status = s && typeof s === 'object' ? s : null;
                     draw();
+                    drawMaintenance();
                 }, function () {
                     status = null;
                     draw();
+                    drawMaintenance();
                 });
             }
 
@@ -266,6 +331,34 @@
                     ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' });
                 }
             });
+
+            q('sciMaintForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Maintenance'), contentType: 'application/json', dataType: 'json',
+                    data: JSON.stringify({ Message: q('sciMaintMessage').value.trim(), Mode: q('sciMaintMode').value, Hours: parseFloat(q('sciMaintHours').value) || 0 })
+                }).then(function () {
+                    corner();
+                    return refresh();
+                }, function () {
+                    Dashboard.alert('Maintenance mode didn\'t turn on. Try again.');
+                }).then(function () { Dashboard.hideLoadingMsg(); });
+                return false;
+            });
+
+            q('sciMaintOff').addEventListener('click', function () {
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Maintenance') }).then(function () {
+                    corner();
+                    return refresh();
+                }, refresh);
+            });
+
+            // The page script's corner card shows maintenance mode too: it follows at once.
+            function corner() {
+                if (window.ServerControlInterface && window.ServerControlInterface.refresh) {
+                    window.ServerControlInterface.refresh().catch(function () { /* its next look */ });
+                }
+            }
 
             q('sciCancel').addEventListener('click', function () {
                 ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }).then(refresh, refresh);

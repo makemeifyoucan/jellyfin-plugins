@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
@@ -61,6 +62,9 @@ public sealed class HealthReport
     public DateTime StartedUtc { get; set; }
 
     public int UncleanStarts { get; set; }
+
+    /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
+    public DateTime? MaintenanceSinceUtc { get; set; }
 }
 
 public sealed class TaskFailure
@@ -89,6 +93,7 @@ public sealed class HealthService
     private readonly IServerConfigurationManager _config;
     private readonly IApplicationPaths _paths;
     private readonly RestartService _restart;
+    private readonly MaintenanceService _maintenance;
     private readonly ILogger<HealthService> _logger;
 
     public HealthService(
@@ -100,6 +105,7 @@ public sealed class HealthService
         IServerConfigurationManager config,
         IApplicationPaths paths,
         RestartService restart,
+        MaintenanceService maintenance,
         ILogger<HealthService> logger)
     {
         _system = system;
@@ -110,6 +116,7 @@ public sealed class HealthService
         _config = config;
         _paths = paths;
         _restart = restart;
+        _maintenance = maintenance;
         _logger = logger;
     }
 
@@ -200,6 +207,17 @@ public sealed class HealthService
             });
         }
 
+        if (r.MaintenanceSinceUtc is { } since)
+        {
+            f.Add(new Finding
+            {
+                Level = Level.Warning,
+                Area = "Maintenance",
+                Text = "Maintenance mode is on" + (r.CheckedUtc - since >= TimeSpan.FromHours(12) ? $" for {(int)(r.CheckedUtc - since).TotalHours} hours" : string.Empty) +
+                    ": only administrators can use Jellyfin. Dashboard › Server Control Interface turns it off."
+            });
+        }
+
         var fatal = r.LogErrors.Where(g => g.Fatal).Sum(g => g.Count);
         if (fatal > 0)
         {
@@ -221,6 +239,7 @@ public sealed class HealthService
             ServerVersion = _host.ApplicationVersionString,
             StartedUtc = _restart.StartedUtc,
             UncleanStarts = _restart.History.Entries.Count(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)),
+            MaintenanceSinceUtc = _maintenance.IsOn ? _maintenance.Line().SinceUtc ?? now : null,
             FailedTasks = _tasks.ScheduledTasks
                 .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
                 .Select(t => new TaskFailure { Name = t.Name, EndUtc = t.LastExecutionResult.EndTimeUtc, Error = t.LastExecutionResult.ErrorMessage })

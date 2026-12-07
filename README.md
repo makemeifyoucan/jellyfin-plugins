@@ -8,7 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
-| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -182,6 +182,12 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   error-light on a failure), a tabular clock and a × to hide it. Steps under it are a row of labels on 3px bars:
   done in the accent, the current one in warning with its label in `ink` and `aria-current="step"`. Actions sit bottom
   right, the main one in the accent. It is `role="status"`, so screen readers hear each change.
+- **A screen over everything:** when the page can't be used at all (Server Control Interface's maintenance screen),
+  *A dialog of the plugin's own*'s panel centred on Jellyfin's page ground (`--jf-palette-background-default`, not a
+  dimmed backdrop: what's behind is broken), with a 1px divider border, above everything jellyfin-web shows, its
+  loading spinner included (hidden while the screen shows). A heading saying what is going on, the administrator's
+  words, what happens next ("This page carries on by itself when it's over"), and one way out named by what it's for
+  ("Sign in as an administrator"). It goes by itself when the reason is gone, back to where the user was.
 - **A dialog of the plugin's own:** where jellyfin-web's dialog isn't loaded (the React dashboard), as Server Control
   Interface's Restart dialog: a centred `--jf-palette-background-paper` panel, 34em wide, on a dark backdrop, with
   `role="dialog"`, `aria-modal`, focus kept inside, and Escape or the backdrop to cancel. A choice inside it uses *A

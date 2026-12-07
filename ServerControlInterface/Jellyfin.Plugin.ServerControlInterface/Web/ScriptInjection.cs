@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Web;
@@ -13,16 +14,18 @@ namespace Jellyfin.Plugin.ServerControlInterface.Web;
 /// <summary>
 /// Adds the plugin's script to jellyfin-web's index.html as it is served (nothing on disk changes, and the Android app,
 /// which loads the same page, gets it too), with the settings it needs in its address. With both the Restart dialog and
-/// the restart card off, index.html passes through untouched.
+/// the restart card off, and maintenance mode off, index.html passes through untouched.
 /// </summary>
 public sealed class ScriptInjectionStartupFilter : IStartupFilter
 {
     public const string ScriptPath = "ServerControlInterface/sci.js";
 
     private readonly ILogger<ScriptInjectionStartupFilter> _logger;
+    private readonly MaintenanceService _maintenance;
 
-    public ScriptInjectionStartupFilter(ILogger<ScriptInjectionStartupFilter> logger)
+    public ScriptInjectionStartupFilter(MaintenanceService maintenance, ILogger<ScriptInjectionStartupFilter> logger)
     {
+        _maintenance = maintenance;
         _logger = logger;
     }
 
@@ -40,7 +43,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     /// watching before jellyfin-web (and any other injected plugin script) starts: its hold on the Restart button and
     /// the restart request has to be in place before they are used. Pure, for tests.
     /// </summary>
-    public static string Inject(string html, string version, PluginConfiguration config)
+    public static string Inject(string html, string version, PluginConfiguration config, bool maintenance = false)
     {
         if (html.Contains(ScriptPath, StringComparison.Ordinal))
         {
@@ -48,7 +51,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}\"></script>";
+        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
@@ -61,8 +64,8 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         return idx < 0 ? html + tag : html.Insert(idx, tag);
     }
 
-    /// <summary>Gets a value indicating whether the page needs the script at all.</summary>
-    public static bool Wanted(PluginConfiguration config) => config.ReplaceRestartButton || config.ShowRestartCard;
+    /// <summary>Gets a value indicating whether the page needs the script at all: maintenance mode needs it for its screen.</summary>
+    public static bool Wanted(PluginConfiguration config, bool maintenance = false) => maintenance || config.ReplaceRestartButton || config.ShowRestartCard;
 
     private static int Flag(bool on) => on ? 1 : 0;
 
@@ -79,7 +82,8 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
 
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        if (!Wanted(Plugin.Config) || !IsIndex(context.Request))
+        var maintenance = _maintenance.IsOn;
+        if (!Wanted(Plugin.Config, maintenance) || !IsIndex(context.Request))
         {
             await next().ConfigureAwait(false);
             return;
@@ -113,7 +117,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
                     var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
-                    edited = Encoding.UTF8.GetBytes(Inject(text, version, Plugin.Config));
+                    edited = Encoding.UTF8.GetBytes(Inject(text, version, Plugin.Config, maintenance));
                 }
             }
             catch (Exception ex)

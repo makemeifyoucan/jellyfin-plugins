@@ -1,6 +1,9 @@
 using System.Text.Json;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Primitives;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
@@ -207,6 +210,40 @@ Check("findings: pending restart alone", HealthService.Findings(fine, Array.Empt
 Check("findings: tasks, crashes, fatal errors", found.Any(f => f.Text.Contains("Scan Media Library", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("Jellyfin started 2 times", StringComparison.Ordinal)) && found.Any(f => f.Text.Contains("3 fatal errors", StringComparison.Ordinal)));
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
+
+// ---------------- Maintenance mode (pure)
+Check("maint: BaseUrl taken off", MaintenanceRules.Relative("/jellyfin/Users/Me", "/jellyfin") == "/Users/Me" && MaintenanceRules.Relative("/jellyfin/Users/Me", "jellyfin/") == "/Users/Me");
+Check("maint: no BaseUrl, or another path", MaintenanceRules.Relative("/Users/Me", "") == "/Users/Me" && MaintenanceRules.Relative("/jellyfinx/a", "/jellyfin") == "/jellyfinx/a" && MaintenanceRules.Relative("/jellyfin", "/jellyfin") == "/");
+Check("maint: the web client's files, the plugin's own and the sign-in page's are open", new[] { "/web/", "/web/main.jellyfin.bundle.js", "/ServerControlInterface/Maintenance", "/ServerControlInterface/sci.js", "/System/Info/Public", "/Branding/Configuration", "/" }.All(p => MaintenanceRules.AlwaysOpen("GET", p)));
+Check("maint: signing out is open, other requests aren't", MaintenanceRules.AlwaysOpen("POST", "/Sessions/Logout") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Logout")
+    && !new[] { "/Items", "/Videos/abc/stream", "/socket", "/System/Configuration", "/Users/abc", "/webx" }.Any(p => MaintenanceRules.AlwaysOpen("GET", p)));
+Check("maint: the sign-in check as a page loads is open, so nobody is signed out", MaintenanceRules.AlwaysOpen("GET", "/System/Info") && MaintenanceRules.AlwaysOpen("GET", "/Users/Me")
+    && !MaintenanceRules.AlwaysOpen("POST", "/Users/Me"));
+Check("maint: sign-in found", MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName") && MaintenanceRules.IsSignIn("post", "/users/authenticatebyname") && !MaintenanceRules.IsSignIn("GET", "/Users/AuthenticateByName"));
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
+Check("maint: anonymous, administrators and finishing devices pass", MaintenanceRules.Passes(false, false, null, finishing) && MaintenanceRules.Passes(true, true, "x", finishing) && MaintenanceRules.Passes(true, false, "tv", finishing));
+Check("maint: other viewers don't", !MaintenanceRules.Passes(true, false, "phone", finishing) && !MaintenanceRules.Passes(true, false, null, finishing) && !MaintenanceRules.Passes(true, false, "", finishing));
+var playing = new Dictionary<string, string?> { ["tv"] = "pilot" };
+Check("maint: still on its item, kept and seen", MaintenanceRules.Prune(finishing, playing, t0.AddMinutes(30)).Count == 0 && finishing[0].LastSeenUtc == t0.AddMinutes(30));
+Check("maint: paused or between, kept within the grace", MaintenanceRules.Prune(finishing, new Dictionary<string, string?>(), t0.AddMinutes(31)).Count == 0 && finishing.Count == 1);
+Check("maint: nothing for 2 minutes, done", MaintenanceRules.Prune(finishing, new Dictionary<string, string?> { ["tv"] = null }, t0.AddMinutes(32)).Count == 1 && finishing.Count == 0);
+var binge = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
+Check("maint: the next episode ends its pass", MaintenanceRules.Prune(binge, new Dictionary<string, string?> { ["tv"] = "episode2" }, t0.AddSeconds(10)).Single().ItemId == "pilot" && binge.Count == 0);
+Check("maint: turns off at its time", MaintenanceRules.Expired(new MaintenanceState { On = true, UntilUtc = t0 }, t0) && !MaintenanceRules.Expired(new MaintenanceState { On = true, UntilUtc = t0 }, t0.AddSeconds(-1))
+    && !MaintenanceRules.Expired(new MaintenanceState { On = true }, t0.AddYears(1)) && !MaintenanceRules.Expired(new MaintenanceState { On = false, UntilUtc = t0 }, t0));
+Check("maint: message trimmed, cut, or the default", MaintenanceRules.CleanMessage("  Back at 9  ") == "Back at 9" && MaintenanceRules.CleanMessage(" ") == MaintenanceRules.DefaultMessage
+    && MaintenanceRules.CleanMessage(new string('x', 900)).Length == MaintenanceRules.MaxMessage);
+var noToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection());
+var headerToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary { ["Authorization"] = "MediaBrowser Token=\"abc\"" }, new QueryCollection());
+var queryToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection(new Dictionary<string, StringValues> { ["ApiKey"] = "abc" }));
+Check("maint: the token from a header or the query, none without", noToken is null && headerToken is not null && queryToken is not null && headerToken != queryToken);
+Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("reload=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
+Check("maint: the script is wanted while on, even with both parts off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }, true));
+var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
+var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();
+Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);
+var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Finishing = { new FinishingDevice { DeviceId = "tv" } } });
+Check("maint: the state round-trips", JsonSerializer.Deserialize<MaintenanceState>(stateJson)!.Finishing.Single().DeviceId == "tv");
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

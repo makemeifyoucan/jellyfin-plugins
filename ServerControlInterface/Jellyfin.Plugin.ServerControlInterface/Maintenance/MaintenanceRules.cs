@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
+
+/// <summary>A device let finish what it was playing when maintenance mode came on.</summary>
+public sealed class FinishingDevice
+{
+    public string DeviceId { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the item it may finish; another item ends its pass.</summary>
+    public string ItemId { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the words for the page: "Sam on Living room TV: Pilot".</summary>
+    public string Name { get; set; } = string.Empty;
+
+    public DateTime LastSeenUtc { get; set; }
+}
+
+/// <summary>Maintenance mode, as kept in maintenance.json (it stays on through a restart).</summary>
+public sealed class MaintenanceState
+{
+    public bool On { get; set; }
+
+    /// <summary>Gets or sets the message for viewers; kept when off, as the next time's starting point.</summary>
+    public string Message { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets "now" (playback stopped when it came on) or "finish" (what was playing may finish).</summary>
+    public string Mode { get; set; } = "now";
+
+    public DateTime? SinceUtc { get; set; }
+
+    public string? By { get; set; }
+
+    /// <summary>Gets or sets when it turns off by itself, or null.</summary>
+    public DateTime? UntilUtc { get; set; }
+
+    public List<FinishingDevice> Finishing { get; set; } = new();
+}
+
+/// <summary>Which requests maintenance mode refuses. Pure, for tests.</summary>
+public static class MaintenanceRules
+{
+    public const string DefaultMessage = "Jellyfin is down for maintenance and will be back soon.";
+
+    public const int MaxMessage = 500;
+
+    /// <summary>A finishing device that shows nothing playing for this long has finished (a pause still shows its item).</summary>
+    public static readonly TimeSpan FinishGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>The longest it may stay on by itself: a week.</summary>
+    public static readonly TimeSpan LongestUntil = TimeSpan.FromDays(7);
+
+    /// <summary>The request's path without Jellyfin's BaseUrl (the middleware runs before Jellyfin removes it).</summary>
+    public static string Relative(string path, string? baseUrl)
+    {
+        var b = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (b.Length > 0 && !b.StartsWith('/'))
+        {
+            b = "/" + b;
+        }
+
+        if (b.Length > 0 && path.StartsWith(b, StringComparison.OrdinalIgnoreCase) && (path.Length == b.Length || path[b.Length] == '/'))
+        {
+            path = path[b.Length..];
+        }
+
+        return path.Length == 0 ? "/" : path;
+    }
+
+    /// <summary>
+    /// Requests that pass whoever asks: the web client's files (so the maintenance screen can show), the plugin's own
+    /// (its script and the anonymous state; its other endpoints are for administrators anyway), the public server
+    /// info and branding the sign-in page shows, and signing out. Also the server info and the user's own record:
+    /// jellyfin-web checks its stored sign-in with System/Info as it loads, and forgets the sign-in when that fails
+    /// (Jellyfin lets System/Info past parental schedules for the same reason), so a page loaded during maintenance
+    /// would come back signed out.
+    /// </summary>
+    public static bool AlwaysOpen(string method, string relativePath)
+    {
+        var p = relativePath;
+        return p == "/" || p.Equals("/web", StringComparison.OrdinalIgnoreCase)
+            || p.StartsWith("/web/", StringComparison.OrdinalIgnoreCase)
+            || p.StartsWith("/ServerControlInterface/", StringComparison.OrdinalIgnoreCase)
+            || p.StartsWith("/Branding/", StringComparison.OrdinalIgnoreCase)
+            || p.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase)
+            || p.Equals("/System/Ping", StringComparison.OrdinalIgnoreCase)
+            || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && p.Equals("/Sessions/Logout", StringComparison.OrdinalIgnoreCase))
+            || (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && (p.Equals("/System/Info", StringComparison.OrdinalIgnoreCase) || p.Equals("/Users/Me", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>Signing in with a name and password: refused up front for anyone but an administrator.</summary>
+    public static bool IsSignIn(string method, string relativePath)
+        => method.Equals("POST", StringComparison.OrdinalIgnoreCase) && relativePath.Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item, nobody
+    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
+    /// </summary>
+    public static bool Passes(bool signedIn, bool privileged, string? deviceId, IEnumerable<FinishingDevice> finishing)
+        => !signedIn || privileged || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId));
+
+    public static bool Expired(MaintenanceState state, DateTime nowUtc) => state.On && state.UntilUtc is { } until && nowUtc >= until;
+
+    /// <summary>
+    /// Follows the finishing devices: one still on its item stays (seen now), one on another item is done, and one
+    /// showing nothing is done after <see cref="FinishGrace"/>. Returns the ones that are done, removed from the list.
+    /// </summary>
+    public static List<FinishingDevice> Prune(List<FinishingDevice> finishing, IReadOnlyDictionary<string, string?> playingByDevice, DateTime nowUtc)
+    {
+        var done = new List<FinishingDevice>();
+        foreach (var f in finishing.ToList())
+        {
+            playingByDevice.TryGetValue(f.DeviceId, out var item);
+            if (item is not null && item == f.ItemId)
+            {
+                f.LastSeenUtc = nowUtc;
+            }
+            else if (item is not null || nowUtc - f.LastSeenUtc >= FinishGrace)
+            {
+                finishing.Remove(f);
+                done.Add(f);
+            }
+        }
+
+        return done;
+    }
+
+    /// <summary>The message as given, trimmed and cut to <see cref="MaxMessage"/>, or the default when empty.</summary>
+    public static string CleanMessage(string? message)
+    {
+        var m = (message ?? string.Empty).Trim();
+        return m.Length == 0 ? DefaultMessage : m.Length > MaxMessage ? m[..MaxMessage] : m;
+    }
+}

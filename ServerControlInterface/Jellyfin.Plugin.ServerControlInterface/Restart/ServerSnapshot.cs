@@ -34,6 +34,9 @@ public sealed class ServerSnapshot
 
     /// <summary>Gets or sets the message the dialog offers for viewers' screens.</summary>
     public string ViewerMessage { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets maintenance mode (filled in by the controller).</summary>
+    public Maintenance.MaintenanceLine? Maintenance { get; set; }
 }
 
 public sealed class PluginLine

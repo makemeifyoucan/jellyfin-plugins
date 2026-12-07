@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
@@ -14,10 +15,12 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 public sealed class ServerControlController : ControllerBase
 {
     private readonly RestartService _restart;
+    private readonly MaintenanceService _maintenance;
 
-    public ServerControlController(RestartService restart)
+    public ServerControlController(RestartService restart, MaintenanceService maintenance)
     {
         _restart = restart;
+        _maintenance = maintenance;
     }
 
     /// <summary>The page script. Asked for with ?v=&lt;version&gt;, so a copy never changes.</summary>
@@ -54,7 +57,9 @@ public sealed class ServerControlController : ControllerBase
     public ActionResult<ServerSnapshot> Status()
     {
         Response.Headers.CacheControl = "no-store";
-        return _restart.Snapshot();
+        var snapshot = _restart.Snapshot();
+        snapshot.Maintenance = _maintenance.Line();
+        return snapshot;
     }
 
     /// <summary>Restarts now, or schedules a restart: when nobody is watching, in some minutes, or at a time.</summary>
