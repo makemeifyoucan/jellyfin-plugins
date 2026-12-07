@@ -3342,6 +3342,44 @@ function jellyfinBar(w, pm, player) {
         check('chapter editor: no moving a start to under 2 seconds from the next', (moveToasts.match(/Too close to "Chapter 3"/g) || []).length === 2 && saved().length === 4, moveToasts);
         w.close();
     }
+    {
+        // Jellyfin's Now Playing page (#/queue, where the player stands in) takes the space bar on the whole document for
+        // play/pause unless a button has the focus (jellyfin-web's playback/queue controller, as below). A space pressed
+        // in one of the plugin's fields there types; on the player itself, or its slider, it is still play/pause.
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        let taken = 0;
+        doc.addEventListener('keydown', e => {
+            if (e.keyCode === 32 && e.target.tagName !== 'BUTTON') {
+                taken++;
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        });
+        const space = target => {
+            const e = new w.KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+            Object.defineProperty(e, 'keyCode', { get: () => 32 });
+            target.dispatchEvent(e);
+            return e;
+        };
+        doc.querySelector('.abp-player [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        const typed = space(doc.querySelector('.abp-prompt input'));
+        check('Now Playing: a space in Add chapter here\'s title is typed, not taken for play/pause', taken === 0 && !typed.defaultPrevented,
+            { taken, prevented: typed.defaultPrevented });
+        doc.querySelector('.abp-prompt .btnCancel').click();
+        await wait(150);
+        space(doc.querySelector('.abp-player'));
+        const slider = doc.querySelector('.abp-player input[type="range"]');
+        if (slider) {
+            space(slider);
+        }
+        check('...on the player, and on its slider, the space bar is still play/pause', taken === (slider ? 2 : 1), { taken, slider: !!slider });
+        w.close();
+    }
 
     // ---------------- the chapter editor: a book whose chapters are its files can only rename them; not for others
     {

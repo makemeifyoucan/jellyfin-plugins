@@ -290,6 +290,24 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         n = await look();
         check('DogEar\'s play button: plays again through the player, nothing refused', !n.el.paused && n.server && !n.server.paused
             && (await page.evaluate(() => window.__asked.join())) === 'pause,unpause' && !playerLog.slice(buttonFrom).some(l => /refused/.test(l)), { n, log: playerLog.slice(buttonFrom) });
+        // A space typed in one of DogEar's fields there types: jellyfin-web's Now Playing page takes the space bar on the
+        // whole document for play/pause unless a button has the focus. A chapter's rename, typed with the keyboard, then
+        // cancelled.
+        await page.evaluate(() => document.querySelector('.abp-player .abp-chapter-list [data-chapter-menu="0"]').click());
+        await page.waitForSelector('.abp-menu [data-id="rename"]', { timeout: 5000 });
+        await page.evaluate(() => [...document.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="rename"]').click());
+        const field = '.abp-prompt input';
+        await page.waitForSelector(field, { timeout: 5000 });
+        await page.focus(field);
+        await page.keyboard.press('End');
+        await page.keyboard.type(' a b');
+        await wait(500);
+        const typed = await page.$eval(field, i => i.value);
+        n = await look();
+        check('a space typed in a DogEar field on Now Playing (a chapter\'s rename): it is typed, and the book plays on', / a b$/.test(typed) && !n.el.paused
+            && (await page.evaluate(() => window.__asked.join())) === 'pause,unpause', { typed, n });
+        await page.evaluate(() => document.querySelector('.abp-prompt .btnCancel').click());
+        await wait(300);
         await page.evaluate(() => history.back());
         await wait(500);
 

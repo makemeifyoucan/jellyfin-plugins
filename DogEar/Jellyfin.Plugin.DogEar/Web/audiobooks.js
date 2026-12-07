@@ -3402,6 +3402,27 @@
         }
     }, true);
 
+    // Jellyfin's Now Playing page (#/queue, where the plugin's player stands in while a book plays) takes the space bar
+    // on the whole document for play/pause, unless a button has the focus (its keydown listener on the document, from
+    // the page's show to its hide): a space typed in one of the plugin's fields there (Add chapter here, a rename, Edit
+    // metadata) paused or played the book and was never typed, and a checkbox's never ticked. Pressed in one of the
+    // plugin's fields that a space types in or ticks, it goes no further than the page's root element, before the
+    // document: it types or ticks as ever. On a slider or a button it stays play/pause, as on Jellyfin's own page, and
+    // Jellyfin's own fields there are Jellyfin's.
+    document.documentElement.addEventListener('keydown', function (e) {
+        var t = e.target;
+        if ((e.key === ' ' || e.keyCode === 32) && t && t.closest && t.closest('.abp-ui') && spaceTypes(t)) {
+            e.stopPropagation();
+        }
+    });
+
+    function spaceTypes(t) {
+        if (t.tagName === 'INPUT') {
+            return !/^(range|button|submit|reset|image|color|file)$/i.test(t.type || '');
+        }
+        return t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || !!t.isContentEditable;
+    }
+
     // Closes the topmost plugin dialog or page (Escape, the Android back button). Returns true when something was closed.
     function closeTop() {
         if (nativeDialogOpen()) {
