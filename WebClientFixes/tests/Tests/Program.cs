@@ -41,6 +41,9 @@ void Check(string name, bool ok, string? detail = null)
     if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
 }
 
+// A check of one value against the one expected: a failure shows both.
+void CheckEqual(string name, string actual, string expected) => Check(name, actual == expected, $"got {actual}, expected {expected}");
+
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
@@ -70,7 +73,7 @@ Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.
 // which its Waiting says it waits for.
 var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
-Check("catalogue: evidence-checked but app-links, app-notification, dashboard-pages, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)) == "app-links:none,app-notification:none,dashboard-pages:none,still-watching:none,keep-sign-in:none", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)));
+CheckEqual("catalogue: evidence-checked but app-links, app-notification, dashboard-pages, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-notification:none,dashboard-pages:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
@@ -96,8 +99,39 @@ log.Record("stale-player", "tablet", "Jellyfin Android", null, t0.AddMinutes(3))
 log.Record("stale-player", "phone", "Jellyfin Android", null, t0.AddMinutes(11));
 Check("log: another device, or 10 minutes later, logs again", logger.Lines.Count == 3);
 Check("log: every fix listed, untouched ones with no time", log.Status().Count == FixCatalog.All.Count && log.Status().Single(s => s.Id == "wake-audio").LastUtc is null);
-var subsLogger = new ListLogger();
-Check("0.10: native-subtitles reports are kept and logged with its issue", new FixLog(subsLogger).Record("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", t0) && subsLogger.Lines.Count == 1 && subsLogger.Lines[0].Contains("#6728", StringComparison.Ordinal), string.Join(" | ", subsLogger.Lines));
+// Each fix's reports are kept and logged with the issue it works around. One check per row, its reports recorded in
+// order on a log of their own: each report's fix, device, app and detail, then the issue its log line names.
+var issueChecks = new (string Name, (string Fix, string Device, string Client, string Detail, string Issue)[] Reports)[]
+{
+    ("0.10: native-subtitles reports are kept and logged with its issue", new[] { ("native-subtitles", "desk", "Jellyfin Web", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)", "#6728") }),
+    ("0.11: pause-key reports are kept and logged with its issue", new[] { ("pause-key", "Living Room TV", "Jellyfin for webOS", "the remote's Pause key (keyCode 19, no code) passed on as Pause", "#8484") }),
+    ("0.12: bitrate-cap reports are kept and logged with its issue", new[] { ("bitrate-cap", "Pixel 10 Pro", "Jellyfin Android", "Auto video quality on a 100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8.75", "#8554") }),
+    ("0.13: subtitle-offset and dashboard-pages reports are kept and logged with their issues", new[]
+    {
+        ("subtitle-offset", "desk", "Jellyfin Web", "subtitle offset 45 s kept", "#3783"),
+        ("dashboard-pages", "desk", "Jellyfin Web", "the plugin page list came back as an empty answer", "#8190"),
+    }),
+    ("0.14: home-refresh and app-fullscreen reports are kept and logged with their issues", new[]
+    {
+        ("home-refresh", "Pixel 8", "Jellyfin Android", "announced the end of \"Episode 1\"", "#822"),
+        ("app-fullscreen", "Pixel 8", "Jellyfin Android", "left fullscreen: playback moved to Chromecast", "#1133"),
+    }),
+    ("0.16: tv-header reports are kept and logged with its issue", new[] { ("tv-header", "Living Room TV", "Jellyfin for webOS", "kept the TV layout's header after Settings › Display was saved on Auto", "#8868") }),
+    ("tv-guide-scroll reports are kept and logged with its issue", new[] { ("tv-guide-scroll", "Living Room TV", "Jellyfin for webOS", "centred the focused row (708-767 px) in the guide at 514 px, where Jellyfin would have scrolled to 27 px", "#5705") }),
+    ("0.17: cast-rejoin and cast-repair reports are kept and logged with their issues", new[]
+    {
+        ("cast-rejoin", "Pixel 8", "Jellyfin Android", "kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin's Identify)", "#459"),
+        ("cast-repair", "Desk", "Jellyfin Web", "took the Chromecast back as the player: its session from before was still connected", "#1842"),
+    }),
+};
+foreach (var (name, reports) in issueChecks)
+{
+    var issueLogger = new ListLogger();
+    var issueLog = new FixLog(issueLogger);
+    var kept = reports.All(x => issueLog.Record(x.Fix, x.Device, x.Client, x.Detail, t0));
+    Check(name, kept && issueLogger.Lines.Count == reports.Length && reports.Select((x, i) => issueLogger.Lines[i].Contains(x.Issue, StringComparison.Ordinal)).All(c => c), string.Join(" | ", issueLogger.Lines));
+}
+
 var countLog = new FixLog(NullLogger<FixLog>.Instance);
 countLog.Record("pause-key", "tv", "Jellyfin for webOS", "first", t0);
 countLog.Record("pause-key", "tv", "Jellyfin for webOS", "latest", t0.AddMinutes(1), 4);
@@ -107,11 +141,6 @@ countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(2), 0);
 countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(3), -7);
 countLog.Record("pause-key", "tv", null, null, t0.AddMinutes(4), int.MaxValue);
 Check("0.11 log: a count under 1 counts once, and one report counts 1000 at most", countLog.Status().Single(s => s.Id == "pause-key").Count == 5 + 1 + 1 + FixLog.MaxCount);
-var bitrateLogger = new ListLogger();
-Check("0.12: bitrate-cap reports are kept and logged with its issue", new FixLog(bitrateLogger).Record("bitrate-cap", "Pixel 10 Pro", "Jellyfin Android", "Auto video quality on a 100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8.75", t0) && bitrateLogger.Lines.Count == 1 && bitrateLogger.Lines[0].Contains("#8554", StringComparison.Ordinal), string.Join(" | ", bitrateLogger.Lines));
-var newLogger = new ListLogger();
-var newLog = new FixLog(newLogger);
-Check("0.13: subtitle-offset and dashboard-pages reports are kept and logged with their issues", newLog.Record("subtitle-offset", "desk", "Jellyfin Web", "subtitle offset 45 s kept", t0) && newLog.Record("dashboard-pages", "desk", "Jellyfin Web", "the plugin page list came back as an empty answer", t0) && newLogger.Lines.Count == 2 && newLogger.Lines[0].Contains("#3783", StringComparison.Ordinal) && newLogger.Lines[1].Contains("#8190", StringComparison.Ordinal), string.Join(" | ", newLogger.Lines));
 // 0.14: the counts are kept across restarts, in all and on the Jellyfin version running
 var countsDir = Directory.CreateTempSubdirectory().FullName;
 var countsFile = Path.Combine(countsDir, "WebClientFixes", "applied.json");
@@ -148,17 +177,6 @@ File.WriteAllText(countsFile, "{ not json");
 var countsWarn = new ListLogger();
 var c3 = new FixLog(countsWarn, countsFile, () => running);
 Check("0.14 counts: an unreadable file: the counts start again, with a warning", c3.Status().All(x => x.Count == 0) && countsWarn.Lines.Any(l => l.Contains("could not read", StringComparison.Ordinal)));
-var androidLogger = new ListLogger();
-var androidLog = new FixLog(androidLogger);
-Check("0.14: home-refresh and app-fullscreen reports are kept and logged with their issues", androidLog.Record("home-refresh", "Pixel 8", "Jellyfin Android", "announced the end of \"Episode 1\"", t0) && androidLog.Record("app-fullscreen", "Pixel 8", "Jellyfin Android", "left fullscreen: playback moved to Chromecast", t0) && androidLogger.Lines.Count == 2 && androidLogger.Lines[0].Contains("#822", StringComparison.Ordinal) && androidLogger.Lines[1].Contains("#1133", StringComparison.Ordinal), string.Join(" | ", androidLogger.Lines));
-var pauseLogger = new ListLogger();
-Check("0.11: pause-key reports are kept and logged with its issue", new FixLog(pauseLogger).Record("pause-key", "Living Room TV", "Jellyfin for webOS", "the remote's Pause key (keyCode 19, no code) passed on as Pause", t0) && pauseLogger.Lines.Count == 1 && pauseLogger.Lines[0].Contains("#8484", StringComparison.Ordinal), string.Join(" | ", pauseLogger.Lines));
-var tvHeaderLogger = new ListLogger();
-Check("0.16: tv-header reports are kept and logged with its issue", new FixLog(tvHeaderLogger).Record("tv-header", "Living Room TV", "Jellyfin for webOS", "kept the TV layout's header after Settings › Display was saved on Auto", t0) && tvHeaderLogger.Lines.Count == 1 && tvHeaderLogger.Lines[0].Contains("#8868", StringComparison.Ordinal), string.Join(" | ", tvHeaderLogger.Lines));
-var guideLogger = new ListLogger();
-Check("tv-guide-scroll reports are kept and logged with its issue", new FixLog(guideLogger).Record("tv-guide-scroll", "Living Room TV", "Jellyfin for webOS", "centred the focused row (708-767 px) in the guide at 514 px, where Jellyfin would have scrolled to 27 px", t0) && guideLogger.Lines.Count == 1 && guideLogger.Lines[0].Contains("#5705", StringComparison.Ordinal), string.Join(" | ", guideLogger.Lines));
-var castLogger = new ListLogger();
-Check("0.17: cast-rejoin and cast-repair reports are kept and logged with their issues", new FixLog(castLogger).Record("cast-rejoin", "Pixel 8", "Jellyfin Android", "kept the casting controls when the app reconnected to the Chromecast it was casting to (held back Jellyfin's Identify)", t0) && new FixLog(castLogger).Record("cast-repair", "Desk", "Jellyfin Web", "took the Chromecast back as the player: its session from before was still connected", t0) && castLogger.Lines.Count == 2 && castLogger.Lines[0].Contains("#459", StringComparison.Ordinal) && castLogger.Lines[1].Contains("#1842", StringComparison.Ordinal), string.Join(" | ", castLogger.Lines));
 log.Record("wake-audio", "phone", null, new string('x', 500), t0);
 Check("log: long details trimmed", log.Status().Single(s => s.Id == "wake-audio").LastDetail!.Length == 200);
 log.Record("wake-audio", "phone\nINFO forged", "app", "line one\r\nline two", t0.AddHours(1));
@@ -187,6 +205,19 @@ var file = Path.Combine(dir, "WebClientFixes", "retirement.json");
 var now = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
 var rlog = new ListLogger();
 FixRetirement R(IReadOnlyList<FixInfo>? catalog = null) => new(file, rlog, () => now, catalog);
+// A retirement of its own, in <dir>/<name>/retirement.json: rlog and now unless given another log or clock.
+FixRetirement Retirement(string name, IReadOnlyList<FixInfo>? catalog = null, Func<DateTime>? clock = null, ILogger? logger = null) =>
+    new(Path.Combine(dir, name, "retirement.json"), logger ?? rlog, clock ?? (() => now), catalog);
+// The catalogue with one fix changed, as a later plugin version might list it.
+IReadOnlyList<FixInfo> CatalogWith(string id, Func<FixInfo, FixInfo> change) => FixCatalog.All.Select(f => f.Id == id ? change(f) : f).ToList();
+// A retirement of its own (<id>-retired) whose catalogue lists the fix as fixed in Jellyfin 12.12, started on 12.12.0.
+FixRetirement RetiredByJellyfin(string id, Func<DateTime>? clock = null)
+{
+    var retired = Retirement(id + "-retired", CatalogWith(id, f => f with { FixedIn = new Version(12, 12) }), clock);
+    retired.OnStartup(new Version(12, 12, 0), cfg);
+    return retired;
+}
+
 FixState S(FixRetirement x, string id) => x.Snapshot()[id];
 // Sets every fix's switch (the Fix* settings and WakeAudio) but the ones named.
 void Switches(PluginConfiguration c, bool on, params string[] except)
@@ -210,7 +241,7 @@ Switches(conf, false, nameof(conf.FixStalePlayer), nameof(conf.WakeAudio), nameo
 var r = R();
 r.OnStartup(new Version(12, 4, 0, 0), conf);
 Check("retire: first run only notes the version", r.Snapshot().Values.All(s => s.Mode == FixMode.Active) && r.JellyfinVersion == "12.4.0" && File.Exists(file));
-Check("retire: every fix repairs", Modes(r, conf) == $"f={All4} c= w=", Modes(r, conf));
+CheckEqual("retire: every fix repairs", Modes(r, conf), $"f={All4} c= w=");
 now = now.AddHours(5);
 r = R();
 r.OnStartup(new Version(12, 4, 0), conf);
@@ -224,7 +255,7 @@ r.OnStartup(new Version(12, 5, 0), conf);
 var sp = S(r, "stale-player");
 Check("retire: an upgrade checks every fix switched on", sp.Mode == FixMode.Checking && S(r, "native-subtitles").Mode == FixMode.Checking && sp.Until == now + FixRetirement.CheckFor && sp.Reason!.Contains("from 12.4.0 to 12.5.0", StringComparison.Ordinal), sp.Reason);
 Check("retire: a fix switched off isn't checked", S(r, "wake-audio").Mode == FixMode.Active);
-Check("retire: checked fixes ride in c= (still repairing), the one off in none", Modes(r, conf) == "f= c=stale-player,nowplaying-stop,native-subtitles w=", Modes(r, conf));
+CheckEqual("retire: checked fixes ride in c= (still repairing), the one off in none", Modes(r, conf), "f= c=stale-player,nowplaying-stop,native-subtitles w=");
 Check("retire: logged", rlog.Lines.Any(l => l.Contains("No audio after a video (Android) is now Checking", StringComparison.Ordinal)), string.Join(" | ", rlog.Lines));
 
 Check("retire: unknown fix or result refused", !r.Record("made-up", "clean", "d1", "Test Phone", null) && !r.Record("stale-player", "fine", "d1", "Test Phone", null));
@@ -242,7 +273,7 @@ now = now.AddDays(1);
 r.Record("stale-player", "clean", "d1", "Test Phone", null);
 sp = S(r, "stale-player");
 Check("retire: ...on a second day: off, and watched", sp.Mode == FixMode.Watching && sp.Until == now + FixRetirement.WatchFor && sp.FixedOn == "12.5.0" && sp.Reason!.Contains("6 times on 2 days", StringComparison.Ordinal), sp.Reason);
-Check("retire: watched fixes ride in w=", Modes(r, conf) == "f= c=nowplaying-stop,native-subtitles w=stale-player", Modes(r, conf));
+CheckEqual("retire: watched fixes ride in w=", Modes(r, conf), "f= c=nowplaying-stop,native-subtitles w=stale-player");
 r.Record("native-subtitles", "clean", "d1", "Test Phone", null);
 Check("retire: subtitles aren't retired by clean passes", S(r, "native-subtitles").Mode == FixMode.Checking && S(r, "native-subtitles").Clean == 0);
 r.Record("nowplaying-stop", "bug", "d1", "Test Phone", "Cannot read properties of undefined (reading 'Type')");
@@ -252,7 +283,7 @@ r.Record("nowplaying-stop", "clean", "d2", "Test Tablet", null);
 Check("retire: no checks once it's on again", S(r, "nowplaying-stop").Mode == FixMode.Active && S(r, "nowplaying-stop").Clean == 0);
 r.Record("native-subtitles", "fixed", "d5", "Test Desktop", "subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)");
 Check("retire: Jellyfin's own subtitle element (fixed): retired at once, saying what the device saw", S(r, "native-subtitles").Mode == FixMode.Retired && S(r, "native-subtitles").FixedOn == "12.5.0" && S(r, "native-subtitles").Reason == "Jellyfin 12.5.0 handled it by itself (on Test Desktop: subtitle styling Auto: Jellyfin's subtitle element (Chrome 157)): retired", S(r, "native-subtitles").Reason);
-Check("retire: retired fixes aren't in the script at all", Modes(r, conf) == "f=nowplaying-stop c= w=stale-player", Modes(r, conf));
+CheckEqual("retire: retired fixes aren't in the script at all", Modes(r, conf), "f=nowplaying-stop c= w=stale-player");
 
 var again = R();
 Check("retire: state kept across restarts", S(again, "stale-player").Mode == FixMode.Watching && S(again, "native-subtitles").Mode == FixMode.Retired);
@@ -341,7 +372,7 @@ Check("retire: switching it on again brings it back", S(r, "native-subtitles").M
 r = R();
 r.OnStartup(new Version(12, 10, 0), conf);
 conf.AutoRetire = false;
-Check("retire: retirement off: every fix as its switch says", Modes(r, conf) == $"f={All4} c= w=", Modes(r, conf));
+CheckEqual("retire: retirement off: every fix as its switch says", Modes(r, conf), $"f={All4} c= w=");
 r.SwitchesChanged(conf);
 Check("retire: ...and checks dropped", r.Snapshot().Values.All(s => s.Mode == FixMode.Active) && S(r, "stale-player").Reason == "automatic retirement was switched off");
 now = now.AddDays(1);
@@ -352,7 +383,7 @@ conf.AutoRetire = true;
 r.SwitchesChanged(conf);
 
 // A fix the plugin knows Jellyfin fixed
-var known = FixCatalog.All.Select(f => f.Id == "nowplaying-stop" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
+var known = CatalogWith("nowplaying-stop", f => f with { FixedIn = new Version(12, 12) });
 r = R(known);
 r.OnStartup(new Version(12, 11, 2), conf);
 Check("retire: listed as fixed in a later Jellyfin: not retired", S(r, "nowplaying-stop").Mode == FixMode.Checking);
@@ -365,7 +396,7 @@ var pauseFile = Path.Combine(dir, "pause", "retirement.json");
 File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.GetDirectoryName(pauseFile)!).FullName, "retirement.json"),
     "{\"LastJellyfinVersion\": \"12.4.0\", \"Fixes\": {}, \"Switches\": {\"stale-player\": true, \"nowplaying-stop\": true, \"wake-audio\": true, \"native-subtitles\": true, \"auto-retire\": true}}");
 var pconf = new PluginConfiguration();
-var pr = new FixRetirement(pauseFile, rlog, () => now);
+var pr = Retirement("pause");
 pr.OnStartup(new Version(12, 4, 0), pconf);
 Check("0.11 retire: after a plugin update the new fix simply repairs", S(pr, "pause-key").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("pause-key"));
 pr.OnStartup(new Version(12, 5, 0), pconf);
@@ -397,39 +428,38 @@ Check("0.16 retire: an upgrade checks the four new fixes too", new[] { "tv-heade
 Check("0.17 retire: an upgrade checks the six new fixes too", new[] { "cast-rejoin", "tv-guide-scroll", "episode-end", "ui-language", "cast-repair", "parental-refusal" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.15 retire: ...but not app-links (checking would mean trapping the app): it simply stays on", S(pr, "app-links").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("app-links") && !pr.Modes(pconf).Check.Contains("app-links"));
 Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
-var knownPages = FixCatalog.All.Select(f => f.Id == "dashboard-pages" ? f with { FixedIn = new Version(12, 9) } : f).ToList();
-var pagesRetire = new FixRetirement(Path.Combine(dir, "pages", "retirement.json"), rlog, () => now, knownPages);
+var knownPages = CatalogWith("dashboard-pages", f => f with { FixedIn = new Version(12, 9) });
+var pagesRetire = Retirement("pages", knownPages);
 pagesRetire.OnStartup(new Version(12, 9, 0), pconf);
 Check("0.13 retire: a plugin update naming the Jellyfin that fixed it retires it", S(pagesRetire, "dashboard-pages").Mode == FixMode.Retired);
 
 // 0.15 (review): a FixedIn retires its fix once, so an admin turning it back on keeps it on through restarts
 pagesRetire.Restore("dashboard-pages");
-var pagesAgain = new FixRetirement(Path.Combine(dir, "pages", "retirement.json"), rlog, () => now, knownPages);
+var pagesAgain = Retirement("pages", knownPages);
 pagesAgain.OnStartup(new Version(12, 9, 0), pconf);
 Check("0.15 retire: turned back on after a FixedIn retirement: stays on through a restart", S(pagesAgain, "dashboard-pages").Mode == FixMode.Active, S(pagesAgain, "dashboard-pages").Reason);
-var pagesDown = new FixRetirement(Path.Combine(dir, "pages2", "retirement.json"), rlog, () => now, knownPages);
+var pagesDown = Retirement("pages2", knownPages);
 pagesDown.OnStartup(new Version(12, 9, 0), pconf);
 pagesDown.OnStartup(new Version(12, 8, 0), pconf);
 Check("0.15 retire: going back below the Jellyfin that fixed it switches it back on", S(pagesDown, "dashboard-pages").Mode == FixMode.Active);
 pagesDown.OnStartup(new Version(12, 9, 1), pconf);
 Check("0.15 retire: ...and up past it again retires it again", S(pagesDown, "dashboard-pages").Mode == FixMode.Retired, S(pagesDown, "dashboard-pages").Reason);
-var pagesOff = new FixRetirement(Path.Combine(dir, "pagesoff", "retirement.json"), rlog, () => now, knownPages);
+var pagesOff = Retirement("pagesoff", knownPages);
 pagesOff.OnStartup(new Version(12, 9, 0), new PluginConfiguration { AutoRetire = false });
 Check("0.15 retire: with AutoRetire off a FixedIn retires nothing", S(pagesOff, "dashboard-pages").Mode == FixMode.Active);
 
 // 0.18.1 (review): a fix checked before a plugin update and not after (app-notification) isn't left in its check
-var checkedNotification = FixCatalog.All.Select(f => f.Id == "app-notification" ? f with { Checks = FixCatalog.Evidence } : f).ToList();
-var noneFile = Path.Combine(dir, "nolongerchecked", "retirement.json");
-var noneBefore = new FixRetirement(noneFile, rlog, () => now, checkedNotification);
+var checkedNotification = CatalogWith("app-notification", f => f with { Checks = FixCatalog.Evidence });
+var noneBefore = Retirement("nolongerchecked", checkedNotification);
 noneBefore.OnStartup(new Version(12, 4, 0), pconf);
 noneBefore.OnStartup(new Version(12, 5, 0), pconf);
 var noneWasChecking = S(noneBefore, "app-notification").Mode == FixMode.Checking;
-var noneAfter = new FixRetirement(noneFile, rlog, () => now);
+var noneAfter = Retirement("nolongerchecked");
 noneAfter.OnStartup(new Version(12, 5, 0), pconf);
 Check("0.18.1 retire: a fix being checked when a plugin update stops checking it: back on at the next start, saying why", noneWasChecking && S(noneAfter, "app-notification").Mode == FixMode.Active && S(noneAfter, "app-notification").Reason!.Contains("isn't checked", StringComparison.Ordinal) && noneAfter.Modes(pconf).Fix.Contains("app-notification") && !noneAfter.Modes(pconf).Check.Contains("app-notification"), S(noneAfter, "app-notification").Reason);
 
 // 0.15 (review): device ids come from the device, so a check keeps track of a bounded number of them
-var cap = new FixRetirement(Path.Combine(dir, "cap", "retirement.json"), rlog, () => now);
+var cap = Retirement("cap");
 cap.OnStartup(new Version(12, 5, 0), pconf);
 cap.OnStartup(new Version(12, 6, 0), pconf);
 for (var i = 0; i < 100; i++)
@@ -442,7 +472,7 @@ Check("0.15 retire: clean passes from 100 device ids: at most MaxDevicesTracked 
 var nullDir = Path.Combine(dir, "nulls");
 Directory.CreateDirectory(nullDir);
 File.WriteAllText(Path.Combine(nullDir, "retirement.json"), "{\"LastJellyfinVersion\":\"12.5.0\",\"Fixes\":{\"stale-player\":null,\"wake-audio\":{\"Mode\":\"Active\",\"CleanDays\":null,\"LastCleanByDevice\":null}},\"Switches\":null}");
-var nulls = new FixRetirement(Path.Combine(nullDir, "retirement.json"), rlog, () => now);
+var nulls = Retirement("nulls");
 nulls.OnStartup(new Version(12, 6, 0), pconf);
 Check("0.15 retire: nulls in retirement.json read as empty", nulls.Modes(pconf).Check.Contains("wake-audio") && S(nulls, "stale-player").Mode == FixMode.Checking);
 File.WriteAllText(Path.Combine(nullDir, "applied.json"), "{\"Fixes\":{\"wake-audio\":null}}");
@@ -452,8 +482,7 @@ File.WriteAllText(Path.Combine(nullDir, "applied2.json"), "{\"Fixes\":null}");
 Check("0.15 log: \"Fixes\": null in applied.json reads as empty", new FixLog(NullLogger.Instance, Path.Combine(nullDir, "applied2.json"), () => "12.6.0").Status().Count == FixCatalog.All.Count);
 
 // 0.11: one device alone can't retire a fix for everyone
-var soloFile = Path.Combine(dir, "solo", "retirement.json");
-var solo = new FixRetirement(soloFile, rlog, () => now);
+var solo = Retirement("solo");
 var soloConf = new PluginConfiguration();
 solo.OnStartup(new Version(12, 5, 0), soloConf);
 solo.OnStartup(new Version(12, 6, 0), soloConf);
@@ -472,8 +501,8 @@ Check("0.11 retire: ...a second device: off, and watched", ws.Mode == FixMode.Wa
 // 0.17.1: "fixed" (one look settled that Jellyfin handles the bug) retires at once any fix with a Waiting, and only
 // while it is checked; from a fix checked by clean passes it changes nothing (one device alone can't retire that). A
 // one-look check that runs out says what it was still waiting for.
-var lookCatalog = FixCatalog.All.Select(f => f.Id == "pause-key" ? f with { Waiting = "a Pause press from a TV's remote" } : f).ToList();
-var oneLook = new FixRetirement(Path.Combine(dir, "onelook", "retirement.json"), rlog, () => now, lookCatalog);
+var lookCatalog = CatalogWith("pause-key", f => f with { Waiting = "a Pause press from a TV's remote" });
+var oneLook = Retirement("onelook", lookCatalog);
 var oneConf = new PluginConfiguration();
 oneLook.OnStartup(new Version(12, 5, 0), oneConf);
 Check("0.17.1 retire: fixed while a fix is simply on: nothing", oneLook.Record("pause-key", "fixed", "tv1", "Living Room TV", null) && S(oneLook, "pause-key").Mode == FixMode.Active);
@@ -491,7 +520,7 @@ Check("0.17.1 retire: ...and one checked by clean passes its count, of what a ch
 var oldDir = Path.Combine(dir, "old");
 Directory.CreateDirectory(oldDir);
 File.WriteAllText(Path.Combine(oldDir, "retirement.json"), "{\"LastJellyfinVersion\": \"12.5.0\", \"Fixes\": {\"native-subtitles\": {\"Mode\": \"Checking\", \"Since\": \"2026-12-01T10:00:00Z\", \"Until\": \"2099-12-31T10:00:00Z\", \"JellyfinVersion\": \"12.5.0\", \"Clean\": 0, \"CleanDays\": [], \"LastCleanByDevice\": {}, \"Reason\": \"Jellyfin was upgraded from 12.4.0 to 12.5.0: checking whether it still needs this fix, until 2099-12-31 at the latest\"}}, \"Switches\": {\"native-subtitles\": true, \"auto-retire\": true}}");
-var old = new FixRetirement(Path.Combine(oldDir, "retirement.json"), rlog, () => now);
+var old = Retirement("old");
 old.OnStartup(new Version(12, 5, 0), oneConf);
 Check("0.17.1 retire: a 0.17.0 retirement.json loads (the subtitle fix still checking)", S(old, "native-subtitles").Mode == FixMode.Checking && old.Modes(oneConf).Check.Contains("native-subtitles"));
 old.Record("native-subtitles", "native", "d5", "Test Desktop", "subtitle styling Auto: the browser's text track (Chrome 157)");
@@ -503,7 +532,7 @@ var unreadable = new FixRetirement(file, warnLog, () => now);
 Check("retire: an unreadable file: every fix as its switch says, and a warning", unreadable.Snapshot().Values.All(s => s.Mode == FixMode.Active) && warnLog.Lines.Any(l => l.Contains("could not read", StringComparison.Ordinal)));
 
 // ---------------- Controller
-var apiRetirement = new FixRetirement(Path.Combine(dir, "api", "retirement.json"), NullLogger.Instance, () => now);
+var apiRetirement = Retirement("api", logger: NullLogger.Instance);
 apiRetirement.OnStartup(new Version(12, 4, 0), conf);
 apiRetirement.OnStartup(new Version(12, 5, 0), conf);
 FixesController Controller(FixLog l)
@@ -562,19 +591,9 @@ br.HttpContext.Request.Headers.AcceptEncoding = "gzip, deflate, br, zstd";
 var brScript = br.GetScript() as FileContentResult;
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
-string source;
-using (var res = typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.WebClientFixes.Web.fixes.js")!)
-using (var reader = new StreamReader(res))
-{
-    source = reader.ReadToEnd();
-}
-
-string configPage;
-using (var res = typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.WebClientFixes.Configuration.configPage.html")!)
-using (var reader = new StreamReader(res))
-{
-    configPage = reader.ReadToEnd();
-}
+string Resource(string name) => ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream(name)!);
+var source = Resource("Jellyfin.Plugin.WebClientFixes.Web.fixes.js");
+var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPage.html");
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
@@ -657,37 +676,53 @@ using (var pe = new PEReader(File.OpenRead(typeof(Plugin).Assembly.Location)))
 }
 
 // ---------------- Live: page injection on a Kestrel server (gzip, a BaseUrl), with the other two plugins when built
+// A Kestrel server on a free port, logging nothing: the services and pipeline each live test gives it, started; with
+// its address (http://127.0.0.1:<port>, no trailing slash).
+async Task<(WebApplication App, string Url)> TestHost(Action<IServiceCollection> services, Action<WebApplication> pipeline)
+{
+    var hostBuilder = WebApplication.CreateBuilder();
+    hostBuilder.Logging.ClearProviders();
+    hostBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+    services(hostBuilder.Services);
+    hostBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+    var host = hostBuilder.Build();
+    pipeline(host);
+    await host.StartAsync();
+    return (host, host.Urls.First());
+}
+
 var webRoot = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(webRoot, "index.html"), Page);
 File.WriteAllText(Path.Combine(webRoot, "config.json"), "{\"plugins\":[]}");
-var builder = WebApplication.CreateBuilder();
-builder.Logging.ClearProviders();
-builder.WebHost.UseUrls("http://127.0.0.1:18098");
-builder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+var (app, liveBase) = await TestHost(
+    services =>
+    {
+        services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
 #if WITH_DOGEAR
-builder.Services.AddTransient<IStartupFilter, Jellyfin.Plugin.DogEar.Web.WebClientInjectionStartupFilter>();
+        services.AddTransient<IStartupFilter, Jellyfin.Plugin.DogEar.Web.WebClientInjectionStartupFilter>();
 #endif
 #if WITH_PROBE
-builder.Services.AddTransient<IStartupFilter, Jellyfin.Plugin.HomeLoadProbe.Web.ProbeInjectionStartupFilter>();
-Jellyfin.Plugin.HomeLoadProbe.Plugin.Config.Enabled = true;
+        services.AddTransient<IStartupFilter, Jellyfin.Plugin.HomeLoadProbe.Web.ProbeInjectionStartupFilter>();
+        Jellyfin.Plugin.HomeLoadProbe.Plugin.Config.Enabled = true;
 #endif
-builder.Services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
-builder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-var app = builder.Build();
-app.Map("/jf", main =>
-{
-    main.UseResponseCompression();
-    main.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(webRoot), RequestPath = "/web" });
-    main.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(webRoot), RequestPath = "/web" });
-});
-// 1.0.1: a page whose own handler fails (the rest of Jellyfin's pipeline) must stay an error, not become an empty page.
-app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationException("Jellyfin's own failure")));
-await app.StartAsync();
+        services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
+    },
+    live =>
+    {
+        live.Map("/jf", main =>
+        {
+            main.UseResponseCompression();
+            main.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(webRoot), RequestPath = "/web" });
+            main.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(webRoot), RequestPath = "/web" });
+        });
+        // 1.0.1: a page whose own handler fails (the rest of Jellyfin's pipeline) must stay an error, not become an empty page.
+        live.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationException("Jellyfin's own failure")));
+    });
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
     async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Get(string path)
     {
-        var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18098" + path);
+        var req = new HttpRequestMessage(HttpMethod.Get, liveBase + path);
         req.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
         var resp = await http.SendAsync(req);
         // 0.15: compressed when Web Client Fixes is the outermost of the plugins (alone here); plain inside DogEar's.
@@ -700,7 +735,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var off = await Get("/jf/web/");
     Check("live: all fixes off -> script not added", off.Resp.StatusCode == HttpStatusCode.OK && !off.Body.Contains("WebClientFixes", StringComparison.Ordinal));
     Switches(cfg, true);
-    var liveRetirement = new FixRetirement(Path.Combine(dir, "live", "retirement.json"), NullLogger.Instance, () => now);
+    var liveRetirement = Retirement("live", logger: NullLogger.Instance);
     liveRetirement.OnStartup(new Version(12, 4, 0), cfg);
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"" + AllIds + "\"></script>", StringComparison.Ordinal), on.Body);
@@ -737,23 +772,24 @@ Check("0.15 page: If-None-Match parsed with care: tabs and a comma inside a tag 
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
 var pageRoot = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
-var pageBuilder = WebApplication.CreateBuilder();
-pageBuilder.Logging.ClearProviders();
-pageBuilder.WebHost.UseUrls("http://127.0.0.1:18099");
-pageBuilder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
-pageBuilder.Services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
-pageBuilder.Services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
-pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-var pageApp = pageBuilder.Build();
-pageApp.UseResponseCompression();
-pageApp.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
-pageApp.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
-await pageApp.StartAsync();
+var (pageApp, pageBase) = await TestHost(
+    services =>
+    {
+        services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+        services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
+        services.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
+    },
+    pages =>
+    {
+        pages.UseResponseCompression();
+        pages.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
+        pages.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
+    });
 using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
     async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false)
     {
-        var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18099/web/");
+        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + "/web/");
         if (acceptEncoding.Length > 0)
         {
             req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -852,56 +888,56 @@ var scheduledAdmin = NewUser("admin", new AccessSchedule(notToday, 0, 24, Guid.E
 Check("0.17 parental: the test's users as Jellyfin sees them (outside, inside the schedule)", !kid.IsParentalScheduleAllowed() && !homeKid.IsParentalScheduleAllowed() && allowedKid.IsParentalScheduleAllowed() && kid.HasPermission(PermissionKind.EnableRemoteAccess) && !homeKid.HasPermission(PermissionKind.EnableRemoteAccess));
 var parentalLogger = new ListLogger();
 var parentalLog = new FixLog(parentalLogger);
-var parentalBuilder = WebApplication.CreateBuilder();
-parentalBuilder.Logging.ClearProviders();
-parentalBuilder.WebHost.UseUrls("http://127.0.0.1:0");
-parentalBuilder.Services.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
-parentalBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
-parentalBuilder.Services.AddSingleton(parentalLog);
-parentalBuilder.Services.AddSingleton(world);
 var parentalClock = new ManualClock();
-parentalBuilder.Services.AddSingleton<TimeProvider>(parentalClock);
-parentalBuilder.Services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? world.Lookup((Guid)a![0]!) : null));
-parentalBuilder.Services.AddSingleton(Fake<INetworkManager>.Of((m, a) => m.Name == nameof(INetworkManager.IsInLocalNetwork) ? !world.Remote : null));
-parentalBuilder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
-parentalBuilder.Services.AddAuthorization(o =>
-{
-    o.DefaultPolicy = new AuthorizationPolicyBuilder("Test").RequireAuthenticatedUser().AddRequirements(new ScheduleRequirement()).Build();
-    // As Jellyfin's: administrators only, by their role alone; and the schedule ignored (the plugin's reports)
-    o.AddPolicy("RequiresElevation", p => p.AddAuthenticationSchemes("Test").RequireClaim(ClaimTypes.Role, "Administrator"));
-    o.AddPolicy("IgnoreParentalControl", p => p.AddAuthenticationSchemes("Test").AddRequirements(new ScheduleRequirement { ValidateParentalSchedule = false }));
-});
-parentalBuilder.Services.AddSingleton<IAuthorizationHandler, ScheduleAuthorization>();
-var parentalApp = parentalBuilder.Build();
-parentalApp.UseRouting();
-parentalApp.Use((context, next) =>
-{
-    var code = context.Request.Headers["X-Test-Code"].ToString();
-    if (code.Length > 0)
+var (parentalApp, parentalBase) = await TestHost(
+    services =>
     {
-        context.Response.OnStarting(() =>
+        services.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
+        services.AddSingleton(parentalLog);
+        services.AddSingleton(world);
+        services.AddSingleton<TimeProvider>(parentalClock);
+        services.AddSingleton(Fake<IUserManager>.Of((m, a) => m.Name == nameof(IUserManager.GetUserById) ? world.Lookup((Guid)a![0]!) : null));
+        services.AddSingleton(Fake<INetworkManager>.Of((m, a) => m.Name == nameof(INetworkManager.IsInLocalNetwork) ? !world.Remote : null));
+        services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
+        services.AddAuthorization(o =>
         {
-            if (context.Response.StatusCode == StatusCodes.Status403Forbidden)
+            o.DefaultPolicy = new AuthorizationPolicyBuilder("Test").RequireAuthenticatedUser().AddRequirements(new ScheduleRequirement()).Build();
+            // As Jellyfin's: administrators only, by their role alone; and the schedule ignored (the plugin's reports)
+            o.AddPolicy("RequiresElevation", p => p.AddAuthenticationSchemes("Test").RequireClaim(ClaimTypes.Role, "Administrator"));
+            o.AddPolicy("IgnoreParentalControl", p => p.AddAuthenticationSchemes("Test").AddRequirements(new ScheduleRequirement { ValidateParentalSchedule = false }));
+        });
+        services.AddSingleton<IAuthorizationHandler, ScheduleAuthorization>();
+    },
+    parental =>
+    {
+        parental.UseRouting();
+        parental.Use((context, next) =>
+        {
+            var code = context.Request.Headers["X-Test-Code"].ToString();
+            if (code.Length > 0)
             {
-                context.Response.Headers[ParentalRefusalStartupFilter.ErrorCodeHeader] = code;
+                context.Response.OnStarting(() =>
+                {
+                    if (context.Response.StatusCode == StatusCodes.Status403Forbidden)
+                    {
+                        context.Response.Headers[ParentalRefusalStartupFilter.ErrorCodeHeader] = code;
+                    }
+
+                    return Task.CompletedTask;
+                });
             }
 
-            return Task.CompletedTask;
+            return next();
         });
-    }
-
-    return next();
-});
-parentalApp.UseAuthentication();
-parentalApp.UseAuthorization();
-parentalApp.MapGet("/Users/Me", () => "me").RequireAuthorization();
-parentalApp.MapGet("/System/Configuration", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization(); // a refusal of the endpoint's own
-parentalApp.MapPost("/Users/AuthenticateByName", () => Results.StatusCode(StatusCodes.Status403Forbidden)); // sign-in asks for no authorization
-parentalApp.MapGet("/Plugins/Configuration", () => "config").RequireAuthorization("RequiresElevation");
-parentalApp.MapGet("/WebClientFixes/Refused", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization("IgnoreParentalControl"); // a refusal of its own
-await parentalApp.StartAsync();
-var parentalBase = parentalApp.Urls.First();
-var parentalRetire = new FixRetirement(Path.Combine(dir, "parental", "retirement.json"), rlog, () => now);
+        parental.UseAuthentication();
+        parental.UseAuthorization();
+        parental.MapGet("/Users/Me", () => "me").RequireAuthorization();
+        parental.MapGet("/System/Configuration", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization(); // a refusal of the endpoint's own
+        parental.MapPost("/Users/AuthenticateByName", () => Results.StatusCode(StatusCodes.Status403Forbidden)); // sign-in asks for no authorization
+        parental.MapGet("/Plugins/Configuration", () => "config").RequireAuthorization("RequiresElevation");
+        parental.MapGet("/WebClientFixes/Refused", () => Results.StatusCode(StatusCodes.Status403Forbidden)).RequireAuthorization("IgnoreParentalControl"); // a refusal of its own
+    });
+var parentalRetire = Retirement("parental");
 parentalRetire.OnStartup(new Version(12, 4, 0), cfg);
 cfg.FixParentalRefusal = true;
 using (var parentalHttp = new HttpClient())
@@ -1010,9 +1046,7 @@ using (var parentalHttp = new HttpClient())
     Check("0.17 parental: watched after clean passes; then a bare refusal: back on, and marked", watched && cameBack == refused && backState.Mode == FixMode.Active && backState.Reason!.Contains("came back", StringComparison.Ordinal) && Stepped() == 9, $"{watched} {cameBack} {backState.Mode} {backState.Reason}");
 
     // Retired (a Jellyfin listed as having fixed it): left alone.
-    var fixedCatalog = FixCatalog.All.Select(f => f.Id == "parental-refusal" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
-    var retiredRetire = new FixRetirement(Path.Combine(dir, "parental-retired", "retirement.json"), rlog, () => now, fixedCatalog);
-    retiredRetire.OnStartup(new Version(12, 12, 0), cfg);
+    var retiredRetire = RetiredByJellyfin("parental-refusal");
     var retired = await Ask(kid);
     Check("0.17 parental: retired: left alone", S(retiredRetire, "parental-refusal").Mode == FixMode.Retired && retired == bare && Stepped() == 9, retired.ToString());
 }
@@ -1122,7 +1156,7 @@ var addresses = new[]
     AddressOf("127.0.0.1", "198.51.100.1, 203.0.113.7", knownProxy: true),
     AppScriptCacheStartupFilter.ClientAddress(bareContext),
 };
-Check("0.18.1 app-script-cache address: the peer's (IPv4 unmapped) without a proxy; a forwarded one only through a known proxy; none through a proxy Jellyfin doesn't know (no forwarding, an unknown peer, or one more hop left over); the request untouched", string.Join(",", addresses.Select(a => a ?? "none")) == "10.1.0.5,none,127.0.0.1,203.0.113.7,none,none,10.1.0.6", string.Join(",", addresses.Select(a => a ?? "none")));
+CheckEqual("0.18.1 app-script-cache address: the peer's (IPv4 unmapped) without a proxy; a forwarded one only through a known proxy; none through a proxy Jellyfin doesn't know (no forwarding, an unknown peer, or one more hop left over); the request untouched", string.Join(",", addresses.Select(a => a ?? "none")), "10.1.0.5,none,127.0.0.1,203.0.113.7,none,none,10.1.0.6");
 
 var scLogger = new ListLogger();
 var scLog = new FixLog(scLogger);
@@ -1146,33 +1180,31 @@ var scSessionManager = Fake<ISessionManager>.Of((m, a) =>
 var scSignIns = new AndroidSignIns(scSessionManager, scClock);
 await scSignIns.StartAsync(CancellationToken.None);
 void AppSignIn(string device, string address = "127.0.0.1", bool activity = false) => (activity ? scSessionActivity : scSessionStarted)?.Invoke(scSessionManager, new SessionEventArgs { SessionInfo = AppSession(device, address) });
-var scBuilder = WebApplication.CreateBuilder();
-scBuilder.Logging.ClearProviders();
-scBuilder.WebHost.UseUrls("http://127.0.0.1:0");
-scBuilder.Services.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
-scBuilder.Services.AddSingleton(scLog);
-scBuilder.Services.AddSingleton<TimeProvider>(scClock);
-scBuilder.Services.AddSingleton(scSignIns);
-// As Jellyfin with a known proxy (here the loopback, the test's own client): X-Forwarded-For names the client.
-scBuilder.Services.Configure<ForwardedHeadersOptions>(o => o.ForwardedHeaders = ForwardedHeaders.XForwardedFor);
-var scApp = scBuilder.Build();
 var scServed = new List<string>(); // what reached Jellyfin's own handling, method and URL
 var scArrived = new List<string>(); // and as what: its X-Forwarded-For, then the address it came from
-scApp.Run(context =>
-{
-    lock (scServed)
+var (scApp, scBase) = await TestHost(
+    services =>
     {
-        scServed.Add(context.Request.Method + " " + context.Request.PathBase + context.Request.Path + context.Request.QueryString);
-        scArrived.Add(context.Request.Headers["X-Forwarded-For"] + "@" + context.Connection.RemoteIpAddress);
-    }
+        services.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
+        services.AddSingleton(scLog);
+        services.AddSingleton<TimeProvider>(scClock);
+        services.AddSingleton(scSignIns);
+        // As Jellyfin with a known proxy (here the loopback, the test's own client): X-Forwarded-For names the client.
+        services.Configure<ForwardedHeadersOptions>(o => o.ForwardedHeaders = ForwardedHeaders.XForwardedFor);
+    },
+    jellyfin => jellyfin.Run(context =>
+    {
+        lock (scServed)
+        {
+            scServed.Add(context.Request.Method + " " + context.Request.PathBase + context.Request.Path + context.Request.QueryString);
+            scArrived.Add(context.Request.Headers["X-Forwarded-For"] + "@" + context.Connection.RemoteIpAddress);
+        }
 
-    context.Response.Headers.ETag = "\"jf\"";
-    return context.Response.WriteAsync("script");
-});
-await scApp.StartAsync();
-var scBase = scApp.Urls.First();
+        context.Response.Headers.ETag = "\"jf\"";
+        return context.Response.WriteAsync("script");
+    }));
 var scNow = now;
-var scRetire = new FixRetirement(Path.Combine(dir, "app-script-cache", "retirement.json"), rlog, () => scNow);
+var scRetire = Retirement("app-script-cache", clock: () => scNow);
 scRetire.OnStartup(new Version(12, 4, 0), cfg);
 cfg.FixAppScriptCache = true;
 using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }))
@@ -1286,9 +1318,7 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     Check("0.18.1 app-script-cache: a user agent naming no model, from an address several devices signed in from: counted once, as the address's Android device", reducedAgent == redirected && ScStepped() == 7 && scLogger.Lines[^1].Contains("an Android device (Jellyfin for Android)", StringComparison.Ordinal), $"{ScStepped()} {scLogger.Lines[^1]}");
 
     // Retired (a Jellyfin listed as having fixed it): left alone.
-    var scFixedCatalog = FixCatalog.All.Select(f => f.Id == "app-script-cache" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
-    var scRetired = new FixRetirement(Path.Combine(dir, "app-script-cache-retired", "retirement.json"), rlog, () => scNow, scFixedCatalog);
-    scRetired.OnStartup(new Version(12, 12, 0), cfg);
+    var scRetired = RetiredByJellyfin("app-script-cache", () => scNow);
     var retiredStart = await Start();
     Check("0.17.1 app-script-cache: retired: passed on, not counted", S(scRetired, "app-script-cache").Mode == FixMode.Retired && Passed(retiredStart) && ScStepped() == 7, retiredStart.ToString());
 }
@@ -1345,7 +1375,7 @@ var phone = FavSession(listener, "Pixel 8");
 var favLogger = new ListLogger();
 var favLog = new FixLog(favLogger);
 var favClock = new ManualClock();
-var favRetire = new FixRetirement(Path.Combine(dir, "favorite", "retirement.json"), rlog, () => favClock.Now.UtcDateTime);
+var favRetire = Retirement("favorite", clock: () => favClock.Now.UtcDateTime);
 favRetire.OnStartup(new Version(12, 4, 0), cfg);
 cfg.FixPlayingFavorite = true;
 var favService = new PlayingFavoriteService(fav, favUserManager, favSessionManager, favLog, favLogger, favClock);
@@ -1624,9 +1654,7 @@ onPhone17.Stop(); // the phone's copy, loaded before the choice: its stop undoes
 favSessions.Remove(favBedroom);
 
 // Retired (a Jellyfin listed as having fixed it): left alone.
-var favFixedCatalog = FixCatalog.All.Select(f => f.Id == "playing-favorite" ? f with { FixedIn = new Version(12, 12) } : f).ToList();
-var favRetired = new FixRetirement(Path.Combine(dir, "favorite-retired", "retirement.json"), rlog, () => favClock.Now.UtcDateTime, favFixedCatalog);
-favRetired.OnStartup(new Version(12, 12, 0), cfg);
+var favRetired = RetiredByJellyfin("playing-favorite", () => favClock.Now.UtcDateTime);
 var song13 = Guid.NewGuid();
 var play13 = new Playback(fav, listener, phone, song13);
 fav.MarkFavorite(listener, song13, true);
