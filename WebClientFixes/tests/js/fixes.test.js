@@ -738,16 +738,21 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('stale watch and on: ...nothing reported or cleared', [watched, on].every(r => !r.posts.length && r.pm._currentPlayer === r.pm.audioPlayer && !appliedCount(r.w, 'stale-player')), [watched, on].map(r => checksOf(r)).join(' / '));
     });
 
-    // A change of item as jellyfin-web makes it (playInternal, playAfterBitrateDetect): onPlaybackChanging stops the current
-    // player (its streamInfo null: current with nothing loaded) and announces the stop with the next item; the new item
-    // is set once the server has answered (getItem, PlaybackInfo: `slow` ms), then playbackstart, and play()'s promise
-    // settles. A play meeting a current player with nothing loaded throws in onPlaybackChanging (currentItem(...)
-    // .ServerId), which playInternal swallows. nextTrack goes round play().
-    const changingPm = (events, slow) => {
-        const audioPlayer = htmlAudioPlayer();
+    // The Android app: a change of item as jellyfin-web makes it (playInternal, playAfterBitrateDetect), from Jellyfin's
+    // audio player (playing song1, else opts.player): onPlaybackChanging stops the current player (its streamInfo null:
+    // current with nothing loaded) and announces the stop with the next item; the new item is set once the server has
+    // answered (getItem, PlaybackInfo: `slow` ms), then playbackstart, and play()'s promise settles. A song plays in the
+    // audio player; a video in the app's own player (which never becomes current, nor announces playbackstart) or, with
+    // opts.web, in Jellyfin's web video player (current as it starts). A play meeting a current player with nothing
+    // loaded throws in onPlaybackChanging (currentItem(...).ServerId), which playInternal swallows. nextTrack goes round
+    // play(). afterStop: the current player once every listener has heard onPlaybackChanging's stop.
+    const song = id => ({ Id: id, MediaType: 'Audio' });
+    const changingPm = (events, slow, opts = {}) => {
+        const audioPlayer = opts.player || htmlAudioPlayer();
+        const videoPlayer = htmlVideoPlayer();
         return currentPm(audioPlayer, {
-            audioPlayer, started: [], swallowed: 0, item: { Id: 'song1', MediaType: 'Audio' },
-            currentItem(p) { return p === audioPlayer ? this.item : null; },
+            audioPlayer, videoPlayer, events, playing: audioPlayer, started: [], swallowed: 0, item: song('song1'),
+            currentItem(p) { return p === this.playing ? this.item : null; },
             play(o) { return Promise.resolve().then(() => this.change(o.items[0])); },
             nextTrack(next) { this.change(next); },
             change(next) {
@@ -756,25 +761,28 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
                     if (!this.currentItem(active)) { this.swallowed++; return undefined; }
                     this.item = null;
                     events.trigger(this, 'playbackstop', [{ player: active, state: {}, nextItem: next, nextMediaType: next.MediaType }]);
+                    this.afterStop = this._currentPlayer;
                 }
                 return wait(slow).then(() => {
-                    this._currentPlayer = audioPlayer;
-                    this.item = next;
                     this.started.push(next.Id);
-                    events.trigger(this, 'playbackstart', [audioPlayer, {}]);
+                    if (next.MediaType === 'Video' && !opts.web) {
+                        return; // the app's own player has it
+                    }
+                    this._currentPlayer = this.playing = next.MediaType === 'Video' ? videoPlayer : audioPlayer;
+                    this.item = next;
+                    events.trigger(this, 'playbackstart', [this.playing, {}]);
                 });
             }
         });
     };
-    const changeRun = async (query, slow, during) => {
+    const changeRun = async (query, slow, during, opts) => {
         const events = jellyfinEvents();
-        const pm = changingPm(events, slow);
-        const env = await setup(query, { app: pm, before: win => { win.Events = events; } });
+        const pm = changingPm(events, slow, opts);
+        const env = await setup(query, { app: pm, events });
         await wait(50);
         await during(pm);
         return Object.assign(env, { pm });
     };
-    const song = id => ({ Id: id, MediaType: 'Audio' });
     test('stale-player', async check => {
         // Bug review: a second song tapped while the server is slow to answer for the first. jellyfin-web swallows the
         // second (onPlaybackChanging) and plays the first; it isn't the leftover, so nothing is cleared or reported.
@@ -826,53 +834,15 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('0.15 stale: ...15 s on, the leftover is cleared as idle', pm._currentPlayer === null && /idle/.test(logDetail(w, 0)), JSON.stringify(w.__webClientFixes.log));
     });
 
-    // The Android app: a change of item from Jellyfin's audio player (playing song1, else opts.player) as jellyfin-web
-    // makes it, the next item a video for the app's own player (which never becomes current, nor announces playbackstart)
-    // or, with opts.web, for Jellyfin's web video player (current as it starts); a song plays in the audio player. The
-    // server takes `slow` ms. afterStop: the current player once every listener has heard onPlaybackChanging's stop.
-    const appChangePm = (events, slow, opts = {}) => {
-        const audioPlayer = opts.player || htmlAudioPlayer();
-        const videoPlayer = htmlVideoPlayer();
-        return currentPm(audioPlayer, {
-            audioPlayer, videoPlayer, events, playing: audioPlayer, started: [], swallowed: 0, item: song('song1'),
-            currentItem(p) { return p === this.playing ? this.item : null; },
-            play(o) { return Promise.resolve().then(() => this.change(o.items[0])); },
-            nextTrack(next) { this.change(next); },
-            change(next) {
-                const active = this._currentPlayer;
-                if (active) {
-                    if (!this.currentItem(active)) { this.swallowed++; return undefined; }
-                    this.item = null;
-                    events.trigger(this, 'playbackstop', [{ player: active, state: {}, nextItem: next, nextMediaType: next.MediaType }]);
-                    this.afterStop = this._currentPlayer;
-                }
-                return wait(slow).then(() => {
-                    this.started.push(next.Id);
-                    if (next.MediaType === 'Video' && !opts.web) {
-                        return; // the app's own player has it
-                    }
-                    this._currentPlayer = this.playing = next.MediaType === 'Video' ? videoPlayer : audioPlayer;
-                    this.item = next;
-                    events.trigger(this, 'playbackstart', [this.playing, {}]);
-                });
-            }
-        });
-    };
-    const appRun = async (query, during, opts = {}) => {
-        const events = jellyfinEvents();
-        const pm = appChangePm(events, 800, opts);
-        const env = await setup(query, { app: pm, before: win => { win.Events = events; } });
-        await wait(50);
-        await during(pm);
-        return Object.assign(env, { pm });
-    };
     test('stale-player', async check => {
         // Switched on: let go at onPlaybackChanging's stop when the next item is one the stopped player doesn't play.
         const film = { Id: 'film', MediaType: 'Video' };
-        const filmThenSong = async pm => { pm.play({ items: [film] }); await wait(1000); pm.play({ items: [song('song2')] }); await wait(1000); };
+        const appRun = (query, during, opts) => changeRun(query, 800, during, opts);
+        const thenSong = start => async pm => { start(pm); await wait(1000); pm.play({ items: [song('song2')] }); await wait(1000); };
+        const filmThenSong = thenSong(pm => pm.play({ items: [film] }));
         // nextTrack (the queue, autoplay) going on to the video: no play() to settle, no playbackstart from the app's
         // player, so the change counts as under way for 15 s; a song tapped once the video is out
-        const nextThenSong = async pm => { pm.nextTrack(film); await wait(1000); pm.play({ items: [song('song2')] }); await wait(1000); };
+        const nextThenSong = thenSong(pm => pm.nextTrack(film));
         const filmOnly = async pm => { pm.play({ items: [film] }); await wait(1100); };
         // a Stop as the film loads, which Jellyfin carries out (a playbackstop naming nothing next)
         const filmStopped = async pm => {
@@ -8156,7 +8126,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // film ending, a song next: the audio player stopped, holding nothing, so Jellyfin hears nothing) and in a move (a
         // film picked during a song: the video player stopped before onPlaybackChanging): nothing held, counted or judged,
         // and the song, and the film, play.
-        const [inGap, inMove] = await Promise.all([['mix', {}], ['audio', { precheck: true }]].map(([kind, o]) => nextStops('f=&c=next-stop', kind, o)));
+        const [inGap, inMove] = await Promise.all([nextStops('f=&c=next-stop', 'mix'), nextStops('f=&c=next-stop', 'audio', { precheck: true })]);
         await inGap.ends();
         inGap.pm.stop(inGap.audio);
         await wait(10); await inGap.user(); await inGap.fetch(); await inGap.probe(); await inGap.load();
@@ -8168,13 +8138,15 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('next-stop: ...in a move: the film picked plays, nothing counted or judged', inMove.pm.starts.join() === 'song1,film9' && inMove.pm._currentPlayer === inMove.video &&
             !appliedCount(inMove.w, 'next-stop') && !checks(inMove.posts).length, `${nextStopDetail(inMove)} ${checks(inMove.posts)}`);
     });
+    // Player let go (nothing current, no playerchange) as onPlaybackChanging's stop leaves it holding nothing: DogEar
+    // does that with its own, stale-player with Jellyfin's in the Android app.
+    const letGoAtStop = (t, player) => t.w.Events.on(t.pm, 'playbackstop', (e, info) => { if (info.player === player && info.nextItem && !player.streamInfo) { t.pm._currentPlayer = null; } });
     test('next-stop', async check => {
-        // A book in another plugin's player, then a song: that plugin lets its player go (nothing current) as
-        // onPlaybackChanging's stop leaves it holding nothing (DogEar does), with no playerchange, so the now-playing bar's
-        // Stop still names it. With none current, a stop naming the player the gap began from is the user's: the song
-        // held, as for a Stop naming none.
+        // A book in another plugin's player, then a song: that plugin lets its player go as onPlaybackChanging's stop
+        // leaves it holding nothing, so the now-playing bar's Stop still names it. With none current, a stop naming the
+        // player the gap began from is the user's: the song held, as for a Stop naming none.
         const t = await nextStops('f=next-stop', 'book', { bookHears: true });
-        t.w.Events.on(t.pm, 'playbackstop', (e, info) => { if (info.player === t.book && info.nextItem && !t.book.streamInfo) { t.pm._currentPlayer = null; } });
+        letGoAtStop(t, t.book);
         await t.ends(); await t.user();
         const letGo = t.pm._currentPlayer === null;
         t.pm.stop(t.book);
@@ -8188,21 +8160,21 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // app's notification): Jellyfin's stop given the player the gap began from, as the bar's Stop gives it, so it is
         // carried out at once, the film next in Jellyfin's video player or in one with a queue of its own (the app's, whose
         // play nothing holds).
-        const runs = await Promise.all([false, true].map(() => nextStops('f=next-stop', 'audio')));
-        const atStop = [];
-        for (const [i, t] of runs.entries()) {
-            if (i === 1) { t.video.getPlaylist = () => Promise.resolve([]); }
-            t.w.Events.on(t.pm, 'playbackstop', (e, info) => { if (info.player === t.audio && info.nextItem && !t.audio.streamInfo) { t.pm._currentPlayer = null; } });
+        const [web, own] = await Promise.all([false, true].map(async ownQueue => {
+            const t = await nextStops('f=next-stop', 'audio');
+            if (ownQueue) { t.video.getPlaylist = () => Promise.resolve([]); }
+            letGoAtStop(t, t.audio);
             await t.pick(FILM);
             const letGo = t.pm._currentPlayer === null;
             await t.stop();
-            atStop.push({ letGo, stops: t.pm.stops, queue: t.pm.queue.length, current: t.pm._currentPlayer });
+            t.atStop = { letGo, stops: t.pm.stops, queue: t.pm.queue.length, current: t.pm._currentPlayer };
             await t.fetch();
-        }
-        const [web, own] = runs;
+            return t;
+        }));
+        const atStopOk = t => t.atStop.letGo && t.atStop.stops === 1 && !t.atStop.queue && !t.atStop.current;
         check('next-stop: the audio player let go as a film was picked, a Stop naming no player while the film is fetched: carried out at once (Jellyfin\'s stop given the audio player), the film\'s play not started, counted once',
-            atStop[0].letGo && atStop[0].stops === 1 && !atStop[0].queue && !atStop[0].current && web.stopped() && web.video.plays === 0 && appliedCount(web.w, 'next-stop') === 1, `${JSON.stringify(atStop[0])} ${nextStopDetail(web)}`);
-        check('next-stop: ...the film for a player with a queue of its own (the Android app\'s): carried out at once all the same', atStop[1].letGo && atStop[1].stops === 1 && !atStop[1].queue && !atStop[1].current, JSON.stringify(atStop[1]));
+            atStopOk(web) && web.stopped() && web.video.plays === 0 && appliedCount(web.w, 'next-stop') === 1, `${JSON.stringify(web.atStop)} ${nextStopDetail(web)}`);
+        check('next-stop: ...the film for a player with a queue of its own (the Android app\'s): carried out at once all the same', atStopOk(own), JSON.stringify(own.atStop));
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)

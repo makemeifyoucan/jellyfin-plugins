@@ -1428,11 +1428,10 @@
     // player, for a video), and counts it once that change is over (landed, or another play begun) with no player
     // current and no stop of Jellyfin's since. Where the new item's player becomes current as it plays (the app set to
     // Jellyfin's web player), the let go only came a moment early, and isn't counted; a change to an item the same player
-    // plays never qualifies. A leftover formed some other way (a video
-    // player's, for a video the app's player takes), or before the fix found playbackManager, is cleared before every
-    // play, and once it has sat idle 3 s, looked at when playbackManager announces a stop and when the app comes back to
-    // the front: no timer runs between. Another plugin's player left current with nothing loaded is that plugin's to let
-    // go: neither cleared nor judged.
+    // plays never qualifies. A leftover formed some other way (a video player's, for a video the app's player takes), or
+    // before the fix found playbackManager, is cleared before every play, and once it has sat idle 3 s, looked at when
+    // playbackManager announces a stop and when the app comes back to the front: no timer runs between. Another plugin's
+    // player left current with nothing loaded is that plugin's to let go: neither cleared nor judged.
     // Every change of item looks the same for a moment: playbackManager stops the old item (onPlaybackChanging sets its
     // streamInfo to null and announces the stop) and sets the new one only once the server has answered (getItem,
     // PlaybackInfo), so while a play is under way the looks judge and clear nothing: from playbackManager.play until the
@@ -1447,7 +1446,7 @@
     // Jellyfin lets go by itself.
     var PLAY_SETTLES = 15000; // a play under way longer than this no longer holds the judgement back
     var staleSince = 0, staleRepairs = 0, staleCheck = null;
-    var staleLetGo = null; // switched on: { pm, player } let go at onPlaybackChanging's stop, until that change has landed
+    var staleLetGo = null; // switched on: the player let go at onPlaybackChanging's stop, until that change is over
     var playsUnderWay = [], changeUnderWay = 0; // the start of each play() not settled yet; of a change of item announced
 
     // Whether a play is under way (see above), forgetting those past PLAY_SETTLES.
@@ -1480,12 +1479,15 @@
         }
     }
 
+    function playerLabel(player) {
+        return player.name || player.id || 'player';
+    }
+
     function clearLeftover(pm, why) {
         if (!isStale(pm)) {
             return false;
         }
-        var cur = pm._currentPlayer;
-        var what = why + ' (' + (cur.name || cur.id || 'player') + ')';
+        var what = why + ' (' + playerLabel(pm._currentPlayer) + ')';
         evidence('stale-player', 'bug', what);
         pm._currentPlayer = null;
         staleRepairs++;
@@ -1505,20 +1507,19 @@
             return; // nothing to tell by: left to the looks
         }
         pm._currentPlayer = null;
-        staleLetGo = { pm: pm, player: player };
+        staleLetGo = player;
     }
 
-    // The change a player was let go at is over: it has landed (no play under way), or (over) another play begins.
-    // Counted if no player is current then, Jellyfin having left it there (the new item in the app's own player, or not
-    // played at all), unless Jellyfin has stopped since (see the playbackstop listener).
+    // Counts the let go at the stop (see above) once its change is over: landed (no play under way), or (over) another
+    // play begun.
     function countStaleLetGo(over) {
-        var l = staleLetGo;
-        if (!l || (!over && playUnderWay())) {
+        var player = staleLetGo;
+        if (!player || (!over && playUnderWay())) {
             return;
         }
         staleLetGo = null;
-        if (!l.pm._currentPlayer) {
-            applied('stale-player', 'stopped for another player (' + (l.player.name || l.player.id || 'player') + ')');
+        if (!foundPm._currentPlayer) {
+            applied('stale-player', 'stopped for another player (' + playerLabel(player) + ')');
         }
     }
 
@@ -5790,13 +5791,13 @@
 
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
-        return { item: item, from: from || null, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
+        return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
     }
 
-    // Whether a playbackManager.stop in gap or move g is the user's Stop of what plays (see above): no player named, the
-    // current one, or, with none current (let go as that stop left it holding nothing), the one g began from.
+    // Whether a playbackManager.stop in gap or move g is the user's Stop (see above): no player named, the current one,
+    // or, with none current, the one g began from.
     function usersStop(player, current, g) {
-        return !player || player === current || (!current && player === g.from);
+        return !player || player === (current || g.from);
     }
 
     function currentPlayer(pm) {
@@ -6113,25 +6114,21 @@
             return;
         }
         pm.stop = keepMarks(function (player) {
-            var self = this, args = arguments, g = gap, m = move, current = currentPlayer(pm);
+            var self = this, args = arguments, g = gap, h = g || (move && !move.stopped ? move : null);
             var run = function () {
                 return stop.apply(self, args);
             };
-            // The user's Stop in gap or move h (stopIn: stopInGap or stopInMove), for the player named, else the current
-            // one, else the one h began from, which Jellyfin's stop is then given (see above).
-            var users = function (h, stopIn) {
-                var p = player || current || (h.other ? null : h.from);
-                return stopIn(h, p, p === player || p === current ? run : function () {
-                    return stop.call(self, p);
-                });
-            };
-            if (g) {
-                return usersStop(player, current, g) ? users(g, stopInGap) : run();
+            var current = h && currentPlayer(pm);
+            if (!h || !usersStop(player, current, h)) {
+                return run();
             }
-            if (m && !m.stopped) {
-                return usersStop(player, current, m) ? users(m, stopInMove) : run();
+            var stopIn = g ? stopInGap : stopInMove;
+            if (player || current || h.other) {
+                return stopIn(h, player || current, run);
             }
-            return run();
+            return stopIn(h, h.from, function () {
+                return stop.call(self, h.from); // naming none, with none current: one of Jellyfin's players h began from
+            });
         }, stop);
         beforeMethod(pm, 'play', function (self, args) {
             gap = null; // something new: a Stop from here on is for it
