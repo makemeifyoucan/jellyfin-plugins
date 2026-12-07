@@ -583,6 +583,180 @@ function done(t, name) {
             && JSON.stringify(t.rec.seeked) === JSON.stringify([{ from: 10 * MIN, to: 20 * MIN }]), t.rec.seeked);
         done(t, 'seek before metadata');
     }
+    // The old stream running out before a seek's new stream comes (jellyfin-web sets isChangingStream only once the
+    // server has answered for it): no end of the file, until the seek is late.
+    for (const how of ['at the file\'s end', 'cut short']) {
+        // A seek back from near the end, or a stream cut short meanwhile: neither is the end, nor an error to retry.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: (how === 'cut short' ? 10 : 25) * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 269.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.media.finish(el);
+        await turns();
+        check(`seek (transcode), the old stream ${how} before the new one: no end, no error, the player where the seek goes`, t.rec.ended.length === 0
+            && reportsOf(t, 'stopped').length === 0 && t.pm.stops.length === 0 && t.pm.errors.length === 0 && t.player.isChangingStream === false
+            && t.hub.seeking() === true && t.hub.position() === 20 * MIN && logged(t, 'end before a seek\'s stream').length === 1,
+        { ended: t.rec.ended, errors: t.pm.errors, pos: t.hub.position() });
+        g.release();
+        await turns();
+        const si = t.pm.streamInfos[1];
+        check(`seek (transcode), the old stream ${how} before the new one: the seek lands with the new stream, which plays`, t.pm.streamInfos.length === 2
+            && si.item === A && si.playerStartPositionTicks === 20 * MIN && t.player.currentSrc() === si.url && t.player.paused() === false
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN, { streams: t.pm.streamInfos.length, seeked: t.rec.seeked });
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 9.5);
+        check(`seek (transcode), the old stream ${how} before the new one: on from there in the same file`, near(t.hub.position(), 1210 * S)
+            && t.hub.item() === A && t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, { pos: t.hub.position(), ended: t.rec.ended });
+        done(t, `seek: old stream ${how}`);
+    }
+    {
+        // No new stream comes (the server never answers): once the seek is late, the end is the old stream's after all.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 25 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 269.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.media.finish(el);
+        t.clock(14000);
+        await turns();
+        check('the old stream at its end, no new stream: no end while the seek is on its way', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0
+            && t.hub.seeking() === true, t.rec.ended);
+        t.clock(1000);
+        const stop = reportsOf(t, 'stopped', 'a1');
+        check('the old stream at its end, no new stream: once the seek is late, the end of the file', logged(t, 'seek late').length === 1 && t.rec.ended.length === 1
+            && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 30 * MIN && stop.length === 1 && stop[0].PositionTicks === 30 * MIN
+            && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B, { ended: t.rec.ended, stop: stop.map(r => r.PositionTicks) });
+        await turns();
+        check('the old stream at its end, no new stream: then the next file plays', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B
+            && t.player.currentSrc() === t.pm.streamInfos[1].url);
+        g.release();
+        await turns();
+        check('the old stream at its end, no new stream: coming after all, it isn\'t played', t.pm.streamInfos.length === 3 && t.hub.item() === B
+            && t.player.currentSrc() === t.pm.streamInfos[1].url && t.rec.seeked.length === 0 && t.rec.ended.length === 1, t.pm.streamInfos.map(s => s.item.Id));
+        done(t, 'seek: old stream ended, no new stream');
+    }
+    {
+        // A second seek while the end waits: it waits for the second one, late 15 s after it was asked.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 25 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 269.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.media.finish(el);
+        t.clock(5000);
+        t.pm.seek(22 * MIN);
+        t.clock(10000);
+        await turns();
+        check('a second seek while the end waits: no end when the first is late', t.rec.ended.length === 0 && t.hub.seeking() === true
+            && t.hub.position() === 22 * MIN, { ended: t.rec.ended, pos: t.hub.position() });
+        t.clock(5000);
+        check('a second seek while the end waits: the end once it is late too', t.rec.ended.length === 1 && t.rec.ended[0].full === true
+            && reportsOf(t, 'stopped', 'a1').length === 1, t.rec.ended);
+        g.release();
+        await turns();
+        check('a second seek while the end waits: neither stream is played after it', t.pm.streamInfos.length === 4 && t.hub.item() === B
+            && t.rec.seeked.length === 0, t.pm.streamInfos.map(s => s.item.Id));
+        done(t, 'seek: second seek while the end waits');
+    }
+    {
+        // A Stop while the end waits: heard as ever, and no end; the seek's stream, coming after, isn't played.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 25 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 269.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.media.finish(el);
+        await turns();
+        await t.pm.stop();
+        check('a Stop while the end waits: heard, not an end', t.rec.ended.length === 0 && reportsOf(t, 'stopped', 'a1').length === 1 && t.pm.stops.length === 1
+            && t.pm.stops[0].nextItem === null && t.pm.getCurrentPlayer() === null && t.hub.item() === null && t.hub.seeking() === false, t.rec.ended);
+        t.clock(15000);
+        g.release();
+        await turns();
+        check('a Stop while the end waits: nothing after it', t.rec.ended.length === 0 && t.pm.stops.length === 1 && t.pm.streamInfos.length === 2
+            && el.getAttribute('src') === null && t.hub.item() === null && t.rec.seeked.length === 0, { ended: t.rec.ended, streams: t.pm.streamInfos.length });
+        done(t, 'seek: stop while the end waits');
+    }
+    {
+        // A seek to the file's end while the end waits: its new stream ends at once, and that is the end.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedProfile();
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 25 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 239.5);
+        t.pm.seek(30 * MIN);
+        await turns();
+        t.media.finish(el);
+        await turns();
+        const waited = t.rec.ended.length === 0;
+        g.release();
+        await turns();
+        t.media.finish(el);
+        check('a seek to the end while the end waits: the new stream\'s end is the end of the file', waited && t.rec.seeked.length === 1
+            && t.rec.seeked[0].to === 30 * MIN && t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 30 * MIN
+            && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === B, { waited, seeked: t.rec.seeked, ended: t.rec.ended });
+        await turns();
+        check('a seek to the end while the end waits: then the next file plays', last(t.pm.streamInfos).item === B && t.hub.item() === B);
+        done(t, 'seek: to the end while the end waits');
+    }
+    {
+        // Direct play: a seek asked before the element could seek goes through a new stream too, and the file running out
+        // before it comes waits for it the same way.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (isStatic(url) ? null : undefined), pm: { delay: 300 } });
+        t.pm.play({ items: [A, B], startPositionTicks: 29 * MIN }).catch(() => {});
+        for (let i = 0; i < 100 && !t.pm.streamInfos.length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        const el = t.el();
+        t.hub.seek(20 * MIN);
+        t.media.metadata(el, 1800);
+        await turns();
+        t.media.finish(el);
+        check('direct, a seek through a new stream: the file running out before it is no end', t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0
+            && t.hub.position() === 20 * MIN, t.rec.ended);
+        for (let i = 0; i < 100 && t.pm.streamInfos.length < 2; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        await turns();
+        check('direct, a seek through a new stream: lands with it, in the same file', t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === A
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN && t.rec.ended.length === 0 && t.hub.item() === A, t.rec.seeked);
+        done(t, 'seek: direct through a new stream, file ran out');
+    }
+    {
+        // The element's own seek to the end (direct play) brings no new stream: the end it runs into is the file's.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B], startPositionTicks: 29 * MIN });
+        await turns();
+        const el = t.el();
+        t.pm.seek(30 * MIN);
+        t.media.finish(el); // before the element's 'seeked'
+        check('direct, the element\'s own seek to the end: the end of the file', t.rec.ended.length === 1 && t.rec.ended[0].full === true
+            && t.rec.ended[0].ticks === 30 * MIN && logged(t, 'end before a seek\'s stream').length === 0, t.rec.ended);
+        await turns();
+        check('direct, the element\'s own seek to the end: the next file plays', last(t.pm.streamInfos).item === B);
+        done(t, 'seek: direct to the end');
+    }
 
     // ---------------------------------------------------------------- ends
     {

@@ -271,6 +271,9 @@
                 log('end during a stream change'); // the new stream follows (see "a stop during a stream change")
                 return;
             }
+            if (endWaitsForSeek()) {
+                return; // nor before that, while a seek's new stream is on its way (see "where a seek lands")
+            }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured.
             var full = direct() && elementSeconds()
@@ -414,7 +417,8 @@
         // playbackManager.seek (watchSeeks) and, where the element can seek, on to currentTime(ms). DogEar hears of
         // each as it lands (hub.seeked: from where, to where, in ticks). One that hasn't landed in 15 s is late (the
         // server is slow, or jellyfin-web got no stream): the player is where its stream is meanwhile, and the seek
-        // still lands should its stream come.
+        // still lands should its stream come. While a new stream is on its way, the old one running out is no end of
+        // the file (endWaitsForSeek).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
 
@@ -443,6 +447,27 @@
                     setTimeout(function () { throw e; }, 0);
                 }
             }
+        }
+
+        // Whether the old stream's end waits for a seek's new stream. jellyfin-web sets isChangingStream only once the
+        // server has answered for the new stream, so the old one can run out before that (a seek back from near the
+        // end, a slow server), at the file's end or cut short: neither is the file's end, nor an error to retry from
+        // there. The new stream follows, and its play() lands the seek. Should none come before the seek is late (no
+        // answer, or one jellyfin-web only shows as an error), the end is looked at again then, as the old stream left
+        // it; a stream coming after that finds the file stopped (staleChange). A Stop meanwhile is heard as ever. The
+        // element's own seek brings no new stream: run past the end, it is the end.
+        function endWaitsForSeek() {
+            var s = seekOnItsWay(), held = opts;
+            if (!s || s.element) {
+                return false;
+            }
+            log('end before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+            setTimeout(function () {
+                if (opts === held && el.ended) {
+                    ended();
+                }
+            }, s.at + SEEK_LANDS_MS - Date.now());
+            return true;
         }
 
         // jellyfin-web's seeks for this player (playbackManager.seek: the one it names, else the current one), from its
