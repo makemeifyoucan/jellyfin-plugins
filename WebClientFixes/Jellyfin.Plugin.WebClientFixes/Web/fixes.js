@@ -1425,9 +1425,10 @@
     // playbackManager.play, nextTrack, the queue) stops the player for the new item, clears the stream it held, and
     // announces the stop naming that item. Switched on, the fix lets it go right there, at a stop that leaves one of these
     // players current with nothing loaded for an item of a media type it doesn't play (canPlayMediaType: the audio
-    // player, for a video), and counts it once that change has landed with no player current. Where the new item's
-    // player becomes current as it plays (the app set to Jellyfin's web player), the let go only came a moment early, and
-    // isn't counted; a change to an item the same player plays never qualifies. A leftover formed some other way (a video
+    // player, for a video), and counts it once that change is over (landed, or another play begun) with no player
+    // current and no stop of Jellyfin's since. Where the new item's player becomes current as it plays (the app set to
+    // Jellyfin's web player), the let go only came a moment early, and isn't counted; a change to an item the same player
+    // plays never qualifies. A leftover formed some other way (a video
     // player's, for a video the app's player takes), or before the fix found playbackManager, is cleared before every
     // play, and once it has sat idle 3 s, looked at when playbackManager announces a stop and when the app comes back to
     // the front: no timer runs between. Another plugin's player left current with nothing loaded is that plugin's to let
