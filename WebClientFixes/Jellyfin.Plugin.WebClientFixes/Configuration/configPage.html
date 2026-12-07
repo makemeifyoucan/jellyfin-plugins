@@ -714,6 +714,36 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="next-stop">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextStop"><span>Stop ignored as the next song or episode starts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pressing Stop just as a song, chapter or episode ends and the next one in the queue is about to start doesn't stop: the next one plays anyway, or Jellyfin and the server show it playing with nothing on screen.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Between two items Jellyfin keeps the queue and the player while it fetches the next item, which takes a moment longer on a slow connection. A Stop pressed then reaches a player that holds nothing, so Jellyfin doesn't hear it: the queue stays and the next item plays. Where Jellyfin does hear it, the next item, already on its way, still starts; pressed while that item loads, Jellyfin and the server have it playing with nothing loaded. The same goes once Next, or something else picked, has stopped the item playing. The fix carries out a Stop pressed in that moment as any other: the next item doesn't start, even if something else is picked straight after, the queue is cleared and the player closes. A Stop pressed the very moment after Next, before Jellyfin has stopped the item playing, isn't covered yet. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
+                                <tr class="wcfFix" data-fix="early-tracks">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixEarlyTracks"><span>Wrong audio or subtitles after a change as an item opens</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Changing quality, audio or subtitles, or seeking, while a new song or video is still opening switches to the previous item's audio and subtitle track numbers: another language, a commentary, or subtitles burned in.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin sets the new item's audio and subtitle tracks only once it has started playing. A change made before then (a quality or track change, a seek in a video that is converted on the fly) asks the server for the tracks the previous item had, by number, and on another item that number can be another language, a commentary, a subtitle to burn in, or one it doesn't have. A track picked on the item's page is lost the same way. The fix gives the player the new item's tracks as it starts to load, as Jellyfin does a moment later. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

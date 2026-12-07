@@ -836,6 +836,20 @@
         playerStartFns.push(fn);
     }
 
+    // fn(player) for each plugin pluginManager registers (any kind: fn picks the players it wants), once Jellyfin's own
+    // listeners have had it (playbackManager's makes a player local), and for a player registered before the fixes
+    // were, at its items' starts (onPlayerStart). fn may see a player again: it wraps it once.
+    function onEachPlayer(fn) {
+        onTrigger('registered', function (obj, args, dispatch) {
+            var result = dispatch();
+            try {
+                fn(args && args[0]);
+            } catch (e) { /* as Jellyfin has it */ }
+            return result;
+        });
+        onPlayerStart(fn);
+    }
+
     // call()'s answer, done() running once it has settled: at once when call() throws or answers anything but a promise,
     // else as the promise settles, either way. For wrappers of playbackManager's play and stop.
     function afterSettling(call, done) {
@@ -921,7 +935,8 @@
     // The tracks and bitrate playbackManager keeps on a player for its stream (getPlayerData returns the player
     // itself): what changeStream asks the server for at the next change, and what the menus and progress reports show.
     // setOnly: only those it holds (none for one left to the server, whose default plays).
-    var STREAM_CHOICES = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex', 'maxStreamingBitrate'];
+    var STREAM_TRACKS = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex'];
+    var STREAM_CHOICES = STREAM_TRACKS.concat('maxStreamingBitrate');
 
     function streamChoices(player, setOnly) {
         var choices = {};
@@ -968,6 +983,12 @@
             }
         }, before);
         return true;
+    }
+
+    // Whether anything listens to obj's type events (jellyfin-web's Events keeps the listeners in obj._callbacks).
+    function listening(obj, type) {
+        var list = obj && obj._callbacks && obj._callbacks[type];
+        return !!list && list.length > 0;
     }
 
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
@@ -5385,8 +5406,7 @@
             return dispatch();
         }
         stopAsked = null; // one stop, one 'stopped'
-        var heard = player._callbacks && player._callbacks.stopped;
-        if (!heard || !heard.length) {
+        if (!listening(player, 'stopped')) {
             return dispatch(); // Jellyfin isn't listening (onPlaybackChanging unbinds it for its own stop): nothing set aside
         }
         var changing = player.isChangingStream === true, before = stopsHeard;
@@ -5640,15 +5660,393 @@
 
     FIXES['stream-early'] = function () {
         onTrigger('playbackstart', onEarlyStart);
-        // playbackManager makes a registered player local (initMediaPlayer, a listener): looked at after it
-        onTrigger('registered', function (obj, args, dispatch) {
-            var result = dispatch();
-            try {
-                watchEarlyPlays(args && args[0]);
-            } catch (e) { /* as Jellyfin has it */ }
-            return result;
+        onEachPlayer(watchEarlyPlays);
+    };
+
+    // ================================================================== fix: next-stop: not reported
+    //
+    // Every web player: Stop pressed while playbackManager moves on to the next item in the queue (a song, a chapter or
+    // an episode ending with another after it, or once Next or another item picked has stopped the one playing) is
+    // lost, and the next item plays. At an item's end onPlaybackStopped fires playbackstop naming the next item, keeps
+    // the player as the current one and the queue as it is, and plays the next item a moment later: getCurrentUser, then
+    // nextTrack, whose playInternal fetches the item and its PlaybackInfo (a moment on a slow network) before
+    // player.play. A Stop meanwhile (playbackManager.stop) reaches a player that holds nothing: jellyfin-web's audio
+    // player does nothing without a source (htmlMediaHelper's onEndedInternal cleared it at the end), nor does the video
+    // player once onPlaybackChanging has torn it down for a song next. So no 'stopped': no playbackstop without a next
+    // item, the queue kept, and the next item plays as if Stop hadn't been pressed. Where the stop does reach Jellyfin
+    // (the video player fires 'stopped' empty too), the queue is cleared, but a next item whose play is under way plays
+    // all the same; and a Stop while that play loads (the audio player's HEAD probe holds back its source) is lost, or,
+    // where Jellyfin stops, answered by onPlaybackStarted once the aborted play settles: playbackManager and the server
+    // then have the item playing, after the stop, with nothing loaded. Seen live on 12.4: songs, episodes, a video then
+    // a song.
+    // Here, from a playbackstop naming a next item (for one of Jellyfin's own players) until playbackstart,
+    // playbackcancelled, playbackerror or a new playbackManager.play, a playbackManager.stop is a Stop in the gap. Once
+    // it settles, if Jellyfin heard no stop (no playbackstop without a next item for one of those players meanwhile: the
+    // player's currentSrc() can't say, the video player's keeping the ended item's), the stopped player's stream (the
+    // ended item's, already reported stopped) is let go and its 'stopped' handed to Jellyfin, whose onPlaybackStopped
+    // stops as at any Stop (_playNextAfterEnded false: the queue cleared, playbackstop without a next item, the player
+    // let go); a nextTrack still to come finds no next item. The gap's next item stays held after the Stop, whatever is
+    // picked meanwhile: its play coming after the Stop isn't started (its answer never comes: playbackManager has
+    // nothing more to do for it), the player's stream put back as it was (what plays there, or nothing) and, unless
+    // something was picked since, Jellyfin's spinner hidden. One under way at the Stop has its answer withheld the same
+    // way, and if its media plays after all, it is torn down as Jellyfin's destroyPlayer does (no 'stopped': Jellyfin has
+    // stopped), unless the player has begun another play since. The hold ends with that play, once the item is picked
+    // again, or after 30 s. Something picked after the Stop is the user's: no stop is handed to Jellyfin from then on.
+    // Not covered: a Stop pressed just after Next or a pick, before onPlaybackChanging stops the item playing (while
+    // Jellyfin checks the network): Jellyfin stops that item, and the new one plays after.
+    // Only Jellyfin's own players whose queue playbackManager runs: another plugin's player that playbackManager drives
+    // handles a stop between its items itself, and a player with a queue of its own (the Android app's ExoPlayer:
+    // getPlaylist) moves on by itself; so a gap opens only at a playbackstop of the others, and only their plays are
+    // wrapped. mpv's players (Jellyfin Desktop) stop as jellyfin-web's do.
+    // Checking: a Stop in the gap that Jellyfin set aside, or after which the next item was about to play, is the bug
+    // (and repaired); a Stop in the gap Jellyfin carried out although the player held nothing (where a buggy Jellyfin
+    // hears nothing: the audio player after an item's end), with no play of the next item answered within 10 s, is a
+    // clean pass. Watching: the bug reported, and repaired from then on.
+    var gap = null; // the gap a Stop counts in: { item, stopped, player, empty, heard, picked, ... }
+    var heldGap = null; // the last gap a Stop came in, its next item's play still to be refused (or withheld)
+    var stopsWithoutNext = 0; // playbackstop events naming no next item for those players: each a stop Jellyfin carried out
+    var NEXT_CLEAN_AFTER = 10000;
+    var NEXT_HOLD = 30000;
+
+    // The next item a playbackstop names (its Id): onPlaybackStopped's and onPlaybackChanging's name the item,
+    // nextTrack's late one (for another player) its queue entry ({ item, index }).
+    function nextOf(info) {
+        var next = info.nextItem;
+        return (next && (next.Id || (next.item && next.item.Id))) || null;
+    }
+
+    // One of Jellyfin's own players whose queue playbackManager runs (enableLocalPlaylistManagement: no getPlaylist).
+    function queuedPlayer(player) {
+        return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
+    }
+
+    function onNextStop(pm, info) {
+        if (!info || !queuedPlayer(info.player)) {
+            return;
+        }
+        info.player.__wcfPlaying = null;
+        if (!info.nextItem) {
+            stopsWithoutNext++;
+            return;
+        }
+        var next = nextOf(info);
+        if (!next) {
+            return;
+        }
+        if (!gap || gap.item !== next) {
+            gap = { item: next, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
+        }
+        // the next item may play in another of Jellyfin's players (a song after a video): each wrapped before it plays
+        pm.getPlayers().forEach(function (player) {
+            if (queuedPlayer(player)) {
+                onPlay(player, '__wcfNextPlay', nextPlay);
+            }
         });
-        onPlayerStart(watchEarlyPlays); // one registered before the fixes were (wrapped from its first item's start on)
+    }
+
+    // Whether a playbackManager.play is for item (its items, or the Ids it fetches).
+    function playsItem(options, item) {
+        var items = (options && (options.items || options.ids)) || [];
+        return Array.prototype.some.call(items, function (entry) {
+            return entry === item || (entry && entry.Id === item);
+        });
+    }
+
+    // A playbackManager.stop in the gap, once it has settled.
+    function stoppedInGap(g) {
+        if (stopsWithoutNext > g.heard) {
+            if (g.empty && checking('next-stop')) {
+                setTimeout(function () {
+                    if (!g.bug) {
+                        evidence('next-stop', 'clean', 'Jellyfin carried out a Stop pressed as the next item was starting, and nothing played after');
+                    }
+                }, NEXT_CLEAN_AFTER);
+            }
+            return;
+        }
+        if (!g.player || g.picked || !notedBug(g, 'Stop pressed as the next item was starting: Jellyfin set it aside')) {
+            return;
+        }
+        if (finishStop(g)) {
+            stepped(g, 'carried out a Stop Jellyfin set aside as the next item was starting');
+        }
+    }
+
+    function notedBug(g, detail) {
+        g.bug = true;
+        return bug('next-stop', detail);
+    }
+
+    // One count for each Stop the fix carried out, whatever it took.
+    function stepped(g, detail) {
+        if (!g.counted) {
+            g.counted = true;
+            applied('next-stop', detail);
+        }
+    }
+
+    function holdsSource(player) {
+        try {
+            return !!player && typeof player.currentSrc === 'function' && !!player.currentSrc();
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // Hands Jellyfin the 'stopped' that the player the Stop was for (else player) didn't fire (once: not after Jellyfin
+    // has stopped since the Stop, nor once something has been picked since), its stream let go first; whether Jellyfin
+    // has carried out the stop now. That player, not the next item's: with a song after a film, the video player is
+    // still current, and only its 'stopped' has Jellyfin let it go (removeCurrentPlayer); the audio player, if it never
+    // played, fails in Jellyfin's destroyPlayer.
+    function finishStop(g, player) {
+        player = g.player || player;
+        if (stopsWithoutNext > g.heard) {
+            return true;
+        }
+        if (g.picked || !listening(player, 'stopped') || !window.Events || typeof window.Events.trigger !== 'function') {
+            return false; // the user's pick goes on; or Jellyfin isn't listening (onPlaybackChanging's own stop, under way)
+        }
+        player.streamInfo = null;
+        try {
+            window.Events.trigger(player, 'stopped', [{ src: null }]);
+        } catch (e) { /* Jellyfin's stop failed part way: as far as it got (the queue reset, playbackstop sent) */ }
+        return stopsWithoutNext > g.heard;
+    }
+
+    // A play of the next item, not started or withheld: playbackManager isn't to have it (the player's stream what plays
+    // there since a pick, else none), nor its spinner unless something was picked since.
+    function letGo(g, player, streamInfo) {
+        if (player.streamInfo === streamInfo) {
+            player.streamInfo = player.__wcfPlaying || null;
+        }
+        if (!g.picked) {
+            try {
+                window.Loading.hide(); // jellyfin-web's loading spinner (loading.ts sets window.Loading)
+            } catch (e) { /* none shown */ }
+        }
+    }
+
+    // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the held gap's next item isn't
+    // started; the open gap's, under way at a Stop, has its answer withheld. Each play noted on its player: one begun
+    // later is another.
+    function nextPlay(streamInfo, play, player) {
+        var mine = player.__wcfLastPlay = {};
+        if (isReload(streamInfo)) {
+            return play();
+        }
+        var item = streamItem(streamInfo), held = heldGap, g = gap;
+        if (held && item === held.item) {
+            heldGap = null; // its one play
+            if (!notedBug(held, 'Stop pressed as the next item was starting: its play came after the Stop')) {
+                return play();
+            }
+            try {
+                letGo(held, player, streamInfo);
+                finishStop(held, player);
+                stepped(held, 'kept the next item from playing after a Stop pressed as it was starting');
+            } catch (e) { /* not started all the same */ }
+            return new Promise(noop);
+        }
+        if (!g || item !== g.item) {
+            return play();
+        }
+        var result = play();
+        if (!result || typeof result.then !== 'function') {
+            return result;
+        }
+        // Answered after a Stop in its gap (it came while this loaded): withheld; and unless the player has begun another
+        // play since, its media torn down if it plays (as Jellyfin's destroyPlayer: no 'stopped').
+        var withheld = function () {
+            if (!g.stopped) {
+                return false;
+            }
+            if (heldGap === g) {
+                heldGap = null; // its one play
+            }
+            if (!notedBug(g, 'Stop pressed while the next item loaded: Jellyfin was about to have it playing')) {
+                return false;
+            }
+            try {
+                letGo(g, player, streamInfo);
+                finishStop(g, player);
+                if (player.__wcfLastPlay === mine && holdsSource(player)) {
+                    player.destroy();
+                }
+                stepped(g, 'kept the next item, loading at a Stop, from playing');
+            } catch (e) { /* withheld all the same */ }
+            return true;
+        };
+        return result.then(function (v) {
+            return withheld() ? new Promise(noop) : v;
+        }, function (e) {
+            if (withheld()) {
+                return new Promise(noop);
+            }
+            throw e;
+        });
+    }
+
+    function hookNextStops(pm) {
+        var stop = pm.stop;
+        if (typeof stop !== 'function' || typeof pm.getPlayers !== 'function') {
+            return;
+        }
+        pm.stop = keepMarks(function (player) {
+            var g = gap;
+            if (!g) {
+                return stop.apply(this, arguments);
+            }
+            var p = null;
+            try {
+                p = player || pm.getCurrentPlayer();
+            } catch (e) { /* none known */ }
+            gap = null;
+            heldGap = g; // its next item's play refused, or withheld as it answers
+            g.stopped = true;
+            g.player = p;
+            g.empty = !holdsSource(p); // where a buggy Jellyfin hears nothing (the audio player after an item's end)
+            g.heard = stopsWithoutNext;
+            setTimeout(function () {
+                if (heldGap === g) {
+                    heldGap = null;
+                }
+            }, NEXT_HOLD);
+            var self = this, args = arguments;
+            return afterSettling(function () {
+                return stop.apply(self, args);
+            }, function () {
+                try {
+                    stoppedInGap(g);
+                } catch (e) { /* stopped as Jellyfin left it */ }
+            });
+        }, stop);
+        beforeMethod(pm, 'play', function (self, args) {
+            gap = null; // something new: a Stop from here on is for it
+            var held = heldGap;
+            if (held && playsItem(args[0], held.item)) {
+                heldGap = null; // picked again: played as asked
+            } else if (held) {
+                held.picked = true;
+            }
+        });
+        onPlaybackEvent(pm, 'playbackstop', function (e, info) {
+            onNextStop(pm, info);
+        });
+        onPlaybackEvent(pm, 'playbackstart', function (e, player) {
+            gap = null;
+            if (queuedPlayer(player)) {
+                player.__wcfPlaying = player.streamInfo || null;
+            }
+        });
+        ['playbackcancelled', 'playbackerror'].forEach(function (type) {
+            onPlaybackEvent(pm, type, function () {
+                gap = null;
+            });
+        });
+    }
+
+    FIXES['next-stop'] = function () {
+        withPlaybackManager(hookNextStops);
+    };
+
+    // ================================================================== fix: early-tracks: not reported
+    //
+    // Every web player: a stream change made while a new item's first stream loads (a seek in a transcode that can't
+    // seek in place, a quality, audio or subtitle change) asks the server for the previous item's audio and subtitle
+    // tracks. changeStream builds its PlaybackInfo request from the player's audioStreamIndex and subtitleStreamIndex
+    // (playerData is the player itself), read once its player.getDeviceProfile call answers, and keeps them, with
+    // secondarySubtitleStreamIndex, as the player's tracks after. playbackManager sets them for a new item only in
+    // onPlaybackStarted, from the first stream's media source, whose defaults the server set to the tracks that play
+    // asked for (StreamBuilder takes the requested indexes, SetDeviceSpecificData copies them into the defaults): the
+    // item page's choice, the one remembered from the item before, or the file's. Until then they are the tracks of the
+    // player's previous item (none on its first), so the change asks this item for that track number: another language,
+    // a commentary, a subtitle burned in, or one it hasn't (the server then picks its default, losing a track chosen on
+    // the item page); stream-early then keeps what the change asked for. Seen live on 12.4, Delta's quality changed as it
+    // loaded: opened with its English track (1) picked after Alpha (track 2), the change asked for track 2 (French);
+    // after Alpha with subtitles on (stream 0), it asked Delta for subtitle stream 0, its video stream. (The retry after
+    // a failed first play isn't hit: a play that fails runs onPlaybackStarted before onPlaybackError retries.)
+    // Here each of Jellyfin's own players' play is wrapped as it is registered (the first item included), and its
+    // getDeviceProfile: the first stream of an item (a play that isn't a reload) is noted with the tracks the player had
+    // and its media source's, which it is given at once, as onPlaybackStarted will (only where the fix is on). A
+    // getDeviceProfile call with options is changeStream's (no other caller passes any), made just before it reads the
+    // tracks: while that first stream hasn't started (streamInfo.started), the player's tracks still those it had when
+    // the play began, where they differ from the stream's, are the bug, and the stream's are put on the player then.
+    // Only Jellyfin's own players with a media source on their stream: another plugin's player, and a player handed a
+    // list of items (the Android app's ExoPlayer), are left alone.
+    // Checking: a change while the first stream loads finding the player's tracks as they were, unlike the stream's, is
+    // the bug (and repaired); finding the stream's that the fix didn't put there (Jellyfin set them meanwhile) is a clean
+    // pass. A Jellyfin that sets them before the play tells nothing (the fix then never acts), nor one that has
+    // changeStream read the stream's instead (the player's tracks look like the bug; putting the stream's there is
+    // harmless). Watching: the bug reported, and repaired from then on.
+    // The tracks onPlaybackStarted gives the player for a stream's media source.
+    function sourceTracks(mediaSource) {
+        return {
+            audioStreamIndex: mediaSource.DefaultAudioStreamIndex,
+            subtitleStreamIndex: mediaSource.DefaultSubtitleStreamIndex,
+            secondarySubtitleStreamIndex: mediaSource.DefaultSecondarySubtitleStreamIndex
+        };
+    }
+
+    // Undefined and null alike: neither asks for a track.
+    function sameTracks(a, b) {
+        return STREAM_TRACKS.every(function (key) {
+            return (a[key] == null ? null : a[key]) === (b[key] == null ? null : b[key]);
+        });
+    }
+
+    // An item's first stream whose media source's tracks aren't those the player has: noted on the stream (so for as
+    // long as it lasts) with the player's (before) and its source's (want), which the player is given at once.
+    function earlyTracksPlay(streamInfo, play, player) {
+        var source = streamInfo && streamInfo.mediaSource;
+        if (source && typeof source === 'object' && !isReload(streamInfo)) {
+            var before = streamChoices(player), want = sourceTracks(source);
+            if (!sameTracks(before, want)) {
+                var opening = streamInfo.__wcfTracks = { before: before, want: want, put: false, counted: false };
+                if (fixing('early-tracks')) {
+                    putStreamChoices(player, want);
+                    opening.put = true;
+                }
+            }
+        }
+        return play();
+    }
+
+    // changeStream beginning (its getDeviceProfile call), before it reads the player's tracks.
+    function earlyTracksChange(player) {
+        var stream = player.streamInfo, opening = stream && stream.__wcfTracks;
+        if (!opening || stream.started) {
+            return;
+        }
+        var now = streamChoices(player);
+        if (!sameTracks(now, opening.want)) {
+            if (!sameTracks(now, opening.before) || !bug('early-tracks', 'a change made as an item opened was about to ask for the previous item\'s tracks')) {
+                return; // tracks set otherwise meanwhile (a track picked), or watching: as Jellyfin has them
+            }
+            putStreamChoices(player, opening.want);
+            opening.put = true;
+        } else if (!opening.put) {
+            evidence('early-tracks', 'clean', 'Jellyfin had the new item\'s tracks on the player for a change made as it opened');
+            return;
+        }
+        if (!opening.counted) {
+            opening.counted = true;
+            applied('early-tracks', 'kept a change made as an item opened from asking for the previous item\'s audio and subtitle tracks');
+        }
+    }
+
+    function watchEarlyTracks(player) {
+        if (jellyfinPlayer(player) && onPlay(player, '__wcfTracksPlay', earlyTracksPlay)) {
+            beforeMethod(player, 'getDeviceProfile', function (self, args) {
+                var options = args[1];
+                if (options && typeof options === 'object') {
+                    earlyTracksChange(player);
+                }
+            });
+        }
+    }
+
+    FIXES['early-tracks'] = function () {
+        onEachPlayer(watchEarlyTracks);
     };
 
     // ================================================================== fix: audio-fade: not reported
