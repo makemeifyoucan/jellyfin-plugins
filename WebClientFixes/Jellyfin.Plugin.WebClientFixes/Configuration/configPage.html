@@ -714,6 +714,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="next-stop">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixNextStop"><span>Stop ignored as the next song or episode starts</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Pressing Stop just as a song, chapter or episode ends and the next one in the queue is about to start doesn't stop: the next one plays anyway, or Jellyfin and the server show it playing with nothing on screen.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Between two items Jellyfin keeps the queue and the player while it fetches the next item, which takes a moment longer on a slow connection. A Stop pressed then reaches a player that holds nothing, so Jellyfin doesn't hear it: the queue stays and the next item plays. Where Jellyfin does hear it, the next item, already on its way, still starts; pressed while that item loads, Jellyfin and the server have it playing with nothing loaded. The same goes for Next, or something else picked while one plays. The fix carries out a Stop pressed in that moment as any other: the next item doesn't start, the queue is cleared and the player closes. Every browser, Jellyfin Desktop, and the apps that use the web player. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="playing-favorite">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

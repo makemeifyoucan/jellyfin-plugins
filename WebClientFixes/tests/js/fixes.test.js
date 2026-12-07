@@ -8013,6 +8013,249 @@ function fakePm(extra = {}) {
         runs.forEach(t => t.w.close());
     });
 
+    // ================================================================ next-stop (not reported)
+    // playbackManager 12.4 as it moves on to the next item in the queue, keeping its data for a player on the player itself
+    // (getPlayerData returns the player): streamInfo. A player's 'stopped' goes to onPlaybackStopped: with
+    // _playNextAfterEnded set (onPlaybackStarted sets it, stop clears it) it names the queue's next item, else it resets the
+    // queue; it reports the stop of the stream it has, fires playbackstop on the player and on playbackManager (nextItem),
+    // and with the next item's player found asks for the user (user(): its answer) and then plays it (nextTrack), and for
+    // another player fires playbackstop again naming the queue entry; with none it lets the player go (its stream cleared,
+    // destroyed, not current). nextTrack's playInternal shows the spinner and, with a player current, calls
+    // onPlaybackChanging: that player's 'stopped' unbound, stop(false) (stop(true) switching players), its stream cleared,
+    // 'stopped' bound again, its stop reported again and playbackstop naming the item; then the item is fetched (fetch()),
+    // its stream set on the player and handed to player.play, whose answer either way is onPlaybackStarted (the player
+    // current, _playNextAfterEnded set, playbackstart), the spinner hidden first when it plays. stop(player) is the class's
+    // own. The audio player (htmlAudioPlayer): its stop does nothing without a source; its play probes the stream (probe():
+    // the HEAD answer) before setting the source, then answers once it plays (load()); its destroy fails if it never
+    // played (unBindEvents on no element). The video player: its play sets the source at once; its stop fires 'stopped'
+    // even with nothing loaded, and stops a load under way (its play failing), until destroyed; its currentSrc() keeps the
+    // last source it was given (#currentSrc, which onEndedInternal doesn't clear). kind: 'audio' (two songs), 'video' (two episodes) or 'mix' (a film, then a song); opts.other: the
+    // songs play in another plugin's player, opts.ownQueue in one of Jellyfin's with a queue of its own (getPlaylist, as
+    // the Android app's ExoPlayer: playbackManager's flow kept here, to show the fix stays out); opts.quick: the 10 s a clean pass waits made short.
+    async function nextStops(fixes, kind, opts = {}) {
+        const s = await setup(fixes, { before: win => {
+            win.Events = jellyfinEvents();
+            win.Loading = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
+            if (opts.quick) {
+                const later = win.setTimeout.bind(win);
+                win.setTimeout = (fn, ms, ...a) => later(fn, ms === 10000 ? 100 : ms, ...a);
+            }
+        } });
+        const w = s.w, ev = w.Events;
+        const held = list => new Promise((resolve, reject) => list.push({ resolve, reject }));
+        const users = [], fetches = [], probes = [], loads = [];
+        const audio = {
+            id: opts.other ? 'otheraudioplayer' : opts.ownQueue ? 'exoplayer' : 'htmlaudioplayer', name: 'Audio Player', isLocalPlayer: true, src: null, plays: 0,
+            currentSrc() { return this.src; },
+            play(si) { this.plays++; this.played = true; return held(probes).then(() => { this.src = si.url; return held(loads); }); },
+            stop() { if (this.src) { this.ends(); } return Promise.resolve(); },
+            ends() { this.src = null; ev.trigger(this, 'stopped', [{ src: null }]); },
+            destroy() { if (!this.played) { throw new TypeError('Cannot read properties of undefined (reading \'removeEventListener\')'); } }
+        };
+        if (opts.ownQueue) { audio.getPlaylist = () => Promise.resolve([]); }
+        const video = {
+            id: 'htmlvideoplayer', name: 'Video Player', isLocalPlayer: true, src: null, given: null, plays: 0, destroyed: false,
+            currentSrc() { return this.given; },
+            play(si) { this.plays++; this.destroyed = false; this.src = this.given = si.url; return held(loads); },
+            stop(destroy) {
+                if (this.destroyed) { return Promise.resolve(); }
+                if (this.src) { loads.splice(0).forEach(l => l.reject(new Error('AbortError'))); }
+                this.ends();
+                if (destroy) { this.destroy(); }
+                return Promise.resolve();
+            },
+            ends() { this.src = null; ev.trigger(this, 'stopped', [{ src: null }]); },
+            destroy() { this.destroyed = true; this.src = null; }
+        };
+        const items = {
+            audio: [{ Id: 'song1', MediaType: 'Audio' }, { Id: 'song2', MediaType: 'Audio' }],
+            video: [{ Id: 'ep1', MediaType: 'Video' }, { Id: 'ep2', MediaType: 'Video' }],
+            mix: [{ Id: 'film1', MediaType: 'Video' }, { Id: 'song1', MediaType: 'Audio' }]
+        }[kind];
+        let onStopped = null;
+        class PlaybackManager {
+            constructor() { Object.assign(this, { _currentPlayer: null, _playNextAfterEnded: false, queue: items.slice(), index: 0, reports: [], starts: [], stops: 0 }); }
+            getPlayers() { return [audio, video]; }
+            getCurrentPlayer() { return this._currentPlayer; }
+            getPlayerState(p) { const si = p && p.streamInfo; return { NowPlayingItem: si ? { Id: si.item.Id } : null, PlayState: {} }; }
+            play() { return Promise.resolve(); }
+            stop(player) {
+                player = player || this._currentPlayer;
+                if (player) {
+                    this._playNextAfterEnded = false;
+                    return player.stop(true, true);
+                }
+                return Promise.resolve();
+            }
+            nextInfo() { const i = this.index + 1; return i < this.queue.length ? { item: this.queue[i], index: i } : null; }
+            playerFor(item) { return item.MediaType === 'Video' ? video : audio; }
+            onPlaybackStopped(player) {
+                const state = this.getPlayerState(player), si = player.streamInfo;
+                const next = this._playNextAfterEnded ? this.nextInfo() : null;
+                if (si) { si.ended = true; this.reports.push(si.item.Id); }
+                if (!next) { this.queue = []; this.index = -1; }
+                ev.trigger(player, 'playbackstop', [state]);
+                ev.trigger(this, 'playbackstop', [{ player, state, nextItem: next ? next.item : null }]);
+                const newPlayer = next ? this.playerFor(next.item) : null;
+                if (!newPlayer) {
+                    player.streamInfo = null;
+                    player.destroy();
+                    if (!this._currentPlayer || this._currentPlayer.id === player.id) { this._currentPlayer = null; }
+                    return;
+                }
+                held(users).then(() => {
+                    this.nextTrack();
+                    if (newPlayer !== player) { ev.trigger(this, 'playbackstop', [{ player, state, nextItem: next }]); }
+                });
+            }
+            nextTrack() {
+                const info = this.nextInfo();
+                if (!info) { return; }
+                w.Loading.show();
+                const player = this.playerFor(info.item), active = this._currentPlayer;
+                let changing = Promise.resolve();
+                if (active) {
+                    this._playNextAfterEnded = false;
+                    changing = this.onPlaybackChanging(active, player, info.item);
+                }
+                Promise.all([changing, held(fetches)]).then(() => {
+                    const si = { item: info.item, url: 'http://srv/Items/' + info.item.Id + '/stream' };
+                    player.streamInfo = si;
+                    return player.play(si).then(() => { w.Loading.hide(); this.onPlaybackStarted(player, si, info); }, () => this.onPlaybackStarted(player, si, info));
+                });
+            }
+            onPlaybackChanging(active, player, item) {
+                const state = this.getPlayerState(active);
+                ev.off(active, 'stopped', onStopped);
+                return active.stop(active !== player).then(() => {
+                    active.streamInfo = null;
+                    ev.off(active, 'stopped', onStopped);
+                    ev.on(active, 'stopped', onStopped);
+                    if (state.NowPlayingItem) { this.reports.push(state.NowPlayingItem.Id); }
+                    ev.trigger(this, 'playbackstop', [{ player: active, state, nextItem: item }]);
+                });
+            }
+            onPlaybackStarted(player, si, info) {
+                this.index = info.index;
+                this._currentPlayer = player;
+                player.streamInfo = si;
+                this._playNextAfterEnded = true;
+                this.starts.push(si.item.Id);
+                ev.trigger(player, 'playbackstart', [{}]);
+                ev.trigger(this, 'playbackstart', [player, {}]);
+            }
+        }
+        const pm = new PlaybackManager();
+        onStopped = function () { pm.onPlaybackStopped(this); };
+        [audio, video].forEach(p => ev.on(p, 'stopped', onStopped));
+        ev.on(pm, 'playbackstop', (e, info) => { if (!info.nextItem) { pm.stops++; } });
+        // The first item playing.
+        const first = pm.playerFor(items[0]);
+        Object.assign(first, { src: 'http://srv/Items/' + items[0].Id + '/stream', streamInfo: { item: items[0], started: true }, played: true });
+        first.given = first.src;
+        Object.assign(pm, { _currentPlayer: first, _playNextAfterEnded: true });
+        pm.starts.push(items[0].Id);
+        ev.trigger(pm, 'playbackstart', [first, {}]);
+        await wait(10);
+        const step = async fn => { fn(); await wait(10); };
+        const next = pm.playerFor(items[1]);
+        return Object.assign(s, {
+            pm, audio, video, first, next,
+            ends: () => step(() => first.ends()),
+            user: () => step(() => users.shift().resolve()),
+            fetch: () => step(() => fetches.shift().resolve()),
+            probe: () => step(() => probes.shift().resolve()),
+            load: () => step(() => loads.shift().resolve()),
+            stop: () => step(() => { s.stopAnswer = pm.stop(); }),
+            // Stopped as any Stop: one playbackstop naming no next item, the queue reset, nothing current, nothing loaded
+            // or reported playing after the first item, no spinner.
+            stopped: () => pm.stops === 1 && !pm.queue.length && !pm._currentPlayer && !audio.src && !video.src && pm.starts.join() === items[0].Id && !w.Loading.shown
+        });
+    }
+    const nextStopDetail = t => `stops ${t.pm.stops} queue ${t.pm.queue.length} current ${t.pm._currentPlayer && t.pm._currentPlayer.id} src ${t.audio.src || t.video.src} starts ${t.pm.starts} spinner ${t.w.Loading.shown}`;
+    test('next-stop', async check => {
+        // Stop as the song ends, before nextTrack (while playbackManager asks for the user): the audio player holds nothing,
+        // so Jellyfin hears nothing; the fix hands it the stop. Off: the next song plays, the queue kept.
+        const runs = await Promise.all(['f=next-stop', 'f='].map(f => nextStops(f, 'audio')));
+        for (const t of runs) { await t.ends(); await t.stop(); await t.user(); }
+        const [fixed, off] = runs;
+        check('next-stop: Stop as a song ends, before the next one is asked for: carried out (queue reset, nothing current, one playbackstop naming no next item), counted once', fixed.stopped() && appliedCount(fixed.w, 'next-stop') === 1 &&
+            /carried out a Stop Jellyfin set aside/.test(appliedDetails(fixed.w, 'next-stop')[0]), nextStopDetail(fixed));
+        check('next-stop: ...the next song never handed to the player, the ended song reported stopped once, playbackManager.stop\'s answer passed on', fixed.audio.plays === 0 && fixed.pm.reports.join() === 'song1' && typeof (fixed.stopAnswer && fixed.stopAnswer.then) === 'function',
+            `${fixed.audio.plays} ${fixed.pm.reports}`);
+        await off.fetch(); await off.probe(); await off.load();
+        check('next-stop: off: the Stop lost, the next song plays and the queue stays (the bug the fix is for)', off.pm.starts.join() === 'song1,song2' && off.pm._currentPlayer === off.audio && off.pm.queue.length === 2 && !off.pm.stops, nextStopDetail(off));
+        runs.forEach(t => t.w.close());
+    });
+    test('next-stop', async check => {
+        // Stop once the next item is being fetched (onPlaybackChanging done): two songs, a film then a song (the video player
+        // torn down, holding nothing), and two episodes (the video player fires 'stopped' empty, so Jellyfin stops, but the
+        // episode's play comes after). The fix carries out the stop where Jellyfin didn't, and the next item's play isn't
+        // started: never handed to the player, its stream let go, the spinner hidden.
+        const runs = await Promise.all(['audio', 'mix', 'video'].map(kind => nextStops('f=next-stop', kind)));
+        for (const t of runs) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); }
+        const [songs, mix, episodes] = runs;
+        check('next-stop: Stop while the next item is fetched, two songs and a film then a song: carried out, the next item\'s play not started, counted once', [songs, mix].every(t => t.stopped() && t.next.plays === 0 && !t.next.streamInfo && appliedCount(t.w, 'next-stop') === 1),
+            [songs, mix].map(nextStopDetail).join(' | '));
+        check('next-stop: ...two episodes: Jellyfin\'s own stop kept, the next episode\'s play not started (its stream let go, the spinner hidden), counted once', episodes.stopped() && episodes.video.plays === 0 && !episodes.video.streamInfo && appliedCount(episodes.w, 'next-stop') === 1 &&
+            /kept the next item from playing/.test(appliedDetails(episodes.w, 'next-stop')[0]), nextStopDetail(episodes));
+        runs.forEach(t => t.w.close());
+        const offs = await Promise.all(['audio', 'mix', 'video'].map(kind => nextStops('f=', kind)));
+        for (const t of offs) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); if (t.next === t.audio) { await t.probe(); } await t.load(); }
+        check('next-stop: off: the next song plays after the Stop, and the episode after a Stop Jellyfin carried out (the bug the fix is for)', offs.every(t => t.pm.starts.length === 2 && t.pm._currentPlayer === t.next) && offs[2].pm.stops === 1 && !offs[2].pm.queue.length,
+            offs.map(nextStopDetail).join(' | '));
+        offs.forEach(t => t.w.close());
+    });
+    test('next-stop', async check => {
+        // Stop while the next item loads: the song's play probing its stream (no source yet, so Jellyfin hears nothing),
+        // the episode's loading (Jellyfin stops it, its play fails, and onPlaybackStarted follows: the episode reported
+        // playing after the Stop, with nothing loaded). Fixed: the stop carried out at once, the play's answer withheld,
+        // and the song stopped once its source is set.
+        const runs = await Promise.all(['audio', 'video', 'audio', 'video'].map((kind, i) => nextStops(i < 2 ? 'f=next-stop' : 'f=', kind)));
+        for (const t of runs) { await t.ends(); await t.user(); await t.fetch(); await t.stop(); }
+        const [song, episode, songOff, episodeOff] = runs;
+        check('next-stop: Stop while the next song probes its stream: carried out at once', song.pm.stops === 1 && !song.pm.queue.length && !song.pm._currentPlayer, nextStopDetail(song));
+        await song.probe(); await song.load(); await songOff.probe(); await songOff.load();
+        check('next-stop: ...its play\'s answer withheld (never reported playing), and the song its source let in stopped', !song.audio.src && song.pm.starts.join() === 'song1' && !song.pm._currentPlayer && !song.pm.queue.length && !song.w.Loading.shown && appliedCount(song.w, 'next-stop') === 1,
+            nextStopDetail(song));
+        check('next-stop: Stop while the next episode loads: Jellyfin\'s stop kept, the failed play\'s answer withheld (not reported playing after the Stop), counted once', episode.stopped() && appliedCount(episode.w, 'next-stop') === 1 &&
+            /loading at a Stop/.test(appliedDetails(episode.w, 'next-stop')[0]), nextStopDetail(episode));
+        check('next-stop: off: the song plays after the Stop, and the episode is reported playing after a Stop Jellyfin carried out, nothing loaded (the bug the fix is for)',
+            songOff.pm.starts.join() === 'song1,song2' && songOff.audio.src && episodeOff.pm.stops === 1 && episodeOff.pm.starts.join() === 'ep1,ep2' && episodeOff.pm._currentPlayer === episodeOff.video && !episodeOff.video.src,
+            [songOff, episodeOff].map(nextStopDetail).join(' | '));
+        runs.forEach(t => t.w.close());
+    });
+    test('next-stop', async check => {
+        // Checking and watching: the bug reported, and repaired. A Stop Jellyfin carried out with nothing played after (two
+        // episodes, Stop before nextTrack): a clean pass once 10 s have gone by (made short here).
+        const runs = await Promise.all([['f=&c=next-stop', 'audio'], ['f=&w=next-stop', 'audio'], ['f=&c=next-stop', 'video', { quick: true }], ['f=&c=next-stop', 'video', { quick: true }]].map(([f, kind, o]) => nextStops(f, kind, o)));
+        const [asked, watched, clean, late] = runs;
+        for (const t of [asked, watched]) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); }
+        await clean.ends(); await clean.stop(); await clean.user();
+        await late.ends(); await late.user(); await late.stop(); await late.fetch();
+        await wait(300);
+        check('next-stop check: the bug, once, and repaired', checks(asked.posts).join() === 'next-stop:bug' && asked.stopped() && asked.next.plays === 0, `${checks(asked.posts)} ${nextStopDetail(asked)}`);
+        check('next-stop watch: the bug reported, and the fix back on (repaired)', checks(watched.posts).join() === 'next-stop:bug' && watched.stopped() && watched.w.__webClientFixes.modes['next-stop'] === 'fix', checks(watched.posts).join());
+        check('next-stop check: Jellyfin carrying out the Stop, nothing played after: a clean pass, nothing counted', clean.stopped() && checks(clean.posts).join() === 'next-stop:clean' && !appliedCount(clean.w, 'next-stop'), `${checks(clean.posts)} ${nextStopDetail(clean)}`);
+        check('next-stop check: Jellyfin carrying out the Stop, the next episode\'s play coming after: the bug, no clean pass', checks(late.posts).join() === 'next-stop:bug' && late.stopped(), `${checks(late.posts)} ${nextStopDetail(late)}`);
+        runs.forEach(t => t.w.close());
+    });
+    test('next-stop', async check => {
+        // Left alone: songs in another plugin's player, or in one of Jellyfin's with a queue of its own (no gap opens, its
+        // play not wrapped: the Stop is Jellyfin's, and the next song plays as Jellyfin has it); a Stop once the next song
+        // plays (the gap closed at playbackstart); a Stop with nothing next.
+        const runs = await Promise.all([['audio', { other: true }], ['audio', { ownQueue: true }], ['audio'], ['audio']].map(([kind, o]) => nextStops('f=&c=next-stop', kind, o)));
+        const [other, ownQueue, after, plain] = runs;
+        for (const t of [other, ownQueue]) { await t.ends(); await t.stop(); await t.user(); await t.fetch(); await t.probe(); await t.load(); }
+        check('next-stop: another plugin\'s player, or one with a queue of its own: its play not wrapped, the Stop left to Jellyfin, nothing counted or judged', [other, ownQueue].every(t => !Object.prototype.hasOwnProperty.call(t.audio, '__wcfNextPlay') && t.pm.starts.join() === 'song1,song2' &&
+            !appliedCount(t.w, 'next-stop') && !checks(t.posts).length), [other, ownQueue].map(t => `${nextStopDetail(t)} ${checks(t.posts)}`).join(' | '));
+        await after.ends(); await after.user(); await after.fetch(); await after.probe(); await after.load(); await after.stop();
+        check('next-stop: a Stop once the next song plays: Jellyfin\'s own, nothing counted or judged', after.pm.starts.join() === 'song1,song2' && after.pm.stops === 1 && !after.audio.src && !after.pm.queue.length && !appliedCount(after.w, 'next-stop') && !checks(after.posts).length, nextStopDetail(after));
+        await plain.stop();
+        check('next-stop: a Stop while a song plays: Jellyfin\'s own, nothing counted or judged', plain.pm.stops === 1 && !plain.audio.src && !plain.pm.queue.length && plain.pm.reports.join() === 'song1' && !appliedCount(plain.w, 'next-stop') && !checks(plain.posts).length, nextStopDetail(plain));
+        runs.forEach(t => t.w.close());
+    });
+
     // ================================================================ playing-favorite (jellyfin #14981)
     // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.
     test('playing-favorite', async check => {
