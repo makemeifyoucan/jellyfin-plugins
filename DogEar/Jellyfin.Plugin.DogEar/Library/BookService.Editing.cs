@@ -110,7 +110,7 @@ public sealed partial class BookService
 
         var current = GetChapters(book, out var embedded);
         var o = _overrides.Get(book.Key) ?? new BookOverride();
-        var edit = o.ChaptersFor(book) ?? new ChapterEdit { Files = Enumerable.Range(0, book.Files.Count).Select(book.KeyAt).ToList() };
+        var edit = o.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
         string Title(ChapterEditDto c, int number) =>
             string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];

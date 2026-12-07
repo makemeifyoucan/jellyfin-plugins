@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.9.3.0",
+        "changelog": "books play in DogEar's player in the Android app again. jellyfin-web makes DogEar's player only when its config.json names it, and when a device can't read that file it quietly uses its own built-in list instead: since 0.9.0.0 the Android app could then leave the player out, books played in Jellyfin's own player, and Now Playing showed none of DogEar's screen. The player now adds itself when it's left out, and the device tells Jellyfin's log why (DogEar diagnostics). A seek in a transcoded book no longer counts as the end of the file when the old stream runs out before the seek's new stream arrives (a seek back near a file's end, a slow server): Jellyfin moved on to the next file or stopped. Nor does the old stream failing then count as an error, which Jellyfin retried from the old place over the seek. An item added to Jellyfin's queue after a book (Add to queue, Play next) now plays when the book ends at its skipped end credits, instead of the next book of the series (the credits paused meanwhile, and end credits in a file of their own taken out of the queue, so they don't play after it), and the Up next countdown no longer counts down to that book over it, also when the queue changes during the countdown or the book is played again. A space typed in DogEar's fields on Now Playing (Add chapter here, a chapter's rename, Edit metadata) is typed instead of pausing or playing the book. Converting a book keeps its chapter edits: renamed chapters and moved markers follow the files into the new format, also when only some of the files are converted.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.9.3.0/dogear_0.9.3.0.zip",
+        "checksum": "48c82e4c49c9774dbd1f92704047dfba",
+        "timestamp": "2026-12-07T13:03:17Z"
+      },
+      {
         "version": "0.9.2.0",
         "changelog": "Stop, starts and seeks hold up better. A Stop pressed between two of a book's files, or while a book's file loads (just after Play, Next, Previous or a pick from the queue; from DogEar, Jellyfin's controls, the Android notification or a remote), stops the book, and the file no longer plays after it. A start overtaken by a newer start, a Stop or the book's end no longer plays, and a change of file that fails counts as a stop at once instead of after 20 s. An item added to Jellyfin's queue after a book (Add to queue, Play next) plays after it and the book is marked finished, instead of DogEar starting the next book of the series over it. A seek counts where it lands from the moment it is asked, in direct play and in a transcode: skipped credits, Up next and the sleep timer's End of chapter act on the new place at once instead of 2.5 s later, two skips in a row across files go 30 s and then 30 s more however slow the server, and Next from Cast to device on the last chapter before skipped end credits ends the book before any of the credits play. The player tells DogEar how each start went instead of DogEar checking twice a second, so a slow start is no longer sent a second time while the first is on its way, and DogEar's play button pauses and plays through the player as Jellyfin's own controls do. In the Android app, the sound path Android keeps asleep is woken at each play and tried again twice, and DogEar's player lets go at once after a video in the app's own player instead of up to 3 s later.",
         "targetAbi": "12.0.0.0",
@@ -192,6 +200,14 @@
   {
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
+      {
+        "version": "0.22.2.0",
+        "changelog": "Android app, with the app's own video player: after a song, Jellyfin's audio player is let go the moment Jellyfin stops it for a video, rather than about 3 seconds after the video starts (jellyfin-web #8900), so a song played soon after a video reached with Next or autoplay now plays, where for up to 15 seconds it did nothing. Stop from the notification or a remote while that video is starting now stops it: the video no longer opens after the Stop. A Stop sent long after, as a theme song ends, is no longer taken for one pressed as the video started. Every web player: a stop Jellyfin sends itself to a player that isn't the one playing (as a remote device takes over, or after a play that failed) is left to Jellyfin, where the Stop fix took it for yours and kept the next item from playing. The script devices get is about 38 KB with Brotli for its 46 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.22.2.0/webclientfixes_0.22.2.0.zip",
+        "checksum": "6be9d279d8bc3aa95cbc01ce6eac8ae6",
+        "timestamp": "2026-12-07T09:59:09Z"
+      },
       {
         "version": "0.22.1.0",
         "changelog": "Stop pressed just after Next, Previous or picking another item, before Jellyfin has stopped the one playing, now stops: the new item no longer plays after the Stop, and pressed while a song fades out for a video just picked, it no longer leaves the song paused with the spinner turning and the server still showing it playing. A Stop pressed as an item in another plugin's player ends (a book in DogEar's), with a song queued after it for Jellyfin's player, now keeps the song from playing too. The fix's description on the settings page names these cases. The script devices get is about 38 KB with Brotli for its 46 fixes.",

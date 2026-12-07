@@ -72,8 +72,7 @@ public sealed class BookOverride
     /// (as a rename is followed: a renamed file still fits). A file added, removed or replaced since: they don't (markers
     /// kept by file number would land on another file).
     /// </summary>
-    public ChapterEdit? ChaptersFor(Book book) =>
-        Chapters is { } c && c.Files.Count == book.Files.Count && c.Files.Select((k, i) => k?.Size == book.KeyAt(i)?.Size).All(same => same) ? c : null;
+    public ChapterEdit? ChaptersFor(Book book) => Chapters is { } c && c.Fits(book.FileKeys()) ? c : null;
 
     /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
     public BookOverride Copy()
@@ -100,6 +99,9 @@ public sealed class ChapterEdit
 
     [JsonIgnore]
     public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
+
+    /// <summary>Whether these are the files the chapters were set on: as many, in the same order, by size.</summary>
+    public bool Fits(IReadOnlyList<FileKey?> keys) => Files.Count == keys.Count && Files.Select((k, i) => k?.Size == keys[i]?.Size).All(same => same);
 
     public ChapterEdit Copy() => new()
     {

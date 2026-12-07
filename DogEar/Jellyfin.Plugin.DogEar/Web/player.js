@@ -2,8 +2,9 @@
  * DogEar's audio player, inside jellyfin-web. Injected by the server ahead of jellyfin-web's own scripts, with
  * audiobooks.js after it (see WebClientInjection).
  *
- * jellyfin-web loads every name in config.json's plugin list from window (the server adds "DogEarPlayer"), constructs it
- * with its parts (playbackManager, appHost, appSettings, toast...) and registers it. A plugin of type 'mediaplayer'
+ * jellyfin-web loads every name in config.json's plugin list from window (the server adds "DogEarPlayer"; when it's left
+ * out, the player adds itself), constructs it with its parts (playbackManager, appHost, appSettings, toast...) and
+ * registers it. A plugin of type 'mediaplayer'
  * becomes one of playbackManager's players, the way the Android app adds its own. Players are tried by priority, lowest
  * first: Jellyfin's own audio player is 1, the desktop app's mpv player 0, so this one (-0.5) plays what it says it can
  * (canPlayItem): audiobook files.
@@ -65,9 +66,106 @@
     };
     hub.boostAvailable = boostAvailable;
 
-    window.DogEarPlayer = function () {
+    var PLUGIN_NAME = 'DogEarPlayer';
+    var unwatch = noop; // takes the watch on plugin registrations off again (see "when jellyfin-web leaves it out")
+    window[PLUGIN_NAME] = function () {
+        hub.asked = true; // jellyfin-web has asked for the player: it's on the list
+        unwatch();
         return Promise.resolve(DogEarPlayer);
     };
+
+    // ---- when jellyfin-web leaves it out
+
+    // jellyfin-web makes the player only when config.json's plugin list names it (the server adds it there). When it
+    // can't read the file it takes the list built into its own script instead, and keeps that list for the page's life,
+    // with nothing but a console warning (webSettings.getConfig, for any failure of the request or of its JSON). Seen in
+    // the Android app: books then played in Jellyfin's own audio player, with nothing of DogEar's on Now Playing. So the
+    // player adds itself when it's left out. jellyfin-web's pluginManager is the object its 'registered' events are
+    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins (index.ts
+    // init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this one) a turn later
+    // (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is registered isn't on
+    // the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts. hub.added says why,
+    // for DogEar's diagnostics.
+    var LOOK_FOR_MS = 60000; // how long window.Events is looked for
+    lookForEvents();
+
+    // window.Events looked for now and once each script has run (a script's load event comes after it has run), as the
+    // Android app adds jellyfin-web's script to the page itself, whenever it's ready.
+    function lookForEvents() {
+        var stop = function () {
+            document.removeEventListener('load', look, true);
+        };
+        var look = function () {
+            var ev = window.Events;
+            if (hub.asked || hub.player) {
+                stop(); // on the list after all
+            } else if (ev && typeof ev.trigger === 'function') {
+                stop();
+                watchRegistrations(ev);
+            }
+        };
+        document.addEventListener('load', look, true);
+        setTimeout(stop, LOOK_FOR_MS);
+        look();
+    }
+
+    // Until the player is asked for, or the first plugin is registered.
+    function watchRegistrations(ev) {
+        var trigger = ev.trigger, done = false;
+        var watching = function (obj, type) {
+            if (!done && type === 'registered' && obj && typeof obj.loadPlugin === 'function') {
+                unwatch();
+                setTimeout(addTo, 0, obj);
+            }
+            return trigger.apply(this, arguments);
+        };
+        unwatch = function () {
+            done = true;
+            if (ev.trigger === watching) {
+                ev.trigger = trigger; // out of the way again, unless something has wrapped it since
+            }
+        };
+        ev.trigger = watching;
+    }
+
+    function addTo(pluginManager) {
+        if (hub.asked || hub.player) {
+            return;
+        }
+        hub.added = 'jellyfin-web\'s plugin list didn\'t name it';
+        readConfig(function (seen) {
+            hub.added += '; config.json read again: ' + seen;
+        });
+        new Promise(function (resolve) {
+            resolve(pluginManager.loadPlugin(PLUGIN_NAME));
+        }).catch(function (e) {
+            hub.added += '; adding it failed: ' + ((e && e.message) || e);
+        });
+    }
+
+    // config.json as this page gets it now, asked for the way jellyfin-web asks (fetchLocal: XMLHttpRequest, no-store):
+    // whether the server's answer names the player.
+    function readConfig(done) {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.onload = function () {
+                var text = xhr.responseText || '', said = ', not JSON (' + text.length + ' characters)';
+                try {
+                    var c = JSON.parse(text);
+                    said = c && Array.isArray(c.plugins) && c.plugins.indexOf(PLUGIN_NAME) >= 0 ? ', names it' : ', doesn\'t name it';
+                } catch (e) { /* not JSON */ }
+                done(xhr.status + said);
+            };
+            xhr.onerror = function () {
+                done('failed');
+            };
+            xhr.open('GET', 'config.json');
+            xhr.setRequestHeader('Cache-Control', 'no-store');
+            xhr.send(null);
+        } catch (e) {
+            done('failed (' + ((e && e.message) || e) + ')');
+        }
+    }
 
     function audioContextClass() {
         return window.AudioContext || window.webkitAudioContext || null;
@@ -87,6 +185,10 @@
     function noop() {}
 
     function DogEarPlayer(deps) {
+        if (hub.player) {
+            // Made once a page: asked for again, the one there is the answer (pluginManager then skips it: same id).
+            return hub.player;
+        }
         var self = this;
         var events = deps.events;
         var appHost = deps.appHost;
@@ -271,6 +373,13 @@
                 log('end during a stream change'); // the new stream follows (see "a stop during a stream change")
                 return;
             }
+            if (waitsForSeek('end', function () {
+                if (el.ended) {
+                    ended();
+                }
+            })) {
+                return; // nor before that, while a seek's new stream is on its way (see "where a seek lands")
+            }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
             // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured.
             var full = direct() && elementSeconds()
@@ -337,6 +446,13 @@
                     failStart(code);
                 }
                 return;
+            }
+            if (waitsForSeek('error', function () {
+                if (el.error) {
+                    onError();
+                }
+            })) {
+                return; // the old stream's, while a seek's new stream is on its way (see "where a seek lands")
             }
             log('error', { code: code, msg: el.error && el.error.message });
             fire('error', [{ type: code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED' }]);
@@ -414,7 +530,8 @@
         // playbackManager.seek (watchSeeks) and, where the element can seek, on to currentTime(ms). DogEar hears of
         // each as it lands (hub.seeked: from where, to where, in ticks). One that hasn't landed in 15 s is late (the
         // server is slow, or jellyfin-web got no stream): the player is where its stream is meanwhile, and the seek
-        // still lands should its stream come.
+        // still lands should its stream come. While a new stream is on its way, the old one running out or failing is
+        // no end of the file, nor an error (waitsForSeek).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
 
@@ -443,6 +560,28 @@
                     setTimeout(function () { throw e; }, 0);
                 }
             }
+        }
+
+        // Whether the old stream's end or error (what) waits for a seek's new stream. jellyfin-web sets isChangingStream
+        // only once the server has answered for the new stream, so the old one can run out or fail before that (a seek
+        // back from near the end, a slow server, the old transcode stopped), at the file's end or cut short: none of
+        // it is the file's end, nor an error to retry from the old place (jellyfin-web's retry would start where the old
+        // stream is, and could replace the seek). The new stream follows, and its play() lands the seek. Should none
+        // come before the seek is late (no answer, or one jellyfin-web only shows as an error), again() looks at the
+        // element then, as the old stream left it; a stream coming after that finds the file stopped (staleChange). A
+        // Stop meanwhile is heard as ever. The element's own seek brings no new stream: run past the end, it is the end.
+        function waitsForSeek(what, again) {
+            var s = seekOnItsWay(), held = opts;
+            if (!s || s.element) {
+                return false;
+            }
+            log(what + ' before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+            setTimeout(function () {
+                if (opts === held) {
+                    again();
+                }
+            }, s.at + SEEK_LANDS_MS - Date.now());
+            return true;
         }
 
         // jellyfin-web's seeks for this player (playbackManager.seek: the one it names, else the current one), from its
