@@ -57,7 +57,10 @@
  * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
- * PlaylistItemId, given as the queue is set) return nothing.
+ * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
+ * playqueuemanager.js's: getPlaylist (a promise of a copy), getCurrentPlaylistIndex, setRepeatMode and getRepeatMode
+ * (RepeatOne plays the entry again, RepeatAll goes round; a new queue or its reset sets RepeatNone), queue and queueNext
+ * (Add to queue, Play next: with the items given, at the end or after the entry playing).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -585,6 +588,7 @@ function makePlaybackManager(window, player, options) {
         playbackInfos: [], profiles: [], percentSeeks: [], msSeeks: [], playlist: [], index: -1, videoPlays: [], jellyfinPlays: [], failedPlays: []
     };
     let playlistItems = 0;
+    let repeatMode = 'RepeatNone';
     // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
     // a fresh page has no such property until then.
     function setCurrent(p) {
@@ -819,8 +823,7 @@ function makePlaybackManager(window, player, options) {
             report('stopped', state, null, 'stopped');
         }
         if (!nextItem) {
-            pm.playlist = [];
-            pm.index = -1;
+            resetQueue();
         }
         Events.trigger(player, 'playbackstop', [state]);
         pm.stops.push(info);
@@ -913,10 +916,18 @@ function makePlaybackManager(window, player, options) {
         });
     }
 
-    // ---- the queue (repeat off)
+    // ---- the queue (playqueuemanager.js)
     function nextItemInfo() {
-        const i = pm.index + 1;
-        return pm.playlist[i] ? { item: pm.playlist[i], index: i } : null;
+        let i = repeatMode === 'RepeatOne' ? pm.index : pm.index + 1;
+        if (repeatMode === 'RepeatAll' && i >= pm.playlist.length) {
+            i = 0;
+        }
+        return i >= 0 && pm.playlist[i] ? { item: pm.playlist[i], index: i } : null;
+    }
+    function resetQueue() {
+        pm.playlist = [];
+        pm.index = -1;
+        repeatMode = 'RepeatNone';
     }
 
     // ---- what the rest of jellyfin-web calls
@@ -961,8 +972,7 @@ function makePlaybackManager(window, player, options) {
             const nextItem = playNextAfterEnded ? nextItemInfo() : null;
             const info = { player: own, state: {}, nextItem: nextItem ? nextItem.item : null, nextMediaType: nextItem ? nextItem.item.MediaType : null };
             if (!nextItem) {
-                pm.playlist = [];
-                pm.index = -1;
+                resetQueue();
             }
             pm.stops.push(info);
             Events.trigger(pm, 'playbackstop', [info]);
@@ -998,12 +1008,14 @@ function makePlaybackManager(window, player, options) {
         own.stopped();
     };
 
+    const entries = items => items.forEach(item => {
+        item.PlaylistItemId = item.PlaylistItemId || 'playlistItem' + (playlistItems++);
+    });
     function setPlaylist(items, index) {
-        items.forEach(item => {
-            item.PlaylistItemId = item.PlaylistItemId || 'playlistItem' + (playlistItems++);
-        });
+        entries(items);
         pm.playlist = items;
         pm.index = index;
+        repeatMode = 'RepeatNone'; // as playQueueManager.setPlaylist
     }
     pm.play = function (o) {
         const items = (o.items || o.ids.map(id => (options.library || {})[id])).slice();
@@ -1018,6 +1030,24 @@ function makePlaybackManager(window, player, options) {
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
         return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
+    // queue and queueNext (Add to queue, Play next), with the items given (jellyfin-web fetches them by id first): at the
+    // queue's end, or after the entry playing; with nothing playing, a play.
+    function enqueue(o, p, next) {
+        if (!(p || current)) {
+            return pm.play(o);
+        }
+        const items = o.items.slice();
+        entries(items);
+        pm.playlist.splice(next && pm.index >= 0 ? pm.index + 1 : pm.playlist.length, 0, ...items);
+        Events.trigger(p || current, 'playlistitemadd');
+        return window.Promise.resolve();
+    }
+    pm.queue = (o, p) => enqueue(o, p, false);
+    pm.queueNext = (o, p) => enqueue(o, p, true);
+    pm.getPlaylist = () => window.Promise.resolve(pm.playlist.slice());
+    pm.getCurrentPlaylistIndex = () => pm.index;
+    pm.getRepeatMode = () => repeatMode;
+    pm.setRepeatMode = function (value) { repeatMode = value; };
     pm.nextTrack = function () {
         const next = nextItemInfo();
         if (next) {

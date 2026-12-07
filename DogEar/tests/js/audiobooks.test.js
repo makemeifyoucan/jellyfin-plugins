@@ -148,6 +148,8 @@ async function setup(hash, overrides) {
     delete extra.__items;
     const moreDeps = extra.__deps; // more of what jellyfin-web hands its plugins
     delete extra.__deps;
+    const morePm = extra.__pm; // more of the playbackManager's options (fake-jellyfin.js: jellyfinPlayer, Jellyfin's own player)
+    delete extra.__pm;
     Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
     Object.assign(routes, extra);
     const parse = url => {
@@ -235,7 +237,7 @@ async function setup(hash, overrides) {
     }
     w.eval(script);
     // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
-    const pmOptions = { errorDelay: 0, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) };
+    const pmOptions = Object.assign({ errorDelay: 0, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) }, morePm);
     let pm = null, player = null, deps = null;
     if (!noPlayer) {
         const Player = await w.DogEarPlayer();
@@ -3455,6 +3457,140 @@ function jellyfinBar(w, pm, player) {
         check('another book queued after the book: its end marks it finished (once), the next book of the series isn\'t started', finishedOnly(t), outcome(t));
         check('...and the queued book plays on DogEar\'s player, followed', followed(), t.hub.item() && t.hub.item().Id);
         t.w.close();
+    }
+
+    // ---------------- ... known before the book's end: with its end credits skipped (the default) the book ends where
+    // they start, inside DogEar, before Jellyfin's queue goes on. An item queued after the book plays from there instead
+    // of the next book of the series (the book marked finished, no Stop), on whichever player Jellyfin picks for it,
+    // past the book's files still to come; and Up next doesn't count down to the next book while it is queued. The
+    // credits book plays 20 s before its end credits (at), and an item is added to Jellyfin's queue as it plays (add:
+    // ids, how: 'queue' for Add to queue or 'queueNext' for Play next; a song, by default, which Jellyfin's own player
+    // plays).
+    const SONG = 'ffff0000ffff0000ffff0000ffff0000';
+    const queuedDuring = async (opts = {}) => {
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, opts.routes || {}, { __pm: { jellyfinPlayer: true } },
+            opts.cfg ? { __cfg: Object.assign({}, CFG16, opts.cfg) } : {}));
+        t.a = await addAudio(t.w, opts.file || CRED, opts.at != null ? opts.at : 28 * 60 - 20);
+        await wait(300);
+        await t.pm[opts.how || 'queue']({ items: (opts.add || [SONG]).map(t.itemFor) });
+        return t;
+    };
+    const songPlays = t => t.pm.jellyfinPlays.join() === SONG;
+    const atEnd = t => ({ finished: finished(t.calls), next: nextStarted(t.calls), stop: stopSent(t.calls, t.pm), song: t.pm.jellyfinPlays, item: t.hub.item() && t.hub.item().Id,
+        at: stoppedAt(t.pm) / TICKS, upNext: !!upNextShown(t.doc) });
+    {
+        const t = await queuedDuring();
+        await seekTo(t.w, t.a, 28 * 60 - 6); // Up next's window
+        check('a song queued after the book (Add to queue), end credits skipped: Up next doesn\'t count down to the next book', !upNextShown(t.doc), atEnd(t));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3, () => songPlays(t)); // their start, the moment the player looks
+        check('...at their start the book is finished (once), and Jellyfin\'s queue goes on to the song in Jellyfin\'s own player: no next book, no Stop',
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
+        check('...the credits not played, the book no longer shown as playing', !t.hub.item() && stoppedAt(t.pm) < 28 * MIN && !t.doc.querySelector('.nowPlayingBarInfoContainer').title, atEnd(t));
+        t.w.close();
+    }
+    {
+        // Another book's file (Play next): DogEar's player plays it, and DogEar follows it.
+        const t = await queuedDuring({ add: [multiFiles[0].ItemId], how: 'queueNext' });
+        const followed = () => t.hub.item() && t.hub.item().Id === multiFiles[0].ItemId && t.doc.querySelector('.nowPlayingBarInfoContainer').title === 'Open the audiobook player'
+            && t.calls.some(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book2');
+        await seekTo(t.w, t.a, 28 * 60 - 0.3, followed);
+        await waitFor(followed);
+        check('another book queued after the book (Play next), end credits skipped: at their start the book is finished (once), that book plays on DogEar\'s player, followed; no next book, no Stop',
+            followed() && finished(t.calls) === 1 && allFinished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
+        t.w.close();
+    }
+    {
+        // End credits in a file of their own: the book ends in the file before it, where Jellyfin's queue has the
+        // credits' file next. The queue goes on to the song after it, the credits' file not played.
+        const ids = ['dddd0001', 'dddd0002', 'dddd0003'].map(p => p + '000000000000000000000000');
+        const split = Object.assign({}, credits, {
+            Book: Object.assign({}, credits.Book, { DurationTicks: 15 * MIN, FileCount: 3 }),
+            Files: ids.map((id, i) => ({ Index: i, ItemId: id, Name: ['Part 1', 'Part 2', 'End Credits'][i], RuntimeTicks: 5 * MIN, BookStartTicks: i * 5 * MIN })),
+            Chapters: ids.map((id, i) => ({ Index: i, Title: ['Part 1', 'Part 2', 'End Credits'][i], FileIndex: i, ItemId: id, StartTicks: 0, BookStartTicks: i * 5 * MIN, DurationTicks: 5 * MIN, IsCredits: i === 2 }))
+        });
+        const routes = { 'Audiobooks/Books/book5': split };
+        ids.forEach(id => { routes['Audiobooks/Resolve/' + id] = split.Book; });
+        const t = await queuedDuring({ routes, file: ids[1], at: 4 * 60 });
+        const queued = t.pm.playlist.map(i => i.Id).join() === [...ids, SONG].join();
+        await seekTo(t.w, t.a, 5 * 60 - 0.3, () => songPlays(t)); // Part 2's end, where the end credits start
+        check('end credits in a file of their own, a song queued after the book: the book ends at Part 2\'s end (finished once, no next book, no Stop), and Jellyfin\'s queue goes on to the song',
+            queued && songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), Object.assign({ queued }, atEnd(t)));
+        check('...past the credits\' file, which isn\'t played', !t.pm.streamInfos.some(si => si.item.Id === ids[2]), t.pm.streamInfos.map(si => si.item.Id));
+        t.w.close();
+    }
+    {
+        // Kept: end credits that play (credits skipping off) play with an item queued; the book's end is Jellyfin's stop
+        // at the end of its last file, which goes on to the song itself. Up next shows nothing in the book's last seconds.
+        const t = await queuedDuring({ cfg: PLAY_CREDITS });
+        await seekTo(t.w, t.a, 28 * 60 + 1);
+        check('a song queued after the book, end credits played: they play (not finished, no Stop, no song yet)', t.a.currentTime === 28 * 60 + 1 && !finished(t.calls)
+            && !stopSent(t.calls, t.pm) && !t.pm.jellyfinPlays.length, atEnd(t));
+        await seekTo(t.w, t.a, 30 * 60 - 6);
+        check('...Up next doesn\'t count down to the next book in the book\'s last seconds', !upNextShown(t.doc), atEnd(t));
+        await playToEnd(t.w, t.a);
+        await waitFor(() => songPlays(t));
+        check('...and at the book\'s end Jellyfin\'s queue goes on to the song: the book finished (once), no next book, no Stop', songPlays(t) && finished(t.calls) === 1
+            && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
+        t.w.close();
+    }
+    {
+        // Jellyfin's queue on repeat all goes round after the book's last file, to a song before the book.
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true } }));
+        await t.pm.play({ items: [t.itemFor(SONG), t.itemFor(CRED)], startIndex: 1, startPositionTicks: (28 * 60 - 20) * TICKS });
+        await turns();
+        t.a = t.hub.element();
+        await wait(300);
+        t.pm.setRepeatMode('RepeatAll');
+        await seekTo(t.w, t.a, 28 * 60 - 0.3, () => songPlays(t));
+        check('repeat all, a song before the book in Jellyfin\'s queue: at the skipped end credits the queue goes round to it (finished once, no next book, no Stop)', songPlays(t)
+            && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
+        t.w.close();
+    }
+    {
+        // On repeat one Jellyfin's queue plays the book's file again, not the song after it: as with nothing queued after
+        // the book, Up next counts down and the next book of the series starts.
+        const t = await queuedDuring();
+        t.pm.setRepeatMode('RepeatOne');
+        await seekTo(t.w, t.a, 28 * 60 - 6, () => !!upNextShown(t.doc));
+        const counted = !!upNextShown(t.doc);
+        await seekTo(t.w, t.a, 28 * 60 - 0.3, () => nextStarted(t.calls) === 1);
+        check('repeat one, a song after the book: Up next counts down, and at the skipped end credits the next book starts (finished once, no song)', counted && finished(t.calls) === 1
+            && nextStarted(t.calls) === 1 && !t.pm.jellyfinPlays.length, Object.assign({ counted }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // Kept: Next into skipped end credits while a start of another book is on its way (its play replaces Jellyfin's
+        // queue with that book's files): as with nothing queued, finished with no Stop, and that book plays, not the song.
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true }, __cfg: Object.assign({}, CFG16, { AutoPlayNextInSeries: false }),
+            __play: plan => new Promise(resolve => setTimeout(() => resolve(plan), 600)) }));
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(300);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click(); // the server answers in 0.6 s
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(1500);
+        const item = t.hub.item() && t.hub.item().Id;
+        check('next chapter into skipped end credits while another book\'s start is on its way, a song queued after the book: finished, no Stop, that book plays, not the song',
+            finished(t.calls) === 1 && !stopSent(t.calls, t.pm) && multiFiles.some(f => f.ItemId === item) && !t.pm.jellyfinPlays.length, atEnd(t));
+        t.w.close();
+    }
+    {
+        // Kept: on a device that controls another, Jellyfin's queue is that device's (its remote player hands it over):
+        // Next into the skipped end credits ends the book there as before, and this device doesn't move the queue.
+        const { A, B, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        A.pm.playlist = [A.itemFor(CRED), A.itemFor(SONG)].map((item, i) => Object.assign(item, { PlaylistItemId: 'there' + i }));
+        A.pm.index = 0;
+        let moved = 0;
+        const move = A.pm.setCurrentPlaylistItem;
+        A.pm.setCurrentPlaylistItem = function () { moved++; return move.apply(this, arguments); };
+        A.q('[data-act="next"]').click();
+        await waitFor(() => finished(B.calls) !== 0 && stopSent(B.calls, B.pm), 3000);
+        check('a device that controls another, a song after the book in the queue it sees: Next into skipped end credits ends the book there as before (finished, stopped), the queue not moved',
+            finished(B.calls) === 1 && stopSent(B.calls, B.pm) && moved === 0, { finished: finished(B.calls), stop: stopSent(B.calls, B.pm), moved });
+        close();
     }
 
     // ---------------- a book of several files with chapters inside them (two parts, two chapters each): between its files

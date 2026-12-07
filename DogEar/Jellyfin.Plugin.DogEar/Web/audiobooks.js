@@ -631,8 +631,9 @@
     // the end of the queue, an error, or something DogEar's player doesn't play) is the book's stop, handled at once,
     // with what the player said of the file's end just before it stopped (onFileEnded). Either way, when what plays
     // next isn't one of the book's files (queuedAfter), the book's end only marks it finished: that item follows it,
-    // not the next book of the series. (When another player takes the next item, jellyfin-web sends this stop again as
-    // it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
+    // not the next book of the series (a book that ends at its skipped end credits, before this stop, has the queue go
+    // on to that item itself: creditsEnd). (When another player takes the next item, jellyfin-web sends this stop again
+    // as it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
         var events = jellyfin('events') || window.Events;
         if (!events) {
@@ -647,7 +648,7 @@
             if (player && info && info.player && info.player !== player) {
                 return; // another player's (a video, music, a cast)
             }
-            var queued = queuedAfter(info);
+            var queued = queuedAfter(info && info.nextItem);
             if (!nextHere(info)) {
                 onStopped(queued);
             } else if (queued && bookOver()) {
@@ -664,14 +665,42 @@
         return next && next.Id && (!player || player.canPlayItem(next)) ? next : null;
     }
 
-    // Whether what Jellyfin plays next, as its stop names it, isn't one of the book's files: an item added to its queue
-    // by hand (Add to queue, Play next; DogEar's own Play queues only the book's files), or one started in the book's
-    // place. A video, music or another book, it follows the book whichever player takes it (a video only when the user
-    // has Jellyfin play the next episode automatically; otherwise Jellyfin stops there, and so does DogEar: what comes
-    // after the book was the user's choice).
-    function queuedAfter(info) {
-        var next = info && info.nextItem;
+    // Whether an item Jellyfin plays next (as its stop names it, or an entry of its queue) isn't one of the book's
+    // files: an item added to its queue by hand (Add to queue, Play next; DogEar's own Play queues only the book's
+    // files), or one started in the book's place. A video, music or another book, it follows the book whichever player
+    // takes it (at the stop, a video only when the user has Jellyfin play the next episode automatically; otherwise
+    // Jellyfin stops there, and so does DogEar: what comes after the book was the user's choice).
+    function queuedAfter(next) {
         return !!(next && next.Id && fileIndexOf(normId(next.Id)) < 0);
+    }
+
+    // What Jellyfin's queue on this device plays after the book, once the book's files still to come have played: the
+    // first entry after the one playing that isn't one of them (queuedAfter), in the order its queue goes on
+    // (playqueuemanager.js, getNextItemInfo: the queue's order, shuffled or not, round to its start on repeat all;
+    // repeat one plays the file again), or null. jellyfin-web keeps the queue of DogEar's player itself, and hands over
+    // a copy of it as a promise (getPlaylist), settled at once. Read only at the moments it matters (upNextFree,
+    // creditsEnd).
+    function queuedAfterBook() {
+        var pm = localPlayer();
+        if (!pm || typeof pm.getPlaylist !== 'function' || typeof pm.getCurrentPlaylistIndex !== 'function') {
+            return Promise.resolve(null);
+        }
+        var at = pm.getCurrentPlaylistIndex();
+        var repeat = typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
+        return Promise.resolve(pm.getPlaylist()).then(function (list) {
+            for (var n = 1; list && repeat !== 'RepeatOne' && n <= list.length; n++) {
+                if (at + n >= list.length && repeat !== 'RepeatAll') {
+                    break;
+                }
+                var entry = list[(at + n) % list.length];
+                if (queuedAfter(entry)) {
+                    return entry;
+                }
+            }
+            return null;
+        }, function () {
+            return null;
+        });
     }
 
     function scheduleWake() {
@@ -990,8 +1019,10 @@
     }
 
     // Credits skipped, and "Up next" in the book's last seconds. While credits are skipped the book ends where its end
-    // credits start: it is marked finished there, then the next book starts or playback stops. Otherwise it ends with
-    // its last file, end credits included (the stop there, onStopped).
+    // credits start: it is marked finished there, then what Jellyfin's queue has after it plays, or the next book
+    // starts, or playback stops (creditsEnd). Otherwise it ends with its last file, end credits included (the stop
+    // there, onStopped). Up next counts down to the next book only while nothing else is queued after the book
+    // (upNextFree).
     function checkCreditsAndUpNext() {
         var d = state.detail;
         if (!d) {
@@ -1008,10 +1039,11 @@
             if (state.upNextCancelled === d.Book.Id) {
                 state.upNextCancelled = null;
             }
+            upNextQueue = null; // read again for the next countdown
         }
 
         var next = autoNext(d);
-        if (next && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext) {
+        if (next && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext && upNextFree(d)) {
             showUpNext(next, Math.max(1, Math.ceil((m.end - pos) / rate() / TICKS)));
         } else {
             hideUpNext();
@@ -1021,7 +1053,7 @@
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             goChapter(to, true); // opening credits: on to the first real chapter
         } else if (credits && pos >= m.finish) {
-            bookEnded(); // the end credits: the book is over
+            creditsEnd(d); // the end credits: the book is over
         }
     }
 
@@ -1042,12 +1074,59 @@
         return cfg.AutoPlayNextInSeries && d.NextBook && state.upNextCancelled !== d.Book.Id ? d.NextBook : null;
     }
 
+    // Jellyfin's queue as Up next read it (upNextFree): {book, entry}, entry undefined until the read is in.
+    var upNextQueue = null;
+
+    // Whether Up next may count down to the next book of the series: nothing but the book's files is queued after the
+    // book in Jellyfin's queue (an item queued there plays instead at the book's end: creditsEnd, hookPlaybackEvents;
+    // Up next then shows nothing). Read once as the countdown would start, and again after a seek back before it: no
+    // countdown until the answer is in, a moment later.
+    function upNextFree(d) {
+        if (!upNextQueue || upNextQueue.book !== d.Book.Id) {
+            var read = upNextQueue = { book: d.Book.Id };
+            queuedAfterBook().then(function (entry) {
+                read.entry = entry;
+                tickSoon();
+            });
+        }
+        return upNextQueue.entry === null;
+    }
+
+    // The book's end at its skipped end credits: their start reached (checkCreditsAndUpNext), Next into them
+    // (nextChapter), a seek into them in another file (seekBook). When Jellyfin's queue on this device has an item
+    // after the book that isn't one of its files (queuedAfterBook: Add to queue, Play next), that item follows the
+    // book, as at the end of its last file (hookPlaybackEvents): the book is only marked finished, and the queue goes
+    // on to that entry, past the book's files still to come (the credits' own file), on whichever player Jellyfin picks
+    // for it. Otherwise the next book of the series starts, or playback stops (bookEnded). The queue is read only where
+    // the book plays here (on a device controlled from here it is that device's), and not while a start DogEar asked
+    // for is on its way (planPending: it replaces Jellyfin's queue with its book's files).
+    function creditsEnd(d) {
+        if (state.endHandledFor === d.Book.Id) {
+            return;
+        }
+        if (remoteOn() || planPending() || fileIndexOf(playingId()) < 0) {
+            bookEnded();
+            return;
+        }
+        var pm = localPlayer();
+        queuedAfterBook().then(function (entry) {
+            if (state.detail !== d || state.endHandledFor === d.Book.Id) {
+                return; // ended meanwhile, or another book is loaded
+            }
+            bookEnded(!!entry);
+            if (entry) {
+                pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+            }
+        });
+    }
+
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. If it still plays (at the end credits, not at
     // its stop: onStopped), with no next book, playback stops there, unless a start of another book is on its way (it
-    // replaces the book, and a Stop would stop it too). queued: at its stop, Jellyfin goes on to an item that isn't one
-    // of its files (queuedAfter), which plays instead: the book is only marked finished. (The server doesn't let
-    // Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
+    // replaces the book, and a Stop would stop it too). queued: Jellyfin's queue goes on to an item that isn't one of
+    // its files (queuedAfter), at its stop or at its skipped end credits (creditsEnd), which plays instead: the book is
+    // only marked finished. (The server doesn't let Jellyfin's stop report that follows reopen it, see
+    // BookService.JustFinished.)
     function bookEnded(queued) {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
@@ -1436,7 +1515,8 @@
         if (f && !planPlaced() && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits) {
-            bookEnded(); // skipped end credits in another file: a start there would play them until the first look
+            // Skipped end credits in another file: a start there would play them until the first look.
+            creditsEnd(state.detail);
         } else {
             playBook(state.detail.Book.Id, { bookPositionTicks: targetBookTicks });
         }
@@ -1536,7 +1616,7 @@
             if (remoteDogEar()) {
                 seekBook(credits);
             } else {
-                bookEnded();
+                creditsEnd(d);
             }
         } else if (next) {
             goChapter(next.Index);
