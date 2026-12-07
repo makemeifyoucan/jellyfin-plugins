@@ -1681,10 +1681,11 @@ IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Of((m, _)
     ? new LocalPlugin("/plugins/Web Client Fixes_0.22.2.1", true, new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.22.2.1" }) { Instance = running() }
     : null);
 var changing = Fake<IPluginManager>.Of((_, _) => throw new InvalidOperationException("Collection was modified"));
-Check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't tell with no manager, no plugin, no instance yet, or its list changing",
-    Plugin.IsCurrentCopy(Manager(() => notRunning), notRunning) == true && Plugin.IsCurrentCopy(Manager(() => anotherRunning), notRunning) == false
-    && Plugin.IsCurrentCopy(null, notRunning) is null && Plugin.IsCurrentCopy(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null
-    && Plugin.IsCurrentCopy(Manager(() => null), notRunning) is null && Plugin.IsCurrentCopy(changing, notRunning) is null);
+bool? IsCurrentIn(IPluginManager manager, IPlugin self) => Plugin.IsCurrentCopy(Plugin.RunningCopy(manager), self);
+Check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't tell with no plugin, no instance yet, or its list changing",
+    IsCurrentIn(Manager(() => notRunning), notRunning) == true && IsCurrentIn(Manager(() => anotherRunning), notRunning) == false
+    && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null && IsCurrentIn(Manager(() => null), notRunning) is null
+    && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, notRunning) is null);
 Check("copies: a plugin alone (no instance: these tests) never stands aside", !Plugin.StandsAside);
 
 var copiesDir = Directory.CreateTempSubdirectory().FullName;

@@ -26,7 +26,9 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// (the settings page and its API use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>):
 /// it passes every request on untouched, its services do nothing, and it never asks Jellyfin for its settings, which
 /// Jellyfin would read with the first copy's serializer (it keeps one per type name) and, failing, write over the
-/// settings file with nothing. The plugin manager gives the first copy loaded, the older one, so the newer copy, the one
+/// settings file with nothing. <see cref="Config"/> gives that copy every switch off, which is what stands aside
+/// everything a switch gates; only what no switch gates looks at <see cref="StandsAside"/> itself (the controller, the
+/// page edit's compression, the hosted services). The plugin manager gives the first copy loaded, the older one, so the newer copy, the one
 /// that ran before the older version was installed, is the one that stands aside: from this version on, installing an
 /// older one over it is safe.
 /// </remarks>
@@ -41,15 +43,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     // What a copy that stands aside reads: every switch off, so nothing it might still look at acts.
     private static readonly PluginConfiguration Off = PluginConfiguration.AllOff();
 
-    private readonly IPluginManager? _plugins;
-    private readonly ILogger? _logger;
+    private readonly IPluginManager _plugins;
+    private readonly ILogger _logger;
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
 
     // The settings as this copy read them itself, after Jellyfin couldn't; dropped when they are saved.
     private PluginConfiguration? _fallback;
-    private int _loadFailed;
 
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IPluginManager pluginManager, ILogger<Plugin> logger)
         : base(applicationPaths, xmlSerializer)
@@ -78,53 +79,23 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override string Description => "Works around bugs in Jellyfin's web client and Android app until Jellyfin fixes them.";
 
     /// <summary>
-    /// Gets a value indicating whether this is the copy of the plugin that Jellyfin's plugin manager gives for its id.
-    /// Worked out at the first look once Jellyfin has created the plugins, then kept: a request costs one field read.
+    /// The plugin Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the first loaded copy, as Jellyfin's own
+    /// settings API finds it); null while its list changes as it is read (an install). Pure, for tests.
     /// </summary>
-    public bool IsCurrent
-    {
-        get
-        {
-            var known = Volatile.Read(ref _copy);
-            if (known != 0)
-            {
-                return known == 1;
-            }
-
-            var current = IsCurrentCopy(_plugins, this);
-            if (current is null)
-            {
-                return true; // can't tell yet: act, as a plugin alone does
-            }
-
-            if (Interlocked.CompareExchange(ref _copy, current.Value ? 1 : 2, 0) == 0 && !current.Value)
-            {
-                _logger?.LogWarning(
-                    "Web Client Fixes {Version} stands aside: Jellyfin runs Web Client Fixes {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
-                    Version,
-                    RunningVersion(_plugins));
-            }
-
-            return current.Value;
-        }
-    }
-
-    /// <summary>
-    /// Whether <paramref name="self"/> is the plugin instance Jellyfin's plugin manager gives for <see cref="PluginGuid"/>
-    /// (the first loaded copy, as Jellyfin's own settings API finds it); null when it can't tell: no plugin manager, no
-    /// loaded copy, or its list changing as it is read (an install). Pure, for tests.
-    /// </summary>
-    public static bool? IsCurrentCopy(IPluginManager? plugins, IPlugin self)
+    public static LocalPlugin? RunningCopy(IPluginManager plugins)
     {
         try
         {
-            return plugins?.GetPlugin(PluginGuid)?.Instance is { } running ? ReferenceEquals(running, self) : null;
+            return plugins.GetPlugin(PluginGuid);
         }
         catch (Exception)
         {
             return null; // read again at the next look
         }
     }
+
+    /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
+    public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
 
     public IEnumerable<PluginPageInfo> GetPages()
     {
@@ -142,15 +113,33 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         };
     }
 
-    private static string? RunningVersion(IPluginManager? plugins)
+    // Whether this is the copy of the plugin that Jellyfin's plugin manager gives for its id. Worked out at the first look
+    // once Jellyfin has created the plugins, then kept: a request costs one field read.
+    private bool IsCurrent
     {
-        try
+        get
         {
-            return plugins?.GetPlugin(PluginGuid)?.Version.ToString();
-        }
-        catch (Exception)
-        {
-            return null;
+            var known = Volatile.Read(ref _copy);
+            if (known != 0)
+            {
+                return known == 1;
+            }
+
+            var running = RunningCopy(_plugins);
+            if (IsCurrentCopy(running, this) is not { } current)
+            {
+                return true; // can't tell yet: act, as a plugin alone does
+            }
+
+            if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
+            {
+                _logger.LogWarning(
+                    "Web Client Fixes {Version} stands aside: Jellyfin runs Web Client Fixes {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
+                    Version,
+                    running!.Version);
+            }
+
+            return current;
         }
     }
 
@@ -178,14 +167,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 // Jellyfin couldn't read them (with two copies loaded: another copy's settings type), and asking again would
                 // fail again on every request, writing the file each time: read here once, until the settings are saved.
                 var read = ReadSettingsFile();
-                fallback = read ?? new PluginConfiguration();
-                _fallback = fallback;
-                if (Interlocked.Exchange(ref _loadFailed, 1) == 0)
+                if (Interlocked.CompareExchange(ref _fallback, read ?? new PluginConfiguration(), null) is null)
                 {
-                    _logger?.LogError(ex, "Web Client Fixes: Jellyfin couldn't read the settings; using {What} until they are saved", read is null ? "the defaults" : "the settings file as the plugin reads it");
+                    _logger.LogError(ex, "Web Client Fixes: Jellyfin couldn't read the settings; using {What} until they are saved", read is null ? "the defaults" : "the settings file as the plugin reads it");
                 }
 
-                return fallback;
+                return _fallback!;
             }
         }
     }

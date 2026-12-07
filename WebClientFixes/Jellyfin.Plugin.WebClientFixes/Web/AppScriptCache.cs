@@ -103,9 +103,8 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
     private static Task Watch(HttpContext context, RequestDelegate next)
     {
         var request = context.Request;
-        // Most of Jellyfin's API GETs have a query: only a script's path is looked at further. A copy of this plugin that
-        // stands aside for another Jellyfin runs passes every request on untouched.
-        if (Plugin.StandsAside || !Plugin.Config.FixAppScriptCache || !HttpMethods.IsGet(request.Method) || !request.QueryString.HasValue
+        // Most of Jellyfin's API GETs have a query: only a script's path is looked at further.
+        if (!Plugin.Config.FixAppScriptCache || !HttpMethods.IsGet(request.Method) || !request.QueryString.HasValue
             || request.Path.Value?.EndsWith(".bundle.js", StringComparison.OrdinalIgnoreCase) != true)
         {
             return next(context);

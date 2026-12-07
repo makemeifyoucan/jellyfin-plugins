@@ -4678,7 +4678,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const s = await setup(query, { hash: '#/queue', events: jellyfinEvents(), before: opts.before });
         const { w, doc } = s;
         s.toggles = 0;
-        s.pm = Object.create({ playPause() { s.toggles++; }, play() { return Promise.resolve(); }, getCurrentPlayer() { return null; }, getPlayerState() { return {}; } });
+        s.pm = Object.create(fakePm({ playPause() { s.toggles++; } })); // playPause on the prototype, as on PlaybackManager's
         if (opts.pm !== false) { w.Events.on(s.pm, 'playbackstart', () => {}); } // jellyfin-web subscribing to its events
         doc.body.innerHTML = '<div class="mainAnimatedPages skinBody">' +
             '<div id="indexPage" data-role="page" class="page homePage libraryPage hide"></div>' +

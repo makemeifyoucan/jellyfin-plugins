@@ -3845,7 +3845,7 @@
     // space. Phones' on-screen keyboards mostly send keyCode 229, which the page doesn't take.
     // Here a space (keyCode 32, without Ctrl, Alt or Meta) pressed in a field that a space types in or ticks (an input
     // other than a slider, a colour or file picker or a button, a textarea, a select, editable text), while Now Playing
-    // is the page shown (its .nowPlayingPage without jellyfin-web's `hide`: the page's listener is there), stops at the
+    // is the page shown (its #nowPlayingPage without jellyfin-web's `hide`: the page's listener is there), stops at the
     // root element as it bubbles, short of the document's listeners: it types or ticks as ever, nothing cancels it,
     // nothing plays or pauses. On the page itself, its sliders and its buttons the space bar stays play/pause, as
     // Jellyfin means it. A space whose propagation another listener on the root element stopped first (another plugin's,
@@ -3862,7 +3862,6 @@
     // on Tizen, where a copy would tick one and the space after it untick it; a space there tells nothing.
     var SPACE_NOT_TYPED = /^(range|button|submit|reset|image|color|file)$/;
     var SPACE_TICKS = /^(checkbox|radio)$/;
-    var queuePm = null;     // playbackManager, while checking or watching: its playPause is the recorder's while a copy goes
     var spaceCopy = null;   // a check's copy of a space, while it goes
     var spaceTaken = {}, spaceLeft = {}; // a kind of field -> Jellyfin took the copy on this page; left it alone, when
 
@@ -3884,9 +3883,10 @@
         return words + (t.id ? ' (#' + t.id + ')' : '');
     }
 
-    // Now Playing is the page shown: jellyfin-web hides every other page it keeps with `hide`.
+    // Now Playing is the page shown: jellyfin-web hides every other page it keeps with `hide`. One selector, ending in the
+    // page's id, which browsers look up rather than walk the page for.
     function nowPlayingShown() {
-        return !!document.querySelector('.nowPlayingPage:not(.hide), #nowPlayingPage:not(.hide)');
+        return !!document.querySelector('#nowPlayingPage:not(.hide)');
     }
 
     // Checking or watching: what Jellyfin does with a space in field t, seen with a copy of it sent to t: 'played' (it
@@ -3894,7 +3894,7 @@
     // listeners, neither happened), or '' when that can't be told (no playbackManager yet, the copy stopped short of the
     // document). An untrusted event has no default action: the copy types and ticks nothing.
     function trySpace(t) {
-        var pm = queuePm, copy, played = false, reached = false;
+        var pm = foundPm, copy, played = false, reached = false;
         if (!pm || typeof pm.playPause !== 'function') {
             return '';
         }
@@ -3930,21 +3930,24 @@
     // A key pressed anywhere, heard on the root element as it bubbles: after the field's and the dialog's own listeners,
     // before the document's.
     function onQueueSpace(e) {
-        var t = e.target;
-        var kind = e !== spaceCopy && !e.cancelBubble && e.keyCode === 32 && !e.ctrlKey && !e.altKey && !e.metaKey ? spaceField(t) : '';
+        if (e.keyCode !== 32 || e === spaceCopy || e.cancelBubble || e.ctrlKey || e.altKey || e.metaKey) {
+            return;
+        }
+        var t = e.target, kind = spaceField(t);
         if (!kind || !nowPlayingShown()) {
             return;
         }
         var field = spaceFieldWords(kind, t);
-        var known = fixing('queue-space') ? 'taken' : spaceTaken[kind] ? 'taken' : Date.now() - (spaceLeft[kind] || 0) < CLEAN_EVERY ? 'left' : '';
-        if (!known && !e.repeat && !SPACE_TICKS.test(kind)) {
+        // unknown: not switched on, and this kind of field not found taken; left: found left alone within the hour
+        var unknown = !fixing('queue-space') && !spaceTaken[kind];
+        var left = unknown && Date.now() - (spaceLeft[kind] || 0) < CLEAN_EVERY;
+        if (unknown && !left && !e.repeat && !SPACE_TICKS.test(kind)) {
             var seen = trySpace(t);
             if (seen === 'left') {
-                known = 'left';
+                left = true;
                 spaceLeft[kind] = Date.now();
                 evidence('queue-space', 'clean', 'Jellyfin left a space pressed in ' + field + ' over Now Playing to the field');
             } else if (seen) {
-                known = 'taken';
                 spaceTaken[kind] = true;
                 bug('queue-space', seen === 'played' ? 'Jellyfin took a space pressed in ' + field + ' over Now Playing for play/pause'
                     : 'a space pressed in ' + field + ' over Now Playing was cancelled');
@@ -3954,14 +3957,14 @@
             return; // watching: Jellyfin's, as it is
         }
         e.stopPropagation();
-        if (known !== 'left' && !e.repeat) {
+        if (!left && !e.repeat) {
             applied('queue-space', 'kept a space pressed in ' + field + ' over Now Playing from play/pause');
         }
     }
 
     FIXES['queue-space'] = function () {
         if (!fixing('queue-space')) {
-            withPlaybackManager(function (pm) { queuePm = pm; }); // for the copy a check or a watch sends
+            withPlaybackManager(noop); // foundPm, for the copy a check or a watch sends
         }
         document.documentElement.addEventListener('keydown', onQueueSpace);
     };

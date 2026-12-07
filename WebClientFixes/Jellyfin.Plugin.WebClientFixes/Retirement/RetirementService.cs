@@ -24,7 +24,6 @@ public sealed class RetirementService : IHostedService, IDisposable
     private readonly ILogger<RetirementService> _logger;
     private Timer? _timer;
     private Plugin? _plugin;
-    private bool _standsAside;
 
     public RetirementService(FixRetirement retirement, FixLog log, IServerApplicationHost host, ILogger<RetirementService> logger)
     {
@@ -39,7 +38,6 @@ public sealed class RetirementService : IHostedService, IDisposable
         if (Plugin.StandsAside)
         {
             // Another copy of the plugin runs (see the remarks on Plugin): it keeps the files, this one touches nothing.
-            _standsAside = true;
             return Task.CompletedTask;
         }
 
@@ -66,11 +64,6 @@ public sealed class RetirementService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        if (_standsAside)
-        {
-            return Task.CompletedTask;
-        }
-
         _timer?.Change(Timeout.Infinite, Timeout.Infinite);
         try
         {
