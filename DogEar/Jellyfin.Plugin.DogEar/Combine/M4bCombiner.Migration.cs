@@ -27,7 +27,7 @@ public sealed partial class M4bCombiner
             NewPaths = newPaths.ToList(),
             OldBookId = book.Id,
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
-            OldKeys = Enumerable.Range(0, book.Files.Count).Select(book.KeyAt).ToList()
+            OldKeys = book.FileKeys()
         };
         foreach (var user in _users.GetUsers())
         {
@@ -157,17 +157,17 @@ public sealed partial class M4bCombiner
     /// rename finds it by that, and the admin's chapters set on the new files when they were set on the old ones. A
     /// combined file was made with the book's chapters, so they are its own now. Files converted each on their own, or
     /// kept as they were, keep their markers and titles by their new number: a kept file's edit is only there.
+    /// <paramref name="book"/> is the book of the new files (as <see cref="ApplyPendingAsync"/> finds it).
     /// </summary>
     public static void FollowFiles(BookOverride o, PendingMigration m, Book book)
     {
         o.TieTo(book.KeyAt(0), replace: true);
-        var (c, old) = (o.Chapters, m.OldKeys);
-        if (c is null || old.Count == 0 || c.Files.Count != old.Count || c.Files.Where((k, i) => k?.Size != old[i]?.Size).Any())
+        if (o.Chapters is not { } c || !c.Fits(m.OldKeys))
         {
             return; // no edit, or not one of the old files (set on the new ones already, or out of date)
         }
 
-        if (m.Paths.Count != old.Count)
+        if (m.Paths.Count != m.OldKeys.Count)
         {
             o.Chapters = null; // combined
             return;
@@ -176,14 +176,9 @@ public sealed partial class M4bCombiner
         // Converted each on their own: the old file i is m.Paths[i] now.
         var files = book.Files.Select(f => f.Path).ToList();
         var at = m.Paths.Select(p => files.IndexOf(p)).ToList();
-        if (at.Contains(-1))
-        {
-            return; // not the book of the new files (the migration only applies to one that is)
-        }
-
         o.Chapters = new ChapterEdit
         {
-            Files = Enumerable.Range(0, book.Files.Count).Select(book.KeyAt).ToList(),
+            Files = book.FileKeys(),
             Marks = c.Marks?.ToDictionary(kv => at[kv.Key], kv => kv.Value),
             Titles = c.Titles?.ToDictionary(kv => at[kv.Key], kv => kv.Value)
         };

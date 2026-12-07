@@ -426,10 +426,22 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         // 12. jellyfin-web #8900: a video the Android app plays in its own player leaves DogEar's player current with
         // nothing loaded, and jellyfin-web's next play fails on it. On a page whose first play was the book: one left over
         // some other way (set up here by hand) is let go before the next play, and that play plays.
-        const playFile = id => page.evaluate(async id => {
+        // A file played (from atSeconds, if given), or queued; a Stop, waited for until nothing plays and its report has
+        // reached the server.
+        const playFile = (id, atSeconds) => page.evaluate(async ([id, at]) => {
             const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
-            await window.__dogearPlayer.deps.playbackManager.play({ items: [item] });
+            await window.__dogearPlayer.deps.playbackManager.play(at === null ? { items: [item] } : { items: [item], startPositionTicks: at });
+        }, [id, atSeconds == null ? null : Math.round(atSeconds * 1e7)]);
+        const queueFile = id => page.evaluate(async id => {
+            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
+            await window.__dogearPlayer.deps.playbackManager.queue({ items: [item] });
         }, id);
+        const stopAndSettle = async () => {
+            const stopped = page.waitForResponse(r => /\/Sessions\/Playing\/Stopped/i.test(r.url()), { timeout: 20000 }).catch(() => null);
+            await pm('stop');
+            await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
+            await stopped;
+        };
         await page.evaluate(() => { const hub = window.__dogearPlayer; hub.deps.playbackManager._currentPlayer = hub.player; });
         const leftoverFrom = playerLog.length;
         await playFile(f1);
@@ -496,15 +508,9 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         await page.evaluate(ids => Promise.all(ids.map(id => window.ApiClient.ajax({ type: 'DELETE', url: window.ApiClient.getUrl('Audiobooks/Books/' + id + '/Progress') }))),
             [q.ended.id, q.queued.id]); // no resume of their own
         const queueFrom = now();
-        await page.evaluate(async ([id, at]) => {
-            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
-            await window.__dogearPlayer.deps.playbackManager.play({ items: [item], startPositionTicks: at });
-        }, [q.ended.file, Math.round((q.ended.rt - 12) * 1e7)]);
+        await playFile(q.ended.file, q.ended.rt - 12);
         await playingItem(q.ended.file);
-        await page.evaluate(async id => {
-            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
-            await window.__dogearPlayer.deps.playbackManager.queue({ items: [item] });
-        }, q.queued.file);
+        await queueFile(q.queued.file);
         const queuedPlays = await playingItem(q.queued.file).then(() => true, () => false);
         const followed = queuedPlays && await until(tip => document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer').title === tip, BAR_TIP, 5000).then(() => true, () => false);
         n = await look();
@@ -514,11 +520,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         const ownPlays = bookPlays.filter(x => x.s >= queueFrom);
         check('...the book that ended marked finished, once, and nothing started by DogEar', queuedEnds.length === 1 && queuedEnds[0].url.indexOf(q.ended.id) >= 0 && /played=true/.test(queuedEnds[0].url)
             && ended.finished && ownPlays.length === 0, { queuedEnds, ownPlays, ended });
-        // Its stop report reaches the server before Multi Book is put back (a late one would leave it a place).
-        const queuedStopped = page.waitForResponse(r => /\/Sessions\/Playing\/Stopped/i.test(r.url()), { timeout: 20000 }).catch(() => null);
-        await pm('stop');
-        await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
-        await queuedStopped;
+        await stopAndSettle(); // its stop report reaches the server before Multi Book is put back (a late one would leave it a place)
         await wait(1000);
 
         // 14. The same at Live Book's end credits, skipped (the default): the book ends where they start, inside DogEar,
@@ -540,15 +542,9 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         await page.reload({ waitUntil: 'networkidle' });
         await hookPage();
         const creditsFrom = now();
-        await page.evaluate(async ([id, at]) => {
-            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
-            await window.__dogearPlayer.deps.playbackManager.play({ items: [item], startPositionTicks: at });
-        }, [q.ended.file, Math.round((cr.start - 12) * 1e7)]);
+        await playFile(q.ended.file, cr.start - 12);
         await playingItem(q.ended.file);
-        await page.evaluate(async id => {
-            const c = window.ApiClient, item = await c.getItem(c.getCurrentUserId(), id);
-            await window.__dogearPlayer.deps.playbackManager.queue({ items: [item] });
-        }, q.queued.file);
+        await queueFile(q.queued.file);
         const atCredits = await playingItem(q.queued.file).then(() => true, () => false);
         const followedThere = atCredits && await until(tip => document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer').title === tip, BAR_TIP, 5000).then(() => true, () => false);
         n = await look();
@@ -559,10 +555,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         check('...the book that ended marked finished at their start, once, and nothing started by DogEar', creditsEnds.length === 1 && creditsEnds[0].url.indexOf(q.ended.id) >= 0
             && /played=true/.test(creditsEnds[0].url) && endedThere.finished && creditsPlays.length === 0, { creditsEnds, creditsPlays, endedThere });
         check('...the credits not played: its file stopped at their start', liveStops.length >= 1 && liveStops.every(r => near(r.pos, cr.start, 3)), { liveStops, start: cr.start });
-        const creditsStopped = page.waitForResponse(r => /\/Sessions\/Playing\/Stopped/i.test(r.url()), { timeout: 20000 }).catch(() => null);
-        await pm('stop');
-        await until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000);
-        await creditsStopped;
+        await stopAndSettle();
         await putSettingsBack();
         await wait(1000);
 

@@ -644,6 +644,9 @@
             events.on(pm, type, tickSoon);
         });
         events.on(pm, 'playbackstart', stopDropped);
+        events.on(pm, 'playbackstart', function () {
+            upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
+        });
         events.on(pm, 'playbackstop', function (e, info) {
             var player = hub.player;
             if (player && info && info.player && info.player !== player) {
@@ -689,13 +692,12 @@
         var at = pm.getCurrentPlaylistIndex();
         var repeat = typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
         return Promise.resolve(pm.getPlaylist()).then(function (list) {
-            for (var n = 1; list && repeat !== 'RepeatOne' && n <= list.length; n++) {
-                if (at + n >= list.length && repeat !== 'RepeatAll') {
-                    break;
-                }
-                var entry = list[(at + n) % list.length];
-                if (queuedAfter(entry)) {
-                    return entry;
+            if (!list || repeat === 'RepeatOne') {
+                return null;
+            }
+            for (var i = at + 1, end = repeat === 'RepeatAll' ? at + list.length : list.length - 1; i <= end; i++) {
+                if (queuedAfter(list[i % list.length])) {
+                    return list[i % list.length];
                 }
             }
             return null;
@@ -1076,12 +1078,13 @@
     }
 
     // Jellyfin's queue as Up next read it (upNextFree): {book, entry}, entry undefined until the read is in.
-    var upNextQueue = null, queueWatched = null;
+    var upNextQueue = null;
 
     // Whether Up next may count down to the next book of the series: nothing but the book's files is queued after the
     // book in Jellyfin's queue (an item queued there plays instead at the book's end: creditsEnd, hookPlaybackEvents;
-    // Up next then shows nothing). Read as the countdown would start, again after a seek back before it, and again
-    // whenever the queue changes (watchQueue): no countdown until the answer is in, a moment later.
+    // Up next then shows nothing). Read as the countdown would start, again after a seek back before it, whenever the
+    // queue changes (watchQueue), and after each start (hookPlaybackEvents): no countdown until the answer is in, a
+    // moment later.
     function upNextFree(d) {
         if (!upNextQueue || upNextQueue.book !== d.Book.Id) {
             var read = upNextQueue = { book: d.Book.Id };
@@ -1095,13 +1098,13 @@
 
     // jellyfin-web keeps the queue of DogEar's player, and tells the player each change to it: an item added (Add to
     // queue, Play next), removed or moved, the repeat or the shuffle mode changed. Up next reads it again then
-    // (upNextFree), at once while it counts down; otherwise when it would start. Hooked once, as the player is ready.
+    // (upNextFree), at once while it counts down; otherwise when it would start. Hooked as the player is ready (it is
+    // made once a page).
     function watchQueue(player) {
         var events = jellyfin('events') || window.Events;
-        if (!player || !events || queueWatched === player) {
+        if (!events) {
             return;
         }
-        queueWatched = player;
         ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
             'shufflequeuemodechange'].forEach(function (type) {
             events.on(player, type, function () {
@@ -1112,11 +1115,10 @@
     }
 
     // The book's end at its skipped end credits: their start reached (checkCreditsAndUpNext), Next into them
-    // (nextChapter), a seek into them in another file (seekBook). When Jellyfin's queue on this device has an item
-    // after the book that isn't one of its files (queuedAfterBook: Add to queue, Play next), that item follows the
-    // book, as at the end of its last file (hookPlaybackEvents): the book is only marked finished, and the queue goes
-    // on to that entry, past the book's files still to come (the credits' own file), on whichever player Jellyfin picks
-    // for it. Otherwise the next book of the series starts, or playback stops (bookEnded). The queue is read only where
+    // (nextChapter), a seek into them in another file (seekBook). An item queued after the book (queuedAfterBook)
+    // follows it, as at the end of its last file (hookPlaybackEvents): the book is only marked finished, and the queue
+    // goes on to that entry, past the credits' own file. Otherwise the next book of the series starts, or playback
+    // stops (bookEnded). The queue is read only where
     // the book plays here (on a device controlled from here it is that device's), and not while a start DogEar asked
     // for is on its way (planPending: it replaces Jellyfin's queue with its book's files).
     function creditsEnd(d) {
@@ -1134,8 +1136,30 @@
             }
             bookEnded(!!entry);
             if (entry) {
-                pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+                handOver(pm, entry);
             }
+        });
+    }
+
+    // Jellyfin's queue goes on to an item queued after the book, from its skipped end credits (creditsEnd). They aren't
+    // heard meanwhile (jellyfin-web asks the server how to play the item before it stops the book's file, and plays on
+    // should that fail), and the book's files still to come leave the queue: Play next puts the item ahead of them, and
+    // the credits' own file would play after it.
+    function handOver(pm, entry) {
+        if (hub.player && !hub.player.paused()) {
+            hub.player.pause();
+        }
+        Promise.resolve(pm.getPlaylist()).then(function (list) {
+            var later = (list || []).slice(pm.getCurrentPlaylistIndex() + 1).filter(function (e) {
+                return !!(e && e.Id) && fileIndexOf(normId(e.Id)) >= 0;
+            });
+            if (later.length && typeof pm.removeFromPlaylist === 'function') {
+                pm.removeFromPlaylist(later.map(function (e) {
+                    return e.PlaylistItemId;
+                }));
+            }
+        }).then(null, function () { /* the queue as it is */ }).then(function () {
+            pm.setCurrentPlaylistItem(entry.PlaylistItemId);
         });
     }
 
@@ -3413,12 +3437,10 @@
     }, true);
 
     // Jellyfin's Now Playing page (#/queue, where the plugin's player stands in while a book plays) takes the space bar
-    // on the whole document for play/pause, unless a button has the focus (its keydown listener on the document, from
-    // the page's show to its hide): a space typed in one of the plugin's fields there (Add chapter here, a rename, Edit
-    // metadata) paused or played the book and was never typed, and a checkbox's never ticked. Pressed in one of the
-    // plugin's fields that a space types in or ticks, it goes no further than the page's root element, before the
-    // document: it types or ticks as ever. On a slider or a button it stays play/pause, as on Jellyfin's own page, and
-    // Jellyfin's own fields there are Jellyfin's.
+    // on the whole document for play/pause unless a button has the focus, so a space in one of the plugin's fields there
+    // (Add chapter here, a rename, Edit metadata) played or paused the book instead of typing or ticking. In a field of
+    // the plugin's that a space types in or ticks, it goes no further than the page's root element, before the
+    // document's listener; on a slider or a button it stays play/pause, as on Jellyfin's own page.
     document.documentElement.addEventListener('keydown', function (e) {
         var t = e.target;
         if ((e.key === ' ' || e.keyCode === 32) && t && t.closest && t.closest('.abp-ui') && spaceTypes(t)) {
