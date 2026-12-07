@@ -8036,12 +8036,13 @@ function fakePm(extra = {}) {
         }, opts.player);
         ev.trigger(pluginManager, 'registered', [player]);
         const source = (audio, sub) => ({ DefaultAudioStreamIndex: audio, DefaultSubtitleStreamIndex: sub, DefaultSecondarySubtitleStreamIndex: -1 });
+        const giveTracks = ms => Object.assign(player, { audioStreamIndex: ms.DefaultAudioStreamIndex, subtitleStreamIndex: ms.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: ms.DefaultSecondarySubtitleStreamIndex });
         const open = (id, mediaSource) => {
             const si = { item: { Id: id }, mediaSource, url: 'http://srv/Videos/' + id + '/master.m3u8' };
             player.streamInfo = si;
             const played = player.play(si).then(() => {
                 player.streamInfo = si;
-                Object.assign(player, { audioStreamIndex: mediaSource.DefaultAudioStreamIndex, subtitleStreamIndex: mediaSource.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: mediaSource.DefaultSecondarySubtitleStreamIndex });
+                giveTracks(mediaSource);
                 si.started = true;
                 ev.trigger(pm, 'playbackstart', [player, {}]);
             });
@@ -8055,14 +8056,13 @@ function fakePm(extra = {}) {
         const want = opts.first ? source(3, 5) : opts.same ? source(2, 4) : source(1, -1);
         const delta = open('delta', want);
         const atOpen = [player.audioStreamIndex, player.subtitleStreamIndex, player.secondarySubtitleStreamIndex].join(' ');
-        if (opts.set) { Object.assign(player, { audioStreamIndex: want.DefaultAudioStreamIndex, subtitleStreamIndex: want.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: -1 }); }
+        if (opts.set) { giveTracks(want); }
         if (opts.late) { loads.shift()(); await delta; }
         const params = opts.picked ? { AudioStreamIndex: 7 } : {};
         const changed = player.getDeviceProfile(player.streamInfo.item, { isRetry: false }).then(() => {
             const audio = params.AudioStreamIndex == null ? player.audioStreamIndex : params.AudioStreamIndex;
-            const sub = player.subtitleStreamIndex, second = player.secondarySubtitleStreamIndex;
-            asked.push(audio + ' ' + sub);
-            Object.assign(player, { audioStreamIndex: audio, subtitleStreamIndex: sub, secondarySubtitleStreamIndex: second });
+            asked.push(audio + ' ' + player.subtitleStreamIndex);
+            player.audioStreamIndex = audio;
         });
         if (opts.picked) { player.audioStreamIndex = 7; }
         await changed;
@@ -8313,6 +8313,20 @@ function fakePm(extra = {}) {
             songOff.pm.starts.join() === 'song1,song2' && songOff.audio.src && episodeOff.pm.stops === 1 && episodeOff.pm.starts.join() === 'ep1,ep2' && episodeOff.pm._currentPlayer === episodeOff.video && !episodeOff.video.src,
             [songOff, episodeOff].map(nextStopDetail).join(' | '));
         runs.forEach(t => t.w.close());
+    });
+    test('next-stop', async check => {
+        // Stop while the next song probes its stream, then another song picked in the same player before that play
+        // answers: the next song's answer still withheld, the picked song (its source set by then) left playing.
+        const t = await nextStops('f=next-stop', 'audio');
+        await t.ends(); await t.user(); await t.fetch(); await t.stop();
+        const picked = { item: { Id: 'song3', MediaType: 'Audio' }, url: 'http://srv/Items/song3/stream' };
+        t.pm.play();
+        t.audio.streamInfo = picked;
+        t.audio.play(picked);
+        await t.probe(); await t.probe(); await t.load();
+        check('next-stop: another song picked after a Stop while the next one loaded: the next song\'s answer withheld, the picked song left playing', t.audio.src === picked.url && t.audio.streamInfo === picked && t.pm.starts.join() === 'song1' && t.pm.stops === 1,
+            `src ${t.audio.src} ${nextStopDetail(t)}`);
+        t.w.close();
     });
     test('next-stop', async check => {
         // Checking and watching: the bug reported, and repaired. A Stop Jellyfin carried out with nothing played after (two

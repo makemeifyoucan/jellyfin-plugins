@@ -836,6 +836,20 @@
         playerStartFns.push(fn);
     }
 
+    // fn(player) for each plugin pluginManager registers (any kind: fn picks the players it wants), once Jellyfin's own
+    // listeners have had it (playbackManager's makes a player local), and for a player registered before the fixes
+    // were, at its items' starts (onPlayerStart). fn may see a player again: it wraps it once.
+    function onEachPlayer(fn) {
+        onTrigger('registered', function (obj, args, dispatch) {
+            var result = dispatch();
+            try {
+                fn(args && args[0]);
+            } catch (e) { /* as Jellyfin has it */ }
+            return result;
+        });
+        onPlayerStart(fn);
+    }
+
     // call()'s answer, done() running once it has settled: at once when call() throws or answers anything but a promise,
     // else as the promise settles, either way. For wrappers of playbackManager's play and stop.
     function afterSettling(call, done) {
@@ -921,7 +935,8 @@
     // The tracks and bitrate playbackManager keeps on a player for its stream (getPlayerData returns the player
     // itself): what changeStream asks the server for at the next change, and what the menus and progress reports show.
     // setOnly: only those it holds (none for one left to the server, whose default plays).
-    var STREAM_CHOICES = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex', 'maxStreamingBitrate'];
+    var STREAM_TRACKS = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex'];
+    var STREAM_CHOICES = STREAM_TRACKS.concat('maxStreamingBitrate');
 
     function streamChoices(player, setOnly) {
         var choices = {};
@@ -968,6 +983,12 @@
             }
         }, before);
         return true;
+    }
+
+    // Whether anything listens to obj's type events (jellyfin-web's Events keeps the listeners in obj._callbacks).
+    function listening(obj, type) {
+        var list = obj && obj._callbacks && obj._callbacks[type];
+        return !!list && list.length > 0;
     }
 
     // jellyfin-web's event dispatch, Events.trigger (src/utils/events.ts): every module triggers through the one Events
@@ -5385,8 +5406,7 @@
             return dispatch();
         }
         stopAsked = null; // one stop, one 'stopped'
-        var heard = player._callbacks && player._callbacks.stopped;
-        if (!heard || !heard.length) {
+        if (!listening(player, 'stopped')) {
             return dispatch(); // Jellyfin isn't listening (onPlaybackChanging unbinds it for its own stop): nothing set aside
         }
         var changing = player.isChangingStream === true, before = stopsHeard;
@@ -5640,15 +5660,7 @@
 
     FIXES['stream-early'] = function () {
         onTrigger('playbackstart', onEarlyStart);
-        // playbackManager makes a registered player local (initMediaPlayer, a listener): looked at after it
-        onTrigger('registered', function (obj, args, dispatch) {
-            var result = dispatch();
-            try {
-                watchEarlyPlays(args && args[0]);
-            } catch (e) { /* as Jellyfin has it */ }
-            return result;
-        });
-        onPlayerStart(watchEarlyPlays); // one registered before the fixes were (wrapped from its first item's start on)
+        onEachPlayer(watchEarlyPlays);
     };
 
     // ================================================================== fix: next-stop: not reported
@@ -5683,7 +5695,7 @@
     // Checking: a Stop in the gap that Jellyfin set aside, or after which the next item was about to play, is the bug
     // (and repaired); a Stop in the gap Jellyfin carried out, with no play of the next item answered within 10 s, is a
     // clean pass. Watching: the bug reported, and repaired from then on.
-    var gap = null; // the gap a Stop counts in: { item, stopped, heard, plays, ... }
+    var gap = null; // the gap a Stop counts in: { item, stopped, player, heard, ... }
     var stopsWithoutNext = 0; // playbackManager's playbackstop events naming no next item: each a stop Jellyfin carried out
     var NEXT_CLEAN_AFTER = 10000;
 
@@ -5709,7 +5721,7 @@
             return;
         }
         if (!gap || gap.item !== next) {
-            gap = { item: next, stopped: false, player: null, heard: 0, plays: [], counted: false, bug: false };
+            gap = { item: next, stopped: false, player: null, heard: 0, counted: false, bug: false };
         }
         // the next item may play in another of Jellyfin's players (a song after a video): each wrapped before it plays
         pm.getPlayers().forEach(function (player) {
@@ -5719,20 +5731,22 @@
         });
     }
 
-    // A playbackManager.stop in the gap (p: the player it stops), once it has settled.
-    function stoppedInGap(g, p) {
+    // A playbackManager.stop in the gap, once it has settled.
+    function stoppedInGap(g) {
         if (stopsWithoutNext > g.heard) {
-            setTimeout(function () {
-                if (!g.bug) {
-                    evidence('next-stop', 'clean', 'Jellyfin carried out a Stop pressed as the next item was starting, and nothing played after');
-                }
-            }, NEXT_CLEAN_AFTER);
+            if (checking('next-stop')) {
+                setTimeout(function () {
+                    if (!g.bug) {
+                        evidence('next-stop', 'clean', 'Jellyfin carried out a Stop pressed as the next item was starting, and nothing played after');
+                    }
+                }, NEXT_CLEAN_AFTER);
+            }
             return;
         }
-        if (!p || !notedBug(g, 'Stop pressed as the next item was starting: Jellyfin set it aside')) {
+        if (!g.player || !notedBug(g, 'Stop pressed as the next item was starting: Jellyfin set it aside')) {
             return;
         }
-        if (finishStop(g, p)) {
+        if (finishStop(g)) {
             stepped(g, 'carried out a Stop Jellyfin set aside as the next item was starting');
         }
     }
@@ -5767,8 +5781,7 @@
         if (stopsWithoutNext > g.heard) {
             return true;
         }
-        var heard = player && player._callbacks && player._callbacks.stopped;
-        if (!heard || !heard.length || !window.Events || typeof window.Events.trigger !== 'function') {
+        if (!listening(player, 'stopped') || !window.Events || typeof window.Events.trigger !== 'function') {
             return false; // Jellyfin isn't listening to this player's 'stopped' (onPlaybackChanging's own stop, under way)
         }
         player.streamInfo = null;
@@ -5789,9 +5802,10 @@
     }
 
     // The play of one of Jellyfin's own players (onPlay), wrapped once a gap opens: the gap's next item, after a Stop in
-    // the gap, isn't started; under way at the Stop, its answer is withheld.
+    // the gap, isn't started; under way at the Stop, its answer is withheld. Each play counted: one begun later is
+    // another.
     function nextPlay(streamInfo, play, player) {
-        var g = gap;
+        var g = gap, n = player.__wcfNextPlays = (player.__wcfNextPlays || 0) + 1;
         if (!g || isReload(streamInfo) || streamItem(streamInfo) !== g.item) {
             return play();
         }
@@ -5804,26 +5818,21 @@
             stepped(g, 'kept the next item from playing after a Stop pressed as it was starting');
             return new Promise(noop);
         }
-        var n = player.__wcfNextPlays = (player.__wcfNextPlays || 0) + 1;
-        var under = { abandoned: false };
-        g.plays.push(under);
         var result = play();
         if (!result || typeof result.then !== 'function') {
             return result;
         }
-        // Answered while abandoned (a Stop came while it loaded): withheld, and stopped if it plays (unless the player
-        // has begun another play since).
+        // Answered after a Stop in the gap (it came while this loaded): withheld; and unless the player has begun another
+        // play since, its stream let go and the player stopped if it plays.
         var withheld = function () {
-            var at = g.plays.indexOf(under);
-            if (at >= 0) {
-                g.plays.splice(at, 1);
-            }
-            if (!under.abandoned || !notedBug(g, 'Stop pressed while the next item loaded: Jellyfin was about to have it playing')) {
+            if (!g.stopped || !notedBug(g, 'Stop pressed while the next item loaded: Jellyfin was about to have it playing')) {
                 return false;
             }
-            letGo(player, streamInfo);
-            if (player.__wcfNextPlays === n && holdsSource(player)) {
-                player.stop(false);
+            if (player.__wcfNextPlays === n) {
+                letGo(player, streamInfo);
+                if (holdsSource(player)) {
+                    player.stop(false);
+                }
             }
             finishStop(g, player);
             stepped(g, 'kept the next item, loading at a Stop, from playing');
@@ -5840,7 +5849,7 @@
     }
 
     function hookNextStops(pm) {
-        var stop = pm.stop, play = pm.play;
+        var stop = pm.stop;
         if (typeof stop !== 'function' || typeof pm.getPlayers !== 'function') {
             return;
         }
@@ -5853,27 +5862,21 @@
             try {
                 p = player || pm.getCurrentPlayer();
             } catch (e) { /* none known */ }
-            g.stopped = true;
+            g.stopped = true; // a play of the next item under way withheld as it answers
             g.player = p;
             g.heard = stopsWithoutNext;
-            g.plays.forEach(function (under) {
-                under.abandoned = true;
-            });
             var self = this, args = arguments;
             return afterSettling(function () {
                 return stop.apply(self, args);
             }, function () {
                 try {
-                    stoppedInGap(g, p);
+                    stoppedInGap(g);
                 } catch (e) { /* stopped as Jellyfin left it */ }
             });
         }, stop);
-        if (typeof play === 'function') {
-            pm.play = keepMarks(function () {
-                gap = null; // something new: a Stop from here on is for it
-                return play.apply(this, arguments);
-            }, play);
-        }
+        beforeMethod(pm, 'play', function () {
+            gap = null; // something new: a Stop from here on is for it
+        });
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             onNextStop(pm, info);
         });
@@ -5917,16 +5920,6 @@
     // pass. A Jellyfin that sets them before the play tells nothing (the fix then never acts), nor one that has
     // changeStream read the stream's instead (the player's tracks look like the bug; putting the stream's there is
     // harmless). Watching: the bug reported, and repaired from then on.
-    var EARLY_TRACKS = ['audioStreamIndex', 'subtitleStreamIndex', 'secondarySubtitleStreamIndex'];
-
-    function tracksOf(player) {
-        var tracks = {};
-        EARLY_TRACKS.forEach(function (key) {
-            tracks[key] = player[key];
-        });
-        return tracks;
-    }
-
     // The tracks onPlaybackStarted gives the player for a stream's media source.
     function sourceTracks(mediaSource) {
         return {
@@ -5938,18 +5931,23 @@
 
     // Undefined and null alike: neither asks for a track.
     function sameTracks(a, b) {
-        return EARLY_TRACKS.every(function (key) {
+        return STREAM_TRACKS.every(function (key) {
             return (a[key] == null ? null : a[key]) === (b[key] == null ? null : b[key]);
         });
     }
 
+    // An item's first stream whose media source's tracks aren't those the player has: noted on the stream (so for as
+    // long as it lasts) with the player's (before) and its source's (want), which the player is given at once.
     function earlyTracksPlay(streamInfo, play, player) {
         var source = streamInfo && streamInfo.mediaSource;
         if (source && typeof source === 'object' && !isReload(streamInfo)) {
-            var opening = player.__wcfOpening = { stream: streamInfo, before: tracksOf(player), want: sourceTracks(source), put: false, counted: false };
-            if (!sameTracks(opening.before, opening.want) && fixing('early-tracks')) {
-                putStreamChoices(player, opening.want);
-                opening.put = true;
+            var before = streamChoices(player), want = sourceTracks(source);
+            if (!sameTracks(before, want)) {
+                var opening = streamInfo.__wcfTracks = { before: before, want: want, put: false, counted: false };
+                if (fixing('early-tracks')) {
+                    putStreamChoices(player, want);
+                    opening.put = true;
+                }
             }
         }
         return play();
@@ -5957,21 +5955,20 @@
 
     // changeStream beginning (its getDeviceProfile call), before it reads the player's tracks.
     function earlyTracksChange(player) {
-        var opening = player.__wcfOpening, stream = player.streamInfo;
-        if (!opening || opening.stream !== stream || stream.started || sameTracks(opening.before, opening.want)) {
+        var stream = player.streamInfo, opening = stream && stream.__wcfTracks;
+        if (!opening || stream.started) {
             return;
         }
-        var now = tracksOf(player);
-        if (sameTracks(now, opening.want)) {
-            if (!opening.put) {
-                evidence('early-tracks', 'clean', 'Jellyfin had the new item\'s tracks on the player for a change made as it opened');
-                return;
+        var now = streamChoices(player);
+        if (!sameTracks(now, opening.want)) {
+            if (!sameTracks(now, opening.before) || !bug('early-tracks', 'a change made as an item opened was about to ask for the previous item\'s tracks')) {
+                return; // tracks set otherwise meanwhile (a track picked), or watching: as Jellyfin has them
             }
-        } else if (!sameTracks(now, opening.before) || !bug('early-tracks', 'a change made as an item opened was about to ask for the previous item\'s tracks')) {
-            return; // tracks set otherwise meanwhile (a track picked), or watching: as Jellyfin has them
-        } else {
             putStreamChoices(player, opening.want);
             opening.put = true;
+        } else if (!opening.put) {
+            evidence('early-tracks', 'clean', 'Jellyfin had the new item\'s tracks on the player for a change made as it opened');
+            return;
         }
         if (!opening.counted) {
             opening.counted = true;
@@ -5980,32 +5977,18 @@
     }
 
     function watchEarlyTracks(player) {
-        if (!jellyfinPlayer(player) || !onPlay(player, '__wcfTracksPlay', earlyTracksPlay)) {
-            return;
-        }
-        var profile = player.getDeviceProfile;
-        if (typeof profile !== 'function') {
-            return;
-        }
-        player.getDeviceProfile = keepMarks(function (item, options) {
-            if (options && typeof options === 'object') {
-                try {
+        if (jellyfinPlayer(player) && onPlay(player, '__wcfTracksPlay', earlyTracksPlay)) {
+            beforeMethod(player, 'getDeviceProfile', function (self, args) {
+                var options = args[1];
+                if (options && typeof options === 'object') {
                     earlyTracksChange(player);
-                } catch (e) { /* the change asks as Jellyfin has it */ }
-            }
-            return profile.apply(this, arguments);
-        }, profile);
+                }
+            });
+        }
     }
 
     FIXES['early-tracks'] = function () {
-        onTrigger('registered', function (obj, args, dispatch) {
-            var result = dispatch();
-            try {
-                watchEarlyTracks(args && args[0]);
-            } catch (e) { /* as Jellyfin has it */ }
-            return result;
-        });
-        onPlayerStart(watchEarlyTracks); // one registered before the fixes were (from its first item's start on)
+        onEachPlayer(watchEarlyTracks);
     };
 
     // ================================================================== fix: audio-fade: not reported
