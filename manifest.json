@@ -185,6 +185,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.22.1.0",
+        "changelog": "Stop pressed just after Next, Previous or picking another item, before Jellyfin has stopped the one playing, now stops: the new item no longer plays after the Stop, and pressed while a song fades out for a video just picked, it no longer leaves the song paused with the spinner turning and the server still showing it playing. A Stop pressed as an item in another plugin's player ends (a book in DogEar's), with a song queued after it for Jellyfin's player, now keeps the song from playing too. The fix's description on the settings page names these cases. The script devices get is about 38 KB with Brotli for its 46 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.22.1.0/webclientfixes_0.22.1.0.zip",
+        "checksum": "961f837c3e5382752dee9b0b223f27c6",
+        "timestamp": "2026-12-07T05:43:29Z"
+      },
+      {
         "version": "0.22.0.0",
         "changelog": "two new fixes, each with its own switch, on by default and checked after each Jellyfin upgrade. Every web player: Stop pressed just as a song, chapter or episode ends with another after it in the queue, or once Next or another item picked has stopped the one playing, now stops: the next item no longer plays on with the queue kept, and after two episodes it is no longer reported playing after the Stop with nothing on screen; that next item doesn't start afterwards either, even when something else is picked straight after the Stop. A quality, audio or subtitle change, or a seek in a video converted on the fly, made while a new item is still opening no longer switches to the previous item's audio and subtitle tracks (another language, a commentary, subtitles burned in), and a track chosen on the item's page is kept. Neither bug had been reported to Jellyfin. The script devices get is about 38 KB with Brotli for its 46 fixes.",
         "targetAbi": "12.0.0.0",
