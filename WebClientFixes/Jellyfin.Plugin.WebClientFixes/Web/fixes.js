@@ -5716,7 +5716,9 @@
     // jellyfin-web's own: remotecontrolautoplay's of the local player a remote device has just taken over from, or a
     // failed play's cleanup of the player it failed in (playAfterBitrateDetect, for an item not from the server or a
     // book). In a gap it would hold the next item and, Jellyfin hearing no stop from a player holding nothing, be taken
-    // for the bug.
+    // for the bug. One exception: with no player current, a stop naming the player the gap or move began from is the
+    // user's. A player let go as onPlaybackChanging's stop leaves it current with nothing loaded (DogEar lets its own go
+    // there) is let go without a playerchange, so the now-playing bar's Stop still names it.
     // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
     // ExoPlayer: getPlaylist) moves on by itself, and only those players' plays are wrapped. Another plugin's player that
     // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
@@ -5735,8 +5737,15 @@
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 
-    function newGap(item) {
-        return { item: item, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
+    // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
+    function newGap(item, from) {
+        return { item: item, from: from || null, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
+    }
+
+    // Whether a playbackManager.stop in gap or move g is the user's Stop of what plays (see above): no player named, the
+    // current one, or, with none current (let go as that stop left it holding nothing), the one g began from.
+    function usersStop(player, current, g) {
+        return !player || player === current || (!current && player === g.from);
     }
 
     function currentPlayer(pm) {
@@ -5796,7 +5805,7 @@
         var m = move;
         move = null; // its gap from here
         if (!gap || gap.item !== next) {
-            gap = newGap(next);
+            gap = newGap(next, info.player);
             gap.other = other;
         }
         wrapNextPlays(pm);
@@ -5846,7 +5855,7 @@
         }
         var player = currentPlayer(pm);
         if (queuedPlayer(player) && holdsSource(player)) {
-            move = newGap(null);
+            move = newGap(null, player);
             wrapNextPlays(pm);
         }
     }
@@ -6057,14 +6066,11 @@
             var run = function () {
                 return stop.apply(self, args);
             };
-            if (player && player !== current) {
-                return run(); // jellyfin-web's own stop of a player that isn't current, not the user's Stop
-            }
             if (g) {
-                return stopInGap(g, current, run);
+                return usersStop(player, current, g) ? stopInGap(g, player || current, run) : run();
             }
             if (m && !m.stopped) {
-                return stopInMove(m, current, run);
+                return usersStop(player, current, m) ? stopInMove(m, player || current, run) : run();
             }
             return run();
         }, stop);

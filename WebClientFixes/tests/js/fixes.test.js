@@ -8084,6 +8084,20 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('next-stop: ...in a move: the film picked plays, nothing counted or judged', inMove.pm.starts.join() === 'song1,film9' && inMove.pm._currentPlayer === inMove.video &&
             !appliedCount(inMove.w, 'next-stop') && !checks(inMove.posts).length, `${nextStopDetail(inMove)} ${checks(inMove.posts)}`);
     });
+    test('next-stop', async check => {
+        // A book in another plugin's player, then a song: that plugin lets its player go (nothing current) as
+        // onPlaybackChanging's stop leaves it holding nothing (DogEar does), with no playerchange, so the now-playing bar's
+        // Stop still names it. With none current, a stop naming the player the gap began from is the user's: the song
+        // held, as for a Stop naming none.
+        const t = await nextStops('f=next-stop', 'book', { bookHears: true });
+        t.w.Events.on(t.pm, 'playbackstop', (e, info) => { if (info.player === t.book && info.nextItem && !t.book.streamInfo) { t.pm._currentPlayer = null; } });
+        await t.ends(); await t.user();
+        const letGo = t.pm._currentPlayer === null;
+        t.pm.stop(t.book);
+        await wait(10); await t.fetch();
+        check('next-stop: a book\'s player let go by its plugin, the bar\'s Stop naming it while the song next is fetched: the song\'s play not started, counted once', letGo && t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 1,
+            `let go ${letGo} ${nextStopDetail(t)}`);
+    });
 
     // ================================================================ playing-favorite (jellyfin #14981)
     // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.
