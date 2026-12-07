@@ -60,7 +60,7 @@
         playing: false,        // something from a book is loaded in the player
         planned: null,         // {at, file, same}: a start playBook asked for, on its way (see planPending)
         resolving: false,      // the playing file's book is being loaded
-        creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose
+        creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -779,7 +779,9 @@
     // A seek landed (hub.seeked): the element's own in direct play, a transcode's new stream from there. From the moment
     // it was asked the player was already where it went (hub.position), and so the checks were; the landing is what
     // "End of chapter" waits for (checkSleep): a jump that got past its end moves it (sleepJumped). Called from inside the
-    // player (a transcode's new stream being set up): the rest is the next look's.
+    // player (a transcode's new stream being set up): the rest is for the look it brings straight after, at the place
+    // landed. That look ends the book at skipped end credits even when no look came while the seek was on its way: the
+    // Next of a device controlling this one is a seek to their start (nextChapter).
     function onSeeked() {
         if (state.detail && !remoteOn() && playingId() === state.itemId && fileIndexOf(state.itemId) >= 0 && !planPending()) {
             syncNow();
@@ -925,22 +927,34 @@
         return at;
     }
 
+    // The credits chapter picked on purpose, as long as it holds (null once it doesn't): it plays until the position is
+    // in a chapter that isn't credits, other than a moment before the one picked (a stream from its start can begin at
+    // the frame before, a transcode's). Where the book plays each look keeps it (checkCreditsAndUpNext), paused too;
+    // on a device that controls another, where look doesn't run, each second's watch does (watchRemote), at the
+    // position reported from there. Next keeps it first, on either: it can come before them.
+    function creditsPick(d) {
+        var allowed = state.creditsAllowed, pick = allowed && chapters()[allowed.index];
+        var c = currentChapter(), pos = bookPos();
+        var early = !!pick && pos < pick.BookStartTicks && pos >= pick.BookStartTicks - TICKS;
+        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !early))) {
+            state.creditsAllowed = null;
+        }
+        return state.creditsAllowed;
+    }
+
     // Credits skipped, and "Up next" in the book's last seconds. While credits are skipped the book ends where its end
     // credits start: it is marked finished there, then the next book starts or playback stops. Otherwise it ends with
     // its last file, end credits included (the stop there, onStopped).
     function checkCreditsAndUpNext() {
         var d = state.detail;
-        if (!d || state.paused) {
+        if (!d) {
+            return;
+        }
+        var allowed = creditsPick(d); // paused too: a seek can take the position out of the pick
+        if (state.paused) {
             return;
         }
         var c = currentChapter(), pos = bookPos();
-        // A credits chapter picked on purpose plays until the position is in a chapter that isn't credits, other than a
-        // moment before the one picked: a stream from its start can begin at the frame before (a transcode's).
-        var allowed = state.creditsAllowed, pick = allowed && chapters()[allowed.index];
-        var early = !!pick && pos < pick.BookStartTicks && pos >= pick.BookStartTicks - TICKS;
-        if (allowed && (allowed.book !== d.Book.Id || (c && !c.IsCredits && !early))) {
-            state.creditsAllowed = allowed = null;
-        }
         var credits = skippedCreditsStart(d) >= 0, m = endMoments(d);
         if (pos < m.reset) {
             state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
@@ -1339,9 +1353,11 @@
             return;
         }
         var start = fileStart(state.fileIndex);
-        var f = state.detail.Files[state.fileIndex];
+        var f = state.detail.Files[state.fileIndex], credits = skippedCreditsStart(state.detail);
         if (f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
-            seekInFile(targetBookTicks - start);
+            seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
+        } else if (credits >= 0 && targetBookTicks >= credits) {
+            bookEnded(); // skipped end credits in another file: a start there would play them until the first look
         } else {
             playBook(state.detail.Book.Id, { bookPositionTicks: targetBookTicks });
         }
@@ -1434,9 +1450,15 @@
 
     function nextChapter() {
         syncNow();
-        var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = state.detail ? skippedCreditsStart(state.detail) : -1;
+        var d = state.detail;
+        if (!d) {
+            return;
+        }
+        creditsPick(d);
+        var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
         if (next && credits >= 0 && next.BookStartTicks >= credits) {
-            // The end credits, skipped: the book ends there (on the device playing it, at the seek).
+            // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
+            // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked).
             if (remoteDogEar()) {
                 seekBook(credits);
             } else {
@@ -2354,7 +2376,7 @@
     }
 
     // Each second: follows Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there,
-    // keeps its position by Jellyfin's session data, and moves the shown position on.
+    // keeps its position by Jellyfin's session data, moves the shown position on, and keeps a credits pick by it.
     function watchRemote() {
         var p = remotePlayer(), now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
@@ -2381,6 +2403,7 @@
         }
         if (remoteOn()) {
             syncNow();
+            creditsPick(state.detail);
             var page = topScreen();
             if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
                 render(); // the time on the open player, the chapter playing on the book's page

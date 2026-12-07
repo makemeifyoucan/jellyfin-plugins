@@ -1175,6 +1175,25 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- next chapter while a seek out of picked end credits is on its way (a transcode's, while Jellyfin
+    // gets the new stream), before any look: the pick is over where the seek goes, so the book ends, the credits not
+    // picked again
+    {
+        const { w, calls, doc, pm, pmOptions, hub } = await credBook(20 * 60, { AutoPlayNextInSeries: false }, null, 'Transcode');
+        await openQueue(w);
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click();
+        await waitFor(() => !hub.seeking(), 2000);
+        await wait(300);
+        const picked = hub.position() === 28 * MIN && !finished(calls) && !stopSent(calls, pm);
+        pmOptions.delay = 1500;
+        pm.seek(20 * MIN); // Jellyfin's slider, back into chapter 2, and Next at once, before any look
+        doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        check('next chapter while a seek out of picked end credits is on its way: the book ends, the credits not picked again', picked && finished(calls) === 1 && stopSent(calls, pm),
+            { picked, finished: finished(calls), stop: stopSent(calls, pm), at: hub.position() / TICKS });
+        w.close();
+    }
+
     // ---------------- skip off: the end credits play; up next in the book's last seconds; the next book starts at its end
     const PLAY_CREDITS = { SkipCredits: false };
     {
@@ -2054,6 +2073,150 @@ function jellyfinBar(w, pm, player) {
         await wait(300);
         check('a start at another place in the file playing: nothing done at the old stream\'s place meanwhile', Math.abs(a.currentTime - 10 * 60) < 1
             && !finished(calls) && !nextStarted(calls) && !stopSent(calls, pm), { t: a.currentTime, finished: finished(calls), next: nextStarted(calls), stop: stopSent(calls, pm) });
+        w.close();
+    }
+
+    // ---------------- ... both ends at once: DogEar on the device that controls (A) and on the playing device (B),
+    // each its own page, linked as Jellyfin links their sessions (a command sent to a session reaches the page on it, a
+    // moment later). B plays the credits book (its end credits skipped) at <seconds>, its stream moving on in real
+    // time, with its player open (it looks at each second of the stream, and reports a jump at once); A follows it, its
+    // player open.
+    const castPair = async (seconds, cfg, method) => {
+        const subsOf = { sessA: [], sessB: [] };
+        const linked = (device, session) => calls => {
+            const api = castApi(subsOf[session], device, session)(calls), send = api.sendCommand;
+            api.sendCommand = (id, cmd) => send(id, cmd).then(() => {
+                setTimeout(() => (subsOf[id] || []).filter(s => s.types.includes('GeneralCommand')).forEach(s =>
+                    s.fn({ MessageType: 'GeneralCommand', Data: Object.assign({ ControllingUserId: 'user1' }, cmd) })), 0);
+            });
+            return api;
+        };
+        const B = await setup('#/home', Object.assign({}, CRED_ROUTES, cfg ? { __cfg: Object.assign({}, CFG16, cfg) } : {}, { __api: linked('devB', 'sessB') }));
+        const a = await addAudio(B.w, CRED, seconds, { method });
+        const clock = setInterval(() => { if (B.hub.item() && !a.paused && !a.seeking) { B.media.advance(a, 0.1); } }, 100);
+        await openQueue(B.w);
+        const A = await setup('#/home', Object.assign({}, CRED_ROUTES, { __api: linked('devA', 'sessA') }));
+        const away = { isLocalPlayer: false, id: 'remoteplayer', getPlayerState: () => ({}) };
+        A.pm.getCurrentPlayer = () => away;
+        A.pm.getPlayerInfo = () => ({ id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey'] });
+        A.q = sel => A.doc.querySelector('.abp-player ' + sel);
+        A.paused = () => /play_circle_filled/.test(A.q('[data-act="play"] .material-icons').className);
+        A.sent = () => castSent(A.calls, 'sessB');
+        await openQueue(A.w);
+        await waitFor(() => !!A.q('.abp-remote'), 4000);
+        return { A, B, a, away, close: () => { clearInterval(clock); A.w.close(); B.w.close(); } };
+    };
+
+    // ---------------- ... Next on the last chapter from the device that controls, the end credits skipped: the playing
+    // device ends the book where the seek to their start lands, before any of them plays (its own Next ends it at
+    // once), in direct play and in a transcode; the device that controls shows it stopped, and leaves Jellyfin's bar
+    // alone
+    {
+        for (const method of ['DirectPlay', 'Transcode']) {
+            const { A, B, a, away, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false }, method);
+            check('cast, both ends (' + method + '): the device that controls follows the book playing there', !!A.q('.abp-remote') && A.q('.abp-chapter-name').textContent.startsWith('Chapter 2') && !A.paused(),
+                A.q('.abp-chapter-name') && A.q('.abp-chapter-name').textContent);
+            const jf = jellyfinBar(A.w, A.pm, away);
+            A.q('[data-act="next"]').click();
+            await waitFor(() => finished(B.calls) !== 0 && stopSent(B.calls, B.pm), 3000);
+            const m = A.sent().filter(x => x.op !== 'hello').pop();
+            check('cast, both ends (' + method + '): Next into the end credits is sent as a seek to their start', m && m.op === 'seek' && m.n === 28 * MIN, JSON.stringify(m));
+            check('cast, both ends (' + method + '): the playing device finishes the book and stops at their start, none of them played', finished(B.calls) === 1 && stopSent(B.calls, B.pm)
+                && stoppedAt(B.pm) >= 28 * MIN && stoppedAt(B.pm) - 28 * MIN < TICKS / 4 && !nextStarted(B.calls), { finished: finished(B.calls), stop: stopSent(B.calls, B.pm), at: stoppedAt(B.pm) / TICKS - 28 * 60 });
+            await waitFor(() => !A.q('.abp-remote'), 2000);
+            check('cast, both ends (' + method + '): the device that controls shows it stopped there', A.paused() && !A.q('.abp-remote'));
+            jf.update(20 * 60, 30 * 60); // Jellyfin's own last write of the file's place
+            await wait(1100);
+            check('cast, both ends (' + method + '): and no longer writes a chapter into Jellyfin\'s bar', jf.time.textContent === '20:00 / 30:00', jf.time.textContent);
+            close();
+        }
+    }
+
+    // ---------------- ... the end credits picked from the device that controls play there; Previous in them restarts
+    // them, still picked, or goes back a chapter; Next from there skips them again: the pick ended where the position
+    // left them, on both ends
+    {
+        const { A, B, a, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        A.q('.abp-chapter-list [data-chapter="3"]').click();
+        await waitFor(() => a.currentTime >= 28 * 60, 2000);
+        await wait(1000);
+        check('cast, both ends: end credits picked from the device that controls play there', a.currentTime > 28 * 60 + 0.5 && !a.paused && !finished(B.calls) && !stopSent(B.calls, B.pm), a.currentTime);
+        playTo(B.w, a, 28 * 60 + 30); // played on into them
+        await wait(500);
+        A.q('[data-act="prev"]').click();
+        await waitFor(() => a.currentTime < 28 * 60 + 2, 2000);
+        await wait(300);
+        check('cast, both ends: Previous in them restarts them, still picked', a.currentTime >= 28 * 60 && a.currentTime < 28 * 60 + 2 && !a.paused && !finished(B.calls) && !stopSent(B.calls, B.pm), a.currentTime);
+        A.q('[data-act="prev"]').click();
+        await waitFor(() => a.currentTime < 20 * 60, 2000);
+        await wait(300);
+        check('cast, both ends: Previous at their start goes back a chapter', a.currentTime >= 14 * 60 && a.currentTime < 14 * 60 + 2 && !a.paused, a.currentTime);
+        A.q('[data-act="next"]').click();
+        await waitFor(() => finished(B.calls) !== 0 || a.currentTime >= 28 * 60, 2000);
+        await wait(300);
+        const m = A.sent().filter(x => x.op !== 'hello').pop();
+        check('cast, both ends: then Next skips them again: the book ends at their start', m && m.op === 'seek' && finished(B.calls) === 1 && stopSent(B.calls, B.pm)
+            && stoppedAt(B.pm) >= 28 * MIN && stoppedAt(B.pm) - 28 * MIN < TICKS / 4, { m, finished: finished(B.calls), stop: stopSent(B.calls, B.pm), at: stoppedAt(B.pm) / TICKS - 28 * 60, t: a.currentTime });
+        close();
+    }
+
+    // ---------------- ... and paused there: a skip back out of the end credits picked ends the pick on both ends,
+    // paused too, even once the position is back in the last second before them (where a stream from a pick's start can
+    // begin); Next from the device that controls then skips them, and the book ends as it plays again, at their start
+    {
+        const { A, B, a, away, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        const jf = jellyfinBar(A.w, A.pm, away);
+        A.q('.abp-chapter-list [data-chapter="3"]').click();
+        await waitFor(() => a.currentTime >= 28 * 60, 2000);
+        await wait(500);
+        A.q('[data-act="play"]').click();
+        await waitFor(() => a.paused, 2000);
+        await wait(300);
+        A.q('[data-act="back"]').click(); // 30 s back, into chapter 2
+        await waitFor(() => a.currentTime < 28 * 60, 2000);
+        await wait(1200);
+        jf.drag(99.9); // Jellyfin's bar, on chapter 2: its last second
+        await waitFor(() => a.currentTime > 27 * 60 + 59, 2000);
+        await wait(300);
+        A.q('[data-act="next"]').click();
+        await waitFor(() => a.currentTime >= 28 * 60, 2000);
+        await wait(300);
+        const m = A.sent().filter(x => x.op !== 'hello').pop();
+        check('cast, both ends, paused: Next after a skip back out of picked end credits seeks to their start, paused', m && m.op === 'seek' && a.paused && a.currentTime === 28 * 60 && !finished(B.calls),
+            { m, t: a.currentTime });
+        A.q('[data-act="play"]').click();
+        await waitFor(() => finished(B.calls) !== 0, 2000);
+        await wait(300);
+        check('cast, both ends, paused: then Play ends the book there, the credits no longer picked', finished(B.calls) === 1 && stopSent(B.calls, B.pm)
+            && stoppedAt(B.pm) >= 28 * MIN && stoppedAt(B.pm) - 28 * MIN < TICKS / 4, { finished: finished(B.calls), stop: stopSent(B.calls, B.pm), at: stoppedAt(B.pm) / TICKS - 28 * 60, t: a.currentTime });
+        close();
+    }
+
+    // ---------------- ... on the playing device, the end credits in a file of their own: a seek there (the Next of the
+    // device that controls) ends the book at once, where it is, without starting their file
+    {
+        const subs = [];
+        const ids = ['dddd0001', 'dddd0002', 'dddd0003'].map(p => p + '000000000000000000000000');
+        const split = Object.assign({}, credits, {
+            Book: Object.assign({}, credits.Book, { DurationTicks: 15 * MIN, FileCount: 3 }),
+            Files: ids.map((id, i) => ({ Index: i, ItemId: id, Name: ['Part 1', 'Part 2', 'End Credits'][i], RuntimeTicks: 5 * MIN, BookStartTicks: i * 5 * MIN })),
+            Chapters: ids.map((id, i) => ({ Index: i, Title: ['Part 1', 'Part 2', 'End Credits'][i], FileIndex: i, ItemId: id, StartTicks: 0, BookStartTicks: i * 5 * MIN, DurationTicks: 5 * MIN, IsCredits: i === 2 }))
+        });
+        const routes = { 'Audiobooks/Books/book5': split };
+        ids.forEach(id => { routes['Audiobooks/Resolve/' + id] = split.Book; });
+        const { w, calls, pm } = await setup('#/home', Object.assign({}, CRED_ROUTES, routes, {
+            __cfg: Object.assign({}, CFG16, { AutoPlayNextInSeries: false }), __api: castApi(subs, 'devB', 'sessB'),
+            __play: (plan, q) => Object.assign(plan, { StartIndex: Math.floor(Number(q.bookPositionTicks) / (5 * MIN)) || 0, StartPositionTicks: Number(q.bookPositionTicks) % (5 * MIN) || 0 })
+        }));
+        await addAudio(w, ids[1], 4 * 60); // Part 2, a minute before the end credits
+        const plays = recordPlays(pm);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'seek', { book: 'book5', n: 10 * MIN });
+        await waitFor(() => finished(calls) !== 0 && stopSent(calls, pm), 2000);
+        await wait(300);
+        check('cast there: a seek to end credits in a file of their own ends the book at once, where it is, their file not started', finished(calls) === 1 && stopSent(calls, pm)
+            && stoppedAt(pm) === 4 * MIN && plays.length === 0 && !posted(calls, 'Audiobooks/Books/book5/Play').length,
+            { finished: finished(calls), stop: stopSent(calls, pm), at: stoppedAt(pm) / TICKS, plays: plays.length });
         w.close();
     }
 
