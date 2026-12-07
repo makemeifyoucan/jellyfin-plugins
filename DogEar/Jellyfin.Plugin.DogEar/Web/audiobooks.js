@@ -54,11 +54,11 @@
     var state = {
         detail: null,          // BookDetailDto of the book currently playing / shown in the player
         itemId: null,          // file item id playing
-        fileIndex: 0,
-        pos: 0,                // ticks inside current file
+        fileIndex: 0,          // the place last known in the book (see place): a file of it,
+        pos: 0,                // and the ticks into that file
         paused: true,
         playing: false,        // something from a book is loaded in the player
-        planned: null,         // {at, file, same}: a start playBook asked for, on its way (see planPending)
+        planned: null,         // {at, file, same, placed, over}: the last start playBook asked for (see planPending)
         resolving: false,      // the playing file's book is being loaded
         creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
@@ -461,8 +461,8 @@
                     return loadDetail(bookId, true).then(function (d) {
                         if (state.itemId === id) {
                             state.detail = d;
-                            state.pos = 0; // not the last book's, in a file of the same index
-                            locateFile(id);
+                            state.fileIndex = Math.max(0, fileIndexOf(id));
+                            state.pos = 0; // not the last book's place, should the player let go of the file unread
                             state.playing = true;
                             applySavedRate();
                             applySavedBoost();
@@ -479,7 +479,6 @@
                 });
                 return;
             }
-            locateFile(id);
             applySavedRate();
             applySavedBoost();
         }
@@ -489,24 +488,24 @@
         }
 
         state.playing = true;
-        // Until the player has switched to the file playBook planned, the old one is still loaded: reading it back would
-        // undo the planned position, and acting on it (credits, the end, the sleep timer) would act on the wrong place.
+        // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
+        // planned once known (place), and acting on the old one (credits, the end, the sleep timer) would act on the
+        // wrong place.
         if (planPending()) {
             render();
             return;
         }
-        locateFile(id);
+        if (seekLandedInPlan) {
+            seekLandedInPlan = false;
+            sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
+        }
         var wasPaused = state.paused, resumed = wasPaused && !a.paused;
         state.paused = a.paused;
         if (!wasPaused && a.paused) {
             pauseSleep();
         } else if (resumed) {
             resumeSleep();
-        }
-
-        state.pos = livePos();
-        if (resumed) {
-            bedtimeSleep(); // once the position is the book's ("end of chapter" is this chapter's end)
+            bedtimeSleep();
         }
 
         checkSleep();
@@ -520,11 +519,19 @@
     // meanwhile, until Jellyfin has the server's answer for the new one.
     function planPending() {
         var p = state.planned;
-        if (p && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
+        if (p && !p.over && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
             return true;
         }
-        state.planned = null;
+        if (p) {
+            p.over = true; // once over it stays so (a later change of item isn't this start's)
+        }
         return false;
+    }
+
+    // Whether that start is on its way with its place known: from the place it was asked for, in the book loaded, or
+    // from the server's answer (playBook). Where the book is then is that place, not the old stream's (place).
+    function planPlaced() {
+        return planPending() && !!state.planned.placed;
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
@@ -718,15 +725,52 @@
         return f ? f.BookStartTicks : 0;
     }
 
+    // Where the player DogEar follows is in the book at this moment: a file of the loaded book and the ticks into it.
+    // The book's file playing here: where the player is in it (hub.position: right at any moment for every kind of
+    // stream, and where a seek goes from the moment it is asked). The book playing on the device controlled from here:
+    // its last report, moved on at its speed since. Otherwise the place last known (state.fileIndex and state.pos): the
+    // start playBook planned, while it is on its way with its place known (planPlaced: the old stream plays on
+    // meanwhile); the end of a file played to its end, until the next one plays (onFileEnded); else where the player was
+    // when last read, kept at each reading for when it lets go of the file.
+    function place() {
+        var at = null;
+        if (remoteOn()) {
+            at = placeAt(movedOn(remote.last, remote.got));
+        } else {
+            var i = fileIndexOf(playingId());
+            if (i >= 0 && !planPlaced()) {
+                at = { file: i, pos: filePos(i) };
+            }
+        }
+        if (at) {
+            state.fileIndex = at.file;
+            state.pos = at.pos;
+        }
+        return { file: state.fileIndex, pos: state.pos };
+    }
+
+    // The file and position a book position is at (kept short of the book's end, inBook).
+    function placeAt(bookTicks) {
+        var t = inBook(bookTicks), i = indexAt(state.detail.Files, t);
+        return { file: i, pos: t - fileStart(i) };
+    }
+
+    // Where the player is in the book's file playing (its index), within the file's length.
+    function filePos(i) {
+        var len = state.detail.Files[i].RuntimeTicks, pos = Math.max(0, hub.position() || 0);
+        return len > 0 ? Math.min(pos, len) : pos;
+    }
+
     function bookPos() {
-        return fileStart(state.fileIndex) + state.pos;
+        var at = place();
+        return fileStart(at.file) + at.pos;
     }
 
     function currentChapter() {
-        var list = chapters(), found = null;
+        var list = chapters(), at = place(), found = null;
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
-            if (c.FileIndex < state.fileIndex || (c.FileIndex === state.fileIndex && c.StartTicks <= state.pos + 5000)) {
+            if (c.FileIndex < at.file || (c.FileIndex === at.file && c.StartTicks <= at.pos + 5000)) {
                 found = c;
             } else {
                 break;
@@ -742,17 +786,6 @@
         return audioEl() ? hub.rate() : 1;
     }
 
-    // Where the player is in the file playing (it knows, for every kind of stream).
-    function livePos() {
-        return inFile(hub.position() || 0);
-    }
-
-    // A position within the playing file.
-    function inFile(pos) {
-        var f = state.detail && state.detail.Files[state.fileIndex];
-        return f && f.RuntimeTicks > 0 ? Math.max(0, Math.min(pos, f.RuntimeTicks)) : Math.max(0, pos);
-    }
-
     // The player played a file to its end (hub.ended, just before it stops: Jellyfin then goes on to the next file or
     // stops, see hookPlaybackEvents). A file played to its end counts as heard to its end (the chapter ticks, the
     // player's time), and the book's last file ends the book (bookOver), even short of the length Jellyfin measured: a
@@ -765,8 +798,9 @@
         if (!f || !info.full) {
             return;
         }
-        if (i === state.fileIndex && f.RuntimeTicks > 0) {
-            state.pos = f.RuntimeTicks;
+        if (f.RuntimeTicks > 0 && !planPlaced()) {
+            state.fileIndex = i;
+            state.pos = f.RuntimeTicks; // the place kept until the next file plays (a start planned meanwhile wins)
         }
         if (i === d.Files.length - 1) {
             state.endedBook = d.Book.Id;
@@ -781,26 +815,20 @@
     // "End of chapter" waits for (checkSleep): a jump that got past its end moves it (sleepJumped). Called from inside the
     // player (a transcode's new stream being set up): the rest is for the look it brings straight after, at the place
     // landed. That look ends the book at skipped end credits even when no look came while the seek was on its way: the
-    // Next of a device controlling this one is a seek to their start (nextChapter).
+    // Next of a device controlling this one is a seek to their start (nextChapter). A seek that lands while a start
+    // playBook planned is on its way (one in the file playing: the plan's new stream can be sought before it starts) is
+    // a jump too, tested once that start has played (look), where the player is then.
+    var seekLandedInPlan = false;
+
     function onSeeked() {
-        if (state.detail && !remoteOn() && playingId() === state.itemId && fileIndexOf(state.itemId) >= 0 && !planPending()) {
-            syncNow();
-            sleepJumped();
+        if (!remoteOn() && fileIndexOf(playingId()) >= 0) {
+            if (planPending()) {
+                seekLandedInPlan = true;
+            } else {
+                sleepJumped();
+            }
         }
         tickSoon();
-    }
-
-    // The position now, for an action that needs it. Only the position: a pause or a resume is look's to see (the sleep
-    // timer and bedtime act on the change).
-    function syncNow() {
-        if (remoteOn()) {
-            remoteSync();
-            return;
-        }
-        if (audioEl() && state.detail && playingId() === state.itemId) {
-            locateFile(state.itemId);
-            state.pos = livePos();
-        }
     }
 
     // The loaded book's files by item id (normalized), built once per book: the player looks a file up on every event.
@@ -824,18 +852,6 @@
         }
         var i = fileIds.index[id];
         return i === undefined ? -1 : i;
-    }
-
-    // The file playing now. Another file than the one the position was read in starts from its beginning as far as is
-    // known, until its position is read: what is drawn before that (the new file's speed redraws the player) would
-    // otherwise put the listener as far into it as they were into the last one, and tick the chapter just begun.
-    // A planned start (playBook) sets the file and the position together, so its file is no change here.
-    function locateFile(id) {
-        var i = fileIndexOf(id);
-        if (i >= 0 && i !== state.fileIndex) {
-            state.fileIndex = i;
-            state.pos = 0;
-        }
     }
 
     // Within this of a file's end it counts as finished (the server's ResumeCalculator.EndToleranceTicks).
@@ -863,6 +879,7 @@
         }
         state.endedBook = null;
         state.itemId = null;
+        seekLandedInPlan = false; // a jump to test once a start plays: none will, here
         clearSleep();
         render();
         updateBar();
@@ -900,7 +917,7 @@
             return credits;
         }
         var last = d.Files.length - 1, len = audioEl() ? hub.fileLength() : 0;
-        if (state.fileIndex === last && len > 0 && playingId() === normId(d.Files[last].ItemId)) {
+        if (place().file === last && len > 0 && playingId() === normId(d.Files[last].ItemId)) {
             return fileStart(last) + len;
         }
         return d.Book.DurationTicks;
@@ -1256,6 +1273,15 @@
         }
         var planned = state.planned = { at: Date.now(), file: null }; // see planPending
         startWatch = null; // the last start, if it is still watched, gives way to this one
+        // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
+        var chosen = detailIs(bookId) && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
+        var to = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
+            : detailIs(bookId) && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks) : null;
+        if (to) {
+            state.fileIndex = to.file;
+            state.pos = to.pos;
+            planned.placed = true;
+        }
         var q = {};
         if (opts.chapterIndex != null) {
             q.chapterIndex = opts.chapterIndex;
@@ -1310,9 +1336,13 @@
                 }
             });
             return detail.then(function (d) {
+                if (state.planned !== planned) {
+                    return; // a newer start was asked for meanwhile: the place and the sleep timer are its own
+                }
                 state.detail = d;
                 state.fileIndex = plan.StartIndex || 0;
                 state.pos = plan.StartPositionTicks || 0;
+                planned.placed = true;
                 var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
                 state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
                 if (opts.chapterIndex != null) {
@@ -1352,9 +1382,11 @@
             remoteDo('seek', { n: targetBookTicks }, { pos: targetBookTicks });
             return;
         }
-        var start = fileStart(state.fileIndex);
-        var f = state.detail.Files[state.fileIndex], credits = skippedCreditsStart(state.detail);
-        if (f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
+        // While a start is on its way with its place known (planPlaced) the place is where it goes, not the old stream
+        // still playing: a seek then is a new start, as one into another file is.
+        var at = place(), start = fileStart(at.file);
+        var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
+        if (f && !planPlaced() && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits) {
             bookEnded(); // skipped end credits in another file: a start there would play them until the first look
@@ -1372,13 +1404,11 @@
         } else {
             control('Seek', ticks);
         }
-        state.pos = ticks;
+        state.pos = ticks; // the place last known, while the player isn't read (a start on its way, another player)
         render();
     }
 
-    // The chapter and skip commands read the position themselves (syncNow), wherever they are called from.
     function skip(seconds) {
-        syncNow();
         if (remoteDogEar()) {
             remoteDo('skip', { n: seconds }, { pos: Math.max(0, bookPos() + seconds * TICKS) }); // from where it really is there
             return;
@@ -1415,7 +1445,6 @@
 
     // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
     function goChapter(index, auto) {
-        syncNow(); // the file playing now
         var list = chapters();
         if (!state.detail || index < 0 || index >= list.length) {
             return;
@@ -1428,7 +1457,7 @@
             remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
-        if (c.FileIndex === state.fileIndex && audioEl()) {
+        if (c.FileIndex === place().file && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
@@ -1437,7 +1466,6 @@
     }
 
     function prevChapter() {
-        syncNow();
         var c = currentChapter();
         if (!c) {
             return;
@@ -1449,7 +1477,6 @@
     }
 
     function nextChapter() {
-        syncNow();
         var d = state.detail;
         if (!d) {
             return;
@@ -1643,7 +1670,6 @@
     function setSleep(option, how) {
         var bedtime = how === 'bedtime';
         if (option === 'chapter') {
-            syncNow(); // the chapter playing now (away from the player, the position is only read at moments that matter)
             if (!currentChapter()) {
                 toast('Sleep timer: no chapter is playing');
                 return;
@@ -1910,7 +1936,7 @@
                     prevPress = false;
                     return prevChapter(); // the bar's Previous (see below)
                 }
-                var b = barChapters() && (remoteOn() || isHere(player)) && barChapter();
+                var b = barChapters() && (remoteOn() || isHere(player)) && chapterInto();
                 if (b) {
                     return seekInChapter(b.c, Math.floor(b.c.DurationTicks * percent / 100));
                 }
@@ -2095,21 +2121,21 @@
 
     // jellyfin-web's data for the file playing here again, at the position now (at its speed: fileAtSpeed).
     function sendFilePosition() {
-        var a = audioEl();
+        var a = audioEl(), i = fileIndexOf(playingId());
         if (a && playingId() === normId(nativeInfo.itemId)) {
-            nativeUpdate.call(window.NativeShell, fileAtSpeed(nativeData({ position: Math.round(livePos() / (TICKS / 1000)), isPaused: !!a.paused })));
+            var pos = i >= 0 ? filePos(i) : hub.position() || 0;
+            nativeUpdate.call(window.NativeShell, fileAtSpeed(nativeData({ position: Math.round(pos / (TICKS / 1000)), isPaused: !!a.paused })));
         }
     }
 
     // Writes the chapter into the media controls when it changed, the position jumped from where they would have moved
     // it, the speed changed or playback paused or went on; puts jellyfin-web's own back when they no longer show it.
-    // force: jellyfin-web is writing them now (paused: what it says), so the position is read afresh. Returns whether
-    // they show the chapter.
+    // force: jellyfin-web is writing them now (paused: what it says). Returns whether they show the chapter.
     function syncMediaControls(force, paused) {
         if (!sessionHooked() && !nativeUpdate) {
             return false;
         }
-        var b = controlsChapters() && (force ? barChapter() : chapterInto());
+        var b = controlsChapters() && chapterInto();
         if (!b || !(b.c.DurationTicks > 0)) {
             if (controlsShown) {
                 controlsShown = null;
@@ -2277,7 +2303,6 @@
         if (op === 'play') {
             playBook(String(d.book || ''), d.opts && typeof d.opts === 'object' ? d.opts : {});
         } else if (mine) {
-            syncNow();
             switch (op) {
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
@@ -2402,7 +2427,7 @@
             showRemoteBook(); // its book didn't load: again
         }
         if (remoteOn()) {
-            syncNow();
+            syncRemotePause();
             creditsPick(state.detail);
             var page = topScreen();
             if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
@@ -2532,7 +2557,7 @@
     function showRemote() {
         state.playing = true;
         state.itemId = null;
-        syncNow();
+        syncRemotePause();
         render();
     }
 
@@ -2555,13 +2580,12 @@
         });
     }
 
-    // Where the book is on that device now: its last report (or Jellyfin's session data), moved on at its speed since.
-    // And whether it's paused: look doesn't watch a player there.
-    function remoteSync() {
-        var r = remote.last, at = remoteAt(movedOn(r, remote.got));
-        state.paused = !!r.paused;
-        state.fileIndex = at.file;
-        state.pos = at.pos;
+    // Whether the book followed there is paused, as its last report (or Jellyfin's session data) says: look doesn't
+    // watch a player there. Where it is there, place reads at each moment.
+    function syncRemotePause() {
+        if (remoteOn()) {
+            state.paused = !!remote.last.paused;
+        }
     }
 
     // A position, moved on at its speed since it was taken.
@@ -2581,13 +2605,12 @@
             }
             return false;
         }
-        syncNow();
         var before = to.last, got = to.got, sleepAt = to.sleepAt, shown = null;
         if (changes) {
             shown = to.last = Object.assign({}, before, { pos: bookPos() }, changes);
             to.got = Date.now();
             to.sleepAt = 'sleep' in changes ? to.got : sleepAt;
-            syncNow();
+            syncRemotePause();
             render();
         }
         sendRemote(to.id, op, Object.assign({ tab: to.tab, book: state.detail.Book.Id }, data)).then(function (s) {
@@ -2599,17 +2622,11 @@
                 to.last = before;
                 to.got = got;
                 to.sleepAt = sleepAt;
-                syncNow();
+                syncRemotePause();
                 render();
             }
         });
         return true;
-    }
-
-    // The file and position a book position is at.
-    function remoteAt(bookTicks) {
-        var t = inBook(bookTicks), i = indexAt(state.detail.Files, t);
-        return { file: i, pos: t - fileStart(i) };
     }
 
     // The sleep timer to show: this device's, or the controlled device's as it last reported it.
@@ -4301,11 +4318,8 @@
     }
 
     function chapterMenu(d, c, anchor) {
-        var playingThis = playingBook(d.Book.Id);
-        if (playingThis) {
-            syncNow(); // away from the player the position is only read at moments that matter
-        }
-        var here = state.pos, hereInBook = playingThis ? bookPos() : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
+        var playingThis = playingBook(d.Book.Id), at = place();
+        var here = at.pos, hereInBook = playingThis ? fileStart(at.file) + at.pos : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
             { id: 'mark', name: 'Mark listened up to here', icon: 'check' },
@@ -4317,7 +4331,7 @@
                 // Its start moves to where the book is playing, between the chapters around it in the same file (a file's
                 // first chapter starts the file).
                 var prev = d.Chapters[c.Index - 1], next = d.Chapters[c.Index + 1];
-                if (playingThis && state.fileIndex === c.FileIndex && !firstOfFile && here > prev.StartTicks
+                if (playingThis && at.file === c.FileIndex && !firstOfFile && here > prev.StartTicks
                     && here !== c.StartTicks && (!next || next.FileIndex !== c.FileIndex || here < next.StartTicks)) {
                     items.push({ id: 'move', name: 'Move start here', asideText: fmt(hereInBook), icon: 'my_location' });
                 }
@@ -4400,8 +4414,7 @@
 
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
-        syncNow();
-        var d = state.detail, fileIndex = state.fileIndex, at = state.pos, c = currentChapter();
+        var d = state.detail, here = place(), fileIndex = here.file, at = here.pos, c = currentChapter();
         if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
             toast('A chapter already starts here');
             return Promise.resolve();
@@ -4413,7 +4426,7 @@
         }
         return promptDialog({
             title: 'Add chapter here', label: 'Title', submitText: L('Add', 'Add'),
-            description: 'Starts at ' + fmt(bookPos()) + (c ? ', in "' + c.Title + '"' : '') + '.'
+            description: 'Starts at ' + fmt(fileStart(fileIndex) + at) + (c ? ', in "' + c.Title + '"' : '') + '.'
         }).then(function (text) {
             if (text === null) {
                 return null;
@@ -5137,7 +5150,6 @@
             return;
         }
         e.preventDefault();
-        syncNow();
         switch (btn.getAttribute('data-act')) {
             case 'info': openBook(d.Book.Id); break;
             case 'chapters':
@@ -5187,7 +5199,7 @@
         pushBookLinks(items, b);
         if (cfg.IsAdmin) {
             items.push({ divider: true });
-            if (chaptersAreMarks(d) && state.pos > 0) {
+            if (chaptersAreMarks(d) && place().pos > 0) {
                 items.push({ id: 'chapter', name: 'Add chapter here', asideText: fmt(bookPos()), icon: 'playlist_add' });
             }
             items.push({ id: 'edit', name: L('EditMetadata', 'Edit metadata'), icon: 'edit' });
@@ -5266,9 +5278,8 @@
         if (!state.detail) {
             return Promise.resolve();
         }
-        syncNow();
-        var c = currentChapter();
-        return saveBookmark(state.detail, state.fileIndex, state.pos, c ? c.Title + ' @ ' + fmt(bookPos() - c.BookStartTicks) : '');
+        var at = place(), c = currentChapter();
+        return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(fileStart(at.file) + at.pos - c.BookStartTicks) : '');
     }
 
     function saveBookmark(d, fileIndex, positionTicks, note) {
@@ -5323,9 +5334,9 @@
     // fileToo, the file's when the bar doesn't follow the chapter: while another device plays the book, Jellyfin moves
     // its bar only when that device reports (every 10 s or so), so this runs each second.
     function paintBar(fileToo) {
-        var b = barChapters() && barChapter();
-        var f = !b && fileToo && state.detail && state.detail.Files[state.fileIndex];
-        var into = b ? b.into : state.pos, length = b ? b.c.DurationTicks : f ? f.RuntimeTicks : 0;
+        var b = barChapters() && chapterInto(), at = place();
+        var f = !b && fileToo && state.detail && state.detail.Files[at.file];
+        var into = b ? b.into : at.pos, length = b ? b.c.DurationTicks : f ? f.RuntimeTicks : 0;
         if (!b && !(length > 0)) {
             return;
         }
@@ -5342,14 +5353,7 @@
         setText(barNode('time', '.nowPlayingBar .nowPlayingBarCurrentTime'), barText);
     }
 
-    // The chapter playing and how far into it, read from the element now (Jellyfin's bar is ahead of the plugin's
-    // event-driven position away from the player).
-    function barChapter() {
-        syncNow();
-        return chapterInto();
-    }
-
-    // The chapter playing and how far into it, at the position last read.
+    // The chapter playing and how far into it.
     function chapterInto() {
         var c = currentChapter();
         return c ? { c: c, into: Math.max(0, Math.min(c.DurationTicks, bookPos() - c.BookStartTicks)) } : null;
@@ -5386,7 +5390,7 @@
                     if (!c || !ranges || runtime == null || !(c.DurationTicks > 0)) {
                         return fileBuffered.apply(this, arguments);
                     }
-                    var shift = fileStart(state.fileIndex) - c.BookStartTicks, len = c.DurationTicks;
+                    var shift = fileStart(place().file) - c.BookStartTicks, len = c.DurationTicks;
                     var cut = function (t) { return Math.max(0, Math.min(len, t + shift)); };
                     return fileBuffered.call(this, ranges.map(function (r) { return { start: cut(r.start), end: cut(r.end) }; })
                         .filter(function (r) { return r.end > r.start; }), len, position == null ? position : cut(position));
