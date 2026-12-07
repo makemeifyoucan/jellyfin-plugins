@@ -60,7 +60,8 @@
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
  * playqueuemanager.js's: getPlaylist (a promise of a copy), getCurrentPlaylistIndex, setRepeatMode and getRepeatMode
  * (RepeatOne plays the entry again, RepeatAll goes round; a new queue or its reset sets RepeatNone), queue and queueNext
- * (Add to queue, Play next: with the items given, at the end or after the entry playing).
+ * (Add to queue, Play next: with the items given, at the end or after the entry playing) and removeFromPlaylist, each
+ * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, repeatmodechange).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -1047,7 +1048,18 @@ function makePlaybackManager(window, player, options) {
     pm.getPlaylist = () => window.Promise.resolve(pm.playlist.slice());
     pm.getCurrentPlaylistIndex = () => pm.index;
     pm.getRepeatMode = () => repeatMode;
-    pm.setRepeatMode = function (value) { repeatMode = value; };
+    // As jellyfin-web's: each change to the queue is told to the player it is for (the current one).
+    pm.setRepeatMode = function (value, p) {
+        repeatMode = value;
+        Events.trigger(p || current, 'repeatmodechange');
+    };
+    pm.removeFromPlaylist = function (ids, p) {
+        const at = pm.playlist[pm.index];
+        pm.playlist = pm.playlist.filter(item => ids.indexOf(item.PlaylistItemId) < 0);
+        pm.index = pm.playlist.indexOf(at);
+        Events.trigger(p || current, 'playlistitemremove', [{ playlistItemIds: ids }]);
+        return window.Promise.resolve();
+    };
     pm.nextTrack = function () {
         const next = nextItemInfo();
         if (next) {

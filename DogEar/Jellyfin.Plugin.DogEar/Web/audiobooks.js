@@ -314,8 +314,9 @@
         hub.started = onStarted;
         hub.seeked = onSeeked;
         hub.log = diag;
-        hub.ready = function () {
+        hub.ready = function (player) {
             hookPlayer();
+            watchQueue(player);
             tickSoon();
         };
         if (hub.player) {
@@ -1075,12 +1076,12 @@
     }
 
     // Jellyfin's queue as Up next read it (upNextFree): {book, entry}, entry undefined until the read is in.
-    var upNextQueue = null;
+    var upNextQueue = null, queueWatched = null;
 
     // Whether Up next may count down to the next book of the series: nothing but the book's files is queued after the
     // book in Jellyfin's queue (an item queued there plays instead at the book's end: creditsEnd, hookPlaybackEvents;
-    // Up next then shows nothing). Read once as the countdown would start, and again after a seek back before it: no
-    // countdown until the answer is in, a moment later.
+    // Up next then shows nothing). Read as the countdown would start, again after a seek back before it, and again
+    // whenever the queue changes (watchQueue): no countdown until the answer is in, a moment later.
     function upNextFree(d) {
         if (!upNextQueue || upNextQueue.book !== d.Book.Id) {
             var read = upNextQueue = { book: d.Book.Id };
@@ -1090,6 +1091,24 @@
             });
         }
         return upNextQueue.entry === null;
+    }
+
+    // jellyfin-web keeps the queue of DogEar's player, and tells the player each change to it: an item added (Add to
+    // queue, Play next), removed or moved, the repeat or the shuffle mode changed. Up next reads it again then
+    // (upNextFree), at once while it counts down; otherwise when it would start. Hooked once, as the player is ready.
+    function watchQueue(player) {
+        var events = jellyfin('events') || window.Events;
+        if (!player || !events || queueWatched === player) {
+            return;
+        }
+        queueWatched = player;
+        ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
+            'shufflequeuemodechange'].forEach(function (type) {
+            events.on(player, type, function () {
+                upNextQueue = null;
+                tickSoon();
+            });
+        });
     }
 
     // The book's end at its skipped end credits: their start reached (checkCreditsAndUpNext), Next into them

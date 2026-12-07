@@ -3559,6 +3559,36 @@ function jellyfinBar(w, pm, player) {
         t.w.close();
     }
     {
+        // The queue changes while Up next counts down: jellyfin-web tells DogEar's player, and Up next reads the queue
+        // again at once. A song added takes the banner away, and removed again brings it back.
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true } }));
+        t.a = await addAudio(t.w, CRED, 28 * 60 - 20);
+        await wait(300);
+        await seekTo(t.w, t.a, 28 * 60 - 8, () => !!upNextShown(t.doc));
+        const counted = !!upNextShown(t.doc);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        await waitFor(() => !upNextShown(t.doc), 1000);
+        check('Up next counting down, a song added to Jellyfin\'s queue after the book: the banner goes at once', counted && !upNextShown(t.doc),
+            Object.assign({ counted }, atEnd(t)));
+        const entry = t.pm.playlist.find(item => item.Id === SONG);
+        await t.pm.removeFromPlaylist([entry.PlaylistItemId]);
+        await waitFor(() => !!upNextShown(t.doc), 1000);
+        check('...and it comes back once the song is removed from the queue', !!upNextShown(t.doc), atEnd(t));
+        t.w.close();
+    }
+    {
+        // A song queued after the book, so no Up next; then Jellyfin's queue is set to repeat one (the book's file plays
+        // again, not the song): Up next counts down at once.
+        const t = await queuedDuring();
+        await seekTo(t.w, t.a, 28 * 60 - 8);
+        const hidden = !upNextShown(t.doc);
+        t.pm.setRepeatMode('RepeatOne');
+        await waitFor(() => !!upNextShown(t.doc), 1000);
+        check('a song queued after the book, no Up next; the queue set to repeat one: Up next counts down at once', hidden && !!upNextShown(t.doc),
+            Object.assign({ hidden }, atEnd(t)));
+        t.w.close();
+    }
+    {
         // Kept: Next into skipped end credits while a start of another book is on its way (its play replaces Jellyfin's
         // queue with that book's files): as with nothing queued, finished with no Stop, and that book plays, not the song.
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true }, __cfg: Object.assign({}, CFG16, { AutoPlayNextInSeries: false }),
