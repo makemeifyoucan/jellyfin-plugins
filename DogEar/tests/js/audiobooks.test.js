@@ -1770,11 +1770,32 @@ function jellyfinBar(w, pm, player) {
         const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
         check('no player: the server delivers the book', play && play.query.deliver === undefined);
         const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('no player: reported to the server log', report && report.body.Reason === 'player not loaded' && report.body.Events.some(e => e.includes('DogEar player not loaded')),
+        check('no player: reported to the server log', report && report.body.Reason === 'player not loaded: jellyfin-web never asked for it' && report.body.Events.some(e => e.includes('DogEar player not loaded')),
             report && JSON.stringify(report.body.Reason));
         await wait(8200);
         check('no player: not sent again (it plays in Jellyfin\'s own player, which DogEar can\'t follow)', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 1);
         check('no player: the lock screen is jellyfin-web\'s', meta.length === 1 && positions.length === 0, meta.length + ' ' + positions.length);
+        w.close();
+    }
+
+    // ---------------- the player added itself (jellyfin-web's plugin list left it out): why, reported once a page
+    {
+        const { w, calls, doc, hub } = await setup('#/home');
+        hub.added = 'jellyfin-web\'s plugin list didn\'t name it; config.json read again: 200, doesn\'t name it';
+        await wait(900);
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        const reports = () => calls.filter(c => c.path === 'Audiobooks/Diagnostics');
+        const report = reports()[0];
+        check('player added: the reason reported to the server log', reports().length === 1
+            && report.body.Reason === 'DogEar added its player: ' + hub.added && report.body.Events.some(e => e.includes('DogEar added its player')),
+            report && report.body.Reason);
+        check('player added: the book plays in DogEar\'s player all the same', !!hub.item() && calls.find(c => c.path === 'Audiobooks/Books/book2/Play').query.deliver === 'false');
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 180000; // past the reports' two minutes
+        await playFromLibrary(doc, 'book1');
+        await wait(600);
+        check('player added: reported once a page', reports().filter(c => c.body.Reason.startsWith('DogEar added')).length === 1, reports().map(c => c.body.Reason));
         w.close();
     }
 
@@ -1787,6 +1808,8 @@ function jellyfinBar(w, pm, player) {
         await wait(600);
         const play = calls.find(c => c.path === 'Audiobooks/Books/book2/Play');
         check('no player.js: the library opens and the server delivers the book', !!doc.querySelector('.abp-browser') && play && play.query.deliver === undefined);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('no player.js: reported as such', report && report.body.Reason === 'player not loaded: player.js didn\'t run', report && report.body.Reason);
         w.close();
     }
 

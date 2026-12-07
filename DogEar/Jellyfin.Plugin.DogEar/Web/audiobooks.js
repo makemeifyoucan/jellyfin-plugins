@@ -1294,6 +1294,7 @@
     // listener stopped or paused meanwhile isn't watched.
     var startWatch = null;
     var START_MS = 8000, START_WATCH_MS = 60000;
+    var addedTold = false; // the player's reason for adding itself (hub.added) has been reported
 
     // A book that hasn't reached the player 8 s after its plan is sent again once, then reported; but not while
     // jellyfin-web is still on its way to it (it waits for the server's word on how to stream the file): a start under
@@ -1305,11 +1306,20 @@
             return;
         }
         if (!hub.player) {
-            // jellyfin-web never made DogEar's player (config.json without its plugin list): the book plays in
-            // Jellyfin's own, which this page can't follow, so it isn't sent again either.
-            diag('DogEar player not loaded');
-            sendDiagnostics('player not loaded');
+            // Neither jellyfin-web nor the player itself made DogEar's player (see "when jellyfin-web leaves it out"
+            // in player.js): the book plays in Jellyfin's own, which this page can't follow, so it isn't sent again
+            // either.
+            var why = typeof window.DogEarPlayer !== 'function' ? 'player.js didn\'t run' : hub.added
+                || (hub.asked ? 'jellyfin-web asked for it but didn\'t make it' : 'jellyfin-web never asked for it');
+            diag('DogEar player not loaded', why);
+            sendDiagnostics('player not loaded: ' + why);
             return;
+        }
+        if (hub.added && !addedTold) {
+            // The player had to add itself: why, once a page, so the server log shows what jellyfin-web was missing.
+            addedTold = true;
+            diag('DogEar added its player', hub.added);
+            sendDiagnostics('DogEar added its player: ' + hub.added);
         }
         var w = startWatch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), file: normId(plan.ItemIds[plan.StartIndex || 0]), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
         setTimeout(function () { startTimedOut(w); }, START_MS);

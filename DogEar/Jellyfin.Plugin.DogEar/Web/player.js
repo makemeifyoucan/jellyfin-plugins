@@ -2,8 +2,9 @@
  * DogEar's audio player, inside jellyfin-web. Injected by the server ahead of jellyfin-web's own scripts, with
  * audiobooks.js after it (see WebClientInjection).
  *
- * jellyfin-web loads every name in config.json's plugin list from window (the server adds "DogEarPlayer"), constructs it
- * with its parts (playbackManager, appHost, appSettings, toast...) and registers it. A plugin of type 'mediaplayer'
+ * jellyfin-web loads every name in config.json's plugin list from window (the server adds "DogEarPlayer"; when it's left
+ * out, the player adds itself), constructs it with its parts (playbackManager, appHost, appSettings, toast...) and
+ * registers it. A plugin of type 'mediaplayer'
  * becomes one of playbackManager's players, the way the Android app adds its own. Players are tried by priority, lowest
  * first: Jellyfin's own audio player is 1, the desktop app's mpv player 0, so this one (-0.5) plays what it says it can
  * (canPlayItem): audiobook files.
@@ -65,9 +66,96 @@
     };
     hub.boostAvailable = boostAvailable;
 
-    window.DogEarPlayer = function () {
+    var PLUGIN_NAME = 'DogEarPlayer';
+    window[PLUGIN_NAME] = function () {
+        hub.asked = true; // jellyfin-web has asked for the player (see "when jellyfin-web leaves it out")
         return Promise.resolve(DogEarPlayer);
     };
+
+    // ---- when jellyfin-web leaves it out
+
+    // jellyfin-web makes the player only when config.json's plugin list names it (the server adds it there). When it
+    // can't read the file it takes the list built into its own script instead, and keeps that list for the page's life,
+    // with nothing but a console warning (webSettings.getConfig, for any failure of the request or of its JSON). Seen in
+    // the Android app: books then played in Jellyfin's own audio player, with nothing of DogEar's on Now Playing. So the
+    // player adds itself when it's left out. jellyfin-web's pluginManager is the object its 'registered' events are
+    // triggered on (Events.trigger), and window.Events is set before it loads its plugins (index.ts init, a few requests
+    // ahead). It asks for every name on its list at once, a plugin on window (this one) a turn later
+    // (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is registered isn't on
+    // the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts. hub.added says why,
+    // for DogEar's diagnostics.
+    var LOOK_MS = 5, LOOKS = 12000; // window.Events looked for every 5 ms for a minute
+    addIfLeftOut();
+
+    function addIfLeftOut() {
+        var looks = 0;
+        (function look() {
+            var ev = window.Events;
+            if (hub.asked || hub.player) {
+                return; // on the list after all
+            }
+            if (ev && typeof ev.trigger === 'function') {
+                watchFirstRegistration(ev);
+            } else if (++looks < LOOKS) {
+                setTimeout(look, LOOK_MS);
+            }
+        })();
+    }
+
+    // The first plugin registered once window.Events is here (its own requests take longer than a look).
+    function watchFirstRegistration(ev) {
+        var trigger = ev.trigger, done = false;
+        var watching = function (obj, type) {
+            if (!done && type === 'registered' && obj && typeof obj.loadPlugin === 'function') {
+                done = true;
+                if (ev.trigger === watching) {
+                    ev.trigger = trigger; // out of the way again, unless something has wrapped it since
+                }
+                var pluginManager = obj;
+                setTimeout(function () { addTo(pluginManager); }, 0);
+            }
+            return trigger.apply(this, arguments);
+        };
+        ev.trigger = watching;
+    }
+
+    function addTo(pluginManager) {
+        if (hub.asked || hub.player) {
+            return;
+        }
+        hub.added = 'jellyfin-web\'s plugin list didn\'t name it';
+        readConfig(function (seen) {
+            hub.added += '; config.json read again: ' + seen;
+        });
+        var failed = function (e) {
+            hub.added += '; adding it failed: ' + ((e && e.message) || e);
+        };
+        try {
+            Promise.resolve(pluginManager.loadPlugin(PLUGIN_NAME)).catch(failed);
+        } catch (e) {
+            failed(e);
+        }
+    }
+
+    // config.json as this page gets it now, past any cache: whether the server's answer names the player.
+    function readConfig(done) {
+        if (typeof fetch !== 'function') {
+            done('not read');
+            return;
+        }
+        fetch('config.json', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+            return r.text().then(function (text) {
+                var names = null;
+                try {
+                    var c = JSON.parse(text);
+                    names = !!c && Array.isArray(c.plugins) && c.plugins.indexOf(PLUGIN_NAME) >= 0;
+                } catch (e) { /* not JSON */ }
+                done(r.status + (names === null ? ', not JSON' : names ? ', names it' : ', doesn\'t name it'));
+            });
+        }).catch(function (e) {
+            done('failed (' + ((e && e.message) || e) + ')');
+        });
+    }
 
     function audioContextClass() {
         return window.AudioContext || window.webkitAudioContext || null;
@@ -87,6 +175,10 @@
     function noop() {}
 
     function DogEarPlayer(deps) {
+        if (hub.player) {
+            // Made once a page: asked for again, the one there is the answer (pluginManager then skips it: same id).
+            return hub.player;
+        }
         var self = this;
         var events = deps.events;
         var appHost = deps.appHost;

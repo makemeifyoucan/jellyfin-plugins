@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps } = require('./fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, makeEvents } = require('./fake-jellyfin');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/player.js'), 'utf8');
 const TICKS = 10000000;
@@ -165,6 +165,52 @@ async function setup(o = {}) {
         close: () => w.close()
     };
 }
+// jellyfin-web's start, as far as its plugins go (index.ts init and loadPlugins, pluginManager.loadPlugin): player.js is
+// on the page first; window.Events is set a few requests later; then every name on the plugin list is loaded at once,
+// each from window, made with jellyfin-web's parts and registered ('registered' triggered on pluginManager). OtherPlugin
+// stands for the rest (the Android app's are on window too). o: fetch (the page's), fail (a name whose loading fails).
+async function startLikeJellyfin(list, o = {}) {
+    const errors = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', e => errors.push(String(e && (e.stack || e.message || e))));
+    const dom = new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>', { url: 'http://srv/web/index.html', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole });
+    const w = dom.window;
+    installFakeMedia(w);
+    const rec = { logs: [], ready: [] };
+    const hub = w.__dogearPlayer = { log: (event, data) => rec.logs.push({ event, data }), ready: p => rec.ready.push(p) };
+    if (o.fetch) {
+        w.fetch = o.fetch;
+    }
+    w.OtherPlugin = () => Promise.resolve(function OtherPlugin() { this.id = 'other'; this.type = 'general'; });
+    w.eval(SRC);
+    await turns(3);
+    const Events = w.Events = makeEvents();
+    const trigger = Events.trigger;
+    await new Promise(r => setTimeout(r, 30)); // jellyfin-web's requests before its plugins (translations, fonts, config.json)
+    const loads = [], afterRegistered = [];
+    const pluginManager = {
+        plugins: [],
+        async loadPlugin(spec) {
+            loads.push(spec);
+            if (spec === o.fail) {
+                throw new Error('no ' + spec);
+            }
+            const definition = await w[spec];
+            const PluginClass = await definition();
+            const plugin = new PluginClass(makeDeps(w, null, { profile: browserProfile() }));
+            if (this.plugins.some(p => p.id === plugin.id)) {
+                return spec;
+            }
+            this.plugins.push(plugin);
+            Events.trigger(this, 'registered', [plugin]);
+            afterRegistered.push(Events.trigger);
+            return spec;
+        }
+    };
+    await Promise.all(list.map(spec => pluginManager.loadPlugin(spec)));
+    await turns(10);
+    return { w, hub, rec, Events, trigger, pluginManager, loads, afterRegistered, errors, close: () => w.close() };
+}
 const reportsOf = (t, kind, itemId) => t.pm.reports.filter(r => r.kind === kind && (!itemId || r.ItemId === itemId));
 const lastProgress = t => last(reportsOf(t, 'progress'));
 function done(t, name) {
@@ -208,6 +254,57 @@ function done(t, name) {
         t.w.eval(SRC);
         check('registration: loading the script again keeps the first', t.w.DogEarPlayer === first);
         done(t, 'registration');
+    }
+
+    // ---------------------------------------------------------------- left out of jellyfin-web's plugin list
+    for (const list of [['DogEarPlayer', 'OtherPlugin'], ['OtherPlugin', 'DogEarPlayer']]) {
+        const t = await startLikeJellyfin(list);
+        const name = 'on the list (' + list.join(', ') + ')';
+        const players = t.pluginManager.plugins.filter(p => p.id === 'dogearplayer');
+        check(name + ': made once, by jellyfin-web', players.length === 1 && t.hub.player === players[0] && t.rec.ready.length === 1
+            && JSON.stringify(t.loads) === JSON.stringify(list), t.loads);
+        check(name + ': nothing added', t.hub.added === undefined, t.hub.added);
+        const Player = await t.w.DogEarPlayer();
+        check(name + ': made again, the one there is the answer', new Player(makeDeps(t.w, null, {})) === t.hub.player && t.rec.ready.length === 1);
+        check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
+        t.close();
+    }
+    {
+        const t = await startLikeJellyfin(['OtherPlugin']);
+        const players = t.pluginManager.plugins.filter(p => p.id === 'dogearplayer');
+        check('left out: the player adds itself, loaded the way jellyfin-web loads its own', players.length === 1 && t.hub.player === players[0]
+            && t.rec.ready.length === 1 && JSON.stringify(t.loads) === '["OtherPlugin","DogEarPlayer"]', t.loads);
+        check('left out: with jellyfin-web\'s parts', t.hub.deps && typeof t.hub.deps.appHost.getDeviceProfile === 'function' && t.hub.deps.events === t.Events);
+        check('left out: why, for the diagnostics (config.json not read: no fetch here)',
+            t.hub.added === 'jellyfin-web\'s plugin list didn\'t name it; config.json read again: not read', t.hub.added);
+        check('left out: Events.trigger as it was once the first plugin is registered', t.afterRegistered[0] === t.trigger);
+        t.Events.trigger(t.pluginManager, 'registered', [{ id: 'late' }]);
+        await turns(10);
+        check('left out: added once', t.loads.filter(n => n === 'DogEarPlayer').length === 1, t.loads);
+        check('left out: nothing thrown in the page', t.errors.length === 0, t.errors);
+        t.close();
+    }
+    {
+        const asked = [];
+        const answer = (status, body) => (url, init) => { asked.push({ url, init }); return Promise.resolve({ status, text: () => Promise.resolve(body) }); };
+        let t = await startLikeJellyfin(['OtherPlugin'], { fetch: answer(200, '{"plugins":["OtherPlugin"]}') });
+        check('left out: config.json read again past the cache', asked.length === 1 && asked[0].url === 'config.json' && asked[0].init.cache === 'no-store', asked);
+        check('left out: config.json that doesn\'t name it', /config\.json read again: 200, doesn't name it$/.test(t.hub.added), t.hub.added);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { fetch: answer(200, '{"plugins":["DogEarPlayer"]}') });
+        check('left out: config.json that names it now', /config\.json read again: 200, names it$/.test(t.hub.added), t.hub.added);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { fetch: answer(502, '<html>Bad gateway</html>') });
+        check('left out: config.json not JSON', /config\.json read again: 502, not JSON$/.test(t.hub.added), t.hub.added);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { fetch: () => Promise.reject(new Error('net::ERR_FAILED')) });
+        check('left out: config.json failing', /config\.json read again: failed \(net::ERR_FAILED\)$/.test(t.hub.added) && t.hub.player, t.hub.added);
+        check('left out: nothing thrown in the page (fetch)', t.errors.length === 0, t.errors);
+        t.close();
+        t = await startLikeJellyfin(['OtherPlugin'], { fail: 'DogEarPlayer' });
+        check('left out: adding it failing is said too', !t.hub.player && /; adding it failed: no DogEarPlayer/.test(t.hub.added), t.hub.added);
+        check('left out: nothing thrown in the page (failed)', t.errors.length === 0, t.errors);
+        t.close();
     }
 
     // ---------------------------------------------------------------- device profile
