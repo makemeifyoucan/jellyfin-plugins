@@ -155,4 +155,16 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>The ids of the fixes switched on, in catalogue order, as the device script reads them.</summary>
     public IReadOnlyList<string> EnabledFixes() => FixCatalog.All.Where(f => f.IsOn(this)).Select(f => f.Id).ToList();
+
+    /// <summary>Settings with every switch off, AutoRetire too: what a copy of the plugin that stands aside reads (Plugin.StandsAside).</summary>
+    public static PluginConfiguration AllOff()
+    {
+        var off = new PluginConfiguration();
+        foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool) && p.CanWrite))
+        {
+            p.SetValue(off, false);
+        }
+
+        return off;
+    }
 }

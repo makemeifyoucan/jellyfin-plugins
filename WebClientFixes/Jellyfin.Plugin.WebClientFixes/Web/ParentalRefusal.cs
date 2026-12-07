@@ -71,7 +71,8 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
 
     private Task Watch(HttpContext context, RequestDelegate next)
     {
-        if (Plugin.Config.FixParentalRefusal)
+        // A copy of this plugin that stands aside for another Jellyfin runs passes every request on untouched.
+        if (!Plugin.StandsAside && Plugin.Config.FixParentalRefusal)
         {
             // Outermost, so this runs after every other response-starting callback (CORS's, Jellyfin's own).
             context.Response.OnStarting(_onStarting, context);

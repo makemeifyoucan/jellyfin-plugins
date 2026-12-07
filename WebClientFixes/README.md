@@ -13,7 +13,10 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    then install **Web Client Fixes** from the Catalog and restart Jellyfin. By hand instead: unzip
    `webclientfixes_<version>.zip` from the Releases page into a new folder `WebClientFixes_<version>` in Jellyfin's
    `plugins` folder and restart. Coming from 1.0.x: delete the old `WebClientFixes_1.0.x` folder first (public releases
-   are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over.
+   are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over. Installing an older
+   version over a newer one makes Jellyfin 12.4 load both copies at every start until one is removed: the newer copy
+   stands aside (the server log says so) and the older one runs, with the settings as they were. To run one copy,
+   uninstall the other in Dashboard › Plugins, or install the newer version again, and restart Jellyfin.
 2. The fixes are on by default. Reload the web client; in the Android app, close it from the recent apps screen and
    open it again.
 3. Dashboard › Web Client Fixes lists the fixes in one table, each fix's switch beside its *State*, how often it
