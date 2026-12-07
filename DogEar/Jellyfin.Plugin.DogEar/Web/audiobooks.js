@@ -37,6 +37,7 @@
         hub.seek = hub.setRate = hub.setGain = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = function () { return false; };
         hub.contextState = function () { return 'none'; };
+        hub.lastStop = function () { return 0; };
     }
 
     function jellyfin(part) {
@@ -516,10 +517,12 @@
     // Whether a start playBook asked for is still on its way: while the server works out where it starts (20 s at
     // most), then until its first file plays, as long as player.js says the change is under way (changing). A start in
     // the file playing (a bookmark, a place in it) is on its way for as long as the change is: the old stream plays on
-    // meanwhile, until Jellyfin has the server's answer for the new one.
+    // meanwhile, until Jellyfin has the server's answer for the new one. A Stop since (Jellyfin's too: player.js tells)
+    // has ended it.
     function planPending() {
         var p = state.planned;
-        if (p && !p.over && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
+        if (p && !p.over && hub.lastStop() <= p.at
+            && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
             return true;
         }
         if (p) {
@@ -535,8 +538,9 @@
     }
 
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
-    // at once. Its plan, should the server answer afterwards, isn't played (playBook), and a play of it already on its
-    // way to the player is stopped as it lands (stopDropped).
+    // at once. Its plan, should the server answer afterwards, isn't played (playBook). A play of it already on its way
+    // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
+    // reached.
     function dropPlan(bookId) {
         var p = state.planned;
         if (planPending() && (!bookId || p.book === normId(bookId))) {
@@ -546,8 +550,10 @@
     }
 
     // jellyfin-web plays what it was asked even after a Stop (a play on its way waits for the server's word on how to
-    // stream the file, and nothing cancels it): a start DogEar dropped that lands all the same, within the 20 s such a
-    // play can take, is stopped.
+    // stream the file, and nothing cancels it). The player refuses such a play (see "a stop between two items" in
+    // player.js), once it watches playbackManager (from its first play in the page); a start DogEar dropped that lands
+    // all the same, within the 20 s such a play can take, is stopped: one the book's end dropped without a Stop
+    // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
         if (p && p.dropped && Date.now() - p.dropped < 20000 && p.file && playingId() === p.file) {
@@ -621,12 +627,12 @@
     // onPlaybackStopped and onPlaybackChanging). Something DogEar's player plays (the book's next file, or an item that
     // replaces the playing one) is a switch: look waits for it while player.js says the change is under way, and looks
     // again as it starts or fails (a Stop before the book's next file plays comes as a stop: player.js has jellyfin-web
-    // stop, see "a stop between two items" there). Nothing to play next here (Stop, the end of the queue, an error, or
-    // something DogEar's player doesn't play) is the book's stop, handled at once, with what the player said of the
-    // file's end just before it stopped (onFileEnded). Either way, when what plays next isn't one of the book's files
-    // (queuedAfter), the book's end only marks it finished: that item follows it, not the next book of the series.
-    // (When another player takes the next item, jellyfin-web sends this stop again as it goes on, naming its queue
-    // entry, which has no Id: read as nothing next here, a stop already handled.)
+    // stop, and keeps the file from playing, see "a stop between two items" there). Nothing to play next here (Stop,
+    // the end of the queue, an error, or something DogEar's player doesn't play) is the book's stop, handled at once,
+    // with what the player said of the file's end just before it stopped (onFileEnded). Either way, when what plays
+    // next isn't one of the book's files (queuedAfter), the book's end only marks it finished: that item follows it,
+    // not the next book of the series. (When another player takes the next item, jellyfin-web sends this stop again as
+    // it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
         var events = jellyfin('events') || window.Events;
         if (!events) {
@@ -1038,9 +1044,10 @@
 
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. If it still plays (at the end credits, not at
-    // its stop: onStopped), with no next book, playback stops there. queued: at its stop, Jellyfin goes on to an item
-    // that isn't one of its files (queuedAfter), which plays instead: the book is only marked finished. (The server
-    // doesn't let Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
+    // its stop: onStopped), with no next book, playback stops there, unless a start of another book is on its way (it
+    // replaces the book, and a Stop would stop it too). queued: at its stop, Jellyfin goes on to an item that isn't one
+    // of its files (queuedAfter), which plays instead: the book is only marked finished. (The server doesn't let
+    // Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
     function bookEnded(queued) {
         var d = state.detail;
         if (!d || state.endHandledFor === d.Book.Id) {
@@ -1050,7 +1057,7 @@
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
         var next = queued ? null : autoNext(d);
         hideUpNext();
-        if (!next && !queued && state.playing && audioEl()) {
+        if (!next && !queued && state.playing && audioEl() && !planPending()) {
             askStop();
             toast('Finished: ' + d.Book.Title);
         }
@@ -1171,8 +1178,8 @@
     }
 
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
-    // stop on phones, a Stop between two files) are worked around in player.js (see "Jellyfin's bugs" there), which also
-    // wraps pm.play and pm.stop.
+    // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
+    // bugs" there), which also wraps playbackManager's play, stop, nextTrack, previousTrack and setCurrentPlaylistItem.
     function startLocally(pm, plan) {
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
@@ -1212,6 +1219,10 @@
 
     function startTimedOut(w) {
         if (startWatch !== w || w.told) {
+            return;
+        }
+        if (hub.lastStop() > w.at) {
+            startWatch = null; // stopped since (Jellyfin's Stop too: the player keeps the start from playing after it)
             return;
         }
         if (!playingHere()) {
@@ -1327,14 +1338,20 @@
         // only once the server has answered). The player wakes it at every play too.
         hub.wake('play pressed');
         var pressedAt = Date.now();
+        // Overtaken before the server has answered: by a newer start, by DogEar's Stop or the book's end (dropPlan), or
+        // by a Stop from Jellyfin's own controls or a remote (player.js tells when playbackManager was last asked to
+        // stop).
+        var overtaken = function () {
+            return state.planned !== planned || planned.dropped || hub.lastStop() > pressedAt;
+        };
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
         // The book's details don't depend on the Play request (it changes nothing they show): asked for alongside it.
         var detail = loadDetail(bookId, true);
         detail.catch(function () {});
         return (pm ? send() : viaServer(send)).then(function (plan) {
-            if (state.planned !== planned || planned.dropped) {
-                return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one (dropPlan)
+            if (overtaken()) {
+                return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
             }
             if (plan && !plan.Error && plan.ItemIds) {
                 planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
@@ -1366,7 +1383,7 @@
                 }
             });
             return detail.then(function (d) {
-                if (state.planned !== planned || planned.dropped) {
+                if (overtaken()) {
                     return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), or a Stop
                 }
                 state.detail = d;

@@ -8,7 +8,8 @@
 // a seek lands, the sleep fade and voice boost, a transcode, Jellyfin Desktop's device profile, the book's end and a
 // leftover player after a video, and DogEar's own word on a switch and a stop. (Its files are long enough that a stop
 // lands clear of the server's rules for a stop near a file's start or end.) Then Live Book's end with another book's
-// file added to Jellyfin's queue after it, and a Stop between Long Book's two files. Puts the books back as found.
+// file added to Jellyfin's queue after it, a Stop between Long Book's two files, and a Stop while its second file loads
+// (after Next). Puts the books back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -531,6 +532,47 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 && starts.length === 0 && tip === '' && lines.some(l => /^player stop between two items/.test(l))
                 && (when === 'before nextTrack' || lines.some(l => /^player play after a stop between two items: not played/.test(l))), { n, starts, tip, lines });
             check(`...(${when}): DogEar has the book where the first file ended`, near(b.pos, fileStart(1), 1.5) && !b.finished, { b, at: fileStart(1) });
+        }
+
+        // 15. A Stop while a book's file loads: Next while Long Book's first file plays, and jellyfin-web's Stop while it
+        // waits for the second file's PlaybackInfo (held here). jellyfin-web has stopped the first file for it, and plays
+        // what it was asked for even after the Stop: DogEar's player doesn't play it, and nothing plays.
+        {
+            const from = now(), logFrom = playerLog.length, info = new RegExp('/Items/' + f2.replace(/-/g, '') + '/PlaybackInfo', 'i');
+            let release, reached, asked = false;
+            const held = new Promise(r => { release = r; }), askedFor = new Promise(r => { reached = r; });
+            const hold = async route => {
+                asked = true;
+                reached();
+                await held;
+                await route.continue();
+            };
+            await page.route(info, hold);
+            await page.evaluate(async ([ids, book]) => {
+                const c = window.ApiClient;
+                await c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + book + '/Progress') }); // afresh, as above
+                const items = [await c.getItem(c.getCurrentUserId(), ids[0]), await c.getItem(c.getCurrentUserId(), ids[1])];
+                await window.__dogearPlayer.deps.playbackManager.play({ items, startPositionTicks: 30 * 1e7 });
+            }, [[f1, f2], BOOK]);
+            await playingItem(f1);
+            await wait(2000);
+            const at = (await look()).pos;
+            await pm('nextTrack');
+            await Promise.race([askedFor, wait(10000)]);
+            const between = await look();
+            await pm('stop');
+            await wait(1000);
+            release();
+            await wait(4000);
+            await page.unroute(info, hold);
+            n = await look();
+            b = await book();
+            const lines = playerLog.slice(logFrom), starts = reports.filter(r => r.kind === 'Start' && r.item === f2 && r.s >= from);
+            const tip = await page.evaluate(() => document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer').title);
+            check('a Stop while a book\'s file loads (Next, its PlaybackInfo held): nothing plays, the file never started, DogEar\'s book stopped', asked && !between.item
+                && !n.player && !n.server && n.el && !n.el.src && starts.length === 0 && tip === ''
+                && lines.some(l => /^player play after a stop between two items: not played/.test(l)), { asked, between, n, starts, tip, lines });
+            check('...: DogEar has the book where Next left the first file', near(b.pos, at, 2) && !b.finished, { b, at });
         }
 
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);

@@ -302,6 +302,18 @@ function pauses(w, a) {
     return w.__t.media.log.filter(e => e.el === a && e.type === 'pause').length;
 }
 
+// A file's PlaybackInfo (and so its play) waits until the returned function is called: the player's device profile for
+// it waits.
+function gateNext(deps, id) {
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const profile = deps.appHost.getDeviceProfile;
+    deps.appHost.getDeviceProfile = function (item) {
+        return item && item.Id === id ? gate.then(() => profile.apply(this, arguments)) : profile.apply(this, arguments);
+    };
+    return () => release();
+}
+
 // Calls to jellyfin-web's playbackManager.play, recorded; passed on, unless `drop` (a play that goes nowhere).
 function recordPlays(pm, drop) {
     const plays = [], play = pm.play;
@@ -790,9 +802,11 @@ function jellyfinBar(w, pm, player) {
     }
 
     // A Stop while a start is on its way: that start doesn't play, whether the server hasn't answered it yet (its plan
-    // isn't played) or jellyfin-web is already on its way to the file (it plays what it was asked even after a Stop:
-    // stopped as it lands).
-    {
+    // isn't played) or jellyfin-web is already on its way to the file (it plays what it was asked even after a Stop: the
+    // player refuses it), and whether the Stop is DogEar's or Jellyfin's own (its now-playing bar, the Android
+    // notification, a remote: playbackManager.stop).
+    const startsOf = (pm, id) => pm.reports.filter(r => r.kind === 'start' && r.ItemId === id).length;
+    for (const whose of ['DogEar\'s', 'Jellyfin\'s']) {
         const { w, doc } = await setup('#/home', { __play: (plan, q) => new Promise(resolve => setTimeout(() => resolve(Object.assign(plan,
             { StartIndex: Math.floor(q.bookPositionTicks / (5 * MIN)), StartPositionTicks: q.bookPositionTicks % (5 * MIN) })), 300)) });
         const { pm } = w.__t;
@@ -803,28 +817,66 @@ function jellyfinBar(w, pm, player) {
         const player = doc.querySelector('.abp-player');
         player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1: the server works out where
         await wait(50);
-        player.querySelector('[data-act="stop"]').click();
+        if (whose === 'DogEar\'s') {
+            player.querySelector('[data-act="stop"]').click();
+        } else {
+            pm.stop();
+        }
         await wait(500);
-        check('Stop before the server answered a start: its plan isn\'t played', starts.length === 0 && pm.stopCalls === 1 && !w.__t.hub.item(), starts.length);
+        check(`${whose} Stop before the server answered a start: its plan isn't played`, starts.length === 0 && pm.stopCalls === 1 && !w.__t.hub.item(), starts.length);
         w.close();
     }
-    {
-        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+    for (const [whose, when] of [['DogEar\'s', 'before Jellyfin stops the file playing'], ['Jellyfin\'s', 'before Jellyfin stops the file playing'],
+        ['Jellyfin\'s', 'while the file\'s PlaybackInfo is on its way']]) {
+        const { w, doc, pm, pmOptions, hub, calls, deps } = await setup('#/home');
         await addAudio(w, multiFiles[1].ItemId, 10);
         const starts = recordPlays(pm);
         await wait(1300);
         await openQueue(w);
         const player = doc.querySelector('.abp-player');
-        pmOptions.delay = 400; // jellyfin-web waits for the server's word on how to stream the file
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        const held = when.startsWith('while');
+        const release = held ? gateNext(deps, multiFiles[0].ItemId) : null;
+        pmOptions.delay = held ? 0 : 400; // jellyfin-web fetching the item and checking the network, or waiting for the server's word on how to stream the file
         player.querySelector('[data-act="back"]').click();
-        await wait(100);
-        const onItsWay = starts.length === 1;
-        player.querySelector('[data-act="stop"]').click();
+        await waitFor(() => starts.length === 1 && (!held || pm.stops.length === 1));
+        const onItsWay = starts.length === 1 && (held ? !hub.item() && pm.stops[0].nextItem.Id === multiFiles[0].ItemId : hub.item().Id === multiFiles[1].ItemId);
+        if (whose === 'DogEar\'s') {
+            player.querySelector('[data-act="stop"]').click();
+        } else {
+            pm.stop();
+        }
         await wait(50);
-        const stops = pm.stopCalls;
-        await wait(1500); // the file lands (jellyfin-web's two round trips: its play, then the server's PlaybackInfo)
-        check('Stop while jellyfin-web is on its way to a start\'s file: stopped as it lands', onItsWay && stops === 1 && pm.stopCalls === 2
-            && !hub.item() && pm.getCurrentPlayer() === null, { onItsWay, stops, after: pm.stopCalls, item: hub.item() && hub.item().Id });
+        if (release) {
+            release();
+        }
+        await wait(1500); // the file arrives (jellyfin-web's round trips: its play, its checks, then the server's PlaybackInfo)
+        check(`${whose} Stop while jellyfin-web is on its way to a start's file (${when}): not played, the book stopped`, onItsWay && pm.stopCalls === 1 && !hub.item()
+            && pm.getCurrentPlayer() === null && pm.streamInfos.length === 2 && startsOf(pm, multiFiles[0].ItemId) === 0 && !bar(),
+        { onItsWay, stops: pm.stopCalls, item: hub.item() && hub.item().Id, streams: pm.streamInfos.length, bar: bar() });
+        if (held) {
+            await wait(8000); // past the 8 s DogEar gives a start to reach the player
+            check('...: and not sent again, stopped', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 1 && !hub.item() && starts.length === 1);
+        }
+        w.close();
+    }
+
+    {
+        // The book's end asks no Stop once Jellyfin has stopped at the end of its last file: a start into the book still
+        // on its way then (a chapter picked just before) is dropped, and stopped as it lands.
+        const { w, doc, pm, pmOptions, hub, calls } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50); // 4:50 into part 3, the last
+        await wait(1300);
+        await openQueue(w);
+        pmOptions.delay = 400; // jellyfin-web on its way to the file
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
+        await wait(50);
+        w.__t.media.finish(a); // part 3 ends: Jellyfin stops, nothing next, and the book has ended
+        await waitFor(() => pm.stopCalls === 1, 3000);
+        await wait(300);
+        check('the book\'s end while a start into it is on its way: the start stopped as it lands', pm.stopCalls === 1 && !hub.item() && pm.getCurrentPlayer() === null
+            && calls.some(c => c.path === 'Audiobooks/Books/book2/Finished'), { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
         w.close();
     }
 
@@ -1235,6 +1287,24 @@ function jellyfinBar(w, pm, player) {
         doc.querySelector('.abp-player [data-act="next"]').click();
         await wait(300);
         check('next chapter into skipped end credits: finished, then the next book', finished(calls) === 1 && nextStarted(calls) === 1 && !stopSent(calls, pm));
+        w.close();
+    }
+    {
+        // ... while a start of another book is on its way: that book replaces this one, so the end asks no Stop (which
+        // would keep that start from playing, as any Stop overtaking a start does).
+        const { w, calls, doc, pm, hub } = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, { AutoPlayNextInSeries: false }),
+            __play: plan => new Promise(resolve => setTimeout(() => resolve(plan), 600)) }));
+        await addAudio(w, CRED, 20 * 60);
+        await wait(300);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click(); // the server answers in 0.6 s
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(1500);
+        const item = hub.item() && hub.item().Id;
+        check('next chapter into skipped end credits while another book\'s start is on its way: finished, no Stop, that book plays', finished(calls) === 1
+            && !stopSent(calls, pm) && multiFiles.some(f => f.ItemId === item), { finished: finished(calls), stop: stopSent(calls, pm), item });
         w.close();
     }
 
@@ -2016,6 +2086,28 @@ function jellyfinBar(w, pm, player) {
         current = cast;
         await wait(1100);
         check('cast: no hello to a device that can\'t take one (Chromecast)', !calls.some(c => c.path === 'Sessions/Chromecast/Command'));
+        w.close();
+    }
+
+    // ---------------- ... on the playing device: a start that Jellyfin's own Stop overtook before the server answered is
+    // over at once, as one DogEar's Stop overtook: a remote's hello is answered right away, not held back as for a switch
+    {
+        const subs = [];
+        const { w, calls, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: (plan, q) => new Promise(resolve => setTimeout(() => resolve(Object.assign(plan,
+            { StartIndex: Math.floor(q.bookPositionTicks / (5 * MIN)), StartPositionTicks: q.bookPositionTicks % (5 * MIN) })), 300)) });
+        await addAudio(w, B2, 10); // 10 s into part 2
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="back"]').click(); // a start (to 4:40 in part 1): the server works out where
+        await wait(50);
+        pm.stop();
+        await wait(500); // the server's answer, overtaken
+        const n = castSent(calls, 'sessA').length;
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book2' });
+        await wait(100);
+        const r = castSent(calls, 'sessA').slice(n);
+        check('cast there: a start Jellyfin\'s Stop overtook is over, a hello right after answered at once (nothing plays)', r.length === 1 && r[0].op === 'state' && r[0].book === null,
+            JSON.stringify(r));
         w.close();
     }
 
@@ -3474,17 +3566,7 @@ function jellyfinBar(w, pm, player) {
 
     // ---------------- a Stop between two files: Jellyfin has named the next file and not yet played it (jellyfin-web's
     // onPlaybackStopped asks for the user first, then nextTrack, PlaybackInfo, play). The book stops there as for any
-    // Stop, keeping its place (where the file ended), and the next file doesn't play. gateNext: the file's PlaybackInfo
-    // (and so its play) waits until the returned function is called.
-    const gateNext = (deps, id) => {
-        let release;
-        const gate = new Promise(r => { release = r; });
-        const profile = deps.appHost.getDeviceProfile;
-        deps.appHost.getDeviceProfile = function (item) {
-            return item && item.Id === id ? gate.then(() => profile.apply(this, arguments)) : profile.apply(this, arguments);
-        };
-        return () => release();
-    };
+    // Stop, keeping its place (where the file ended), and the next file doesn't play.
     const reportedFor = (pm, id) => pm.reports.filter(r => r.ItemId === id).length;
     {
         const { w, doc, pm, hub, media } = await setup('#/home');
