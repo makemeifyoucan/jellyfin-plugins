@@ -5710,6 +5710,13 @@
     // listening to that player's 'stopped': it listens again once its stop has ended), the Stop waits for it, 2 s at
     // most, and then is one in the new item's gap. A move begun after the Stop drops it (a pick after the Stop is the
     // user's).
+    // A playbackManager.stop naming a player that isn't the current one is left to Jellyfin: every Stop the user presses
+    // names the current player (the now-playing bar, the remote control page, the video page, the media session all
+    // follow playerchange) or none, and the current player changes only in onPlaybackStarted. Such a stop is
+    // jellyfin-web's own: remotecontrolautoplay's of the local player a remote device has just taken over from, or a
+    // failed play's cleanup of the player it failed in (playAfterBitrateDetect, for an item not from the server or a
+    // book). In a gap it would hold the next item and, Jellyfin hearing no stop from a player holding nothing, be taken
+    // for the bug.
     // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
     // ExoPlayer: getPlaylist) moves on by itself, and only those players' plays are wrapped. Another plugin's player that
     // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
@@ -6046,15 +6053,18 @@
             return;
         }
         pm.stop = keepMarks(function (player) {
-            var self = this, args = arguments, g = gap, m = move;
+            var self = this, args = arguments, g = gap, m = move, current = currentPlayer(pm);
             var run = function () {
                 return stop.apply(self, args);
             };
+            if (player && player !== current) {
+                return run(); // jellyfin-web's own stop of a player that isn't current, not the user's Stop
+            }
             if (g) {
-                return stopInGap(g, player || currentPlayer(pm), run);
+                return stopInGap(g, current, run);
             }
             if (m && !m.stopped) {
-                return stopInMove(m, player || currentPlayer(pm), run);
+                return stopInMove(m, current, run);
             }
             return run();
         }, stop);

@@ -8066,6 +8066,24 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await plain.stop();
         check('next-stop: a Stop while a song plays: Jellyfin\'s own, nothing counted or judged', plain.pm.stops === 1 && !plain.audio.src && !plain.pm.queue.length && plain.pm.reports.join() === 'song1' && !appliedCount(plain.w, 'next-stop') && !checks(plain.posts).length, nextStopDetail(plain));
     });
+    test('next-stop', async check => {
+        // Left alone: a playbackManager.stop naming a player that isn't current, jellyfin-web's own (remotecontrolautoplay's
+        // of the local player a remote device took over from, a failed play's cleanup), not the user's Stop. In a gap (a
+        // film ending, a song next: the audio player stopped, holding nothing, so Jellyfin hears nothing) and in a move (a
+        // film picked during a song: the video player stopped before onPlaybackChanging): nothing held, counted or judged,
+        // and the song, and the film, play.
+        const [inGap, inMove] = await Promise.all([['mix', {}], ['audio', { precheck: true }]].map(([kind, o]) => nextStops('f=&c=next-stop', kind, o)));
+        await inGap.ends();
+        inGap.pm.stop(inGap.audio);
+        await wait(10); await inGap.user(); await inGap.fetch(); await inGap.probe(); await inGap.load();
+        await inMove.pick(FILM);
+        inMove.pm.stop(inMove.video);
+        await wait(10); await inMove.precheck(); await inMove.fetch(); await inMove.load();
+        check('next-stop: a stop of a player that isn\'t current, in a gap: Jellyfin\'s own, the song next plays, nothing counted or judged', inGap.pm.starts.join() === 'film1,song1' && inGap.pm._currentPlayer === inGap.audio &&
+            !appliedCount(inGap.w, 'next-stop') && !checks(inGap.posts).length, `${nextStopDetail(inGap)} ${checks(inGap.posts)}`);
+        check('next-stop: ...in a move: the film picked plays, nothing counted or judged', inMove.pm.starts.join() === 'song1,film9' && inMove.pm._currentPlayer === inMove.video &&
+            !appliedCount(inMove.w, 'next-stop') && !checks(inMove.posts).length, `${nextStopDetail(inMove)} ${checks(inMove.posts)}`);
+    });
 
     // ================================================================ playing-favorite (jellyfin #14981)
     // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.
