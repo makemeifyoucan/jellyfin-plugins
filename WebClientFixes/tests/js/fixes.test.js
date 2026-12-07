@@ -8182,6 +8182,28 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('next-stop: a book\'s player let go by its plugin, the bar\'s Stop naming it while the song next is fetched: the song\'s play not started, counted once', letGo && t.stopped() && t.audio.plays === 0 && appliedCount(t.w, 'next-stop') === 1,
             `let go ${letGo} ${nextStopDetail(t)}`);
     });
+    test('next-stop', async check => {
+        // Jellyfin's audio player let go (nothing current) as onPlaybackChanging's stop leaves it holding nothing, a film
+        // picked (stale-player does that in the Android app), then a Stop naming no player while the film is fetched (the
+        // app's notification): Jellyfin's stop given the player the gap began from, as the bar's Stop gives it, so it is
+        // carried out at once, the film next in Jellyfin's video player or in one with a queue of its own (the app's, whose
+        // play nothing holds).
+        const runs = await Promise.all([false, true].map(() => nextStops('f=next-stop', 'audio')));
+        const atStop = [];
+        for (const [i, t] of runs.entries()) {
+            if (i === 1) { t.video.getPlaylist = () => Promise.resolve([]); }
+            t.w.Events.on(t.pm, 'playbackstop', (e, info) => { if (info.player === t.audio && info.nextItem && !t.audio.streamInfo) { t.pm._currentPlayer = null; } });
+            await t.pick(FILM);
+            const letGo = t.pm._currentPlayer === null;
+            await t.stop();
+            atStop.push({ letGo, stops: t.pm.stops, queue: t.pm.queue.length, current: t.pm._currentPlayer });
+            await t.fetch();
+        }
+        const [web, own] = runs;
+        check('next-stop: the audio player let go as a film was picked, a Stop naming no player while the film is fetched: carried out at once (Jellyfin\'s stop given the audio player), the film\'s play not started, counted once',
+            atStop[0].letGo && atStop[0].stops === 1 && !atStop[0].queue && !atStop[0].current && web.stopped() && web.video.plays === 0 && appliedCount(web.w, 'next-stop') === 1, `${JSON.stringify(atStop[0])} ${nextStopDetail(web)}`);
+        check('next-stop: ...the film for a player with a queue of its own (the Android app\'s): carried out at once all the same', atStop[1].letGo && atStop[1].stops === 1 && !atStop[1].queue && !atStop[1].current, JSON.stringify(atStop[1]));
+    });
 
     // ================================================================ playing-favorite (jellyfin #14981)
     // On the server alone (Web/PlayingFavorite.cs, tested in tests/Tests/Program.cs): the script has nothing for it.

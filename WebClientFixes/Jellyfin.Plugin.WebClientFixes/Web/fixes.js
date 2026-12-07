@@ -5765,7 +5765,10 @@
     // for the bug. One exception: with no player current, a stop naming the player the gap or move began from is the
     // user's. A player let go as onPlaybackChanging's stop leaves it current with nothing loaded (stale-player lets
     // Jellyfin's go there in the Android app, DogEar its own) is let go without a playerchange, so the now-playing bar's
-    // Stop still names it.
+    // Stop still names it. A Stop naming none then (the Android app's notification, a remote's Stop) is for one of
+    // Jellyfin's players the gap or move began from, and Jellyfin's stop is given that player, as the bar's Stop gives
+    // it: with none current, Jellyfin's own stop would do nothing, and a Stop before a video the app's player takes
+    // (whose play nothing holds) would be lost. Another plugin's player is left to that plugin.
     // Only Jellyfin's own players whose queue playbackManager runs: a player with a queue of its own (the Android app's
     // ExoPlayer: getPlaylist) moves on by itself, and only those players' plays are wrapped. Another plugin's player that
     // playbackManager drives handles a stop between its items itself: a gap opens at its playbackstop too, but a Stop
@@ -6113,11 +6116,19 @@
             var run = function () {
                 return stop.apply(self, args);
             };
+            // The user's Stop in gap or move h (stopIn: stopInGap or stopInMove), for the player named, else the current
+            // one, else the one h began from, which Jellyfin's stop is then given (see above).
+            var users = function (h, stopIn) {
+                var p = player || current || (h.other ? null : h.from);
+                return stopIn(h, p, p === player || p === current ? run : function () {
+                    return stop.call(self, p);
+                });
+            };
             if (g) {
-                return usersStop(player, current, g) ? stopInGap(g, player || current, run) : run();
+                return usersStop(player, current, g) ? users(g, stopInGap) : run();
             }
             if (m && !m.stopped) {
-                return usersStop(player, current, m) ? stopInMove(m, player || current, run) : run();
+                return usersStop(player, current, m) ? users(m, stopInMove) : run();
             }
             return run();
         }, stop);
