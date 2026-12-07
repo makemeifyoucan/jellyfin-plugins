@@ -4,11 +4,11 @@
 //   node DogEar/tools/live-player.js
 // (Before a release, again with every plugin installed: ./tools/live-server.sh with no setting.)
 // Plays Long Book (two MP3 files of about 165 s) the way a listener does and checks what jellyfin-web, the server and
-// DogEar make of it: direct play across files, speed, smart rewind, the sleep fade and voice boost, a transcode, Jellyfin
-// Desktop's device profile, the book's end and a leftover player after a video, and DogEar's own word on a switch and a
-// stop. (Its files are long enough that a stop lands clear of the server's rules for a stop near a file's start or end.)
-// Then Live Book's end with another book's file added to Jellyfin's queue after it, and a Stop between Long Book's two
-// files. Puts the books back as found.
+// DogEar make of it: direct play across files, how the start went, speed, smart rewind, DogEar's own play button, the
+// sleep fade and voice boost, a transcode, Jellyfin Desktop's device profile, the book's end and a leftover player after
+// a video, and DogEar's own word on a switch and a stop. (Its files are long enough that a stop lands clear of the
+// server's rules for a stop near a file's start or end.) Then Live Book's end with another book's file added to
+// Jellyfin's queue after it, and a Stop between Long Book's two files. Puts the books back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -59,7 +59,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
     await page.fill('#txtManualPassword', 'live-test');
     await page.click('.manualLoginForm button[type=submit]');
     await page.waitForURL(/#\/home/, { timeout: 30000 });
-    // The player's own log (it goes to DogEar's diagnostics; kept here too, across page loads).
+    // The player's own log (it goes to DogEar's diagnostics; kept here too, across page loads), with how each start went
+    // as it tells DogEar (hub.started).
     const playerLog = [];
     await page.exposeFunction('__liveLogPush', line => { playerLog.push(line); });
     // Waits for DogEar's player on a newly loaded page and taps its log.
@@ -73,6 +74,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 return diag.apply(this, arguments);
             };
             hub.log.live = true;
+            const told = hub.started;
+            hub.started = function (info) {
+                window.__liveLogPush('started ' + JSON.stringify(info));
+                return told.apply(this, arguments);
+            };
         }
         return true;
     }, null, { timeout: 30000 });
@@ -163,6 +169,9 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         const fresh = await page.evaluate(() => ({ currentBefore: window.__fresh.current, watched: window.__dogearPlayer.deps.playbackManager.play !== window.__fresh.play }));
         check('Play: the page\'s first play, and DogEar watches playbackManager from it on', fresh.watched, fresh);
         check('Play: the speed saved for the book (1x)', n.el.rate === 1, n.el);
+        const norm = id => String(id || '').replace(/-/g, '').toLowerCase();
+        const started = playerLog.filter(l => /^started /.test(l)).map(l => JSON.parse(l.slice(8)));
+        check('Play: the player tells DogEar the book started', started.length === 1 && norm(started[0].itemId) === norm(f1) && started[0].outcome === 'started', started);
         // DogEar's own word on what plays: the now-playing bar's tooltip it sets while it has a book playing, every
         // change of it logged from here on (this page load, to step 8).
         const BAR_TIP = 'Open the audiobook player';
@@ -219,6 +228,29 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         await wait(400);
         n = await look();
         check('seek while paused, then unpause: plays from the seek, no rewind', !n.el.paused && near(n.pos, 20.6, 0.6) && near(n.jf, n.pos, 0.3), n);
+        // DogEar's own play button (its player, standing in for Now Playing) pauses and plays through the player, as
+        // Jellyfin's own controls do.
+        await page.evaluate(() => {
+            const p = window.__dogearPlayer.player;
+            window.__asked = [];
+            ['pause', 'unpause'].forEach(m => { const f = p[m]; p[m] = function () { window.__asked.push(m); return f.apply(this, arguments); }; });
+            location.hash = '#/queue';
+        });
+        const playButton = '.abp-player [data-act="play"]';
+        await page.waitForSelector(playButton, { timeout: 10000 });
+        const buttonFrom = playerLog.length;
+        await page.click(playButton);
+        await wait(1500);
+        n = await look();
+        check('DogEar\'s play button: paused through the player, and the server shows it paused', n.el.paused && n.server && n.server.paused
+            && (await page.evaluate(() => window.__asked.join())) === 'pause', { n, asked: await page.evaluate(() => window.__asked) });
+        await page.click(playButton);
+        await wait(1500);
+        n = await look();
+        check('DogEar\'s play button: plays again through the player, nothing refused', !n.el.paused && n.server && !n.server.paused
+            && (await page.evaluate(() => window.__asked.join())) === 'pause,unpause' && !playerLog.slice(buttonFrom).some(l => /refused/.test(l)), { n, log: playerLog.slice(buttonFrom) });
+        await page.evaluate(() => history.back());
+        await wait(500);
 
         // 6. The sleep fade turns the player's own share of the volume down: Jellyfin's volume and the saved one stay.
         const vol = await page.evaluate(() => ({ jf: window.__dogearPlayer.deps.playbackManager.getVolume(), saved: window.__dogearPlayer.deps.appSettings.get('volume') }));

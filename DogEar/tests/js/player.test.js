@@ -898,6 +898,38 @@ function done(t, name) {
         done(t, 'changing');
     }
     {
+        // hub.started: how each stream's start went, once its play() has settled (DogEar times its starts from Play by it,
+        // and sends a book again only when it never reached the player).
+        const A = book('a1', 30), R = book('r1', 30), F = book('f1', 30), P = book('p1', 30), Q = book('q1', 30);
+        const t = await setup({ items: { a1: A, r1: R, f1: F, p1: P, q1: Q }, durationOf: (url, id) => (id === 'p1' || id === 'q1' ? null : undefined) });
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('started: told once it plays', starts.join() === 'a1 started', starts);
+        t.media.playRejects = 'NotAllowedError';
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('started: refused (it waits for a tap)', starts.slice(1).join() === 'r1 refused' && t.el().paused, starts);
+        t.media.playRejects = url => (idOf(url) === 'f1' && isStatic(url) ? 'NotSupportedError' : null);
+        await t.pm.play({ items: [F] });
+        await turns();
+        check('started: failed, then the transcode jellyfin-web tries instead starts', starts.slice(2).join() === 'f1 failed,f1 started'
+            && t.pm.errors.length === 1 && t.pm.errors[0].retried === true, starts);
+        t.media.playRejects = null;
+        t.pm.play({ items: [P] }); // settles once the player's play() has
+        await turns();
+        t.player.pause(); // before it could play (its metadata isn't in yet)
+        await turns();
+        check('started: interrupted by a pause before it played', starts.slice(4).join() === 'p1 interrupted', starts);
+        t.pm.play({ items: [Q] });
+        await turns();
+        await t.pm.stop();
+        await turns();
+        check('started: interrupted by a stop before it played', starts.slice(5).join() === 'q1 interrupted', starts);
+        done(t, 'started');
+    }
+    {
         const A = book('a1', 30), B = book('b2', 30);
         const t = await setup({ items: { a1: A, b2: B } });
         t.audio.initialState = 'suspended';
@@ -1005,7 +1037,7 @@ function done(t, name) {
         check('sleep: woken when the page comes back to the front', ctx.state === 'running' && logged(t, 'sound path woken').some(l => l.data.reason === 'back in front'));
         check('sleep: hub.wake() false while awake', t.hub.wake('play pressed') === false);
         ctx.suspend();
-        check('sleep: hub.wake() wakes it (DogEar\'s Play, a start that looks frozen)', t.hub.wake('play pressed') === true && ctx.state === 'running');
+        check('sleep: hub.wake() wakes it (DogEar\'s Play, while the tap counts)', t.hub.wake('play pressed') === true && ctx.state === 'running');
         done(t, 'sleep');
     }
     {
@@ -1015,6 +1047,88 @@ function done(t, name) {
         await turns();
         check('sleep: hub.wake() false without a sound path', t.hub.wake('play pressed') === false && t.audio.resumes === 0);
         done(t, 'sleep no path');
+    }
+    // A's file plays with its sound path, and is paused while a call takes the audio, which Android then keeps asleep,
+    // saying yes to each resume. Returns the record of what the player tells DogEar of each start.
+    const callWhilePaused = async (t, A) => {
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.player.pause();
+        await turns();
+        t.audio.sleep(t.audio.contexts[0]);
+        t.audio.resumeRefused = true;
+        t.clock(5000);
+        return starts;
+    };
+    {
+        // Resumed after the call (the app plays it on) into the context Android keeps asleep.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        const starts = await callWhilePaused(t, A);
+        const ctx = t.audio.contexts[0];
+        const r0 = t.audio.resumes;
+        t.player.unpause();
+        await turns();
+        check('sleep: playing on into a sleeping context: woken as it plays', t.audio.resumes === r0 + 1 && ctx.state === 'suspended');
+        t.clock(2900);
+        check('sleep: ...not again within 3 s', t.audio.resumes === r0 + 1);
+        t.clock(100);
+        check('sleep: ...again 3 s on, while it stays asleep', t.audio.resumes === r0 + 2);
+        t.el().dispatchEvent(new t.w.Event('waiting')); // it buffers, and plays on
+        t.el().dispatchEvent(new t.w.Event('playing'));
+        t.clock(3000);
+        check('sleep: ...and once more, a buffering on the way not counting as a new play', t.audio.resumes === r0 + 3);
+        t.clock(9000);
+        check('sleep: ...then no more (the next tap tries)', t.audio.resumes === r0 + 3 && logged(t, 'sound path still asleep').length === 1);
+        check('sleep: not a start, so DogEar isn\'t told', starts.join() === 'a1 started', starts);
+        t.audio.resumeRefused = false;
+        click(t.w);
+        await turns();
+        check('sleep: the next tap wakes it', ctx.state === 'running');
+        done(t, 'sleep playing on');
+    }
+    {
+        // A book started into a sleeping context (a call took the audio while it was paused): DogEar is told it started,
+        // and that it stayed asleep once the wakes are spent; not when one of them takes.
+        const A = book('a1', 30), B = book('b2', 30), C = book('c3', 30);
+        const t = await setup({ items: { a1: A, b2: B, c3: C } });
+        const starts = await callWhilePaused(t, A);
+        const ctx = t.audio.contexts[0];
+        await t.pm.play({ items: [B] });
+        await turns();
+        check('asleep start: told it started, the sound path asleep', starts.slice(1).join() === 'b2 started' && ctx.state === 'suspended', starts);
+        t.clock(6000);
+        check('asleep start: not told before its wakes are spent', starts.slice(1).join() === 'b2 started', starts);
+        t.clock(3000);
+        check('asleep start: told it stayed asleep', starts.slice(1).join() === 'b2 started,b2 asleep', starts);
+        t.clock(9000);
+        check('asleep start: once', starts.slice(1).join() === 'b2 started,b2 asleep', starts);
+        t.player.pause();
+        await turns();
+        t.clock(5000);
+        await t.pm.play({ items: [C] });
+        await turns();
+        t.audio.resumeRefused = false;
+        t.clock(3000);
+        check('asleep start: woken 3 s on', ctx.state === 'running');
+        t.clock(9000);
+        check('asleep start: not told of a sleep that a wake ended', starts.slice(3).join() === 'c3 started', starts);
+        done(t, 'asleep start');
+    }
+    {
+        // Asleep, the element may not get going at all (its clock still, its play() unsettled): told all the same.
+        const A = book('a1', 30), B = book('b2', 30);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (id === 'b2' ? null : undefined) });
+        const starts = await callWhilePaused(t, A);
+        t.pm.play({ items: [B] }); // settles once the player's play() has
+        await turns();
+        check('asleep start, play() pending: nothing told yet', starts.slice(1).join() === '' && t.hub.item() === B, starts);
+        t.clock(9000);
+        check('asleep start, play() pending: told it stayed asleep once the wakes are spent', starts.slice(1).join() === 'b2 asleep', starts);
+        done(t, 'asleep start pending');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: the Android app's audio output

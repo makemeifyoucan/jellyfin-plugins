@@ -304,14 +304,15 @@
     }
 
     // What the player asks of DogEar: how far to step back on resuming after a pause, a speed picked in Jellyfin's own
-    // controls, a file played to its end, and its diagnostics. Once jellyfin-web has made it (ready), its playback
-    // events are hooked.
+    // controls, a file played to its end, how a start went, and its diagnostics. Once jellyfin-web has made it (ready),
+    // its playback events are hooked.
     function hookPlayerEvents() {
         hub.rewindSeconds = function (awayMs) {
             return cfg && state.detail && fileIndexOf(playingId()) >= 0 ? rewindSeconds(awayMs) : 0;
         };
         hub.rateChosen = onRateChosen;
         hub.ended = onFileEnded;
+        hub.started = onStarted;
         hub.log = diag;
         hub.ready = function () {
             hookPlayer();
@@ -377,7 +378,7 @@
         onPlayer('play pause ended stalled emptied waiting', function (a, name) {
             diag('audio ' + name, { t: Math.round(a.currentTime || 0), item: playingId(), webAudio: hub.contextState() + (hub.boostOn() ? ', boost on' : '') });
         });
-        onPlayer('seeked playing pause emptied', function (a, name) { responded(name); });
+        onPlayer('seeked pause emptied', function (a, name) { responded(name); });
         onPlayer('error', function (a) {
             var err = a.error;
             diag('audio error', { code: err && err.code, kind: err && MEDIA_ERRORS[err.code], msg: err && err.message, item: playingId() });
@@ -1003,7 +1004,7 @@
     // Jellyfin drops those without a word when that connection is closed (phones after sleep, Wi-Fi/mobile switches, the
     // app coming back from the background): the connection is reopened first, and if the server says the device isn't
     // connected, reopened again and the command retried.
-    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop', Unpause: 'unpause' };
+    var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop' };
 
     function localPlayer() {
         var pm = playbackManager();
@@ -1079,7 +1080,7 @@
     // ---- how long the player takes to respond: logged, and reported when it's slow
 
     var SLOW_MS = 3000;
-    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'], Unpause: ['playing'] };
+    var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'] };
     var awaiting = null; // {command, at}
 
     function expectResponse(command) {
@@ -1119,13 +1120,17 @@
         }
     }
 
-    // A few seconds after Play, check that the book really started; retry once, then report.
-    var playToken = 0;
+    // A start playBook asked for, from its plan until the player has told how it went (onStarted), a minute at most:
+    // {plan, retry, ids, until, loaded, told, started}. One the listener stopped or paused meanwhile isn't watched.
+    var startWatch = null;
+    var START_MS = 8000, START_WATCH_MS = 60000;
 
-    // Watches the first seconds after Play. Only a book that never reached the player is sent again; one that
-    // arrived but doesn't move gets its audio output woken up; one that was stopped or paused is left alone.
+    // A book that hasn't reached the player 8 s after its plan is sent again once, then reported; but not while
+    // jellyfin-web is still on its way to it (it waits for the server's word on how to stream the file): a start under
+    // way isn't stuck. How a book that reached the player starts is the player's: it wakes the sound path wherever
+    // Android put it to sleep, starts at the next tap a book the Android app refused, and tells DogEar (hub.started).
+    // One there whose start it still hasn't told 8 s on (its stream sends nothing, and no error) is reported.
     function watchStart(plan, retry) {
-        var token = ++playToken;
         if (!plan.ItemIds || !plan.ItemIds.length) {
             return;
         }
@@ -1136,65 +1141,77 @@
             sendDiagnostics('player not loaded');
             return;
         }
-        var startedAt = Date.now(), pressedAt = plan.pressedAt || startedAt, seen = false, t0 = 0, woke = 0;
-        (function poll() {
-            if (token !== playToken) {
-                return; // stopped, or something else was started since
-            }
-            if (!playingHere()) {
-                // Jellyfin sent the book to the device this page controls (Cast to device): it never reaches this
-                // page's element, so sending it again would only restart it there.
-                diag('playing on another device; not watched');
+        var w = startWatch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
+        setTimeout(function () { startTimedOut(w); }, START_MS);
+    }
+
+    function startTimedOut(w) {
+        if (startWatch !== w || w.told) {
+            return;
+        }
+        if (!playingHere()) {
+            // Jellyfin sent the book to the device this page controls (Cast to device): it never reaches this page's
+            // player, so sending it again would only restart it there.
+            diag('playing on another device; not watched');
+            startWatch = null;
+            return;
+        }
+        if (playingOneOf(w.ids)) {
+            if (!w.loaded) {
+                w.loaded = true; // there, its start not settled yet: the player tells how it goes
+                setTimeout(function () { startTimedOut(w); }, START_MS);
                 return;
             }
-            var a = audioEl(), loaded = playingOneOf(plan.ItemIds), waited = Date.now() - startedAt;
-            if (loaded && !seen) {
-                seen = true;
-                t0 = a.currentTime || 0;
-            }
-            if (seen && !loaded) {
-                diag('stopped before it got going; no retry');
-                return;
-            }
-            if (loaded && Math.abs((a.currentTime || 0) - t0) > 0.25) {
-                diag('started', { ms: Date.now() - pressedAt });
-                if (Date.now() - pressedAt > SLOW_MS + 1000) {
-                    sendDiagnostics('slow start: ' + Math.round((Date.now() - pressedAt) / 100) / 10 + ' s');
+            diag('loaded, not started', { ms: Date.now() - w.plan.pressedAt, webAudio: hub.contextState() });
+            sendDiagnostics('book loaded but not started');
+            return;
+        }
+        if (w.loaded) {
+            startWatch = null; // there, then gone before it started: stopped, not sent again
+            return;
+        }
+        var underWay = hub.changing() - Date.now();
+        if (underWay > 0) {
+            setTimeout(function () { startTimedOut(w); }, underWay); // until jellyfin-web gives up at the latest
+            return;
+        }
+        diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
+        if (!w.retry.tried) {
+            w.retry.tried = true;
+            w.retry.run().then(function () {
+                if (startWatch === w) {
+                    watchStart(w.plan, w.retry); // unless stopped, paused or replaced meanwhile
                 }
-                return;
-            }
-            if (loaded && a.paused && waited > 1500) {
-                diag('paused before starting', { webAudio: hub.contextState() });
-                wakeSoundPath('paused before starting');
-                return; // the listener (or the system) paused it: their call
-            }
-            if (waited < 8000) {
-                setTimeout(poll, 500);
-                return;
-            }
-            if (!seen) {
-                diag('not started after 8 s', { retry: retry.tried });
-                if (!retry.tried) {
-                    retry.tried = true;
-                    retry.run().then(function () { watchStart(plan, retry); });
-                    return;
-                }
-                toast('Playback didn\'t start on this device. Please try again.');
-                sendDiagnostics('book did not start');
-                return;
-            }
-            // Loaded and "playing" but the clock isn't moving: the audio output is asleep.
-            if (woke < 2) {
-                woke++;
-                diag('loaded but not moving', { webAudio: hub.contextState(), t: a.currentTime });
-                wakeSoundPath('not moving');
-                startedAt = Date.now() - 4000; // look again in 4 s
-                setTimeout(poll, 500);
-                return;
-            }
+            });
+            return;
+        }
+        startWatch = null;
+        toast('Playback didn\'t start on this device. Please try again.');
+        sendDiagnostics('book did not start');
+    }
+
+    // How a start of the watched book went, as the player tells it (hub.started, see tellStart in player.js): timed from
+    // Play once it plays (and reported when slow), and, should Android keep its sound path asleep through the player's
+    // wakes, the listener told. Only that file's start is watched from then on.
+    function onStarted(info) {
+        var w = startWatch, id = info && normId(info.itemId);
+        if (!w || w.ids.indexOf(id) < 0 || Date.now() > w.until) {
+            return;
+        }
+        var ms = Date.now() - w.plan.pressedAt;
+        diag('start ' + info.outcome, { ms: ms, webAudio: hub.contextState() });
+        w.told = true;
+        if (info.outcome === 'asleep') {
+            startWatch = null;
             toast('The audio on this device is stuck. Tap play, or reopen the app if it stays silent.');
-            sendDiagnostics('book loaded but not moving');
-        })();
+            sendDiagnostics('book started, sound path asleep');
+        } else if (info.outcome === 'started' && !w.started) {
+            w.started = true;
+            w.ids = [id];
+            if (ms > SLOW_MS + 1000) {
+                sendDiagnostics('slow start: ' + Math.round(ms / 100) / 10 + ' s');
+            }
+        }
     }
 
     function playBook(bookId, opts) {
@@ -1216,6 +1233,7 @@
             return loadDetail(bookId).then(function () {}, function () { toast('Could not start playback'); });
         }
         var planned = state.planned = { at: Date.now(), file: null }; // see planPending
+        startWatch = null; // the last start, if it is still watched, gives way to this one
         var q = {};
         if (opts.chapterIndex != null) {
             q.chapterIndex = opts.chapterIndex;
@@ -1230,7 +1248,9 @@
         if (pm) {
             q.deliver = false; // we start it here; the server only works out where
         }
-        wakeSoundPath('play pressed'); // while the tap still counts
+        // The player's sound path, wherever Android put it to sleep: woken while the tap still counts (the book plays
+        // only once the server has answered). The player wakes it at every play too.
+        hub.wake('play pressed');
         var pressedAt = Date.now();
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
@@ -1354,22 +1374,19 @@
             }
             return; // or another book does, still loading here
         }
-        var a = audioEl();
-        if (!a) {
+        if (!audioEl()) {
             if (state.detail) {
                 playBook(state.detail.Book.Id);
             }
             return;
         }
-        if (a.paused) {
-            wakeSoundPath('play pressed');
-            var p = a.play();
-            if (p && p.catch) {
-                p.catch(function () { control('Unpause'); });
-            }
+        // Through the player, as Jellyfin's own controls: it wakes the sound path as the book plays and logs a play the
+        // browser refuses (in the Android app a book whose start was refused plays at the next tap).
+        if (hub.player.paused()) {
+            hub.player.unpause();
         } else {
-            playToken++; // paused on purpose: no start-up retry
-            a.pause();
+            startWatch = null; // paused on purpose: no start-up retry
+            hub.player.pause();
         }
     }
 
@@ -1429,7 +1446,7 @@
             return;
         }
         clearSleep();
-        playToken++; // the listener stopped it: no start-up retry
+        startWatch = null; // the listener stopped it: no start-up retry
         askStop();
         refreshShelfSoon();
     }
@@ -1451,12 +1468,6 @@
     // never on iOS (Web Audio breaks speed and pitch there).
     function boostSupported() {
         return !!(cfg && cfg.EnableVoiceBoost && hub.boostAvailable());
-    }
-
-    // The player's sound path, where Android put it to sleep (player.js, "the sound path's sleep"): woken before a book
-    // starts, while the tap still counts, and when a start looks frozen. The player itself wakes it at every play.
-    function wakeSoundPath(reason) {
-        return hub.wake(reason);
     }
 
     function setBoost(on, fromTap) {

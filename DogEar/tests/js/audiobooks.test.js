@@ -703,6 +703,33 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- the player's play button pauses and plays through DogEar's player, as Jellyfin's own controls do
+    {
+        const { w, doc, pm, hub, media } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const asked = [], played = [];
+        ['pause', 'unpause'].forEach(m => { const f = hub.player[m]; hub.player[m] = function () { asked.push(m); return f.apply(this, arguments); }; });
+        const unpause = pm.unpause;
+        pm.unpause = function () { played.push('pm'); return unpause.apply(this, arguments); };
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        button().click();
+        check('play button: pauses through the player', asked.join() === 'pause' && a.paused, asked);
+        await wait(50);
+        button().click();
+        check('play button: plays through the player', asked.join() === 'pause,unpause' && !a.paused, asked);
+        await wait(50);
+        button().click();
+        await wait(50);
+        media.playRejects = 'NotAllowedError'; // the browser refuses it (no tap of late)
+        button().click();
+        await wait(50);
+        check('play button: a refused play stays with the player (it logs it), not sent on to Jellyfin again', asked.join() === 'pause,unpause,pause,unpause'
+            && played.length === 0 && a.paused, { asked, played });
+        w.close();
+    }
+
     // ---------------- multi-file book: crossing files, chapter list, transcoding seek
     {
         const { w, calls, doc, pmOptions } = await setup('#/home');
@@ -1594,6 +1621,65 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a start that reached the player: timed from Play as the player tells it, and reported when slow
+    {
+        const { w, calls, doc, pmOptions } = await setup('#/home');
+        await wait(900);
+        pmOptions.delay = 1600; // jellyfin-web's three round trips to the server: 4.8 s before the book plays
+        await playFromLibrary(doc, 'book2');
+        await wait(5500);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('slow start: reported with its time, as the player told it', report && /^slow start: [45]\.\d s$/.test(report.body.Reason)
+            && report.body.Events.some(e => e.includes('start started')), report && report.body.Reason);
+        w.close();
+    }
+
+    // ---------------- a book that reached the player but doesn't start (its stream sends nothing, and no error): reported
+    {
+        const { w, calls, doc, pm } = await setup('#/home', { __durations: (url, id) => (id === multiFiles[0].ItemId ? null : undefined) });
+        const plays = recordPlays(pm);
+        await wait(900);
+        await playFromLibrary(doc, 'book2');
+        await wait(16600);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('loaded, not started: reported 8 s after it was seen there, and not sent again', plays.length === 1 && report && report.body.Reason === 'book loaded but not started',
+            plays.length + ' ' + (report && report.body.Reason));
+        w.close();
+    }
+
+    // ---------------- a start is watched a minute at most: a later file's start isn't timed from its Play
+    {
+        const { w, calls, doc, media } = await setup('#/home');
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        await wait(900);
+        media.playRejects = 'NotAllowedError'; // the start waits for a tap
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        media.playRejects = null;
+        shift = 2 * 3600 * 1000; // two hours on, the book's next file starts
+        await addAudio(w, multiFiles[1].ItemId, 0);
+        await wait(300);
+        const reports = calls.filter(c => c.path === 'Audiobooks/Diagnostics').map(c => c.body.Reason);
+        check('watched a minute at most: no slow start of two hours', reports.length === 0, reports);
+        w.close();
+    }
+
+    // ---------------- a start under way isn't stuck: not sent again while jellyfin-web is still on its way to the book
+    {
+        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60); // the page's first play: the player follows playbackManager from it
+        await wait(900);
+        const plays = recordPlays(pm);
+        pmOptions.delay = 3000; // three round trips: 9 s before the book plays
+        await playFromLibrary(doc, 'book2');
+        await wait(10000);
+        check('under way: not sent again past 8 s, and the book plays', plays.length === 1 && hub.item() && hub.item().Id === multiFiles[0].ItemId,
+            plays.length + ' ' + (hub.item() && hub.item().Id));
+        w.close();
+    }
+
     // ---------------- casting: a book Jellyfin sent to the device this page controls is neither re-sent nor reported
     {
         const { w, calls, doc, pm } = await setup('#/home');
@@ -1988,41 +2074,45 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
-    // ---------------- loaded but frozen after Play: wake the audio, don't send the book again
+    // ---------------- a start into a sound path Android keeps asleep: the player wakes it, DogEar tells the listener
     {
         const { w, calls, doc, pm, media } = await setup('#/home', { __audio: true, __cfg: CFG16 });
-        media.audio.initialState = 'suspended';
-        w.AudioContext.prototype.resume = function () { return Promise.resolve(); }; // Android says yes but stays asleep
-        const plays = recordPlays(pm);
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(1500);
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
         await openQueue(w);
-        doc.querySelector('.abp-player [data-act="boost"]').click(); // the sound path, built asleep; the clock never moves
-        await wait(16000);
+        doc.querySelector('.abp-player [data-act="boost"]').click(); // the sound path
+        doc.querySelector('.abp-player [data-act="play"]').click(); // paused
+        await wait(50);
+        media.audio.sleep(media.audio.contexts[0]); // a call takes the audio
+        media.audio.resumeRefused = true; // and Android keeps it, saying yes to each resume
+        const plays = recordPlays(pm);
+        const resumes = media.audio.resumes;
+        await playFromLibrary(doc, 'book2');
+        await wait(4000);
+        check('asleep: the player keeps waking it as the book plays', media.audio.resumes >= resumes + 3 && !/stuck/.test(doc.body.textContent), media.audio.resumes - resumes);
+        await wait(6000);
         const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        check('frozen: not sent again', plays.length === 1, plays.length);
-        check('frozen: reported with the context state', report && report.body.Reason === 'book loaded but not moving' && report.body.Events.some(e => e.includes('suspended')));
-        check('frozen: listener told', /stuck/.test(doc.body.textContent));
+        check('asleep: not sent again', plays.length === 1, plays.length);
+        check('asleep: reported with the context state once the player gave up', report && report.body.Reason === 'book started, sound path asleep'
+            && report.body.Events.some(e => e.includes('start asleep') && e.includes('suspended')), report && report.body.Reason);
+        check('asleep: listener told', /stuck/.test(doc.body.textContent));
         w.close();
     }
 
     // ================================================================ 1.8: the player's sound path is woken (player.js), never Web Client Fixes
     {
-        // Play, and a start that looks frozen, ask DogEar's player to wake its sound path; Web Client Fixes is never asked.
+        // Play asks DogEar's player to wake its sound path, while the tap counts; Web Client Fixes is never asked. Past
+        // that the player wakes it itself (as the book plays), and DogEar doesn't watch the element: nothing more from it.
         const woken = [];
-        const { w, doc } = await setup('#/home', { __audio: true });
+        const { w, doc, calls } = await setup('#/home', { __audio: true });
         w.__webClientFixes = { wakeAudio() { throw new Error('Web Client Fixes asked'); }, contextStates() { throw new Error('Web Client Fixes asked'); } };
         w.__dogearPlayer.wake = r => { woken.push(r); return false; };
         await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(150);
-        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
-        await wait(9500);
-        check('wake: the player\'s sound path woken on Play', woken[0] === 'play pressed', woken.join(','));
-        check('wake: and again when the start looks frozen', woken.includes('not moving'), woken.join(','));
+        await playFromLibrary(doc, 'book2');
+        await wait(9000); // past the 8 s DogEar gives a book to reach the player
+        check('wake: the player\'s sound path woken on Play, and no more by DogEar', woken.join(',') === 'play pressed', woken.join(','));
+        check('wake: a book that reached the player but whose clock doesn\'t move (here) isn\'t DogEar\'s concern', !calls.some(c => c.path === 'Audiobooks/Diagnostics')
+            && !/stuck|didn't start/.test(doc.body.textContent));
         w.close();
     }
     {

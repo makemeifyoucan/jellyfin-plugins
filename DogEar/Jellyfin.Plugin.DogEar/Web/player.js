@@ -207,6 +207,8 @@
             });
             el.addEventListener('play', function () {
                 wake('play');
+                sleepWakes = 0; // played again: a fresh round of wakes, should its sound path stay asleep
+                fellAsleep();
                 announceToPlasma();
                 rewindAfterPause();
                 fire('unpause');
@@ -327,6 +329,21 @@
             fire('error', [{ type: code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED' }]);
         }
 
+        // How a stream's start went, for DogEar (hub.started), once its play() has settled: 'started' (it plays),
+        // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
+        // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
+        // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
+        // sleep"): silent, stuck.
+        function tellStart(streamInfo, outcome) {
+            if (typeof hub.started === 'function') {
+                try {
+                    hub.started({ itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome });
+                } catch (e) {
+                    setTimeout(function () { throw e; }, 0);
+                }
+            }
+        }
+
         function setRate(r) {
             rate = r;
             applyRate();
@@ -406,6 +423,7 @@
             finalAt = null;
             pausedAt = 0;
             errorsLive = false;
+            startAsleep = streamInfo; // DogEar is told should it start into a sound path that stays asleep
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
                 cutShort = null;
             }
@@ -442,18 +460,23 @@
                     failStart = null;
                 }
             };
-            return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(started, function (e) {
+            return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
+                started();
+                tellStart(streamInfo, 'started');
+            }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
                     started();
                     if (name === 'notallowederror' && opts === streamInfo) {
                         startAtTap(streamInfo);
                     }
+                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted');
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
                 }
                 if (opts === streamInfo) {
                     failStart = null;
                 }
+                tellStart(streamInfo, 'failed');
                 throw e;
             });
         };
@@ -715,11 +738,13 @@
 
         // Android suspends a Web Audio context whenever something else takes the audio (a call, a video in the app's own
         // player, another app) and never wakes it, and the page isn't told: the element then plays into a sleeping
-        // context, silent and stuck. The sound path is woken whenever the element plays, when its context goes to sleep
-        // while the element plays (at most every 3 s, so a context the system keeps taking can't make a loop of it),
-        // when the page comes back to the front, when DogEar asks (hub.wake: Play pressed, a start that looks frozen),
-        // and at the next tap or key press where Android wants one.
-        var lastWake = 0, sleepTimer = null, wakeOnTap = null;
+        // context, silent and stuck. The sound path is woken whenever the element plays, when the page comes back to the
+        // front, when DogEar asks (hub.wake: Play pressed, while the tap still counts), at the next tap or key press where
+        // Android wants one, and while the element plays into it asleep (see fellAsleep). A start that stays asleep
+        // through those wakes is told to DogEar (tellStart: 'asleep').
+        var WAKES_WHILE_PLAYING = 2;
+        var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
+        var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see fellAsleep)
 
         function asleep() {
             return !!graph && graph.ctx.state !== 'running' && graph.ctx.state !== 'closed';
@@ -730,6 +755,7 @@
                 return false;
             }
             var ctx = graph.ctx, was = ctx.state;
+            lastWake = Date.now();
             // The next tap tries again, should this one not take (Android may refuse, or answer only after a tap).
             wakeAtTap();
             try {
@@ -753,19 +779,34 @@
             });
         }
 
+        // The element plays into a sleeping context: its context fell asleep (it says so), or the element started or went
+        // on in one ('play': the element's clock may not move then, nor its play() settle). Woken, then again 3 s on while
+        // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
+        // wake, so a context the system keeps taking can't make a loop of it. Then it waits for the next play, tap, or the
+        // page back in front.
         function fellAsleep() {
-            if (!asleep() || sleepTimer || !elementPlays()) {
+            clearTimeout(sleepTimer);
+            sleepTimer = null;
+            if (!asleep() || !elementPlays()) {
+                sleepWakes = 0;
+                startAsleep = null;
                 return;
             }
             var wait = lastWake + 3000 - Date.now();
             if (wait > 0) {
-                sleepTimer = setTimeout(function () {
-                    sleepTimer = null;
-                    fellAsleep();
-                }, wait);
+                sleepTimer = setTimeout(fellAsleep, wait);
                 return;
             }
-            lastWake = Date.now();
+            if (sleepWakes >= WAKES_WHILE_PLAYING) {
+                log('sound path still asleep', { state: graph.ctx.state });
+                if (startAsleep && startAsleep === opts) {
+                    tellStart(startAsleep, 'asleep');
+                }
+                startAsleep = null;
+                return;
+            }
+            sleepWakes++;
+            sleepTimer = setTimeout(fellAsleep, 3000); // again, should this one not take
             wake('asleep while playing');
         }
 
