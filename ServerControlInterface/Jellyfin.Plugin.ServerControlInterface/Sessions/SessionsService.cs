@@ -69,7 +69,11 @@ public sealed class SessionsService
     }
 
     /// <summary>Shows a message on the given sessions, or every active one; returns how many it reached.</summary>
-    public async Task<int> MessageAsync(string text, IReadOnlyCollection<string>? sessionIds, CancellationToken ct)
+    /// <remarks>
+    /// Not with the request's token, here and in <see cref="StopAsync"/>: closing the page that asked would cancel it,
+    /// and every session after that would be skipped (each send goes on past a failure, failing at once).
+    /// </remarks>
+    public async Task<int> MessageAsync(string text, IReadOnlyCollection<string>? sessionIds)
     {
         var command = new MessageCommand { Header = "Message from the administrator", Text = text, TimeoutMs = 20000 };
         var sent = 0;
@@ -77,7 +81,7 @@ public sealed class SessionsService
         {
             try
             {
-                await _sessions.SendMessageCommand(null!, s.Id, command, ct).ConfigureAwait(false);
+                await _sessions.SendMessageCommand(null!, s.Id, command, CancellationToken.None).ConfigureAwait(false);
                 sent++;
             }
             catch (Exception ex)
@@ -90,7 +94,7 @@ public sealed class SessionsService
     }
 
     /// <summary>Stops playback on a session, with a message first when one is given. False when there is no such session playing.</summary>
-    public async Task<bool> StopAsync(string sessionId, string? message, CancellationToken ct)
+    public async Task<bool> StopAsync(string sessionId, string? message)
     {
         var session = _sessions.Sessions.FirstOrDefault(s => s.Id == sessionId);
         if (session?.NowPlayingItem is null)
@@ -102,7 +106,7 @@ public sealed class SessionsService
         {
             try
             {
-                await _sessions.SendMessageCommand(null!, sessionId, new MessageCommand { Header = "Playback stopped", Text = message, TimeoutMs = 20000 }, ct).ConfigureAwait(false);
+                await _sessions.SendMessageCommand(null!, sessionId, new MessageCommand { Header = "Playback stopped", Text = message, TimeoutMs = 20000 }, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -110,7 +114,7 @@ public sealed class SessionsService
             }
         }
 
-        await _sessions.SendPlaystateCommand(null!, sessionId, new PlaystateRequest { Command = PlaystateCommand.Stop }, ct).ConfigureAwait(false);
+        await _sessions.SendPlaystateCommand(null!, sessionId, new PlaystateRequest { Command = PlaystateCommand.Stop }, CancellationToken.None).ConfigureAwait(false);
         _logger.LogInformation("Server Control Interface: stopped playback on {Device} ({User})", session.DeviceName, session.UserName);
         return true;
     }

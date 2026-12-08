@@ -9,7 +9,9 @@ using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
@@ -192,6 +194,26 @@ static class Services
             string.Join(" | ", activity) == "Maintenance mode on, by an administrator: only administrators can use Jellyfin | Maintenance mode off, by an administrator", string.Join(" | ", activity));
         check("maint: \"now\" from a page that went away at once still tells and stops both viewers (not with the request's token)",
             string.Join(",", told) == "one,two" && string.Join(",", stopped) == "one,two", $"told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
+
+        // The Sessions page's Message everyone and Stop…, sent as a page that went away at once would: not with its token.
+        told.Clear();
+        stopped.Clear();
+        var sessionsService = new SessionsService(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
+        var sessionsApi = new SessionsHealthController(sessionsService, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
+        var sent = await sessionsApi.Message(new MessageRequest { Text = "Back soon" }) as OkObjectResult;
+        string stop;
+        try
+        {
+            stop = (await sessionsApi.Stop("two", new StopRequest { Message = "Stopping for a restart" })).GetType().Name;
+        }
+        catch (OperationCanceledException ex)
+        {
+            stop = ex.GetType().Name;
+        }
+
+        check("sessions: Message everyone and Stop… from a page that went away at once still reach the viewers (not with the request's token)",
+            sent?.Value?.ToString() == "{ Sent = 2 }" && stop == nameof(NoContentResult) && string.Join(",", told) == "one,two,two" && string.Join(",", stopped) == "two",
+            $"sent={sent?.Value} stop={stop} told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
 
         var restart = Restart(paths, NoPlugins, false);
         var serverApi = new ServerControlController(restart, maintenance) { ControllerContext = Context() };
