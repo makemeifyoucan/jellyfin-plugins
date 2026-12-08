@@ -170,7 +170,8 @@ every phone, TV, browser and app that opens Jellyfin, whether or not anyone uses
   off or the page isn't its own, and reads no layout (`getBoundingClientRect`, `offsetParent`, `getComputedStyle`)
   before that; a timer that runs all the time does nothing while the page is hidden.
 - A device script over 500 lines also has budgets a test enforces: its size as devices get it (compressed), which every
-  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live. A
+  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live with
+  the plugin alone (`tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> --android`). A
   smaller script (Home Load Probe's) needs no budgets. Raise a budget, or add a wrap to the list, only on purpose, and
   say why in the commit.
 
@@ -195,16 +196,25 @@ Server code that runs on every request returns after one switch or path check wh
   that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
   lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines, and when
-  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, also
-  reorganize what is due and simplify the whole plugin.
+  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, in
+  this order, so the review comes after every change it covers: the batch's last review round, a reorganize of what is
+  due, a simplify of the whole plugin, the whole plugin's review, then the version commit. After a 1,000-line batch, the
+  same order without the simplify, before the next version commit.
 - **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
   300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
-  plugin's first release, a batch of more than 1,000 lines (above). A reorganize is a batch of its own, right after a
-  review round, so the next batch's diff starts after it. Only once every lane's work is stacked on your branch and no
-  other open branch changes the same files (`git fetch`, then `git diff --stat origin/main...<branch> -- <files>` for
-  each branch in `git branch -r --no-merged origin/main`): a reorganization conflicts with every parallel edit to them.
-  Never between a version commit and its manifest. A reorganization the tool passes with nothing not checked needs no
-  `/code-review`.
+  plugin's first release, a batch of more than 1,000 lines (above). Only those last two hold a release: their
+  reorganize comes before the next version commit. The others are due the next time a batch changes that file, in the
+  reorganize right after that batch, and a release doesn't wait for it: a file nobody changes keeps its debt
+  harmlessly; one that changes gets it paid. A
+  reorganize is a batch of its own, right after a batch's last review round, so the next batch's diff starts after it.
+  Only once every lane's work is stacked on your branch and no other open branch changes the same files (`git fetch`,
+  then `git diff --stat origin/main...<branch> -- <files>` for each branch in `git branch -r --no-merged origin/main`):
+  a reorganization conflicts with every parallel edit to them. When such a branch holds up a release, merge it first if
+  it is yours; if it is another conversation's, tell the user, who chooses between waiting for it and releasing without
+  the reorganize (it then comes before the following version commit). A first release always waits for its
+  reorganize.
+  Never between a version commit and its manifest. A reorganization the tool checks in full needs no `/code-review`;
+  files it can't check (CSS, HTML, a moved shell script) take a `medium` review.
 
 ## The cloud environment
 
