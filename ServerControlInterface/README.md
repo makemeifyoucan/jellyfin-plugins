@@ -129,8 +129,9 @@ Dashboard › Server log: Jellyfin's log, newest first, an entry with its detail
 kept together under **Details** rather than spread over many lines.
 
 - **File:** today's log is open; the earlier days are listed by day ("Yesterday", then the date) with their sizes, and
-  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)*. A day whose log grew past Jellyfin's 100 MB limit
-  comes in parts, each listed ("Today, part 2"), newest first. Today is the server's day, from its newest log.
+  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)*. A day whose log reached Jellyfin's size limit for one
+  file (100,000,000 bytes, listed as 95.4 MB) comes in parts, each listed ("Today, part 2"), newest first. Today is the
+  server's day, from its newest log.
 - **Show** everything, or information and above (no debug), or warnings and errors, or errors only. **Search** looks in
   the message, the source and the details, case aside; it starts when you pause typing, or at Enter. Both run on the
   server over the whole file, so a search finds an entry from the morning without paging back to it.
@@ -154,7 +155,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   the server at this time". Nobody is signed out.
 - **In the web client and the Android app**, viewers see a maintenance screen with your message (and until when). It
   asks every 10 seconds whether it's over, then returns to the page they were on, still signed in. The sign-in page says
-  maintenance is on before anyone tries; *Sign in as an administrator* gets past the screen.
+  maintenance is on before anyone tries; *Sign in as an administrator* gets past the screen, to the sign-in page.
 - **It stays on through restarts**: turn it on, restart and work, then turn it off. While it's on, a card in the corner
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
   Dashboard › Activity records when it went on and off, and who did it.

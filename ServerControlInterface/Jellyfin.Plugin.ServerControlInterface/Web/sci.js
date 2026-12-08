@@ -187,7 +187,7 @@
     // jellyfin-web's admin routes (src/apps/dashboard/routes/routes.tsx:12), not such a word in another page's name or
     // query.
     function onAdminPage() {
-        return /^#!?\/(dashboard|configurationpage)\b/i.test(location.hash);
+        return /^#!?\/(dashboard|metadata|configurationpage)\b/i.test(location.hash);
     }
 
     function following() {
@@ -831,6 +831,16 @@
                 closeMaintenance();
                 try {
                     sessionStorage.removeItem(MAINT_RETURN);
+                    // jellyfin-web goes there itself only for its ApiClient's refusals (src/components/router/
+                    // appRouter.js:206); a refused @jellyfin/sdk request leaves it where it was.
+                    if (!onSignInPage()) {
+                        var c = client(), to = 'login?serverid=' + (c && c.serverId ? c.serverId() : '');
+                        if (window.Dashboard && Dashboard.navigate) {
+                            Dashboard.navigate(to);
+                        } else {
+                            location.hash = '#/' + to;
+                        }
+                    }
                 } catch (x) { /* none */ }
             }
         });

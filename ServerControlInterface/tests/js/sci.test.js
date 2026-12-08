@@ -215,6 +215,7 @@ async function open(opts = {}) {
             // Signed in as server.userId with server.token: a test signs in as someone else by changing them.
             w.ApiClient = {
                 accessToken: () => server.token,
+                serverId: () => 'srv1',
                 getCurrentUserId: () => server.userId,
                 getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
             };
@@ -841,6 +842,23 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // A refusal jellyfin-web doesn't act on (its @jellyfin/sdk requests, such as the search page's): it stays on the
+        // page. Sign in as an administrator goes to the sign-in page itself, where that sign-in's refusals leave it be.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        const t = await open({ server, hash: '#/search' });
+        server.refuse = true;
+        await t.w.fetch('http://srv/Items?searchTerm=a');
+        await until(() => t.doc.getElementById('sciMaintenance'));
+        t.click(t.doc.querySelector('#sciMaintenance [data-act="admin"]'));
+        await t.w.fetch('http://srv/Items?searchTerm=ab');
+        await wait(30);
+        check('maintenance: Sign in as an administrator from a page jellyfin-web stayed on: to the sign-in page, and the next refusal leaves it be',
+            t.w.location.hash === '#/login?serverid=srv1' && !t.doc.getElementById('sciMaintenance'), t.w.location.hash + ' ' + !!t.doc.getElementById('sciMaintenance'));
+        await shut(t);
+    }
+    {
         // A browser never signed in: jellyfin-web's accessToken() is undefined there, not null as after signing out. A
         // viewer's sign-in refused for maintenance shows the screen all the same.
         const server = makeServer();
@@ -1361,6 +1379,16 @@ async function restartThrough(t, opts = {}) {
         }
         check('start: the plan card on the dashboard\'s and plugins\' pages only (not search for "plugins", not the playback preferences)',
             shown.join() === 'false,false,true,true', shown.join());
+    }
+    {
+        // The metadata manager is one of jellyfin-web's admin routes too (DASHBOARD_APP_PATHS, src/apps/dashboard/routes/
+        // routes.tsx:14).
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server, hash: '#/metadata' });
+        await until(() => t.card(), 500);
+        check('start: the plan card on the metadata manager, an admin page too', !!t.card());
+        await shut(t);
     }
 
     check('wraps: in every test window, after all it was made to do, nothing changed but the listed shared functions and its own global',

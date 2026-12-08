@@ -109,6 +109,11 @@ async function browserSignIn(page, name, pw) {
         viewerPage.on('pageerror', e => errors.push('viewer: ' + e.message + ' ' + String(e.stack || '').split('\n').slice(0, 4).join(' / ')));
         await browserSignIn(viewerPage, VIEWER, VIEWER_PASSWORD);
         await viewerPage.waitForTimeout(1500);
+        // The same viewer on a computer, for Sign in as an administrator.
+        const deskContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+        const deskPage = await deskContext.newPage();
+        deskPage.on('pageerror', e => errors.push('viewer: ' + e.message + ' ' + String(e.stack || '').split('\n').slice(0, 4).join(' / ')));
+        await browserSignIn(deskPage, VIEWER, VIEWER_PASSWORD);
         const viewerToken = await signIn(VIEWER, VIEWER_PASSWORD, 'Viewer TV');
         const tv = await player(viewerToken, 'Viewer TV');
         await tv.play(items[0]);
@@ -157,6 +162,19 @@ async function browserSignIn(page, name, pw) {
         const screen = await viewerPage.locator('#sciMaintenance').textContent();
         check('viewer: the maintenance screen, with the message', /Jellyfin is down for maintenance/.test(screen) && /carries on by itself/.test(screen), screen);
         await viewerPage.screenshot({ path: path.join(out, 'viewer-maintenance.png') });
+
+        // Sign in as an administrator, from the search page: the sign-in page, and the screen doesn't come back for the
+        // viewer's requests still on their way.
+        await deskPage.goto(BASE + '#/search', { waitUntil: 'domcontentloaded' }).catch(() => null);
+        await deskPage.reload({ waitUntil: 'domcontentloaded' }).catch(() => null);
+        await deskPage.waitForSelector('#sciMaintenance', { timeout: 20000 });
+        await deskPage.click('#sciMaintenance [data-act="admin"]');
+        await deskPage.waitForURL(/#\/login/, { timeout: 10000 }).catch(() => null);
+        await deskPage.waitForTimeout(3000);
+        check('viewer: Sign in as an administrator goes to the sign-in page, and the screen stays away',
+            /#\/login/.test(deskPage.url()) && await deskPage.locator('#sciMaintenance').count() === 0, deskPage.url());
+        await deskPage.screenshot({ path: path.join(out, 'viewer-sign-in-as-admin.png') });
+        await deskContext.close();
 
         // A device that isn't signed in: the sign-in page says so.
         const freshContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
