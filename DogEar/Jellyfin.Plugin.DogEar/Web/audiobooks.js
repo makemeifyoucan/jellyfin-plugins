@@ -6793,13 +6793,11 @@
         // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms. Rows waiting for the page
         // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with Jellyfin's
         // own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second after on a
-        // phone). At most once per 50 ms too, in case something keeps taking them off again. A hidden page is checked
-        // as it shows (onShown), not at each change (Jellyfin's bar redraws each 700 ms while a book plays).
+        // phone). At most once per 50 ms too, in case something keeps taking them off again. A hidden page isn't watched
+        // (onShown stops and starts it): it is checked as it shows, not at each change (Jellyfin's bar redraws each
+        // 700 ms while a book plays).
         var moQueued = false, placedAt = 0;
-        var mo = new MutationObserver(function (records) {
-            if (document.hidden) {
-                return;
-            }
+        pageWatcher = new MutationObserver(function (records) {
             var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
             if (waiting) {
                 placedAt = Date.now();
@@ -6814,7 +6812,6 @@
                 pageChecks();
             }, 50);
         });
-        mo.observe(document.body, { childList: true, subtree: true });
 
         document.addEventListener('visibilitychange', onShown);
         window.addEventListener('pageshow', function (e) {
@@ -6824,6 +6821,7 @@
         });
         if (!document.hidden) {
             secondTimer = setInterval(eachSecond, 1000);
+            pageWatcher.observe(document.body, { childList: true, subtree: true });
         }
     }
 
@@ -6847,24 +6845,26 @@
     // The 1 s timer runs only while the page shows (root CLAUDE.md, "Scripts every device loads"). As the page shows
     // again, what it and the page's checks would have done while hidden is done at once: the settings asked for, the
     // hooks, a look at the player, the device controlled from here, the page's buttons and rows.
-    var secondTimer = null;
+    var secondTimer = null, pageWatcher = null; // pageWatcher: boot's, which watches the page while it shows
     function onShown() {
         if (document.hidden) {
             clearInterval(secondTimer);
             secondTimer = null;
+            pageWatcher.disconnect();
             return;
         }
         if (secondTimer) {
             return;
         }
         secondTimer = setInterval(eachSecond, 1000);
+        pageWatcher.observe(document.body, { childList: true, subtree: true });
+        if (cfg && remote) {
+            watchRemote(); // eachSecond looks for a device only while none is controlled from here
+        }
         eachSecond();
         pageChecks();
         if (cfg) {
             tickSoon();
-            if (remote) {
-                watchRemote();
-            }
         }
     }
 

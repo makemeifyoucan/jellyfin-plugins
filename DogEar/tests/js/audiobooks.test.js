@@ -5,7 +5,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { JSDOM, VirtualConsole } = require('jsdom');
+const { JSDOM } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
 
 const TICKS = 10000000;
@@ -32,14 +32,27 @@ const waitFor = async (cond, ms = 3000) => {
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
 // A page the browser hides (a locked phone, a tab in the background) or shows again: document.hidden and visibilityState
 // from now on, and the visibilitychange event a browser fires when they change.
-const setHidden = (doc, hidden) => {
+const setHidden = (doc, hidden, quiet) => {
     const was = doc.hidden;
     Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
     Object.defineProperty(doc, 'visibilityState', { get: () => (hidden ? 'hidden' : 'visible'), configurable: true });
-    if (was !== hidden) {
+    if (was !== hidden && !quiet) {
         doc.dispatchEvent(new doc.defaultView.Event('visibilitychange'));
     }
 };
+// Counts the calls of obj[name] from now on (only those whose arguments match, when given): the count, as a function.
+const countCalls = (obj, name, match = () => true) => {
+    let n = 0;
+    const f = obj[name];
+    obj[name] = function (...args) {
+        if (match(...args)) {
+            n++;
+        }
+        return f.apply(this, args);
+    };
+    return () => n;
+};
+const favoritesLookups = doc => countCalls(doc, 'querySelectorAll', sel => /favoritesTab/.test(sel)); // watchFavorites'
 
 // What Jellyfin's ApiClient gives for a request the server refuses (a restart, say).
 const REFUSED = () => Promise.reject(Object.assign(new Error('503'), { status: 503 }));
@@ -151,18 +164,11 @@ const PROFILE = {
 };
 
 async function setup(hash, overrides) {
-    // jsdom's close() lets the document go before the page watcher (a MutationObserver) hears that close() emptied the
-    // body, so its check of document.hidden throws as each test closes its window: what a closed window reports isn't
-    // printed (closed, set by the close below). A browser never runs a page's observer without its document.
-    let closed = false;
-    const virtualConsole = new VirtualConsole();
-    virtualConsole.sendTo(console, { omitJSDOMErrors: true });
-    virtualConsole.on('jsdomError', e => { if (!closed) { console.error(e.stack, e.detail); } });
     const dom = new JSDOM(`<!DOCTYPE html><html><head></head><body>
         <div class="page"><div class="homeSectionsContainer">${HOME_SLOTS}</div></div>
         <div class="page itemDetailPage"><div class="mainDetailButtons"><button class="btnPlay">Play</button></div></div>
         <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
-        </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole });
+        </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
     // The layout reads the plugin makes, counted in w.__layoutReads (root CLAUDE.md, "Scripts every device loads": none
     // on a page that isn't its own). jsdom lays nothing out: an element's offsetParent is its parent.
@@ -333,7 +339,7 @@ async function setup(hash, overrides) {
     // A test's last action can leave the page watcher's turn (a microtask) still to come: close after it, while the
     // window still has its globals, as a browser would have run it.
     const close = w.close.bind(w);
-    w.close = () => { Promise.resolve().then(() => { closed = true; close(); }); };
+    w.close = () => { Promise.resolve().then(close); };
     const t = { w, calls, handlers, doc: w.document, routes, media, pm, player, deps, hub: w.__dogearPlayer, pmOptions, itemFor, queueOf };
     w.__t = t;
     await wait(300);
@@ -879,8 +885,8 @@ function jellyfinBar(w, pm, player) {
 
     // ---------------- a start the server refuses or never answers (a skip into another file), the place it was going to
     // shown meanwhile (the element's next second, while the server is asked): where the book is shows again at once
-    for (const [how, answer] of [['refuses', plan => Object.assign(plan, { Error: 'busy' })], ['fails', () => { throw Object.assign(new Error('503'), { status: 503 }); }]]) {
-        const { w, doc } = await setup('#/home', { __play: plan => new Promise(resolve => setTimeout(resolve, 300)).then(() => answer(plan)) });
+    for (const [how, answer] of [['refuses', plan => Object.assign(plan, { Error: 'busy' })], ['fails', REFUSED]]) {
+        const { w, doc } = await setup('#/home', { __play: plan => wait(300).then(() => answer(plan)) });
         const a = await addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
         await wait(1300);
         await openQueue(w);
@@ -1051,23 +1057,15 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, doc } = await setup('#/home');
         await wait(1100);
-        let asked = 0, favorites = 0;
         setHidden(doc, true);
         // What the timer asks for first (start()'s user check, which the page's showing asks for too), and its
         // watchFavorites, which only the timer and a DOM change ask for (detailButtons' lookup needs a detail page).
-        const userId = w.ApiClient.getCurrentUserId, qsa = doc.querySelectorAll;
-        w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
-        doc.querySelectorAll = function (sel) {
-            if (/favoritesTab/.test(sel)) {
-                favorites++;
-            }
-            return qsa.apply(this, arguments);
-        };
+        const asked = countCalls(w.ApiClient, 'getCurrentUserId'), favorites = favoritesLookups(doc);
         await wait(1200);
-        check('hidden page, nothing playing: the 1 s timer does nothing', asked === 0 && favorites === 0, asked + ' ' + favorites);
+        check('hidden page, nothing playing: the 1 s timer does nothing', asked() === 0 && favorites() === 0, asked() + ' ' + favorites());
         setHidden(doc, false);
-        await waitFor(() => favorites > 0, 1500);
-        check('shown again: the timer runs again', favorites > 0, favorites);
+        await waitFor(() => favorites() > 0, 1500);
+        check('shown again: the timer runs again', favorites() > 0, favorites());
         w.close();
     }
 
@@ -1258,37 +1256,10 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
-    // ---------------- a page where jellyfin-web never made DogEar's player (no playbackManager to hook), hidden, nothing
-    // playing: the 1 s timer does nothing there either
-    {
-        const { w, doc } = await setup('#/home', { __noPlayer: true });
-        setHidden(doc, true);
-        let asked = 0;
-        const userId = w.ApiClient.getCurrentUserId;
-        w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
-        await wait(1200);
-        check('no DogEar player, hidden page, nothing playing: the 1 s timer does nothing', asked === 0, asked);
-        w.close();
-    }
-
-    // ---------------- a hidden page, a book playing here: its player's events and its moments follow it, so the 1 s
-    // timer does nothing there either
-    {
-        const { w, doc } = await setup('#/home');
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        setHidden(doc, true);
-        let asked = 0;
-        const userId = w.ApiClient.getCurrentUserId;
-        w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
-        await wait(1200);
-        check('hidden page, a book playing here: the 1 s timer does nothing', asked === 0, asked);
-        w.close();
-    }
-
-    // ---------------- ... nor is it there at all while the page is hidden, with a DogEar player or none (jellyfin-web
-    // never made it); it comes back once the page shows
-    for (const noPlayer of [false, true]) {
+    // ---------------- ... nor is it there at all while the page is hidden: with a DogEar player, with none (jellyfin-web
+    // never made it: no playbackManager to hook), or with a book playing here (its player's events and its moments
+    // follow it); it comes back once the page shows
+    for (const [noPlayer, playing] of [[false, false], [true, false], [false, true]]) {
         const live = new Set(); // the 1 s timers running (eachSecond's is the page's only one)
         const { w, doc } = await setup('#/home', { __noPlayer: noPlayer, __before: d => {
             const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
@@ -1301,12 +1272,16 @@ function jellyfinBar(w, pm, player) {
             };
             win.clearInterval = id => { live.delete(id); return clearI(id); };
         } });
+        if (playing) {
+            await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+        }
         const shown = live.size;
         setHidden(doc, true);
         const hidden = live.size;
         setHidden(doc, false);
-        check('no 1 s timer while the page is hidden, one again once it shows' + (noPlayer ? ' (no DogEar player)' : ''), shown === 1 && hidden === 0 && live.size === 1,
-            { shown, hidden, again: live.size });
+        check('no 1 s timer while the page is hidden, one again once it shows' + (noPlayer ? ' (no DogEar player)' : playing ? ' (a book playing here)' : ''),
+            shown === 1 && hidden === 0 && live.size === 1, { shown, hidden, again: live.size });
         w.close();
     }
 
@@ -1316,19 +1291,11 @@ function jellyfinBar(w, pm, player) {
         const { w, doc } = await setup('#/home');
         await wait(1100);
         setHidden(doc, true);
-        Object.defineProperty(doc, 'hidden', { get: () => false, configurable: true });
-        Object.defineProperty(doc, 'visibilityState', { get: () => 'visible', configurable: true });
-        let favorites = 0; // watchFavorites' lookup, which only the timer and a DOM change ask for
-        const qsa = doc.querySelectorAll;
-        doc.querySelectorAll = function (sel) {
-            if (/favoritesTab/.test(sel)) {
-                favorites++;
-            }
-            return qsa.apply(this, arguments);
-        };
+        setHidden(doc, false, true); // shown, with no visibilitychange
+        const favorites = favoritesLookups(doc); // which only the timer and a DOM change ask for
         w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
-        await waitFor(() => favorites > 0, 1500);
-        check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites > 0, favorites);
+        await waitFor(() => favorites() > 0, 1500);
+        check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites() > 0, favorites());
         w.close();
     }
 
@@ -1338,18 +1305,11 @@ function jellyfinBar(w, pm, player) {
         const { w, doc } = await setup('#/home');
         await wait(600);
         setHidden(doc, true);
-        let favorites = 0; // watchFavorites' lookup, one of the page's checks
-        const qsa = doc.querySelectorAll;
-        doc.querySelectorAll = function (sel) {
-            if (/favoritesTab/.test(sel)) {
-                favorites++;
-            }
-            return qsa.apply(this, arguments);
-        };
+        const favorites = favoritesLookups(doc); // one of the page's checks
         const container = doc.querySelector('.homeSectionsContainer');
         container.innerHTML = HOME_SLOTS; // Jellyfin rebuilds its home
         await wait(300);
-        const hidden = { favorites, row: !!container.querySelector('.abp-shelf-cl') };
+        const hidden = { favorites: favorites(), row: !!container.querySelector('.abp-shelf-cl') };
         setHidden(doc, false);
         await wait(20);
         check('hidden page: DOM changes run none of the page\'s checks, which run as it shows (the home rows back)', hidden.favorites === 0 && !hidden.row && !!container.querySelector('.abp-shelf-cl'),
@@ -1389,7 +1349,9 @@ function jellyfinBar(w, pm, player) {
         await wait(500);
         let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
         Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
-        await wait(11000);
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 11000; // 11 s on, by the page's clock: what a check every 10 s would have caught
+        await wait(1100); // a run of the 1 s timer
         check('a shown page, the book stopped: no look at the player for 11 s', looks === 0, looks);
         w.close();
     }
