@@ -516,8 +516,9 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join(), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join(), desktop);
+        const browser = ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser, chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser, desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the

@@ -488,12 +488,12 @@
             chain = current.__wcfChain;
         } catch (e) { /* another script's wrapper that won't say: not the script's */ }
         if (!chain || chain.obj !== obj) { // none yet, or one obj inherits (wrapped on its own, over it)
-            chain = { obj: obj, top: current, wrapper: null };
             var wrapper = function () {
                 return chain.top.apply(this, arguments);
             };
+            chain = { obj: obj, top: current, wrapper: wrapper };
             Object.defineProperty(wrapper, '__wcfChain', { value: chain }); // not enumerable: no wrapper keeps it as a mark
-            chain.wrapper = obj[name] = keepMarks(wrapper, current);
+            obj[name] = keepMarks(wrapper, current);
         }
         chain.top = make(chain.top);
         if (mark) {
@@ -5815,7 +5815,10 @@
     }
 
     function hookStops(pm) {
-        var hooked = chainMethod(pm, 'stop', function (stop) {
+        if (typeof pm.stop !== 'function') {
+            return;
+        }
+        chainMethod(pm, 'stop', function (stop) {
             return function (player) {
                 var p = null;
                 try {
@@ -5833,9 +5836,6 @@
                 });
             };
         });
-        if (!hooked) {
-            return;
-        }
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             stopsHeard++;
             if (info && jellyfinPlayer(info.player)) {
@@ -6381,11 +6381,11 @@
     // ------------------------------------------------------------------ next-stop: the hooks
 
     function hookNextStops(pm) {
-        if (typeof pm.getPlayers !== 'function') {
+        if (typeof pm.stop !== 'function' || typeof pm.getPlayers !== 'function') {
             return;
         }
         var stop = null; // playbackManager's stop under this fix's (the fixes before it, then Jellyfin's), for later too
-        var hooked = chainMethod(pm, 'stop', function (below) {
+        chainMethod(pm, 'stop', function (below) {
             stop = below;
             return function (player) {
                 var self = this, args = arguments, g = gap, h = g || (move && !move.stopped ? move : null);
@@ -6405,9 +6405,6 @@
                 });
             };
         });
-        if (!hooked) {
-            return;
-        }
         beforeMethod(pm, 'play', function (self, args) {
             gap = null; // something new: a Stop from here on is for it
             var held = heldGap;
