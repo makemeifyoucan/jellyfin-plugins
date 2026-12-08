@@ -152,44 +152,22 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             return Array.Empty<PluginPageInfo>();
         }
 
+        PluginPageInfo Page(string name, string title, string file, string icon) => new()
+        {
+            Name = name,
+            DisplayName = title,
+            EmbeddedResourcePath = GetType().Namespace + ".Configuration." + file,
+            EnableInMainMenu = true,
+            MenuSection = "server",
+            MenuIcon = icon
+        };
+
         return new[]
         {
-            new PluginPageInfo
-            {
-                Name = PluginName,
-                DisplayName = PluginName,
-                EmbeddedResourcePath = GetType().Namespace + ".Configuration.configPage.html",
-                EnableInMainMenu = true,
-                MenuSection = "server",
-                MenuIcon = "settings_power"
-            },
-            new PluginPageInfo
-            {
-                Name = "ServerControlSessions",
-                DisplayName = "Sessions",
-                EmbeddedResourcePath = GetType().Namespace + ".Configuration.sessionsPage.html",
-                EnableInMainMenu = true,
-                MenuSection = "server",
-                MenuIcon = "cast_connected"
-            },
-            new PluginPageInfo
-            {
-                Name = "ServerControlHealth",
-                DisplayName = "Server health",
-                EmbeddedResourcePath = GetType().Namespace + ".Configuration.healthPage.html",
-                EnableInMainMenu = true,
-                MenuSection = "server",
-                MenuIcon = "monitor_heart"
-            },
-            new PluginPageInfo
-            {
-                Name = "ServerControlLog",
-                DisplayName = "Server log",
-                EmbeddedResourcePath = GetType().Namespace + ".Configuration.logPage.html",
-                EnableInMainMenu = true,
-                MenuSection = "server",
-                MenuIcon = "receipt_long"
-            }
+            Page(PluginName, PluginName, "configPage.html", "settings_power"),
+            Page("ServerControlSessions", "Sessions", "sessionsPage.html", "cast_connected"),
+            Page("ServerControlHealth", "Server health", "healthPage.html", "monitor_heart"),
+            Page("ServerControlLog", "Server log", "logPage.html", "receipt_long")
         };
     }
 
