@@ -38,3 +38,6 @@ a534fb95902149718ac6239b4883ff2c89c56f5b
 
 # Server Control Interface: reorganize: sub-sections in sci.js's card section
 087507fad2fc584814d508d881bdb923290556e0
+
+# Server Control Interface: reorganize: sci.js's helpers in the sections that use them
+7d9a94175d0497c102bfcf20ec31deb847834964
