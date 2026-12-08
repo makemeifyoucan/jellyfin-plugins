@@ -62,7 +62,8 @@ function lineCount(src) {
     return src.endsWith('\n') ? lines - 1 : lines;
 }
 
-// The headers in order, each with its rank, name, parent (the header it belongs to) and span (its section's lines).
+// The headers in order, each with its rank, name, span (its section's lines), parent (the header it belongs to) and
+// before (the header of its own rank before it, when no higher one comes between).
 function headers(src, comments, lines) {
     const found = [];
     for (const c of comments) {
@@ -77,7 +78,10 @@ function headers(src, comments, lines) {
     found.forEach((h, i) => {
         const next = found.slice(i + 1).find(o => o.rank >= h.rank);
         h.span = (next ? next.line : lines + 1) - h.line;
-        h.parent = found.slice(0, i).reverse().find(o => o.rank > h.rank) || null;
+        const earlier = found.slice(0, i).reverse();
+        h.parent = earlier.find(o => o.rank > h.rank) || null;
+        const sibling = earlier.find(o => o.rank >= h.rank);
+        h.before = sibling && sibling.rank === h.rank ? sibling : null;
     });
     return found;
 }
@@ -104,17 +108,9 @@ function findName(map, name, from) {
 
 function checkMap(map, heads) {
     const findings = [];
-    let after = { at: 0, name: null };  // the last name found, and where it ends in the map
-    const previous = new Map(); // rank -> the header of that rank before, since the last header of a higher rank
+    let after = { at: 0, name: null }; // the last name found, and where it ends in the map
     for (const h of heads) {
-        const before = previous.get(h.rank);
-        for (const rank of previous.keys()) {
-            if (rank < h.rank) {
-                previous.delete(rank);
-            }
-        }
-        previous.set(h.rank, h);
-        if ((before && before.name === h.name) || (h.parent && h.parent.span <= SECTION_LINES)) {
+        if ((h.before && h.before.name === h.name) || (h.parent && h.parent.span <= SECTION_LINES)) {
             continue; // the run's one mention is enough; a short section's sub-sections may go unnamed
         }
         const at = findName(map, h.name, after.at);
@@ -175,31 +171,31 @@ function memberName(member, ancestors, text) {
     let ownerName = null;
     if (holder.type === 'ClassBody') {
         ownerName = above.id ? above.id.name : null;
-    } else if (above && above.type === 'VariableDeclarator' && above.id.type === 'Identifier') {
+    } else if (above.type === 'VariableDeclarator' && above.id.type === 'Identifier') {
         ownerName = above.id.name;
-    } else if (above && above.type === 'AssignmentExpression') {
+    } else if (above.type === 'AssignmentExpression') {
         ownerName = text(above.left);
-    } else if (above && above.type === 'Property' && above.value === holder) {
+    } else if (above.type === 'Property' && above.value === holder) {
         ownerName = memberName(above, ancestors.slice(0, -2), text);
     }
     return ownerName ? `${ownerName}.${key}` : key;
 }
 
-// The closure a script runs in: (function () { … })(), also with .call(this) or a leading "!".
+// The closure a script runs in: (function () { … })(), also with .call(this) or a leading "!". The ancestors run from
+// the Program down, and none of these nodes is ever the root.
 function isScriptClosure(node, ancestors) {
     let i = ancestors.length - 1;
     let child = node;
-    if (ancestors[i] && ancestors[i].type === 'MemberExpression' && ancestors[i].object === node) {
+    if (ancestors[i].type === 'MemberExpression' && ancestors[i].object === node) {
         child = ancestors[i--];
     }
-    if (!ancestors[i] || ancestors[i].type !== 'CallExpression' || ancestors[i].callee !== child) {
+    if (ancestors[i].type !== 'CallExpression' || ancestors[i].callee !== child) {
         return false;
     }
-    i--;
-    if (ancestors[i] && ancestors[i].type === 'UnaryExpression') {
+    if (ancestors[--i].type === 'UnaryExpression') {
         i--;
     }
-    return !!ancestors[i] && ancestors[i].type === 'ExpressionStatement' && i === 1 && ancestors[0].type === 'Program';
+    return i === 1 && ancestors[1].type === 'ExpressionStatement';
 }
 
 function checkFunctions(ast, src, heads) {
@@ -217,16 +213,16 @@ function checkFunctions(ast, src, heads) {
             const name = scriptClosure ? '' : functionName(node, ancestors, text, names);
             names.set(node, name);
             const holdsHeaders = heads.some(h => h.line > start && h.line < end);
-            if (!scriptClosure && !holdsHeaders && end - start + 1 > FUNCTION_LINES) {
-                findings.push({ kind: 'functions', key: name, length: end - start + 1, line: start,
-                    text: `function ${name}: ${end - start + 1} lines` });
+            const length = end - start + 1;
+            if (!scriptClosure && !holdsHeaders && length > FUNCTION_LINES) {
+                findings.push({ kind: 'functions', key: name, length, line: start, text: `function ${name}: ${length} lines` });
             }
         }
         ancestors.push(node);
         for (const key of Object.keys(node)) {
             const value = node[key];
             for (const child of Array.isArray(value) ? value : [value]) {
-                if (child && typeof child.type === 'string' && key !== 'loc') {
+                if (child && typeof child.type === 'string') {
                     visit(child, ancestors);
                 }
             }
@@ -286,24 +282,25 @@ function loadList(file) {
         return null;
     }
     const bad = what => { throw new Error(`${file}: ${what}`); };
+    const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
     let list;
     try {
         list = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch (e) {
         bad(e.message);
     }
-    if (!list || typeof list !== 'object' || Array.isArray(list)) {
+    if (!isObject(list)) {
         bad('expected an object of scripts');
     }
     for (const [script, kinds] of Object.entries(list)) {
-        if (!kinds || typeof kinds !== 'object' || Array.isArray(kinds)) {
+        if (!isObject(kinds)) {
             bad(`"${script}": expected an object with "functions" and/or "stretches"`);
         }
         for (const [kind, entries] of Object.entries(kinds)) {
             if (kind !== 'functions' && kind !== 'stretches') {
                 bad(`"${script}": "${kind}" isn't "functions" or "stretches" (a map is kept in step, never listed)`);
             }
-            if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+            if (!isObject(entries)) {
                 bad(`"${script}" ${kind}: expected an object of names and lengths`);
             }
             for (const [key, ceiling] of Object.entries(entries)) {
@@ -335,7 +332,7 @@ function judge(results, list, listName) {
     }
     for (const [script, findings] of results) {
         for (const f of findings) {
-            const entries = f.kind !== 'map' && list[script] && list[script][f.kind];
+            const entries = list[script] && list[script][f.kind]; // never a map: the list can't name one
             const ceiling = entries && Object.hasOwn(entries, f.key) ? entries[f.key] : 0;
             if (!ceiling) {
                 refused.push({ script, line: f.line, text: f.text });
@@ -397,6 +394,5 @@ function main(args) {
 
 if (require.main === module) {
     process.exit(main(process.argv.slice(2)));
-} else {
-    module.exports = { check, loadAcorn };
 }
+module.exports = { check, loadAcorn };

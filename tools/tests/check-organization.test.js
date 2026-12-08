@@ -148,7 +148,8 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
 // ---------------------------------------------------------------- functions
 
 {
-    check('functions: 80 lines is fine', findings(fn('function f() {', 80)).length === 0, findings(fn('function f() {', 80)));
+    const fine = fn('function f() {', 80);
+    check('functions: 80 lines is fine', findings(fine).length === 0, findings(fine));
     const src = fn('function f() {', 81);
     check('functions: 81 lines: found, by name', keys(src, 'functions').join() === 'f 81', keys(src, 'functions'));
 }
