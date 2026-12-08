@@ -11,7 +11,8 @@
 // file added to Jellyfin's queue after it, once played to its end and once at its end credits skipped (its last chapter
 // taken for credits for the run), a Stop between Long Book's two files, and a Stop while its second file loads (after
 // Next). Then a video for Jellyfin's own video player, picked while the book plays: refused by the server, or stopped
-// (naming no player, or DogEar's) as it loads. Puts the books and DogEar's settings back as found.
+// (naming no player, or DogEar's) as it loads; and a start of DogEar's in Long Book's second file with another book's
+// file queued after it. Puts the books and DogEar's settings back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -716,6 +717,45 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     letGo && !between.player && r.stops.indexOf(viewId) >= 0 && stopsAfter.length === 1 && stopsAfter[0] === null
                     && lines.some(l => /^player stop between two items/.test(l)) && announced === 0 && !r.current && r.queue === 0 && r.barHidden, { between, r, lines });
             }
+        }
+
+        // 18. A start of DogEar's within a book keeps what is queued after it: Long Book's first file plays on its own
+        // (played in Jellyfin), Multi Book's first file is queued after it (Add to queue), and a chapter of the second
+        // file picked on DogEar's player (standing in for Now Playing) starts it: a new play of the book's files, which
+        // jellyfin-web makes its whole queue. The queued file goes back after the book's files, and plays at its end.
+        {
+            const from = now();
+            const chapter = await page.evaluate(async ids => {
+                const c = window.ApiClient;
+                await Promise.all(ids.map(id => c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + id + '/Progress') }))); // afresh, as above
+                return (await c.getJSON(c.getUrl('Audiobooks/Books/' + ids[0]))).Chapters.filter(ch => ch.FileIndex === 1)[0].Index;
+            }, [BOOK, q.queued.id]);
+            await playFile(f1, 20);
+            await playingItem(f1);
+            await queueFile(q.queued.file);
+            const queueNow = () => page.evaluate(async () => {
+                const pm = window.__dogearPlayer.deps.playbackManager;
+                return { ids: (await pm.getPlaylist()).map(e => e.Id), at: pm.getCurrentPlaylistIndex() };
+            });
+            const idsOf = list => list.map(norm).join();
+            const before = await queueNow();
+            await page.evaluate(() => { location.hash = '#/queue'; });
+            const row = `.abp-player .abp-chapter-list [data-chapter="${chapter}"]`;
+            await page.waitForSelector(row, { timeout: 10000 });
+            await page.evaluate(sel => document.querySelector(sel).click(), row);
+            await playingItem(f2);
+            await wait(1000);
+            const after = await queueNow();
+            check('a book\'s file played on its own, a book queued after it, then a chapter of the book\'s second file picked in DogEar: the queued file still after the book\'s files',
+                idsOf(before.ids) === idsOf([f1, q.queued.file]) && idsOf(after.ids) === idsOf([f1, f2, q.queued.file]) && after.at === 1, { chapter, before, after });
+            await pm('seek', (files[1].rt - 4) * 1e7);
+            const queuedPlays = await playingItem(q.queued.file).then(() => true, () => false);
+            const ends = finishes.filter(f => f.s >= from), ownPlays = bookPlays.filter(x => x.s >= from);
+            check('...and at the book\'s end Jellyfin\'s queue goes on to it, on DogEar\'s player: the book finished once, DogEar\'s only start the chapter picked', queuedPlays
+                && ends.length === 1 && ends[0].url.indexOf(BOOK) >= 0 && ownPlays.length === 1, { queuedPlays, ends, ownPlays });
+            await stopAndSettle();
+            await page.evaluate(() => history.back());
+            await wait(1000);
         }
 
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);

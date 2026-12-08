@@ -64,8 +64,10 @@
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
  * playqueuemanager.js's: getPlaylist (a promise of a copy), getCurrentPlaylistIndex, setRepeatMode and getRepeatMode
  * (RepeatOne plays the entry again, RepeatAll goes round; a new queue or its reset sets RepeatNone), queue and queueNext
- * (Add to queue, Play next: with the items given, at the end or after the entry playing) and removeFromPlaylist, each
- * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, repeatmodechange).
+ * (Add to queue, Play next: with the items given, at the end or after the entry playing; an entry keeps its
+ * PlaylistItemId), removeFromPlaylist and movePlaylistItem (an entry to an index; the entry playing stays current), each
+ * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, playlistitemmove,
+ * repeatmodechange).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -1087,6 +1089,22 @@ function makePlaybackManager(window, player, options) {
         pm.index = pm.playlist.indexOf(at);
         Events.trigger(p || current, 'playlistitemremove', [{ playlistItemIds: ids }]);
         return window.Promise.resolve();
+    };
+    // movePlaylistItem: nothing when the entry is there already (playqueuemanager.js's 'noop'), and no promise.
+    pm.movePlaylistItem = function (playlistItemId, newIndex, p) {
+        const at = pm.playlist[pm.index];
+        const from = pm.playlist.findIndex(item => item.PlaylistItemId === playlistItemId);
+        if (from < 0 || from === newIndex) {
+            return;
+        }
+        if (newIndex >= pm.playlist.length) {
+            throw new Error('newIndex out of bounds');
+        }
+        const list = pm.playlist.slice();
+        list.splice(newIndex, 0, list.splice(from, 1)[0]);
+        pm.playlist = list;
+        pm.index = list.indexOf(at);
+        Events.trigger(p || current, 'playlistitemmove', [{ playlistItemId, newIndex }]);
     };
     pm.nextTrack = function () {
         const next = nextItemInfo();
