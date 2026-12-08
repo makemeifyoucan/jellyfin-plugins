@@ -4886,6 +4886,26 @@ function jellyfinBar(w, pm, player) {
         check('notification: stopped: hidden, and not shown again', sent.length === before + 1 && sent[before] === 'hide', JSON.stringify(sent.slice(before)));
         w.close();
     }
+
+    // ---------------- a look that fails part way (here the Android app refuses DogEar's write to its notification): the
+    // next moment that matters is still woken for (the next chapter)
+    {
+        const refusing = { updateMediaSession: info => { if (/#/.test(info.itemId)) { throw new Error('refused'); } }, hideMediaSession: () => {} };
+        const { w } = await setup('#/home', { __before: d => { d.defaultView.NativeShell = refusing; } });
+        const timers = captureTimers(w);
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        try {
+            w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+                artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, canSeek: true, isPaused: false });
+        } catch (e) { /* DogEar's write of the chapter, refused */ }
+        a.currentTime = 15 * 60; // a seek: the next look writes the notification again
+        const at = w.Date.now();
+        await wait(200);
+        const next = timers.dueIn(at + 5 * 60000 - 1000, at + 5 * 60000 + 1000); // chapter 3, at 20:00
+        check('a look that fails part way: the next chapter is still woken for', !!next);
+        w.close();
+    }
     {
         // The switch off: the notification shows the file. At a speed other than 1x, in listening time under
         // '<id>@<speed>' (the app moves its bar on at 1x); a seek from its bar multiplied back; and the position sent

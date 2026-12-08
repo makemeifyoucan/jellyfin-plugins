@@ -485,13 +485,17 @@
 
     // ---- looking at the player
 
-    // Reads the live player state (see "when to look at the player" below), then sets when to look again.
+    // Reads the live player state (see "when to look at the player" below), then sets when to look again: whatever
+    // fails on the way (its error still reported), the next moment that matters is woken for.
     function tick() {
         lastTickAt = Date.now();
-        look();
-        syncMediaControls();
-        reportToWatchers();
-        scheduleWake();
+        try {
+            look();
+            syncMediaControls();
+            reportToWatchers();
+        } finally {
+            scheduleWake();
+        }
     }
 
     // Reads the live player state; loads the book when a new file shows up.
