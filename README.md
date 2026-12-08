@@ -66,14 +66,14 @@ node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.j
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
 names (only the plugins `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others); it lists the plugins that loaded.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
-error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the CPU
-slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app, and fails when a median
-passes its budget in ms or the script throws: the start-up check of every device script over 2,000 lines (`CLAUDE.md`,
-*Scripts every device loads*). It also prints the script's time with its later work during the load (the browser's
-calls into its listeners and timers; not its promise callbacks, or jellyfin-web's calls into its wrappers), held to a
-budget with `--total`; `--init <file>` runs a plugin's own set-up in
-the page first (every feature on, say). It runs with the plugin alone, or with `--together` and every plugin installed in the
-final check before a release.
+error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
+CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own
+`nativeshell.js` included, from `../jellyfin/jellyfin-android`), and fails when a median passes its budget in ms or the
+script throws: the start-up check of every device script over 2,000 lines (`CLAUDE.md`, *Scripts every device loads*).
+It also prints the script's time with its later work during the load (the browser's calls into its listeners and timers;
+not its promise callbacks, or jellyfin-web's calls into its wrappers), held to a budget with `--total`; `--init <file>`
+runs a plugin's own set-up in the page first (every feature on, say). It runs with the plugin alone, or with
+`--together` and every plugin installed in the final check before a release.
 Device behaviour (the Android app, TVs) still needs real devices.
 
 ## Releasing

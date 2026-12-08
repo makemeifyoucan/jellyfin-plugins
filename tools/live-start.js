@@ -18,8 +18,10 @@
 //              Always printed; held to a budget only when given.
 //   --init     a script the plugin keeps, run in the page before anything else: to set the plugin up as its budgets
 //              assume (every feature on, say), whatever the live server has saved
-//   --android  also as the Android app (its user agent, and the app's window.NativeInterface before the page), where
-//              a script may start more. The app's own NativeShell script isn't emulated.
+//   --android  also as the Android app, where a script may start more: its user agent, a window.NativeInterface
+//              stub before the page, and the app's own scripts as the app loads them (its nativeshell.js, which sets
+//              window.NativeShell, in place of jellyfin-web's main bundle, then the bundle), taken from the
+//              jellyfin-android checkout in ../jellyfin/jellyfin-android (or $JELLYFIN_ANDROID)
 //   --first, --later   how many first visits (default 5) and reloads (default 10)
 //
 // Loads the web client at #/login (no sign-in: device scripts start before jellyfin-web) in Chromium with the CPU
@@ -42,20 +44,26 @@ const SLOWDOWN = 4;
 const QUIET = { waitUntil: 'networkidle', timeout: 30000 };
 // The --init script's name in the page, so its errors can be told apart (an init script otherwise has no URL).
 const INIT_URL = 'live-start-init.js';
+// The app's scripts it serves the page from its own files (jellyfin-android app/src/main/assets/native).
+const APP_ASSETS = path.join(process.env.JELLYFIN_ANDROID || path.join(ROOT, '..', 'jellyfin', 'jellyfin-android'),
+    'app', 'src', 'main', 'assets', 'native');
 const DEVICES = {
     computer: { label: 'As a computer\'s browser' },
     android: {
         label: 'As the Android app',
         userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36',
-        // Every method of the app's NativeInterface (jellyfin-android bridge/NativeInterface.kt), doing nothing: only that
-        // they are there is the app's (getDeviceInformation, say, returns a JSON string in the app).
+        app: true,
+        // Every method of the app's NativeInterface (jellyfin-android bridge/NativeInterface.kt), doing nothing, but
+        // the two the app's nativeshell.js reads as it starts, which return JSON as the app's do.
         init: (w = window) => {
             w.NativeInterface = {};
-            for (const name of ['getDeviceInformation', 'getCodecCapabilities', 'hasChromecast', 'enableFullscreen',
-                'disableFullscreen', 'openUrl', 'updateMediaSession', 'hideMediaSession', 'updateVolumeLevel', 'downloadFiles',
-                'openDownloadManager', 'openClientSettings', 'openServerSelection', 'exitApp', 'execCast']) {
+            for (const name of ['hasChromecast', 'enableFullscreen', 'disableFullscreen', 'openUrl', 'updateMediaSession',
+                'hideMediaSession', 'updateVolumeLevel', 'downloadFiles', 'openDownloadManager', 'openClientSettings',
+                'openServerSelection', 'exitApp', 'execCast']) {
                 w.NativeInterface[name] = () => false;
             }
+            w.NativeInterface.getDeviceInformation = () => JSON.stringify({ deviceId: 'live-start', deviceName: 'live-start', appName: 'Jellyfin Android', appVersion: '2.6.3' });
+            w.NativeInterface.getCodecCapabilities = () => JSON.stringify({ h264MaxLevel: '41' });
         }
     }
 };
@@ -181,6 +189,16 @@ function pageError(details) {
     return { text, url };
 }
 
+// The app's file it serves for a request, as jellyfin-android's JellyfinWebViewClient.shouldInterceptRequest does:
+// its injectionScript.js in place of jellyfin-web's main bundle (which then loads nativeshell.js, and the bundle again
+// with ?deferred=true), and its /native/ files. Null for every other request.
+function appAsset(url) {
+    const { pathname, search } = new URL(url), lower = pathname.toLowerCase();
+    if (/\/main\.[^/\s]+\.bundle\.js$/.test(lower) && !search.includes('deferred')) return 'injectionScript.js';
+    if (lower.includes('/native/')) return path.basename(pathname);
+    return null;
+}
+
 // The name in a build.yaml, quoted (either way) or not, with any comment after it left out.
 function nameFromBuildYaml(text, file) {
     const match = text.match(/^name: *(?:"([^"]*)"|'([^']*)'|([^\s#][^#]*?)) *(?:#.*)?$/m);
@@ -233,6 +251,19 @@ async function slowPage(browser, device, errors, init) {
         errors.set(error.url + '\n' + error.text, error);
     });
     await cdp.send('Runtime.enable');
+    if (device.app) {
+        // Only these requests are paused, so every other one keeps the browser's cache (Playwright's page.route
+        // turns the cache off for all of them).
+        cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
+            const name = appAsset(request.url), file = name && path.join(APP_ASSETS, name);
+            const reply = !name ? cdp.send('Fetch.continueRequest', { requestId })
+                : fs.existsSync(file) ? cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200,
+                    responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }], body: fs.readFileSync(file).toString('base64') })
+                    : cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 404 });
+            reply.catch(() => {}); // the page may be gone
+        });
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/main.*.bundle.js*' }, { urlPattern: '*/native/*' }] });
+    }
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
     return { context, page };
 }
@@ -278,6 +309,10 @@ async function main() {
             process.exit(2);
         }
     }
+    if (options.android && !fs.existsSync(path.join(APP_ASSETS, 'nativeshell.js'))) {
+        console.error(`--android needs the app's scripts: no ${path.join(APP_ASSETS, 'nativeshell.js')} (clone jellyfin-android there, or set JELLYFIN_ANDROID to a checkout)`);
+        process.exit(2);
+    }
     const name = pluginName(options.plugin);
     const plugins = await installedPlugins();
     const ours = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml'))).map(pluginName);
@@ -318,4 +353,4 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };

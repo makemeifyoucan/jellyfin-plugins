@@ -2,7 +2,7 @@
 // its verdict against the budgets. Needs nothing installed (Playwright is only loaded for a live run).
 // Run: node tools/tests/live-start.test.js
 'use strict';
-const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
+const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -159,6 +159,20 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
     const ni = window.NativeInterface;
     check("the app's NativeInterface, every method a function",
         ['getDeviceInformation', 'openUrl', 'updateMediaSession', 'execCast', 'exitApp'].every(m => typeof ni[m] === 'function'), Object.keys(ni || {}).join(','));
+    check('the app serves its injectionScript.js in place of the main bundle', appAsset('http://srv/web/main.jellyfin.bundle.js?abc') === 'injectionScript.js');
+    check('then the bundle itself, deferred', appAsset('http://srv/web/main.jellyfin.bundle.js?deferred=true&ts=1') === null);
+    check('and its own scripts', appAsset('http://srv/native/nativeshell.js') === 'nativeshell.js' && appAsset('http://srv/web/native/EventEmitter.js') === 'EventEmitter.js');
+    check('not other scripts', appAsset('http://srv/web/WebClientFixes/fixes.js?v=1') === null && appAsset('http://srv/web/runtime.bundle.js') === null);
+    // The app's nativeshell.js runs against the stub and sets window.NativeShell (where the jellyfin-android checkout is)
+    const shell = require('path').join(APP_ASSETS, 'nativeshell.js');
+    if (require('fs').existsSync(shell)) {
+        const vm = require('vm'), page = { NativeInterface: ni };
+        page.window = page;
+        vm.runInNewContext(require('fs').readFileSync(shell, 'utf8'), page);
+        check("the app's nativeshell.js starts against the stub, and sets NativeShell", typeof page.NativeShell?.AppHost?.deviceName === 'function' && page.NativeShell.AppHost.deviceName() === 'live-start');
+    } else {
+        console.log('skipped: no ' + shell);
+    }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
