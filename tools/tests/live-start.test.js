@@ -2,7 +2,7 @@
 // its verdict against the budgets. Needs nothing installed (Playwright is only loaded for a live run).
 // Run: node tools/tests/live-start.test.js
 'use strict';
-const { parseArgs, evaluationMs, scriptTimes, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
+const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -76,6 +76,8 @@ const evaluate = (url, dur) => ({ name: 'EvaluateScript', ph: 'X', dur, args: { 
     const r = scriptTimes(t, 'WebClientFixes/fixes.js');
     check('the evaluation, and the total with later calls on its thread, overlaps counted once', r.evaluation === 10 && r.total === 13, JSON.stringify(r));
     const reload = trace([ev(F.replace('v=1', 'v=2'), 1000, 1000), call(F, 3000, 1000)]);
+    const unsorted = trace([call(F, 3000, 1000), ev(F, 5000, 2000), ev(F, 1000, 1000)]);
+    check('evaluations out of order in the trace: the earliest is the start', JSON.stringify(scriptTimes(unsorted, 'WebClientFixes/fixes.js')) === '{"evaluation":1,"total":4}', JSON.stringify(scriptTimes(unsorted, 'WebClientFixes/fixes.js')));
     check('the same script with another query: counted', scriptTimes(reload, 'WebClientFixes/fixes.js').total === 2);
     check('never ran: both null', JSON.stringify(scriptTimes(trace([call(F, 1, 1)]), 'WebClientFixes/fixes.js')) === '{"evaluation":null,"total":null}');
 }
@@ -109,17 +111,27 @@ check('median of an even count', median([4, 1, 3, 2]) === 2.5);
     check('totals over their budget: fail', !held.ok && /reloads, with its later work: median 30\.0 ms .*budget 25 ms: OVER/.test(held.lines[3]), held.lines.join(' | '));
 }
 
-// Page errors
+// Page errors, as Chromium reports them (Runtime.exceptionThrown's exceptionDetails, shapes from a probe)
 {
-    const times = { first: [30], later: [8] };
-    const own = verdict(times, { first: 80, later: 25 }, ['TypeError: x is undefined\n    at http://srv/web/WebClientFixes/fixes.js?v=1:12:3'], 'WebClientFixes/fixes.js');
-    check("an error in the script fails the run, however fast it was", !own.ok && own.lines.some(l => /^error in the script: TypeError/.test(l)), own.lines.join(' | '));
-    const other = verdict(times, { first: 80, later: 25 }, ['CancelledError\n    at http://srv/web/main.bundle.js:1:1'], 'WebClientFixes/fixes.js');
-    const through = verdict(times, { first: 80, later: 25 }, ['TypeError: y is null\n    at http://srv/web/main.bundle.js:5:1\n    at http://srv/web/WebClientFixes/fixes.js?v=1:300:9'], 'WebClientFixes/fixes.js');
+    const times = { first: [30], later: [8] }, budget = { first: 80, later: 25 }, part = 'WebClientFixes/fixes.js';
+    const F = 'http://srv/web/WebClientFixes/fixes.js?v=1', M = 'http://srv/web/main.bundle.js';
+    const frames = (...urls) => ({ callFrames: urls.map(url => ({ url })) });
+    const thrown = (description, url, stackTrace) => ({ text: 'Uncaught', url, stackTrace, exception: { type: 'object', subtype: 'error', description } });
+    const run = (...details) => verdict(times, budget, details.map(pageError), part);
+    const own = run(thrown('TypeError: x is undefined\n    at ' + F + ':12:3', F, frames(F)));
+    check("an error in the script fails the run, however fast it was", !own.ok && own.lines.some(l => /^error in the script: TypeError: x is undefined$/.test(l)), own.lines.join(' | '));
+    const other = run(thrown('CancelledError\n    at ' + M + ':1:1', M, frames(M)));
+    check("another script's error is shown but doesn't fail the run", other.ok && other.lines.some(l => /^page error \(not the script's\): CancelledError$/.test(l)), other.lines.join(' | '));
+    const through = run(thrown('TypeError: y is null', M, frames(M, F)));
     check("an error thrown elsewhere, called through the script's wrapper: shown, doesn't fail the run", through.ok && through.lines.some(l => /^page error \(not the script's\): TypeError: y/.test(l)), through.lines.join(' | '));
-    const bare = verdict(times, { first: 80, later: 25 }, ['SyntaxError: Unexpected token (http://srv/web/WebClientFixes/fixes.js?v=1)'], 'WebClientFixes/fixes.js');
-    check('an error with no frames that names the script fails the run', !bare.ok, bare.lines.join(' | '));
-    check("another script's error is shown but doesn't fail the run", other.ok && other.lines.some(l => /^page error \(not the script's\): CancelledError/.test(l)), other.lines.join(' | '));
+    const syntax = run(thrown("SyntaxError: Unexpected token ';'", F));
+    check("a syntax error in the script (no frames): fails the run", !syntax.ok && syntax.lines.some(l => /^error in the script: SyntaxError/.test(l)), syntax.lines.join(' | '));
+    const native = run(thrown('TypeError: Cannot redefine property: a\n    at Object.defineProperty (<anonymous>)\n    at ' + F + ':1:8', F, frames(F)));
+    check('raised by a built-in the script called: fails the run', !native.ok, native.lines.join(' | '));
+    const string = run({ text: 'Uncaught', url: F, stackTrace: frames(F), exception: { type: 'string', value: 'x' } });
+    check('a thrown string: fails the run, with its text', !string.ok && string.lines.some(l => /^error in the script: x$/.test(l)), string.lines.join(' | '));
+    const init = run(thrown('Error: init broke\n    at live-start-init.js:2:13', 'live-start-init.js', frames('live-start-init.js', 'live-start-init.js')));
+    check('an error in the --init script fails the run', !init.ok && init.lines.some(l => /^error in --init: Error: init broke$/.test(l)), init.lines.join(' | '));
 }
 
 // build.yaml and the server's plugin list
@@ -134,6 +146,8 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
     const { own, others } = splitPlugins(plugins, 'DogEar', ['DogEar', 'Web Client Fixes', 'Home Load Probe']);
     check("the plugin's active entry, past an older one listed first", own && own.Version === '0.9.4.0', JSON.stringify(own));
     check("others: only this repository's other plugins, not its own old entry or Jellyfin's", JSON.stringify(others) === '["Web Client Fixes"]', JSON.stringify(others));
+    const off = splitPlugins([...plugins, { Name: 'Home Load Probe', Status: 'Malfunctioned' }], 'DogEar', ['DogEar', 'Web Client Fixes', 'Home Load Probe']);
+    check('missing: a plugin installed but not active counts, with its status', JSON.stringify(off.missing) === '["Home Load Probe (Malfunctioned)"]', JSON.stringify(off.missing));
     check('missing: the repository\'s plugins not installed', JSON.stringify(splitPlugins(plugins, 'DogEar', ['DogEar', 'Web Client Fixes', 'Home Load Probe']).missing) === '["Home Load Probe"]');
     check('not installed: no entry', splitPlugins(plugins, 'Home Load Probe', []).own === undefined);
 }

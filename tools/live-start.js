@@ -27,7 +27,7 @@
 // reloads in one context (from the cache). Each load is traced; the script's time is its EvaluateScript event: its run,
 // and the part of its compile done on the main thread (Chromium compiles a large download partly on a background thread,
 // which the slowdown doesn't reach, and reloads use V8's code cache). Fails when a median passes its budget, the script
-// never ran, or the script threw. Prints each median and the page's errors.
+// never ran, or the script or the --init script threw. Prints each median and the page's errors.
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
@@ -40,12 +40,15 @@ const SLOWDOWN = 4;
 // A load counts as done once the network has been quiet for 500 ms after the load event (Playwright's networkidle),
 // which catches a script that another script adds after it; this is the most it may take.
 const QUIET = { waitUntil: 'networkidle', timeout: 30000 };
+// The --init script's name in the page, so its errors can be told apart (an init script otherwise has no URL).
+const INIT_URL = 'live-start-init.js';
 const DEVICES = {
     computer: { label: 'As a computer\'s browser' },
     android: {
         label: 'As the Android app',
         userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36',
-        // Every method of the app's NativeInterface (jellyfin-android bridge/NativeInterface.kt), doing nothing.
+        // Every method of the app's NativeInterface (jellyfin-android bridge/NativeInterface.kt), doing nothing: only that
+        // they are there is the app's (getDeviceInformation, say, returns a JSON string in the app).
         init: (w = window) => {
             w.NativeInterface = {};
             for (const name of ['getDeviceInformation', 'getCodecCapabilities', 'hasChromecast', 'enableFullscreen',
@@ -101,7 +104,7 @@ function scriptEvents(trace, scriptPart) {
 // The script's evaluation among its events: its EvaluateScript event's length in ms, or null.
 // Throws when the part names more than one script (its query left out): the time would be whichever came first.
 function evaluationFrom(events, scriptPart) {
-    const evaluations = events.filter(e => e.name === 'EvaluateScript');
+    const evaluations = events.filter(e => e.name === 'EvaluateScript').sort((a, b) => a.ts - b.ts);
     const scripts = [...new Set(evaluations.map(e => e.args.data.url.split('?')[0]))];
     if (scripts.length > 1) throw new Error(`--script ${scriptPart} matches more than one script: ${scripts.join(', ')}`);
     return evaluations.length ? evaluations[0].dur / 1000 : null;
@@ -121,7 +124,7 @@ function scriptTimes(trace, scriptPart) {
     const events = scriptEvents(trace, scriptPart);
     const evaluation = evaluationFrom(events, scriptPart);
     if (evaluation === null) return { evaluation: null, total: null };
-    const start = events.find(e => e.name === 'EvaluateScript'), script = start.args.data.url.split('?')[0];
+    const start = events.filter(e => e.name === 'EvaluateScript').reduce((a, b) => (b.ts < a.ts ? b : a)), script = start.args.data.url.split('?')[0];
     const spans = events.filter(e => e.tid === start.tid && e.ts >= start.ts && e.args.data.url.split('?')[0] === script)
         .map(e => [e.ts, e.ts + e.dur]).sort((a, b) => a[0] - b[0]);
     let total = 0, end = -Infinity;
@@ -134,10 +137,9 @@ function median(list) {
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-// What the run found against its budgets: a line per set and per page error, and whether it passed. An error thrown in
-// the script fails the run: a script that throws early starts fast. Thrown in the script means its top frame (the first
-// "at" line) is the script's, or, with no frames, the text names it: an error thrown in jellyfin-web's code that the
-// script's wrapper called has the script lower in its stack, and isn't the script's.
+// What the run found against its budgets: a line per set and per page error (pageError's), and whether it passed. An
+// error thrown in the script fails the run (a script that throws early starts fast), and so does one in the --init
+// script (the run would time the plugin as the server has it set up).
 function verdict(times, budget, errors = [], scriptPart = '', totals = null, totalBudget = null) {
     const lines = [];
     let ok = true;
@@ -162,12 +164,21 @@ function verdict(times, budget, errors = [], scriptPart = '', totals = null, tot
         if (list.length) report(LABEL[set] + ', with its later work', list, totalBudget && totalBudget[set]);
     }
     for (const error of errors) {
-        const top = error.split('\n').find(line => /^\s+at /.test(line)) ?? error;
-        const own = scriptPart && top.includes(scriptPart);
-        ok = ok && !own;
-        lines.push(`${own ? 'error in the script' : 'page error (not the script\'s)'}: ${error.split('\n')[0]}`);
+        const own = scriptPart && error.url.includes(scriptPart), init = error.url === INIT_URL;
+        ok = ok && !own && !init;
+        lines.push(`${own ? 'error in the script' : init ? 'error in --init' : 'page error (not the script\'s)'}: ${error.text}`);
     }
     return { ok, lines };
+}
+
+// An uncaught error as Chromium reports it (Runtime.exceptionThrown's exceptionDetails): its first line, and the URL
+// of the script it was thrown in: the top frame that has one (built-ins have none), or with no frames (a syntax error)
+// the script's. Playwright's pageerror has neither for a syntax error or a thrown string.
+function pageError(details) {
+    const e = details.exception || {};
+    const text = String(e.description ?? (e.value !== undefined ? e.value : details.text)).split('\n')[0];
+    const url = (details.stackTrace?.callFrames || []).find(f => f.url)?.url ?? details.url ?? '';
+    return { text, url };
 }
 
 // The name in a build.yaml, quoted (either way) or not, with any comment after it left out.
@@ -178,11 +189,13 @@ function nameFromBuildYaml(text, file) {
 }
 
 // The server's entry for the plugin (the active one when it lists several versions), and this repository's other
-// plugins installed beside it (Jellyfin's own, TMDb and the like, are always there and don't count), and those missing.
+// plugins installed beside it (Jellyfin's own, TMDb and the like, are always there and don't count), and those not
+// running (not installed, or with their status when installed but not active).
 function splitPlugins(plugins, name, ours) {
     const own = plugins.find(p => p.Name === name && p.Status === 'Active') || plugins.find(p => p.Name === name);
     const others = [...new Set(plugins.filter(p => p.Name !== name && ours.includes(p.Name)).map(p => p.Name))];
-    const missing = ours.filter(n => n !== name && !others.includes(n));
+    const missing = ours.filter(n => n !== name && !plugins.some(p => p.Name === n && p.Status === 'Active'))
+        .map(n => { const entry = plugins.find(p => p.Name === n); return entry ? `${n} (${entry.Status})` : n; });
     return { own, others, missing };
 }
 
@@ -212,10 +225,15 @@ async function installedPlugins() {
 async function slowPage(browser, device, errors, init) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
     if (device.init) await context.addInitScript(device.init);
-    if (init) await context.addInitScript({ path: init });
+    if (init) await context.addInitScript({ content: fs.readFileSync(init, 'utf8') + '\n//# sourceURL=' + INIT_URL });
     const page = await context.newPage();
-    page.on('pageerror', e => errors.push(e.stack || e.message));
-    await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
+    const cdp = await context.newCDPSession(page);
+    cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+        const error = pageError(exceptionDetails);
+        errors.set(error.url + '\n' + error.text, error);
+    });
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
     return { context, page };
 }
 
@@ -227,7 +245,7 @@ async function tracedLoad(browser, page, go, scriptPart) {
 }
 
 async function measure(browser, device, options) {
-    const errors = [];
+    const errors = new Map();
     const url = BASE + '/web/#/login';
     const times = { first: [], later: [] }, totals = { first: [], later: [] };
     const note = (set, t) => { times[set].push(t.evaluation); totals[set].push(t.total); };
@@ -242,7 +260,7 @@ async function measure(browser, device, options) {
         note('later', await tracedLoad(browser, page, () => page.reload(QUIET), options.script));
     }
     await context.close();
-    return { times, totals, errors: [...new Set(errors)] };
+    return { times, totals, errors: [...errors.values()] };
 }
 
 async function main() {
@@ -273,7 +291,7 @@ async function main() {
         process.exit(2);
     }
     if (options.together && missing.length) {
-        console.error(`--together needs every plugin installed; missing: ${missing.join(', ')}. Start the live server with every plugin (./tools/live-server.sh with no setting).`);
+        console.error(`--together needs every plugin installed and active; not running: ${missing.join(', ')}. Start the live server with every plugin (./tools/live-server.sh with no setting).`);
         process.exit(2);
     }
     console.log(`${name} ${own.Version}, ${options.script}${options.init ? ', set up by ' + path.relative(process.cwd(), options.init) : ''}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
@@ -293,11 +311,11 @@ async function main() {
     } finally {
         await browser.close();
     }
-    console.log(ok ? '\nWithin budget.' : '\nOVER BUDGET, the script never ran, or it threw.');
+    console.log(ok ? '\nWithin budget.' : '\nOVER BUDGET, the script never ran, or it or --init threw.');
     process.exit(ok ? 0 : 1);
 }
 
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, evaluationMs, scriptTimes, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, nameFromBuildYaml, splitPlugins, DEVICES };
