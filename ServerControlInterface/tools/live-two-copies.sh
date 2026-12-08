@@ -10,6 +10,7 @@ cd "$(dirname "$0")/../.."
 D=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}
 BASE=http://127.0.0.1:8096
 version=$(sed -n 's/^version: *"\(.*\)"/\1/p' ServerControlInterface/build.yaml)
+[ -n "$version" ] || { echo "couldn't read the version from ServerControlInterface/build.yaml"; exit 1; }
 newer="${version%.*}.$(( ${version##*.} + 1 ))"
 installed="$D/data/plugins/servercontrolinterface_$version"
 copy="$D/data/plugins/servercontrolinterface_$newer"

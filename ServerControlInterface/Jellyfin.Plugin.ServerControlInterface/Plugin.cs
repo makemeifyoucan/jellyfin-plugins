@@ -51,7 +51,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
-    // Saves take turns: each writes the same file aside, then moves it over.
+    // Saves take turns, from serializing to the move, so the last one called is the one the file keeps.
     private readonly object _saveLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
@@ -195,19 +195,20 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <param name="config">The settings.</param>
     public override void SaveConfiguration(PluginConfiguration config)
     {
-        // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail to
-        // serialize leave the file as it was.
-        using var buffer = new MemoryStream();
-        using (var writer = new StreamWriter(buffer, null, -1, true))
-        using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
-        {
-            Serializer.Serialize(xml, config);
-        }
-
-        // Written aside and moved over, as the plugin's other files are: a cut-off write leaves the old file whole.
         lock (_saveLock)
         {
-            var temp = ConfigurationFilePath + ".tmp";
+            // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail
+            // to serialize leave the file as it was.
+            using var buffer = new MemoryStream();
+            using (var writer = new StreamWriter(buffer, null, -1, true))
+            using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
+            {
+                Serializer.Serialize(xml, config);
+            }
+
+            // Written aside and moved over, as the plugin's other files are: a cut-off write leaves the old file whole.
+            // A name of its own, since another copy of the plugin (see the remarks) doesn't share this lock.
+            var temp = ConfigurationFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
             File.WriteAllBytes(temp, buffer.ToArray());
             File.Move(temp, ConfigurationFilePath, true);

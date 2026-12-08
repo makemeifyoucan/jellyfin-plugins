@@ -200,13 +200,15 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private void OnTick()
     {
-        if (Plugin.StandsAside)
-        {
-            return; // started before the copies could be told apart (see the remarks on Plugin)
-        }
-
         try
         {
+            if (Plugin.StandsAside)
+            {
+                // Started before the copies could be told apart (see the remarks on Plugin): stop for good.
+                _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+                return;
+            }
+
             if (ReadyUtc is null && _host.CoreStartupHasCompleted)
             {
                 OnReady();
@@ -267,20 +269,28 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private void OnStopping()
     {
-        if (Plugin.StandsAside)
+        try
         {
-            return;
-        }
+            if (Plugin.StandsAside)
+            {
+                return;
+            }
 
-        StopRecord record;
-        lock (_lock)
+            StopRecord record;
+            lock (_lock)
+            {
+                record = _asked ?? new StopRecord();
+            }
+
+            record.AtUtc = DateTime.UtcNow;
+            record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
+            History.WriteStopping(record);
+        }
+        catch (Exception ex)
         {
-            record = _asked ?? new StopRecord();
+            // The restart report then says "unexpected": better than a stop that fails.
+            _logger.LogError(ex, "Server Control Interface: couldn't note the stop");
         }
-
-        record.AtUtc = DateTime.UtcNow;
-        record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
-        History.WriteStopping(record);
     }
 
     private async Task WarnAsync(RestartPlan plan, string text)
