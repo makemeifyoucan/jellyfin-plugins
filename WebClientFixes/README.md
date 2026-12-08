@@ -579,7 +579,7 @@ server restart, an app's start counts from its next start (the app signs in just
     npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
     node ../tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
-        --init tools/live-start-init.js         # with the live server running (README at the repository root)
+        --init-module tools/live-start-init.js  # with the live server running (README at the repository root)
 
 A warning fails the plugin's build, as it does every plugin's (the repository's `Directory.Build.targets`, top README);
 `-p:TreatWarningsAsErrors=false` on a plain `dotnet build` builds past one while you fix it.
@@ -596,6 +596,6 @@ element's `play`, the request functions, `Events.trigger`) runs through one link
 `tools/live-start.js` loads the web client in Chromium with the CPU slowed four times to stand in for a phone, as a
 computer's browser and as the Android app, and fails when compiling and running the script takes more than its budget
 (80 ms on first visits, 25 ms on reloads, the medians; with every fix on, 0.24 took 20-40 ms and 8 ms in the cloud
-container). `tools/live-start-init.js` sets each page up for it: every fix on, whatever the server has saved, and the
-run fails when a fix in the script isn't on, a fix could not start (the script's start only logs that) or the script
-didn't time its own start (`__webClientFixes.startMs`); a set-up test keeps its list of fixes equal to `fixes.js`'s.
+container). `tools/live-start-init.js`, an `--init-module` that reads the fixes from `fixes.js`, sets each page up for
+it: every fix on, whatever the server has saved, and the run fails when a fix in the script isn't on, a fix could not
+start (the script's start only logs that) or the script didn't time its own start (`__webClientFixes.startMs`).

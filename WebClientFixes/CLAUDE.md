@@ -62,8 +62,8 @@ path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `au
 ## When to do what
 
 - **Every change:** the live check alone is `tools/live-pages.js`, and when `fixes.js` changed the start-up check:
-  `node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android --init
-  WebClientFixes/tools/live-start-init.js`.
+  `node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android
+  --init-module WebClientFixes/tools/live-start-init.js`.
 - **Before a release:** README *Releasing*, every step. The final check runs the new fixes' live scripts,
   `tools/live-pages.js`, the start-up check (with `--together`) and DogEar's `live-player.js` with every plugin
   installed.

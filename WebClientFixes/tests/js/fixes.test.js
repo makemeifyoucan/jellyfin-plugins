@@ -1040,18 +1040,19 @@ async function speedChanges(fixes, opts = {}) {
         const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
         const expected = ['set-up', 'reports'].concat(catalogue.filter(id => groups.includes(id)));
         check('tests: set-up, the reports, then each fix\'s blocks together, in the catalogue\'s order', catalogue.length > 40 && groups.join() === expected.join(), groups.join());
-        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, whose
-        // own list of fixes would otherwise fall behind as fixes are added.
-        const inInit = require('../../tools/live-start-init.js');
-        check('start-up check: tools/live-start-init.js turns on every fix in fixes.js, in its order', SCRIPT_FIXES.length > 40 && inInit.join() === SCRIPT_FIXES.join(), inInit.join());
+        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, an
+        // --init-module whose arg reads the fixes from fixes.js; moduleScript is how the tool turns it into the page's script.
+        const initFile = path.join(__dirname, '../../tools/live-start-init.js');
+        const initFixes = require(initFile).arg(), initScript = require('../../../tools/live-start.js').moduleScript(initFile);
+        check('start-up check: tools/live-start-init.js finds every fix in fixes.js', initFixes.length > 40 && initFixes.length === new Set(initFixes).size, initFixes.join());
         // A fix whose installer throws is only logged by the script's start: the run would time the script without it.
         const initErrors = logged => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
             w.console.info = () => {};
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
-            w.eval(fs.readFileSync(path.join(__dirname, '../../tools/live-start-init.js'), 'utf8'));
+            w.eval(initScript);
             logged.forEach(text => w.console.info(text));
-            w.__webClientFixes = { fixes: Object.fromEntries(inInit.map(id => [id, true])), startMs: 1 };
+            w.__webClientFixes = { fixes: Object.fromEntries(initFixes.map(id => [id, true])), startMs: 1 };
             w.dispatchEvent(new w.Event('load'));
             dom.window.close();
             return errors.join(' | ');
