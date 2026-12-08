@@ -15,7 +15,10 @@
  * settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the function
  * that installs its hooks; then the start, which calls those for the fixes that are on, each on its own so one failing
  * can't stop the others. playing-favorite and app-script-cache have no section:
- * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
+ * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs). The sections over 300 lines are split
+ * into sub-sections (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows
+ * (rows marked stale and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the
+ * players; a Stop in a gap or a move; the Stop carried out; the next item's plays; the hooks).
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
  * report), to the server.
@@ -1719,7 +1722,7 @@
         }
     };
 
-    // ================================================================== fix: wake-audio
+    // ================================================================== fix: wake-audio: not reported
     //
     // With audio normalization on (Jellyfin's default) the audio element plays through a Web Audio context that
     // jellyfin-web creates once and never resumes. Android suspends it when something else takes the audio (the app's
@@ -1864,7 +1867,7 @@
         });
     };
 
-    // ================================================================== fix: audio-route
+    // ================================================================== fix: audio-route: not reported
     //
     // Android app: music and audiobooks answer Jellyfin's own controls (the now-playing bar's pause, seek, stop and play)
     // about half a second late, on the speaker and on Bluetooth; videos, which play in the app's own player, and audio
@@ -2758,7 +2761,7 @@
 
     // ################################################################## fixes for phones
 
-    // ================================================================== fix: nowplaying-stop
+    // ================================================================== fix: nowplaying-stop: not reported
     //
     // Phone layout: when playback stops while Now Playing is open, its "playbackstop" listener throws
     // (remotecontrol.js updatePlayerState tests `item !== null`, which is true for undefined, then reads item.Type).
@@ -4255,7 +4258,7 @@
         }
     });
 
-    // ================================================================== fix: user-policy
+    // ================================================================== fix: user-policy: not reported
     //
     // Dashboard › Users › a user: after the Access tab (libraries, channels, devices) or the Parental Control tab
     // (maximum rating, tags, schedules) is saved, saving the Profile tab in the same visit silently puts those settings
@@ -4388,6 +4391,8 @@
     var activityStop = null, activityLook = null, activityJudge = null; // the messages' unsubscribe; a look due; a judgement due
     var fetchesNow = null; // the Activity lists whose fetch started in this task, once a fetch (null: none yet)
     var pageShows = 0; // the page shown again (visibilitychange), when TanStack fetches the lists shown again itself
+
+    // ------------------------------------------------------------------ dashboard-live: the Devices list
 
     // The dashboard's pages (#/dashboard...), or its home alone.
     function dashboardShown(home) {
@@ -4524,6 +4529,8 @@
         return true;
     }
 
+    // ------------------------------------------------------------------ dashboard-live: the Activity and Alerts lists
+
     // The dashboard home's Activity and Alerts lists on screen: watched ['ActivityLogEntries', ...] queries.
     function shownActivity(client) {
         if (!dashboardShown(true)) {
@@ -4622,6 +4629,8 @@
         applied('dashboard-live', 'Activity: fetched again after a new entry');
     }
 
+    // ------------------------------------------------------------------ dashboard-live: the hooks
+
     // The query cache, kept for the Devices lists; its events for an Activity list: each fetch started (the fix's own
     // too: a message's count before it is taken as the message comes), and the messages followed again a moment after
     // a list is watched, left, answered or removed.
@@ -4691,6 +4700,8 @@
     var HOME_ROWS = { ResumeItems: 'Continue Watching', NextUp: 'Next Up', LatestMedia: 'Recently Added' };
     var watchStates = {}; // item id -> { state, at }: its watch state as last heard in a UserDataChanged message
     var judging = false; // a watch-status change is being judged
+
+    // ------------------------------------------------------------------ home-rows: rows marked stale and their fetches
 
     function homeRowOf(key) {
         return Array.isArray(key) && key[0] === 'User' && Object.prototype.hasOwnProperty.call(HOME_ROWS, key[2]) ? key[2] : null;
@@ -4827,6 +4838,8 @@
         }
     }
 
+    // ------------------------------------------------------------------ home-rows: watch-status changes
+
     // Every home row with an answer cached (of one user, given their id).
     function homeRowsOf(client, userId) {
         return userQueries(client, userId, homeRowOf);
@@ -4946,6 +4959,8 @@
             staleHomeRows(client, kept[0].queryKey[1], kept);
         }
     }
+
+    // ------------------------------------------------------------------ home-rows: the hooks
 
     function hookHomeRows(client) {
         onCacheEvent(client, function (event) {
@@ -5994,6 +6009,8 @@
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 
+    // ------------------------------------------------------------------ next-stop: the gap, the move and the players
+
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
         return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
@@ -6041,6 +6058,8 @@
     function otherQueuedPlayer(player) {
         return !!player && player.isLocalPlayer === true && typeof player.getPlaylist !== 'function' && !jellyfinPlayer(player);
     }
+
+    // ------------------------------------------------------------------ next-stop: a Stop in a gap or a move
 
     // stop: Jellyfin's playbackManager.stop.
     function onNextStop(pm, info, stop) {
@@ -6159,6 +6178,8 @@
         });
     }
 
+    // ------------------------------------------------------------------ next-stop: the Stop carried out
+
     // Whether a playbackManager.play is for item (its items, or the Ids it fetches).
     function playsItem(options, item) {
         var items = (options && (options.items || options.ids)) || [];
@@ -6257,6 +6278,8 @@
         return new Promise(noop);
     }
 
+    // ------------------------------------------------------------------ next-stop: the next item's plays
+
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
     // gap of an item it holds, or the move, is over; the held gap's item, or any after a Stop in the move, isn't started.
     function ownQueuePlay(options, play, player) {
@@ -6334,6 +6357,8 @@
             throw e;
         });
     }
+
+    // ------------------------------------------------------------------ next-stop: the hooks
 
     function hookNextStops(pm) {
         var stop = pm.stop;
