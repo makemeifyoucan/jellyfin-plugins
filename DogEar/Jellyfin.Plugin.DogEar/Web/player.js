@@ -1112,17 +1112,19 @@
         // player be left over some other way all the same, it is let go before the next play, unless a change of item is
         // under way, when this player looks the same for a moment (see "changes of item").
         //
+        // Let go, it goes with its target, as setCurrentPlayerInternal keeps them: playbackManager keeps the current
+        // player's target apart from _currentPlayer, and announces no change to a player whose target is the one it still
+        // holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 944 and 68), so the next
+        // start of this player would announce nothing, and the now-playing bar, once released, would stay down.
+        // setActivePlayer('localplayer') with no player current clears the target and announces nothing (line 796).
+        //
         // Let go at that stop, no player is current until the new item starts. A Stop in that time still reaches this
         // player (see "a stop between two items"). Should playbackManager give up on the new item
         // instead (cancelPlayback: the server refused it, say, or had no stream for it), cancelPlayback finds no player
         // current, so it neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
         // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
         // notification), which follow playerchange, stay on the book. The change it would have announced, had this player
-        // not been let go, is announced here. The target it would have cleared with it is cleared first: playbackManager
-        // keeps the current player's target apart from _currentPlayer, and announces no change to a player whose target
-        // is the one it still holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 944
-        // and 68), so the next book in this player would bring the bar back to nothing. setActivePlayer('localplayer')
-        // with no player current clears it and announces nothing (line 796).
+        // not been let go, is announced here.
         function leftover(pm) {
             try {
                 return !opts && pm._currentPlayer === self && !pm.currentItem(self);
@@ -1136,6 +1138,9 @@
                 return false;
             }
             pm._currentPlayer = null;
+            if (typeof pm.setActivePlayer === 'function') {
+                pm.setActivePlayer('localplayer');
+            }
             log('let go of the leftover player', why);
             return true;
         }
@@ -1157,9 +1162,6 @@
         function cancelledAfterLetGo(pm) {
             if (letGoUnderWay(pm)) {
                 log('player change announced after a cancelled play');
-                if (typeof pm.setActivePlayer === 'function') {
-                    pm.setActivePlayer('localplayer');
-                }
                 events.trigger(pm, 'playerchange', [null, null, self]);
             }
         }

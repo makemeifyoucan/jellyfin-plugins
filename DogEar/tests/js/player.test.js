@@ -1737,9 +1737,13 @@ function done(t, name) {
         check('leftover: let go at the stop that names the video, which would leave it current with nothing loaded (jellyfin-web #8900)',
             !!atStop && atStop.current === null && atStop.item === null && atStop.letGos.length === 1 && atStop.letGos[0] === 'stopped for another player', atStop);
         check('leftover: the video plays in the app\'s player, this one stopped', t.pm.videoPlays.length === 1 && t.hub.item() === null && t.pm.getCurrentPlayer() === null);
+        const changes = [];
+        t.deps.events.on(t.pm, 'playerchange', (e, now, target, before) => changes.push([now === t.player ? 'dogear' : now, before]));
         await t.pm.play({ items: [B] });
         await turns();
         check('leftover: the next book plays', t.pm.failedPlays.length === 0 && t.hub.item() === B && t.el().paused === false && letGos(t).length === 1, t.pm.failedPlays);
+        check('leftover: ...its player announced as current again: let go with its target, as jellyfin-web lets a player go',
+            JSON.stringify(changes) === JSON.stringify([['dogear', null]]), changes);
         done(t, 'leftover video');
     }
     {
