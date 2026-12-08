@@ -156,6 +156,8 @@ This also works if you rename a single m4b, as long as no other audiobook file h
 
 Installed from the repository, Jellyfin offers new versions in its catalog. Installed by hand: stop Jellyfin, delete the old `DogEar_<version>` folder, unzip the new version into a new one, and start Jellyfin. Progress and settings are kept: they live in `plugins/configurations/`.
 
+Installing an older version over a newer one makes Jellyfin 12.4 load both copies at its next start. The newer copy stands aside (the server log says so) and the older one runs, with your settings and progress as they were. At the start after that, Jellyfin deletes the older copy and runs the newer one alone. To keep the older version instead, stop Jellyfin and delete the newer copy's folder (the log names it) before starting it again: the dashboard lists and uninstalls only the copy that runs.
+
 ## Files and data
 
 - Progress and bookmarks: `<config>/plugins/configurations/Audiobooks/progress.json`

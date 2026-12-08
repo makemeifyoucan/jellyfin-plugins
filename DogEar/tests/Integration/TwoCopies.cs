@@ -1,0 +1,613 @@
+// ---------------- Two copies of the plugin in one server
+// Jellyfin 12.4 loads plugins only as it starts (its Restart starts it again in the same process). After an older version
+// is installed over a newer one it loads both at the next start, each in a PluginLoadContext of its own: the newer one is
+// marked superseded, its folder kept for that, then marked active again since nothing newer is enabled. Both copies'
+// hosted services, middleware, controllers, scheduled tasks and providers are then in the one server. The copy Jellyfin's
+// plugin manager gives for the id (the first loaded, which the settings API uses too) acts; the other stands aside. Here
+// each copy is loaded in a context of its own the same way, sharing Jellyfin's and ASP.NET Core's assemblies, with
+// Jellyfin's settings serializer as 12.4 has it (which neither copy uses: the plugin keeps its settings file itself).
+// After Web Client Fixes' tests of the same name.
+using System.Net;
+using System.Reflection;
+using System.Runtime.Loader;
+using Jellyfin.Data.Events.Users;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.DogEar;
+using Jellyfin.Plugin.DogEar.Api;
+using Jellyfin.Plugin.DogEar.Configuration;
+using Jellyfin.Plugin.DogEar.Library;
+using Jellyfin.Plugin.DogEar.Metadata;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Chapters;
+using MediaBrowser.Controller.Drawing;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Serialization;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
+
+static class TwoCopies
+{
+    private const string Page = "<!DOCTYPE html><html><head><title>Jellyfin</title></head><body><script src=\"main.js\"></script></body></html>";
+    private const string WebConfig = "{\"plugins\":[\"htmlAudioPlayer/plugin\"],\"servers\":[]}";
+    private const string Player = "/Audiobooks/Client/player.js";
+
+    private static readonly List<string> Temp = new();
+
+    // The plugins Jellyfin's fake plugin manager lists, each as its folder's manifest has it.
+    private static readonly List<LocalPlugin> Listed = new();
+
+    public static async Task Run(Action<string, bool, string?> check)
+    {
+        try
+        {
+            await Checks(check);
+        }
+        finally
+        {
+            foreach (var dir in Temp)
+            {
+                try
+                {
+                    Directory.Delete(dir, true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // left for the system's temp cleanup
+                }
+            }
+
+            Temp.Clear();
+            Listed.Clear();
+        }
+    }
+
+    private static async Task Checks(Action<string, bool, string?> check)
+    {
+        var self = Fake<IPlugin>.Create((_, _) => null);
+        var other = Fake<IPlugin>.Create((_, _) => null);
+        var changing = Fake<IPluginManager>.Create((_, _) => throw new InvalidOperationException("Collection was modified"));
+        bool? IsCurrentIn(IPluginManager manager, IPlugin plugin) => Plugin.IsCurrentCopy(Plugin.RunningCopy(manager), plugin);
+        check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't tell with no plugin, no instance yet, or its list changing",
+            IsCurrentIn(Manager(() => self), self) == true && IsCurrentIn(Manager(() => other), self) == false
+            && IsCurrentIn(Fake<IPluginManager>.Create((_, _) => null), self) is null && IsCurrentIn(Manager(() => null), self) is null
+            && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, self) is null, null);
+        var unmarked = typeof(Plugin).Assembly.GetTypes().Where(t => typeof(Microsoft.AspNetCore.Mvc.ControllerBase).IsAssignableFrom(t) && !t.IsAbstract
+            && !t.IsDefined(typeof(CurrentCopyAttribute), true)).Select(t => t.Name).ToList();
+        check("copies: every controller answers only in the copy Jellyfin runs ([CurrentCopy])", unmarked.Count == 0, string.Join(",", unmarked));
+        check("copies: a plugin alone (Jellyfin's plugin manager can't tell: these tests) never stands aside", !Plugin.StandsAside, null);
+
+        var copiesDir = NewDir();
+        var settingsFile = SettingsIn(copiesDir);
+        var settingsSaved = File.ReadAllText(settingsFile);
+        var pluginDll = typeof(Plugin).Assembly.Location;
+        var copyA = new PluginCopy("DogEar A").LoadPlugin(pluginDll);
+        var copyB = new PluginCopy("DogEar B").LoadPlugin(pluginDll);
+
+        // What keeping the file itself avoids: Jellyfin's serializer keeps one XmlSerializer per type name, so the second copy
+        // to ask got the first copy's type (the InvalidCastException on every page request), and its save of the defaults,
+        // made in a file opened with FileMode.Create, left nothing in the file but the XML declaration.
+        var shared = new JellyfinXmlSerializer();
+        var firstRead = shared.DeserializeFromFile(In(copyA, typeof(PluginConfiguration)), settingsFile);
+        var secondRead = shared.DeserializeFromFile(In(copyB, typeof(PluginConfiguration)), settingsFile);
+        var emptied = Path.Combine(copiesDir, "emptied.xml");
+        File.Copy(settingsFile, emptied);
+        var saveFailed = false;
+        try
+        {
+            shared.SerializeToFile(Activator.CreateInstance(In(copyB, typeof(PluginConfiguration)))!, emptied);
+        }
+        catch (InvalidOperationException)
+        {
+            saveFailed = true;
+        }
+
+        var left = File.ReadAllText(emptied);
+        check("copies: Jellyfin's serializer, as 12.4 has it, gives the second copy the first copy's type, and its save leaves the file without settings",
+            firstRead?.GetType() == In(copyA, typeof(PluginConfiguration)) && secondRead?.GetType() == In(copyA, typeof(PluginConfiguration)) && saveFailed
+            && left.TrimEnd() == "<?xml version=\"1.0\" encoding=\"utf-8\"?>", left);
+        File.Delete(emptied);
+
+        var linesA = new List<string>();
+        var linesB = new List<string>();
+        IPlugin? running = null;
+        var manager = Manager(() => running);
+        var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
+        var pluginA = NewPlugin(copyA, PathsIn(copiesDir), jellyfinSerializer, manager, linesA);
+        var pluginB = NewPlugin(copyB, PathsIn(copiesDir), jellyfinSerializer, manager, linesB);
+        check("copies: two copies loaded apart, as Jellyfin loads them", pluginA.GetType() != pluginB.GetType() && pluginA.GetType() != typeof(Plugin), null);
+        check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later",
+            !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0, null);
+        running = pluginA;
+        Listed.Add(new LocalPlugin("/plugins/DogEar_0.9.5.1", true, new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.9.5.1" }) { Instance = pluginB });
+        var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
+        check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and the folder to delete to keep the older",
+            asideOnce && linesA.Count == 0 && linesB.Count == 1
+            && linesB[0].StartsWith("Warning: DogEar 0.9.5.1 stands aside: Jellyfin runs DogEar 0.9.5.0 as well", StringComparison.Ordinal)
+            && linesB[0].Contains("At its next restart Jellyfin deletes the older copy and runs this one alone", StringComparison.Ordinal)
+            && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ") while Jellyfin is stopped", StringComparison.Ordinal),
+            string.Join(" | ", linesB));
+        check("copies: both read the settings file (skip back 17 s), neither through Jellyfin's serializer; the file as it was",
+            SkipBackIn(copyA) == 17 && SkipBackIn(copyB) == 17 && jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved, SkipBackIn(copyA) + "/" + SkipBackIn(copyB));
+        check("copies: only the copy that acts offers its settings page (the dashboard lists every copy's)",
+            ((IHasWebPages)pluginA).GetPages().Count() == 1 && !((IHasWebPages)pluginB).GetPages().Any(), null);
+
+        using var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All });
+
+        // In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator), in both orders: Jellyfin
+        // registers the older copy, the one that acts, first, so its page edit is outermost and sees every request first;
+        // the other order puts the copy that stands aside outermost. Only the plugins' own controllers. No users: the
+        // acting copy's Recently Added pass, 20 s after the start, finds nothing to do.
+        foreach (var (order, copies) in new[] { ("acting copy first, as Jellyfin registers them", new[] { copyA, copyB }), ("acting copy last", new[] { copyB, copyA }) })
+        {
+            var both = new Server(users: false);
+            var (bothApp, bothBase) = await Host(copiesDir, both, manager, copies);
+            var page = await http.GetAsync(bothBase + "/web/index.html");
+            var pageText = await page.Content.ReadAsStringAsync();
+            check($"copies ({order}): the page has DogEar's scripts once, with the ETag of DogEar's edit",
+                CountOf(pageText, "Audiobooks/Client/audiobooks.js") == 1 && CountOf(pageText, "Audiobooks/Client/player.js") == 1 && page.Headers.ETag?.Tag.StartsWith("\"dogear-", StringComparison.Ordinal) == true, pageText);
+            var webConfig = await http.GetStringAsync(bothBase + "/web/config.json");
+            check($"copies ({order}): config.json names DogEar's player once", CountOf(webConfig, "\"DogEarPlayer\"") == 1, webConfig);
+            var player = await http.GetAsync(bothBase + Player);
+            check($"copies ({order}): the player answers (both copies' routes, the one standing aside left out: not ambiguous)",
+                player.StatusCode == HttpStatusCode.OK && (await player.Content.ReadAsStringAsync()).Contains("DogEarPlayer", StringComparison.Ordinal), player.StatusCode.ToString());
+            var described = bothApp.Services.GetRequiredService<IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
+                .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("Audiobooks/", StringComparison.Ordinal)).ToList();
+            check($"copies ({order}): the API description has each of the plugin's routes once (the copy standing aside left out)",
+                described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET Audiobooks/Client/player.js"), string.Join(" | ", described));
+            check($"copies ({order}): the acting copy's services listen to playback, new files and Mark played",
+                both.Listeners(copyA) == "ItemAdded:BookIndex,ItemAdded:NewBookWatcher,ItemRemoved:BookIndex,ItemUpdated:BookIndex,PlaybackProgress:PlaybackMonitor,PlaybackStart:PlaybackMonitor,PlaybackStopped:PlaybackMonitor,UserDataSaved:WatchState",
+                both.Listeners(copyA));
+            check($"copies ({order}): the other copy's only the library's changes its index counts and the saves it ignores (no playback, no new files)",
+                both.Listeners(copyB) == "ItemAdded:BookIndex,ItemRemoved:BookIndex,ItemUpdated:BookIndex,UserDataSaved:WatchState", both.Listeners(copyB));
+            var tasksA = Tasks(bothApp, copyA);
+            var tasksB = Tasks(bothApp, copyB);
+            check($"copies ({order}): only the acting copy's scheduled tasks are listed and run on their schedule (the other's hidden and off)",
+                tasksA.All(t => !t.IsHidden && t.IsEnabled && t.IsLogged) && tasksB.All(t => t.IsHidden && !t.IsEnabled) && tasksA.Count == 2 && tasksB.Count == 2, null);
+            await bothApp.StopAsync();
+            await bothApp.DisposeAsync();
+            check($"copies ({order}): the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && SkipBackIn(copyA) == 17 && jellyfinSerializer.Uses == 0, null);
+        }
+
+        // A copy that stands aside alone in a server (its own folders, with settings, progress and a user): nothing it does
+        // shows, whatever comes in, and it writes nothing.
+        var asideDir = NewDir();
+        SettingsIn(asideDir);
+        var progressFile = Path.Combine(asideDir, "plugins", "configurations", "Audiobooks", "progress.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(progressFile)!);
+        File.WriteAllText(progressFile, "{}");
+        var before = Files(asideDir);
+        var copyC = new PluginCopy("DogEar C").LoadPlugin(pluginDll);
+        var linesC = new List<string>();
+        var pluginC = NewPlugin(copyC, PathsIn(asideDir), jellyfinSerializer, manager, linesC); // Jellyfin runs A
+        In(copyC, typeof(NewUserConsumer)).GetProperty(nameof(NewUserConsumer.Delay))!.SetValue(null, TimeSpan.FromMilliseconds(10));
+        var aside = new Server(users: true);
+        var (asideApp, asideBase) = await Host(asideDir, aside, manager, copyC);
+        var asidePage = await http.GetAsync(asideBase + "/web/index.html");
+        check("copies: standing aside, the page goes out as Jellyfin's", await asidePage.Content.ReadAsStringAsync() == Page && asidePage.Headers.ETag?.Tag.StartsWith("\"dogear-", StringComparison.Ordinal) != true, null);
+        check("copies: standing aside, config.json goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/config.json") == WebConfig, null);
+        var asidePlayer = await http.GetAsync(asideBase + Player);
+        check("copies: standing aside, its controllers are left out", asidePlayer.StatusCode == HttpStatusCode.NotFound, asidePlayer.StatusCode.ToString());
+        check("copies: standing aside, it offers no settings page, and a copy Jellyfin doesn't list names its assembly's version",
+            !((IHasWebPages)pluginC).GetPages().Any() && linesC.Count(l => l.StartsWith("Warning: DogEar " + pluginC.Version + " stands aside", StringComparison.Ordinal)) == 1, string.Join(" | ", linesC));
+        check("copies: standing aside, its services listen to no playback and no new files", aside.Listeners(copyC) == "ItemAdded:BookIndex,ItemRemoved:BookIndex,ItemUpdated:BookIndex,UserDataSaved:WatchState", aside.Listeners(copyC));
+
+        // Every way in: Jellyfin's events (a Mark played among them), a new user, the scheduled tasks and the post-scan
+        // task, the metadata provider, the Audible id and link.
+        var book = new AudioBook { Id = Guid.NewGuid(), Path = "/media/Audiobooks/Andy Weir/Project Hail Mary/Project Hail Mary.m4b", Name = "Project Hail Mary", RunTimeTicks = TimeSpan.FromHours(16).Ticks };
+        book.SetProviderId(ProviderKeys.Audible, "B08G9PRS1K");
+        aside.Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = aside.Listener.Id, Item = book, UserData = new UserItemData { Key = "k", Played = true }, SaveReason = UserDataSaveReason.TogglePlayed });
+        aside.Raise("ItemAdded", new ItemChangeEventArgs { Item = book });
+        using (var scope = asideApp.Services.CreateScope())
+        {
+            foreach (var consumer in scope.ServiceProvider.GetServices<IEventConsumer<UserCreatedEventArgs>>())
+            {
+                await consumer.OnEvent(new UserCreatedEventArgs(aside.Listener));
+            }
+        }
+
+        foreach (var task in Tasks(asideApp, copyC))
+        {
+            await task.Task.ExecuteAsync(new Progress<double>(), CancellationToken.None);
+            if (task.Task is ILibraryPostScanTask afterScan)
+            {
+                await afterScan.Run(new Progress<double>(), CancellationToken.None);
+            }
+        }
+
+        var provider = ActivatorUtilities.CreateInstance(asideApp.Services, In(copyC, typeof(AudioBookProvider)));
+        var song = new SongInfo { Name = book.Name, Path = book.Path };
+        var metadata = await ((IRemoteMetadataProvider<AudioBook, SongInfo>)provider).GetMetadata(song, CancellationToken.None);
+        var found = await ((IRemoteMetadataProvider<AudioBook, SongInfo>)provider).GetSearchResults(song, CancellationToken.None);
+        var audibleId = (IExternalId)ActivatorUtilities.CreateInstance(asideApp.Services, In(copyC, typeof(AudibleExternalId)));
+        var audibleLink = (IExternalUrlProvider)ActivatorUtilities.CreateInstance(asideApp.Services, In(copyC, typeof(AudibleExternalUrlProvider)));
+        check("copies: standing aside, its metadata provider looks nothing up and offers no images, nor an Audible id or link",
+            !metadata.HasMetadata && !found.Any() && !((IRemoteImageProvider)provider).Supports(book) && !audibleId.Supports(book) && !audibleLink.GetExternalUrls(book).Any()
+            && aside.Lookups.Count == 0, aside.Lookups.Count.ToString());
+        await Task.Delay(300); // past the new user's delay
+        await asideApp.StopAsync();
+        await asideApp.DisposeAsync(); // its stores save what changed as they go
+        check("copies: standing aside, it writes nothing (settings, progress, scan state) and changes no user's home settings",
+            Files(asideDir) == before && aside.UserUpdates == 0, Files(asideDir) + " users " + aside.UserUpdates);
+
+        // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves new
+        // settings with its own serializer, which the file then has.
+        ((IHasPluginConfiguration)pluginB).UpdateConfiguration(NewSettings(copyB, 25));
+        check("copies: the copy that stood aside saves new settings the file then has, without Jellyfin's serializer",
+            File.ReadAllText(settingsFile).Contains("<SkipBackSeconds>25</SkipBackSeconds>", StringComparison.Ordinal) && jellyfinSerializer.Uses == 0,
+            File.ReadAllText(settingsFile));
+
+        // A settings file that can't be read: the defaults, logged once, the file left as it is. No file yet: the defaults,
+        // nothing written.
+        var copyD = new PluginCopy("DogEar D").LoadPlugin(pluginDll);
+        var linesD = new List<string>();
+        var brokenDir = NewDir();
+        var brokenFile = SettingsIn(brokenDir);
+        File.WriteAllText(brokenFile, "<PluginConfiguration><SkipBackSeconds>");
+        IPlugin? runningD = null;
+        runningD = NewPlugin(copyD, PathsIn(brokenDir), new JellyfinXmlSerializer(), Manager(() => runningD), linesD);
+        check("copies: a settings file that can't be read: the defaults, logged once, the file as it was",
+            SkipBackIn(copyD) == 30 && linesD.Count == 1 && linesD[0].StartsWith("Error: DogEar couldn't read its settings file", StringComparison.Ordinal)
+            && File.ReadAllText(brokenFile) == "<PluginConfiguration><SkipBackSeconds>", string.Join(" | ", linesD));
+        var emptyDir = NewDir();
+        linesD.Clear();
+        runningD = NewPlugin(copyD, PathsIn(emptyDir), new JellyfinXmlSerializer(), Manager(() => runningD), linesD);
+        check("copies: no settings file yet: the defaults, nothing logged or written", SkipBackIn(copyD) == 30 && linesD.Count == 0 && Files(emptyDir).Length == 0, Files(emptyDir));
+
+        // A settings file that is a link (to a file kept elsewhere, as a container may mount it): saved in place, so the link
+        // stays one and the file it points to has the new settings.
+        var linkDir = NewDir();
+        var linkFile = SettingsIn(linkDir);
+        var linkTarget = Path.Combine(linkDir, "kept-elsewhere.xml");
+        File.Move(linkFile, linkTarget);
+        File.CreateSymbolicLink(linkFile, linkTarget);
+        IPlugin? runningLinked = null;
+        runningLinked = NewPlugin(copyD, PathsIn(linkDir), new JellyfinXmlSerializer(), Manager(() => runningLinked), linesD);
+        var readThroughLink = SkipBackIn(copyD);
+        ((IHasPluginConfiguration)runningLinked).UpdateConfiguration(NewSettings(copyD, 26));
+        check("copies: a settings file that is a link is read through it, and saved in place: still a link, the file it points to with the settings",
+            readThroughLink == 17 && new FileInfo(linkFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<SkipBackSeconds>26</SkipBackSeconds>", StringComparison.Ordinal),
+            readThroughLink + " " + new FileInfo(linkFile).LinkTarget);
+
+        // Settings changed at the same moment (the settings page open in two browsers, say): each time, the file is whole and
+        // has the settings the plugin has.
+        var raceDir = NewDir();
+        IPlugin? racer = null;
+        racer = NewPlugin(copyD, PathsIn(raceDir), new JellyfinXmlSerializer(), Manager(() => racer), linesD);
+        var racing = (IHasPluginConfiguration)racer;
+        var raceFile = Path.Combine(raceDir, "plugins", "configurations", "Jellyfin.Plugin.DogEar.xml");
+        var (broken, mismatched) = (0, 0);
+        for (var round = 0; round < 100; round++)
+        {
+            using var together = new Barrier(8);
+            var savers = Enumerable.Range(0, 8).Select(i => new Thread(() =>
+            {
+                var settings = NewSettings(copyD, 100 + i);
+                together.SignalAndWait();
+                racing.UpdateConfiguration(settings);
+            })).ToList();
+            savers.ForEach(t => t.Start());
+            savers.ForEach(t => t.Join());
+            var saved = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(raceFile), "<SkipBackSeconds>([0-9]+)</SkipBackSeconds>");
+            if (!saved.Success)
+            {
+                broken++;
+            }
+            else if (int.Parse(saved.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) != SkipBackIn(copyD))
+            {
+                mismatched++;
+            }
+        }
+
+        check("copies: settings changed at the same moment: each time the file is whole, with the settings the plugin has",
+            broken == 0 && mismatched == 0, $"{broken} broken, {mismatched} not the plugin's, of 100");
+    }
+
+    private static string NewDir()
+    {
+        var dir = Directory.CreateTempSubdirectory("dogear-copies-").FullName;
+        Temp.Add(dir);
+        return dir;
+    }
+
+    private static IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Create((m, _) => m.Name switch
+    {
+        nameof(IPluginManager.GetPlugin) => new LocalPlugin("/plugins/DogEar_0.9.5.0", true,
+            new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.9.5.0" }) { Instance = running() },
+        "get_Plugins" => Listed.ToArray(),
+        _ => null
+    });
+
+    private static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Create((m, _) => m.Name switch
+    {
+        "get_PluginsPath" => Path.Combine(root, "plugins"),
+        "get_PluginConfigurationsPath" => Path.Combine(root, "plugins", "configurations"),
+        _ => null
+    });
+
+    // The settings file as Jellyfin keeps it, with skip back at 17 s (the default is 30).
+    private static string SettingsIn(string root)
+    {
+        var file = Path.Combine(root, "plugins", "configurations", "Jellyfin.Plugin.DogEar.xml");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        using var stream = File.Create(file);
+        new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Serialize(stream, new PluginConfiguration { SkipBackSeconds = 17 });
+        return file;
+    }
+
+    private static Type In(Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
+
+    private static IPlugin NewPlugin(Assembly copy, IApplicationPaths paths, IXmlSerializer serializer, IPluginManager manager, List<string> lines) =>
+        (IPlugin)Activator.CreateInstance(In(copy, typeof(Plugin)), paths, serializer, manager, Activator.CreateInstance(typeof(Lines<>).MakeGenericType(In(copy, typeof(Plugin))), lines))!;
+
+    // New settings of a copy's own type, skip back at the given seconds.
+    private static BasePluginConfiguration NewSettings(Assembly copy, int skipBack)
+    {
+        var settings = (BasePluginConfiguration)Activator.CreateInstance(In(copy, typeof(PluginConfiguration)))!;
+        settings.GetType().GetProperty(nameof(PluginConfiguration.SkipBackSeconds))!.SetValue(settings, skipBack);
+        return settings;
+    }
+
+    private static bool StandsAsideIn(Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
+
+    private static int SkipBackIn(Assembly copy)
+    {
+        var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
+        return (int)config.GetType().GetProperty(nameof(PluginConfiguration.SkipBackSeconds))!.GetValue(config)!;
+    }
+
+    // A copy's scheduled tasks, made as Jellyfin makes them (from the server's services).
+    private static List<(IScheduledTask Task, bool IsHidden, bool IsEnabled, bool IsLogged)> Tasks(WebApplication app, Assembly copy) =>
+        new[] { typeof(AudiobookScanTask), typeof(NewInSeriesTask) }
+            .Select(t => (IScheduledTask)ActivatorUtilities.CreateInstance(app.Services, In(copy, t)))
+            .Select(t => t is IConfigurableScheduledTask c ? (t, c.IsHidden, c.IsEnabled, c.IsLogged) : (t, false, true, true))
+            .ToList();
+
+    private static int CountOf(string text, string part) => (text.Length - text.Replace(part, string.Empty, StringComparison.Ordinal).Length) / part.Length;
+
+    private static string Files(string root) => string.Join(",", Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+        .Select(f => Path.GetRelativePath(root, f) + ":" + File.ReadAllText(f).GetHashCode()));
+
+    // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked.
+    private static async Task<(WebApplication App, string Url)> Host(string root, Server server, IPluginManager manager, params Assembly[] copies)
+    {
+        var web = NewDir();
+        File.WriteAllText(Path.Combine(web, "index.html"), Page);
+        File.WriteAllText(Path.Combine(web, "config.json"), WebConfig);
+        var host = Fake<IServerApplicationHost>.Create(server.Answer);
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        var services = builder.Services;
+        services.AddResponseCompression();
+        services.AddSingleton(PathsIn(root));
+        services.AddSingleton(manager);
+        services.AddSingleton(Fake<ILibraryManager>.Create(server.Answer));
+        services.AddSingleton(Fake<IUserManager>.Create(server.Answer));
+        services.AddSingleton(Fake<ISessionManager>.Create(server.Answer));
+        services.AddSingleton(Fake<IUserDataManager>.Create(server.Answer));
+        services.AddSingleton(Fake<IChapterManager>.Create(server.Answer));
+        services.AddSingleton(Fake<IImageProcessor>.Create(server.Answer));
+        services.AddSingleton(Fake<IProviderManager>.Create(server.Answer));
+        services.AddSingleton(Fake<IMediaEncoder>.Create(server.Answer));
+        services.AddSingleton(Fake<ILibraryMonitor>.Create(server.Answer));
+        services.Configure<RouteOptions>(o => o.SuppressCheckForUnhandledSecurityMetadata = true); // nobody signs in: only anonymous routes are asked
+        foreach (var copy in copies)
+        {
+            ((IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, host);
+        }
+
+        // The metadata sources' web calls, counted instead of made.
+        services.AddHttpClient("Audiobooks").ConfigurePrimaryHttpMessageHandler(() => server.Lookups);
+        services.AddControllers().ConfigureApplicationPartManager(parts =>
+        {
+            parts.ApplicationParts.Clear();
+            foreach (var copy in copies)
+            {
+                parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(copy));
+            }
+        });
+        var app = builder.Build();
+        app.UseResponseCompression();
+        app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(web), RequestPath = "/web" });
+        app.MapControllers();
+        await app.StartAsync();
+        return (app, app.Urls.First());
+    }
+
+    // Jellyfin's services as the plugin uses them, faked: who subscribes to their events, what the plugin changes, and its
+    // metadata sources' web calls. One Books library; one user, or none.
+    private sealed class Server
+    {
+        private readonly List<(string Event, Delegate Handler)> _heard = new();
+        private readonly bool _users;
+        private int _userUpdates;
+
+        public Server(bool users) => _users = users;
+
+        public Guid LibraryId { get; } = Guid.NewGuid();
+
+        public User Listener { get; } = new("listener", "Default", "Default");
+
+        public CountingHandler Lookups { get; } = new();
+
+        public int UserUpdates => _userUpdates;
+
+        public object? Answer(MethodInfo m, object?[]? a)
+        {
+            if (m.Name.StartsWith("add_", StringComparison.Ordinal) || m.Name.StartsWith("remove_", StringComparison.Ordinal))
+            {
+                var handler = (Delegate)a![0]!;
+                lock (_heard)
+                {
+                    if (m.Name[0] == 'a')
+                    {
+                        _heard.Add((m.Name[4..], handler));
+                    }
+                    else
+                    {
+                        _heard.Remove((m.Name[7..], handler));
+                    }
+                }
+
+                return null;
+            }
+
+            switch (m.Name)
+            {
+                case "GetVirtualFolders":
+                    return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = LibraryId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { "/media/Audiobooks" } } };
+                case "GetUsers":
+                    return _users ? new[] { Listener } : Array.Empty<User>();
+                case "GetUserDto":
+                    return new UserDto { Configuration = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() } };
+                case "UpdateConfigurationAsync":
+                    Interlocked.Increment(ref _userUpdates);
+                    return Task.CompletedTask;
+                case "get_Sessions":
+                    return new List<SessionInfo>();
+                case "GetItemList":
+                    return new List<BaseItem>();
+            }
+
+            var type = m.ReturnType;
+            if (type == typeof(Task))
+            {
+                return Task.CompletedTask;
+            }
+
+            return type.IsValueType && type != typeof(void) ? Activator.CreateInstance(type) : null;
+        }
+
+        // Each event and the type listening to it, of one copy's code: "Event:Type", sorted.
+        public string Listeners(Assembly copy)
+        {
+            lock (_heard)
+            {
+                return string.Join(",", _heard.Where(h => h.Handler.Target?.GetType().Assembly == copy)
+                    .Select(h => h.Event + ":" + h.Handler.Target!.GetType().Name).Order(StringComparer.Ordinal));
+            }
+        }
+
+        // Raises an event of Jellyfin's to everyone listening, as Jellyfin does (a listener's failure is its own).
+        public void Raise(string name, object args)
+        {
+            List<Delegate> listening;
+            lock (_heard)
+            {
+                listening = _heard.Where(h => h.Event == name).Select(h => h.Handler).ToList();
+            }
+
+            foreach (var handler in listening)
+            {
+                try
+                {
+                    handler.DynamicInvoke(null, args);
+                }
+                catch (TargetInvocationException)
+                {
+                }
+            }
+        }
+    }
+}
+
+// A copy of the plugin loaded in a context of its own, as Jellyfin's PluginLoadContext loads each plugin folder: the
+// plugin's assembly its own, Jellyfin's and ASP.NET Core's shared with the server.
+sealed class PluginCopy : AssemblyLoadContext
+{
+    private Assembly? _own;
+
+    public PluginCopy(string name)
+        : base(name)
+    {
+    }
+
+    public Assembly LoadPlugin(string path) => _own = LoadFromAssemblyPath(path);
+
+    protected override Assembly? Load(AssemblyName name) => name.Name == _own?.GetName().Name ? _own : null;
+}
+
+// Jellyfin's settings serializer as 12.4 has it (MyXmlSerializer): one for the server, an XmlSerializer per type name, made
+// at its first use; a file opened with FileMode.Create, so emptied, before it is written. Uses: the files it was asked to
+// read or write.
+sealed class JellyfinXmlSerializer : IXmlSerializer
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Xml.Serialization.XmlSerializer> _serializers = new();
+    private int _uses;
+
+    public int Uses => _uses;
+
+    public object? DeserializeFromStream(Type type, Stream stream)
+    {
+        using var reader = System.Xml.XmlReader.Create(stream);
+        return For(type).Deserialize(reader);
+    }
+
+    public void SerializeToStream(object obj, Stream stream)
+    {
+        using var writer = new StreamWriter(stream, null, -1, true);
+        using var xml = new System.Xml.XmlTextWriter(writer) { Formatting = System.Xml.Formatting.Indented };
+        For(obj.GetType()).Serialize(xml, obj);
+    }
+
+    public void SerializeToFile(object obj, string file)
+    {
+        Interlocked.Increment(ref _uses);
+        using var stream = new FileStream(file, FileMode.Create, FileAccess.Write);
+        SerializeToStream(obj, stream);
+    }
+
+    public object? DeserializeFromFile(Type type, string file)
+    {
+        Interlocked.Increment(ref _uses);
+        using var stream = File.OpenRead(file);
+        return DeserializeFromStream(type, stream);
+    }
+
+    public object? DeserializeFromBytes(Type type, byte[] buffer)
+    {
+        using var stream = new MemoryStream(buffer, false);
+        return DeserializeFromStream(type, stream);
+    }
+
+    private System.Xml.Serialization.XmlSerializer For(Type type) => _serializers.GetOrAdd(type.FullName!, _ => new System.Xml.Serialization.XmlSerializer(type));
+}
+
+// A logger for any category, another copy's types too: each line as "Level: message", into a list it shares.
+sealed class Lines<T> : ILogger<T>
+{
+    private readonly List<string> _lines;
+
+    public Lines(List<string> lines) => _lines = lines;
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        lock (_lines)
+        {
+            _lines.Add(logLevel + ": " + formatter(state, exception));
+        }
+    }
+}

@@ -40,6 +40,11 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it processes new books
+        }
+
         _library.ItemAdded += OnItemAdded;
         return Task.CompletedTask;
     }

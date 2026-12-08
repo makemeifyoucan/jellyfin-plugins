@@ -1628,7 +1628,7 @@ var xmlFiles = Fake<MediaBrowser.Model.Serialization.IXmlSerializer>.Create((m, 
             return Common(m, a);
     }
 });
-var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(settingsPaths, xmlFiles);
+var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(settingsPaths, xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
 Check("plugin: its settings read from its own file, settings since removed ignored", dogEarPlugin.Configuration.SkipBackSeconds == 17 && dogEarPlugin.Configuration.CardSize == "large"
     && Jellyfin.Plugin.DogEar.Plugin.Instance == dogEarPlugin);
 
@@ -2069,6 +2069,9 @@ Check("finished in Jellyfin only, listened to again: the later parts reopen, hea
     $"{jfPart2?.F} {jfPart2?.T:o} / {jfPart3?.F} {jfPart3?.T:o}");
 Check("finished in Jellyfin only, listened to again: that listen counts, when it was last heard", listening.TimesFinished(user.Id, jfBook.Id) == 1
     && listening.Snapshot(user.Id).Finished.TryGetValue(jfBook.Id, out var jfFinishes) && jfFinishes.SequenceEqual(new[] { jfHeard }));
+
+// ---------- two copies of the plugin in one server (TwoCopies.cs)
+await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

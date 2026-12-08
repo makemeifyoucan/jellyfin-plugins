@@ -12,9 +12,10 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
 /// Runs <see cref="BookProcessor"/> over every book: as a scheduled task and (optionally) after full library scans.
-/// Books added by real-time monitoring are handled sooner by <see cref="NewBookWatcher"/>.
+/// Books added by real-time monitoring are handled sooner by <see cref="NewBookWatcher"/>. In a copy of the plugin that
+/// stands aside (see the remarks on <see cref="Plugin"/>), hidden and off: the other copy's runs.
 /// </summary>
-public sealed class AudiobookScanTask : IScheduledTask, ILibraryPostScanTask
+public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTask, ILibraryPostScanTask
 {
     private readonly BookIndex _index;
     private readonly BookProcessor _processor;
@@ -37,6 +38,12 @@ public sealed class AudiobookScanTask : IScheduledTask, ILibraryPostScanTask
 
     public string Category => "Library";
 
+    public bool IsHidden => Plugin.StandsAside;
+
+    public bool IsEnabled => !Plugin.StandsAside;
+
+    public bool IsLogged => true;
+
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
         return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromDays(1).Ticks } };
@@ -44,12 +51,12 @@ public sealed class AudiobookScanTask : IScheduledTask, ILibraryPostScanTask
 
     public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        return RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
+        return Plugin.StandsAside ? Task.CompletedTask : RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
     }
 
     public Task Run(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        return Plugin.Config.FetchMetadataAfterScan ? RunAsync(progress, false, cancellationToken) : Task.CompletedTask;
+        return Plugin.Config.FetchMetadataAfterScan && !Plugin.StandsAside ? RunAsync(progress, false, cancellationToken) : Task.CompletedTask;
     }
 
     private async Task RunAsync(IProgress<double> progress, bool overwrite, CancellationToken ct)

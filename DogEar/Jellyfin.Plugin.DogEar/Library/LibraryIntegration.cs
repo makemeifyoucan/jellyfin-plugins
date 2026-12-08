@@ -33,6 +33,11 @@ public sealed class LibraryIntegration : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it keeps the exclusions
+        }
+
         if (Plugin.Instance is { } plugin)
         {
             plugin.ConfigurationChanged += OnConfigurationChanged;
@@ -57,10 +62,11 @@ public sealed class LibraryIntegration : IHostedService
     }
 
     /// <summary>
-    /// Brings every user's "exclude from latest" list in line with the plugin setting.
+    /// Brings every user's "exclude from latest" list in line with the plugin setting. Not in a copy of the plugin that
+    /// stands aside (a new user's, say): it would save its own settings, as they were when it started, over the file.
     /// </summary>
     public Task ApplyAsync() =>
-        Plugin.Instance is { } plugin ? ApplyAsync(plugin.Configuration, plugin.SaveConfiguration, removeAll: false) : Task.CompletedTask;
+        Plugin.Instance is { } plugin && !Plugin.StandsAside ? ApplyAsync(plugin.Configuration, plugin.SaveConfiguration, removeAll: false) : Task.CompletedTask;
 
     /// <summary>
     /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled).
