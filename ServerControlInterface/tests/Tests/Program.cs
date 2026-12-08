@@ -355,6 +355,7 @@ Check("atomic file: written, its folder made, replaced; a failed move throws and
 Directory.Delete(atomicDir, true);
 
 await IndexPage.Run(Check);
+await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed · {scriptSize}");
