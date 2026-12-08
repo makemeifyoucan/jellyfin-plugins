@@ -3742,8 +3742,37 @@ function jellyfinBar(w, pm, player) {
         t.w.close();
     }
     {
-        // ...a Stop before that start lands (the play it overtook is never answered): once the wait is over (8 s), the
-        // book is finished, as Next into its end credits asked, and nothing else starts.
+        // ...the book's details answered after that start's plan (they are loaded afresh with it), during the wait: it is
+        // the same book, so it still ends once the start has put the song back, and Jellyfin's queue goes on to it.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        let held = null, detailHeld;
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = function (url) {
+            const r = getJSON.apply(this, arguments);
+            return held && /Audiobooks\/Books\/book5(\?|$)/.test(url) ? held.then(() => r) : r;
+        };
+        await openQueue(t.w);
+        held = new Promise(r => { detailHeld = r; });
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        held = null;
+        detailHeld();
+        await wait(300);
+        release();
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0);
+        await wait(300);
+        check('...then the book\'s details answered after that start\'s plan, during the wait: Jellyfin\'s queue goes on to the song, the book finished (once), no next book',
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...a Stop before that start lands (the play it overtook is never answered): the wait is over at once (not after
+        // 8 s, when another start meanwhile would leave the book unfinished), the book is finished, as Next into its end
+        // credits asked, and nothing else starts.
         const ids = SPLIT_IDS;
         const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
         const release = gateNext(t.deps, ids[1]);
@@ -3755,9 +3784,9 @@ function jellyfinBar(w, pm, player) {
         t.pm.stop();
         await wait(100);
         release();
-        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 9500);
+        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 2000);
         await wait(300);
-        check('...then a Stop before that start lands: the book finished (once), no next book, no song, nothing playing',
+        check('...then a Stop before that start lands: the book finished (once) at once, no next book, no song, nothing playing',
             finished(t.calls) === 1 && !nextStarted(t.calls) && !t.pm.jellyfinPlays.length && !t.hub.item(), queueNow(t));
         t.w.close();
     }
@@ -3824,6 +3853,20 @@ function jellyfinBar(w, pm, player) {
         await wait(100);
         check('nothing queued beside the book, Next into its next file: the book\'s files alone in the queue as before, nothing queued or moved',
             playingItem(t) === ids[1] && queueIds(t) === ids.join() && t.pm.index === 1 && changes === 0, Object.assign({ changes }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // A queue this page can't read (its getPlaylist throws, as another plugin's wrapper might): a start within the book
+        // plays all the same.
+        const ids = MULTI_IDS;
+        const t = await setup('#/home', { __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        t.pm.getPlaylist = () => { throw new Error('no queue here'); };
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => playingItem(t) === ids[1]);
+        check('a queue whose getPlaylist throws, then Next into the book\'s next file: it plays there', playingItem(t) === ids[1], queueNow(t));
         t.w.close();
     }
     {

@@ -390,18 +390,23 @@
     }
 
     // Jellyfin's queue on this device, as a promise of {list, at: the index of the entry playing}, or of null without
-    // one. jellyfin-web keeps the queue of DogEar's player itself, and hands over a copy of it (getPlaylist), settled at
-    // once.
+    // one, or one that can't be read (another plugin's wrapper that throws, say: a start that reads it as it is sent
+    // still plays). jellyfin-web keeps the queue of DogEar's player itself, and hands over a copy of it (getPlaylist),
+    // settled at once.
     function queueOf(pm) {
         if (!pm || typeof pm.getPlaylist !== 'function' || typeof pm.getCurrentPlaylistIndex !== 'function') {
             return Promise.resolve(null);
         }
-        var at = pm.getCurrentPlaylistIndex();
-        return Promise.resolve(pm.getPlaylist()).then(function (list) {
-            return list ? { list: list, at: at } : null;
-        }, function () {
-            return null;
-        });
+        try {
+            var at = pm.getCurrentPlaylistIndex();
+            return Promise.resolve(pm.getPlaylist()).then(function (list) {
+                return list ? { list: list, at: at } : null;
+            }, function () {
+                return null;
+            });
+        } catch (e) {
+            return Promise.resolve(null);
+        }
     }
 
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
@@ -1212,8 +1217,8 @@
     // files: the queue is read once that start has put back what was queued with the book (queueBack, startLocally,
     // which checks that the queue holds the book: meanwhile no file plays), 8 s at most (a start that hasn't played by
     // then is sent again: watchStart); with nothing to put back, the book ends at once. A newer start asked for
-    // meanwhile goes on instead (the book doesn't end), and after a Stop meanwhile (a play it overtook is never
-    // answered) the book is only marked finished.
+    // meanwhile goes on instead (the book doesn't end; the book's details loaded afresh are still the book), and a Stop
+    // meanwhile ends the wait at once (the play it overtook is never answered): the book is only marked finished.
     function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
@@ -1224,11 +1229,10 @@
             return;
         }
         var pm = localPlayer(), planned = state.planned, asked = Date.now();
-        var putBack = back ? Promise.race([back, new Promise(function (resolve) { setTimeout(resolve, START_MS, false); })]) : Promise.resolve(true);
-        putBack.then(function (inQueue) {
+        (back ? queueBackOrStop(back, asked) : Promise.resolve(true)).then(function (inQueue) {
             return inQueue ? queuedAfterBook() : null;
         }).then(function (entry) {
-            if (state.detail !== d || state.endHandledFor === d.Book.Id || state.planned !== planned) {
+            if (!detailIs(d.Book.Id) || state.endHandledFor === d.Book.Id || state.planned !== planned) {
                 return; // ended meanwhile, another book is loaded, or another start was asked for
             }
             if (hub.lastStop() > asked) {
@@ -1239,6 +1243,24 @@
             if (entry) {
                 handOver(pm, entry);
             }
+        });
+    }
+
+    // creditsEnd's wait for a start's put-back (back: a promise of whether what was queued is in the queue again): false
+    // at a Stop since `asked`, or after 8 s.
+    function queueBackOrStop(back, asked) {
+        return new Promise(function (resolve) {
+            var until = Date.now() + START_MS;
+            var timer = setInterval(function () {
+                if (hub.lastStop() > asked || Date.now() >= until) {
+                    clearInterval(timer);
+                    resolve(false);
+                }
+            }, 250);
+            back.then(function (inQueue) {
+                clearInterval(timer);
+                resolve(inQueue);
+            });
         });
     }
 
