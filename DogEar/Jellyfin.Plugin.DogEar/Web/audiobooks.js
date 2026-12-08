@@ -675,8 +675,7 @@
     // book ends where its end credits start (that moment); otherwise its end is Jellyfin's stop at the end of its last
     // file. While the player is open on a shown page its time is shown each second of the stream (timeupdate), and its
     // sleep timer's each second of the clock; a hidden page catches up as it shows (onShown). Whatever else changes
-    // what a look reads looks again at once (tickSoon): the settings' arrival, a sleep timer set or extended, voice
-    // boost, a book's details loaded again, a start given up. Nothing looks at the player otherwise.
+    // what a look reads calls tickSoon, which looks again at once; nothing else looks at the player.
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
     var tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
