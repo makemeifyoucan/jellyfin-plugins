@@ -2,14 +2,21 @@
 // its verdict against the budgets. Needs nothing installed (Playwright is only loaded for a live run).
 // Run: node tools/tests/live-start.test.js
 'use strict';
-const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
-const fs = require('fs'), path = require('path'), vm = require('vm');
+const { parseArgs, moduleScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
+const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 
 let pass = 0, fail = 0, skipped = 0;
 function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail); }
 }
 const throws = (f, pattern) => { try { f(); return false; } catch (e) { return pattern.test(e.message); } };
+// Code run in a page of its own, with these globals: the page, with what the code left on it.
+function runInPage(code, globals = {}) {
+    const page = { ...globals };
+    page.window = page;
+    vm.runInNewContext(code, page);
+    return page;
+}
 const ARGS = ['--plugin', 'WebClientFixes', '--script', 'WebClientFixes/fixes.js', '--budget', '80,25'];
 
 // Options
@@ -33,11 +40,68 @@ for (const missing of ['--plugin', '--script', '--budget']) {
 }
 check('an unknown option: refused', throws(() => parseArgs([...ARGS, '--budgets', '1,2']), /unknown option: --budgets/));
 check('an option without its value: refused', throws(() => parseArgs(['--plugin', '--script', 'x', '--budget', '1,2']), /--plugin needs a value/));
+check('an empty value (an unset variable): refused', throws(() => parseArgs([...ARGS, '--init-module', '']), /--init-module needs a value/));
 for (const budget of ['80', '80,25,10', '80,x', '0,25', '-1,25']) {
     check('--budget ' + budget + ': refused', throws(() => parseArgs(['--plugin', 'P', '--script', 's', '--budget', budget]), /--budget is two numbers/));
 }
 check('--first 0: refused', throws(() => parseArgs([...ARGS, '--first', '0']), /--first is a whole number/));
 check('--later 2.5: refused', throws(() => parseArgs([...ARGS, '--later', '2.5']), /--later is a whole number/));
+check('--init-module', parseArgs([...ARGS, '--init-module', 'x/set-up.js']).initModule === 'x/set-up.js');
+check('--init and --init-module together: refused',
+    throws(() => parseArgs([...ARGS, '--init', 'a.js', '--init-module', 'b.js']), /--init and --init-module: one or the other/));
+
+// An --init-module's set-up, as each page gets it
+{
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-start-init-'));
+    process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+    let n = 0;
+    const file = text => {
+        const f = path.join(dir, `set-up-${n++}.js`);
+        fs.writeFileSync(f, text);
+        return f;
+    };
+    const value = file('module.exports = { page: function (ids) { window.ids = ids; }, arg: ["a", "b"] };');
+    check('--init-module: page called with arg, in the page', JSON.stringify(runInPage(moduleScript(value)).ids) === '["a","b"]');
+    const worked = file('let calls = 0;\nmodule.exports = { page: ids => { window.ids = ids; }, arg: () => { calls++; return "a,b," + calls; } };');
+    check('--init-module: an arg function is run in Node, and page gets what it returns', runInPage(moduleScript(worked)).ids === 'a,b,1');
+    const method = file('module.exports = { page(arg) { window.got = arg; }, arg: 3 };');
+    check('--init-module: page written as a method', runInPage(moduleScript(method)).got === 3);
+    const none = file('module.exports = { page(arg) { window.got = arguments.length; } };');
+    check('--init-module: no arg, page called with nothing', runInPage(moduleScript(none)).got === 0);
+    check('--init-module without a page function: refused',
+        throws(() => moduleScript(file('module.exports = { arg: 1 };')), /exports no page function/));
+    for (const [what, page] of [['an async method', 'async page() {}'], ['an async function', 'page: async () => {}'],
+        ['a generator method', '*page() {}'], ['a class', 'page: class { constructor() { window.got = 1; } }']]) {
+        check(`--init-module whose page is ${what}: refused, as it can't do the set-up`,
+            throws(() => moduleScript(file(`module.exports = { ${page} };`)), /page is a plain function, arrow function or method/));
+    }
+    check('--init-module whose page can\'t be sent as source (a method with a computed name): refused',
+        throws(() => moduleScript(file('module.exports = { ["pa" + "ge"](a) {} };')), /page can't be sent to the page/));
+    for (const [what, arg] of [['a function\'s result that is a function', '() => () => 1'], ['a BigInt', '10n'],
+        ['a Set (JSON would make it {})', 'new Set(["a"])'], ['an object with an undefined field', '{ ids: ["a"], off: undefined }'],
+        ['a Map in an array', '[new Map()]']]) {
+        check(`--init-module whose arg is ${what}: refused`,
+            throws(() => moduleScript(file(`module.exports = { page() {}, arg: ${arg} };`)), /arg isn't JSON as it is/));
+    }
+    check('--init-module whose arg function is async: refused, naming the promise',
+        throws(() => moduleScript(file('module.exports = { page() {}, arg: async () => ["a"] };')), /arg gave a promise/));
+    const self = file('module.exports = { ids: ["a"], page(ids) { window.ids = ids; }, arg() { return this.ids; } };');
+    check('--init-module: an arg method can use this (the module)', JSON.stringify(runInPage(moduleScript(self)).ids) === '["a"]');
+    check('--init-module: a path without .js, as require takes it', runInPage(moduleScript(value.replace(/\.js$/, ''))).ids.length === 2);
+    check('--init-module: a path from the working folder', runInPage(moduleScript(path.relative(process.cwd(), value))).ids.length === 2);
+    // A method named class is no class, but a reserved word can't name a function either.
+    const named = file('module.exports = { page: { class(a) { window.got = a; } }.class, arg: 5 };');
+    check('--init-module: a page method named class: refused as one that can\'t be sent, not as a class',
+        throws(() => moduleScript(named), /page can't be sent to the page/));
+    check('--init-module that is missing: refused, named', throws(() => moduleScript(path.join(dir, 'none.js')), /no --init-module file .*none\.js/));
+    const broken = file('module.exports = {\n    page() {} oops\n};');
+    check('--init-module with a syntax error: refused, naming the module and the line',
+        throws(() => moduleScript(broken), new RegExp(`--init-module .* can't be loaded: .*${path.basename(broken).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:2: `)));
+    check('--init-module exporting null: refused as having no page',
+        throws(() => moduleScript(file('module.exports = null;')), /exports no page function/));
+    check('--init-module whose arg function throws: refused, naming the module',
+        throws(() => moduleScript(file('module.exports = { page() {}, arg() { throw new Error("boom"); } };')), /--init-module .*: its arg function threw: boom/));
+}
 
 // The trace
 const trace = events => Buffer.from(JSON.stringify({ traceEvents: events }));
@@ -167,9 +231,7 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
     // The app's nativeshell.js runs against the stub and sets window.NativeShell (where the jellyfin-android checkout is)
     const shell = path.join(APP_ASSETS, 'nativeshell.js');
     if (fs.existsSync(shell)) {
-        const page = { NativeInterface: ni };
-        page.window = page;
-        vm.runInNewContext(fs.readFileSync(shell, 'utf8'), page);
+        const page = runInPage(fs.readFileSync(shell, 'utf8'), { NativeInterface: ni });
         check("the app's nativeshell.js starts against the stub, and sets NativeShell", typeof page.NativeShell?.AppHost?.deviceName === 'function' && page.NativeShell.AppHost.deviceName() === 'live-start');
     } else {
         skipped++;
