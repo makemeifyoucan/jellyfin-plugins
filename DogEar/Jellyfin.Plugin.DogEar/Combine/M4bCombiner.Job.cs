@@ -1,0 +1,463 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.DogEar.Api;
+using Jellyfin.Plugin.DogEar.Library;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.DogEar.Combine;
+
+/// <summary>
+/// One job, in the order it runs: the plan (the new files, their names, chapters and tags), encoding each with ffmpeg,
+/// checking the results, and the commit that moves the originals aside and puts the new files in place.
+/// </summary>
+public sealed partial class M4bCombiner
+{
+    private async Task RunAsync(Book book, bool oneFile, AudioFormat format, CombineStatusDto status, CancellationToken ct)
+    {
+        try
+        {
+            await _one.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            status.State = "failed"; // the server stopped while it waited its turn
+            status.Message = "Cancelled.";
+            return;
+        }
+
+        var folder = book.FolderPath!;
+        var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
+        var outputs = new List<Output>();
+        try
+        {
+            Directory.CreateDirectory(work);
+            status.State = "running";
+            status.Message = "Reading the files";
+            var found = await ProbeAllAsync(book, ct).ConfigureAwait(false);
+            var missing = Array.FindIndex(found, p => p is null);
+            if (missing >= 0)
+            {
+                throw new InvalidOperationException("Could not read " + Path.GetFileName(book.Files[missing].Path));
+            }
+
+            var probes = found.Select(p => p!).ToList();
+            outputs = Plan(book, oneFile, format, probes);
+            if (outputs.Count == 0)
+            {
+                throw new InvalidOperationException(AlreadyIn(book, format));
+            }
+
+            if (outputs.Any(o => !o.Copy) && !_encoder.SupportsEncoder(format.Encoder))
+            {
+                throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
+            }
+
+            var cover = CoverPath(book);
+            var total = outputs.Sum(o => o.Seconds);
+            var before = 0.0;
+            for (var n = 0; n < outputs.Count; n++)
+            {
+                var o = outputs[n];
+                status.Message = o.Copy ? "Joining the files (no re-encoding)"
+                    : outputs.Count > 1 ? $"Encoding file {n + 1} of {outputs.Count} to {format.Name} {o.Kbps} kbps"
+                    : $"Encoding to {format.Name} {o.Kbps} kbps";
+                var done = before;
+                await EncodeAsync(book, o, format, cover, work, seconds =>
+                {
+                    if (total > 0)
+                    {
+                        status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), 0, 99.9);
+                    }
+                }, ct).ConfigureAwait(false);
+                before += o.Seconds;
+            }
+
+            status.State = "verifying";
+            status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
+            var checks = await ProbeEachAsync(outputs.Select(o => o.Partial).ToList(), (path, token) => FfTools.ProbeAsync(_encoder.ProbePath, path, token), ct).ConfigureAwait(false);
+            for (var n = 0; n < outputs.Count; n++)
+            {
+                var (o, check) = (outputs[n], checks[n]);
+                if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > Math.Max(3, o.Seconds * 0.005) || check.ChapterCount != o.Chapters.Count)
+                {
+                    var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
+                    throw new InvalidOperationException(check is null
+                        ? $"The new file{which} can't be read."
+                        : $"The new file{which} doesn't match: {check.DurationSeconds:0}s and {check.ChapterCount} chapters, expected {o.Seconds:0}s and {o.Chapters.Count}.");
+                }
+            }
+
+            if (IsPlaying(book))
+            {
+                throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
+            }
+
+            // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so
+            // the book is left as it was (the new files are then deleted with the other leftovers below).
+            var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
+            var newPaths = NewFileList(book, oneFile, outputs);
+            RecordMigration(book, newPaths);
+            var moved = new List<(string From, string To)>();
+            var placed = new List<string>();
+            try
+            {
+                MoveOriginals(folder, book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path), moved);
+                foreach (var o in outputs)
+                {
+                    File.Move(o.Partial, o.Final);
+                    placed.Add(o.Final);
+                }
+            }
+            catch
+            {
+                placed.ForEach(TryDelete); // never an original's path: new files always get a name of their own
+                RestoreOriginals(folder, moved);
+                ForgetMigration(newPaths);
+                throw;
+            }
+
+            _monitor.ReportFileSystemChanged(folder);
+            status.State = "done";
+            status.Percent = 100;
+            status.OutputPath = outputs[0].Final;
+            status.Message = oneFile
+                ? $"Combined {book.Files.Count} files into {Path.GetFileName(outputs[0].Final)}. The originals are in {OriginalsFolder}."
+                : outputs.Count == 1
+                    ? $"Converted {Path.GetFileName(book.Files[outputs[0].Inputs[0]].Path)} to {Path.GetFileName(outputs[0].Final)}. The original is in {OriginalsFolder}."
+                    : $"Converted {outputs.Count} files to {format.Name}. The originals are in {OriginalsFolder}.";
+            _logger.LogInformation("DogEar: {Message} ('{Title}')", status.Message, book.Title);
+        }
+        catch (Exception ex)
+        {
+            status.State = "failed";
+            status.Message = ex is OperationCanceledException ? "Cancelled." : ex.Message;
+            _logger.LogWarning(ex, "DogEar: changing the files of '{Title}' failed", book.Title);
+            outputs.ForEach(o => TryDelete(o.Partial));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(work, true);
+            }
+            catch (IOException)
+            {
+            }
+
+            _one.Release();
+        }
+    }
+
+    // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
+    // keeps the book's files (converting). Names are chosen here, so each partial file sits beside its new file.
+    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes)
+    {
+        var chapters = _books.GetChapters(book, out _);
+        // The sources too: on a file system that ignores case, "Book.M4B" is where "Book.m4b" would go.
+        var claimed = new HashSet<string>(book.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+        var outputs = new List<Output>();
+        if (oneFile)
+        {
+            var name = FfTools.SafeFileName(book.Title);
+            var final = FreeName(book.FolderPath!, name, "combined", format.Extension, claimed);
+            outputs.Add(NewOutput(Enumerable.Range(0, probes.Count).ToList(), final, Path.Combine(book.FolderPath!, name + PartialExtension), Tags(book, format, null)));
+            return outputs;
+        }
+
+        for (var i = 0; i < probes.Count; i++)
+        {
+            if (probes[i].Codec == format.Codec)
+            {
+                continue; // already in the format: stays as it is
+            }
+
+            var source = book.Files[i].Path;
+            var dir = Path.GetDirectoryName(source)!;
+            var stem = WithoutFormatName(Path.GetFileNameWithoutExtension(source));
+            var final = FreeName(dir, stem, format.Name, format.Extension, claimed);
+            var own = chapters.Where(c => c.FileIndex == i).ToList();
+            var title = book.Files.Count == 1 ? null : own.Count == 1 ? own[0].Title : book.Files[i].Name ?? stem;
+            var tags = Tags(book, format, title);
+            if (book.Files.Count > 1)
+            {
+                tags["track"] = (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + book.Files.Count.ToString(CultureInfo.InvariantCulture);
+            }
+
+            outputs.Add(NewOutput(new[] { i }, final, final + PartialExtension, tags));
+        }
+
+        return outputs;
+
+        Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
+        {
+            var first = probes[inputs[0]];
+            var copy = inputs.All(i => probes[i].Codec == format.Codec && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            var channels = Math.Clamp(inputs.Max(i => probes[i].Channels), 1, 2);
+            return new Output(
+                inputs,
+                partial,
+                final,
+                ChaptersOf(chapters, inputs, probes),
+                tags,
+                copy,
+                format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
+                channels,
+                inputs.Sum(i => probes[i].DurationSeconds));
+        }
+    }
+
+    // stem + extension in dir, else "stem (suffix)" + extension, claimed for this job; a name is taken by any file or folder
+    // already there (the sources included) and by another new file of this job.
+    private static string FreeName(string dir, string stem, string suffix, string extension, HashSet<string> claimed)
+    {
+        foreach (var name in new[] { stem + extension, stem + " (" + suffix + ")" + extension })
+        {
+            var path = Path.Combine(dir, name);
+            if (!File.Exists(path) && !Directory.Exists(path) && claimed.Add(path))
+            {
+                return path;
+            }
+        }
+
+        throw new InvalidOperationException(stem + " (" + suffix + ")" + extension + " is already there; rename or remove it first.");
+    }
+
+    // "Book (Opus)" converted again becomes "Book.mp3", not "Book (Opus) (MP3).mp3".
+    private static string WithoutFormatName(string stem)
+    {
+        foreach (var f in AudioFormat.All)
+        {
+            var suffix = " (" + f.Name + ")";
+            if (stem.Length > suffix.Length && stem.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return stem[..^suffix.Length];
+            }
+        }
+
+        return stem;
+    }
+
+    // The book's chapters within the given files, timed from the start of the first with the lengths ffprobe measured
+    // (closer to the decoded audio).
+    private static List<OutChapter> ChaptersOf(IReadOnlyList<ChapterDto> source, IReadOnlyList<int> inputs, IReadOnlyList<ProbeInfo> probes)
+    {
+        var offsets = new Dictionary<int, double>();
+        var at = 0.0;
+        foreach (var i in inputs)
+        {
+            offsets[i] = at;
+            at += probes[i].DurationSeconds;
+        }
+
+        var mine = source.Where(c => offsets.ContainsKey(c.FileIndex)).ToList();
+        var starts = mine.Select(c => (long)Math.Round((offsets[c.FileIndex] + (c.StartTicks / (double)TimeSpan.TicksPerSecond)) * 1000)).ToList();
+        var total = (long)Math.Round(at * 1000);
+        var list = new List<OutChapter>();
+        for (var i = 0; i < mine.Count; i++)
+        {
+            var end = i + 1 < mine.Count ? starts[i + 1] : total;
+            if (end > starts[i])
+            {
+                list.Add(new OutChapter(mine[i].Title, starts[i], end));
+            }
+        }
+
+        return list;
+    }
+
+    // The book's tags; title is the book's, or a file's own when the book keeps its files. MP3's ID3 tags have no
+    // place for the m4b ones that mark an audiobook and its series.
+    private Dictionary<string, string?> Tags(Book book, AudioFormat format, string? fileTitle)
+    {
+        var rep = book.Representative;
+        var tags = new Dictionary<string, string?>
+        {
+            ["title"] = fileTitle ?? book.Title,
+            ["album"] = book.Title,
+            ["artist"] = book.Author,
+            ["album_artist"] = book.Author,
+            ["composer"] = string.Join(", ", _books.NarratorsOf(book)),
+            ["genre"] = string.Join("; ", rep.Genres ?? Array.Empty<string>()),
+            ["date"] = book.Year?.ToString(CultureInfo.InvariantCulture),
+            ["comment"] = rep.Overview
+        };
+        if (format.Mp4)
+        {
+            tags["show"] = book.Series;
+            tags["episode_id"] = book.SeriesIndex?.ToString(CultureInfo.InvariantCulture);
+            tags["media_type"] = "2";
+        }
+
+        return tags;
+    }
+
+    private static string? CoverPath(Book book)
+    {
+        foreach (var item in new[] { book.Representative }.Concat(book.Files))
+        {
+            var path = item.GetImageInfo(ImageType.Primary, 0)?.Path;
+            if (!string.IsNullOrEmpty(path) && File.Exists(path)
+                && (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
+            {
+                return path;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
+    {
+        var listFile = Path.Combine(work, "files.txt");
+        var metaFile = Path.Combine(work, "metadata.txt");
+        await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path)), ct).ConfigureAwait(false);
+        await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
+
+        var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-f", "concat", "-safe", "0", "-i", listFile, "-i", metaFile };
+        if (cover is not null)
+        {
+            args.AddRange(new[] { "-i", cover });
+        }
+
+        args.AddRange(new[] { "-map", "0:a:0", "-map_metadata", "1", "-map_chapters", "1" });
+        if (cover is not null)
+        {
+            args.AddRange(new[] { "-map", "2:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic" });
+        }
+
+        args.AddRange(format.AudioArgs(o.Copy, o.Kbps, o.Channels));
+        args.AddRange(format.MuxArgs());
+        args.Add(o.Partial);
+
+        var (code, _, err) = await FfTools.RunAsync(_encoder.EncoderPath, args, line =>
+        {
+            if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan(12), out var us))
+            {
+                progressSeconds(us / 1e6);
+            }
+        }, ct).ConfigureAwait(false);
+        if (code != 0)
+        {
+            throw new InvalidOperationException("ffmpeg failed: " + LastLines(err));
+        }
+
+        _logger.LogDebug("Wrote {File} for '{Title}'", o.Partial, book.Title);
+    }
+
+    private static string LastLines(string text) =>
+        string.Join(" ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(3));
+
+    // The book's files once the job is done, in its order: the one new file, or each file's new one (or itself, when
+    // it was already in the format).
+    private static List<string> NewFileList(Book book, bool oneFile, IReadOnlyList<Output> outputs)
+    {
+        if (oneFile)
+        {
+            return new List<string> { outputs[0].Final };
+        }
+
+        var byInput = outputs.ToDictionary(o => o.Inputs[0], o => o.Final);
+        return book.Files.Select((f, i) => byInput.TryGetValue(i, out var final) ? final : f.Path).ToList();
+    }
+
+    // The .ignore file goes in first so Jellyfin never sees the moved files as part of the library. Each move is
+    // recorded in moved, so a failure part-way can be undone.
+    private static void MoveOriginals(string folder, IEnumerable<string> files, List<(string From, string To)> moved)
+    {
+        var target = Path.Combine(folder, OriginalsFolder);
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, ".ignore"), string.Empty);
+        var dirs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var f in files)
+        {
+            var rel = Path.GetRelativePath(folder, f);
+            var dest = Path.Combine(target, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Move(f, dest, false);
+            moved.Add((f, dest));
+            if (Path.GetDirectoryName(f) is { } d && d != folder)
+            {
+                dirs.Add(d);
+            }
+        }
+
+        // Empty "Disc N" folders left behind go too.
+        foreach (var d in dirs.OrderByDescending(d => d.Length))
+        {
+            try
+            {
+                if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any())
+                {
+                    Directory.Delete(d);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    // Undoes MoveOriginals after a failed commit: files go back in reverse order (re-creating "Disc N" folders), and
+    // the originals folder goes if the attempt left nothing in it but its .ignore.
+    private void RestoreOriginals(string folder, List<(string From, string To)> moved)
+    {
+        for (var i = moved.Count - 1; i >= 0; i--)
+        {
+            var (from, to) = moved[i];
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(from)!);
+                File.Move(to, from, false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "DogEar: could not put {File} back after a failed change; it is at {Kept}", from, to);
+            }
+        }
+
+        var dir = Path.Combine(folder, OriginalsFolder);
+        try
+        {
+            if (Directory.Exists(dir) && !Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Any(f => Path.GetFileName(f) != ".ignore"))
+            {
+                Directory.Delete(dir, true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not remove the empty {Folder}", dir);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    /// <summary>One new file: the source files it is made of (by index in the book), where it is written and goes, and how.</summary>
+    private sealed record Output(
+        IReadOnlyList<int> Inputs,
+        string Partial,
+        string Final,
+        IReadOnlyList<OutChapter> Chapters,
+        Dictionary<string, string?> Tags,
+        bool Copy,
+        int Kbps,
+        int Channels,
+        double Seconds);
+}

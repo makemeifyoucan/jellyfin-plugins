@@ -2,107 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
 using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
-
-/// <summary>
-/// A stored entry tied to an audio file by its size and lower-case name, so it can follow the file through a rename or
-/// move (see <see cref="Library.FileKey"/>).
-/// </summary>
-public abstract class FileBound
-{
-    /// <summary>Gets or sets the file size.</summary>
-    public long? S { get; set; }
-
-    /// <summary>Gets or sets the lower-case file name (tie-breaker for <see cref="S"/>).</summary>
-    public string? N { get; set; }
-
-    [JsonIgnore]
-    public Library.FileKey? Key => Library.FileKey.Of(S, N);
-
-    /// <summary>Ties the entry to this file; null keeps the file it had.</summary>
-    public void Follow(Library.FileKey? key)
-    {
-        if (key is not null)
-        {
-            S = key.Size;
-            N = key.Name;
-        }
-    }
-}
-
-/// <summary>
-/// Exact per-file position for one user. Jellyfin itself drops positions in the first and last few minutes of an
-/// audiobook (MinAudiobookResume / MaxAudiobookResume), which loses your place in short chapter files.
-/// </summary>
-public sealed class TrackedPosition : FileBound
-{
-    public long P { get; set; }
-
-    public bool F { get; set; }
-
-    public DateTime T { get; set; }
-
-    public TrackedPosition Copy() => (TrackedPosition)MemberwiseClone();
-}
-
-/// <summary>
-/// A user-made bookmark inside a book, tied to the file it points into.
-/// </summary>
-public sealed class Bookmark : FileBound
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-
-    public int FileIndex { get; set; }
-
-    public long PositionTicks { get; set; }
-
-    public string Note { get; set; } = string.Empty;
-
-    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
-
-    public Bookmark Copy() => (Bookmark)MemberwiseClone();
-}
-
-/// <summary>
-/// How a user plays one book, the same on every device: its speed and voice boost. Tied to the book's first file.
-/// </summary>
-public sealed class BookSettings : FileBound
-{
-    public double? Speed { get; set; }
-
-    public bool? Boost { get; set; }
-
-    public BookSettings Copy() => (BookSettings)MemberwiseClone();
-}
-
-/// <summary>
-/// Per-user state.
-/// </summary>
-public sealed class UserProgress
-{
-    public Dictionary<Guid, TrackedPosition> Items { get; set; } = new();
-
-    /// <summary>Gets or sets bookmarks keyed by book id.</summary>
-    public Dictionary<Guid, List<Bookmark>> Bookmarks { get; set; } = new();
-
-    /// <summary>Gets or sets speed and voice boost, keyed by book id.</summary>
-    public Dictionary<Guid, BookSettings> Settings { get; set; } = new();
-
-    /// <summary>Gets or sets the speed of books the user hasn't set one for: the last speed they picked.</summary>
-    public double? DefaultSpeed { get; set; }
-
-    /// <summary>Gets or sets the sleep timer the user picked last: minutes, or "chapter" (the end of the chapter).</summary>
-    public string? SleepTimer { get; set; }
-
-    /// <summary>Gets or sets the hour from which starting a book also starts <see cref="SleepTimer"/> (until 6:00; null: off).</summary>
-    public int? BedtimeHour { get; set; }
-}
 
 /// <summary>
 /// Persists each user's tracked positions, bookmarks, per-book settings and sleep timer choices to a JSON file in the
@@ -124,6 +27,8 @@ public sealed class ProgressStore : IDisposable
         // Changes are written in batches (and at once when playback stops) rather than on every progress report.
         _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_users), TimeSpan.FromSeconds(30));
     }
+
+    // ------------------------------------------------------------------ positions
 
     public TrackedPosition? Get(Guid userId, Guid itemId)
     {
@@ -195,7 +100,89 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    // ------------------------------------------------------------------ speed and voice boost
+    public void Remove(Guid userId, IEnumerable<Guid> itemIds)
+    {
+        lock (_lock)
+        {
+            if (_users.TryGetValue(userId, out var u))
+            {
+                var removed = false;
+                foreach (var id in itemIds)
+                {
+                    removed |= u.Items.Remove(id);
+                }
+
+                if (removed)
+                {
+                    MarkDirty(); // resetting a book that was never started writes nothing
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ bookmarks
+
+    public IReadOnlyList<Bookmark> GetBookmarks(Guid userId, Guid bookId)
+    {
+        lock (_lock)
+        {
+            return _users.TryGetValue(userId, out var u) && u.Bookmarks.TryGetValue(bookId, out var list)
+                ? list.OrderBy(b => b.FileIndex).ThenBy(b => b.PositionTicks).ToList()
+                : new List<Bookmark>();
+        }
+    }
+
+    /// <summary>Adds a bookmark; null when the book already has <see cref="MaxBookmarksPerBook"/> of this user's.</summary>
+    public Bookmark? AddBookmark(Guid userId, Guid bookId, int fileIndex, long positionTicks, string? note, Library.FileKey? key = null)
+    {
+        var bm = new Bookmark { FileIndex = fileIndex, PositionTicks = Math.Max(0, positionTicks), Note = (note ?? string.Empty).Trim() };
+        bm.Follow(key);
+        if (bm.Note.Length > 500)
+        {
+            bm.Note = bm.Note[..500];
+        }
+
+        lock (_lock)
+        {
+            var u = GetOrCreate(userId);
+            if (!u.Bookmarks.TryGetValue(bookId, out var list))
+            {
+                list = new List<Bookmark>();
+                u.Bookmarks[bookId] = list;
+            }
+
+            if (list.Count >= MaxBookmarksPerBook)
+            {
+                return null;
+            }
+
+            list.Add(bm);
+            MarkDirty();
+        }
+
+        return bm;
+    }
+
+    public bool DeleteBookmark(Guid userId, Guid bookId, string bookmarkId)
+    {
+        lock (_lock)
+        {
+            if (_users.TryGetValue(userId, out var u) && u.Bookmarks.TryGetValue(bookId, out var list))
+            {
+                var removed = list.RemoveAll(b => b.Id == bookmarkId) > 0;
+                if (removed)
+                {
+                    MarkDirty();
+                }
+
+                return removed;
+            }
+
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ speed, voice boost and sleep timer
 
     /// <summary>The user's settings for a book (a copy), and their default speed.</summary>
     public (BookSettings Book, double? DefaultSpeed) GetSettings(Guid userId, Guid bookId)
@@ -246,49 +233,6 @@ public sealed class ProgressStore : IDisposable
             u.SleepTimer = sleepTimer ?? u.SleepTimer;
             u.BedtimeHour = bedtimeHour is null ? u.BedtimeHour : bedtimeHour < 0 ? null : bedtimeHour;
             MarkDirty();
-        }
-    }
-
-    /// <summary>Copies of everyone's book settings, of the books <paramref name="include"/> picks (for re-keying after renames).</summary>
-    public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings(Func<Guid, bool>? include = null)
-    {
-        lock (_lock)
-        {
-            return _users.SelectMany(u => u.Value.Settings.Where(s => include?.Invoke(s.Key) ?? true).Select(s => (u.Key, s.Key, s.Value.Copy()))).ToList();
-        }
-    }
-
-    /// <summary>
-    /// Moves a book's settings to a new book id (renamed, or combined into one file), for one user or everyone; a book
-    /// that already has its own keeps them.
-    /// </summary>
-    public int MoveSettings(Guid? userId, Guid fromBook, Guid toBook, Library.FileKey? firstFile)
-    {
-        lock (_lock)
-        {
-            var moved = 0;
-            var removed = false;
-            foreach (var (id, u) in _users)
-            {
-                if ((userId is not null && id != userId) || !u.Settings.Remove(fromBook, out var s))
-                {
-                    continue;
-                }
-
-                removed = true; // saved even when the new id keeps its own, so the file matches
-                s.Follow(firstFile);
-                if (u.Settings.TryAdd(toBook, s))
-                {
-                    moved++;
-                }
-            }
-
-            if (removed)
-            {
-                MarkDirty();
-            }
-
-            return moved;
         }
     }
 
@@ -361,83 +305,46 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    public void Remove(Guid userId, IEnumerable<Guid> itemIds)
+    /// <summary>Copies of everyone's book settings, of the books <paramref name="include"/> picks (for re-keying after renames).</summary>
+    public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings(Func<Guid, bool>? include = null)
     {
         lock (_lock)
         {
-            if (_users.TryGetValue(userId, out var u))
-            {
-                var removed = false;
-                foreach (var id in itemIds)
-                {
-                    removed |= u.Items.Remove(id);
-                }
-
-                if (removed)
-                {
-                    MarkDirty(); // resetting a book that was never started writes nothing
-                }
-            }
+            return _users.SelectMany(u => u.Value.Settings.Where(s => include?.Invoke(s.Key) ?? true).Select(s => (u.Key, s.Key, s.Value.Copy()))).ToList();
         }
     }
 
-    public IReadOnlyList<Bookmark> GetBookmarks(Guid userId, Guid bookId)
+    /// <summary>
+    /// Moves a book's settings to a new book id (renamed, or combined into one file), for one user or everyone; a book
+    /// that already has its own keeps them.
+    /// </summary>
+    public int MoveSettings(Guid? userId, Guid fromBook, Guid toBook, Library.FileKey? firstFile)
     {
         lock (_lock)
         {
-            return _users.TryGetValue(userId, out var u) && u.Bookmarks.TryGetValue(bookId, out var list)
-                ? list.OrderBy(b => b.FileIndex).ThenBy(b => b.PositionTicks).ToList()
-                : new List<Bookmark>();
-        }
-    }
-
-    /// <summary>Adds a bookmark; null when the book already has <see cref="MaxBookmarksPerBook"/> of this user's.</summary>
-    public Bookmark? AddBookmark(Guid userId, Guid bookId, int fileIndex, long positionTicks, string? note, Library.FileKey? key = null)
-    {
-        var bm = new Bookmark { FileIndex = fileIndex, PositionTicks = Math.Max(0, positionTicks), Note = (note ?? string.Empty).Trim() };
-        bm.Follow(key);
-        if (bm.Note.Length > 500)
-        {
-            bm.Note = bm.Note[..500];
-        }
-
-        lock (_lock)
-        {
-            var u = GetOrCreate(userId);
-            if (!u.Bookmarks.TryGetValue(bookId, out var list))
+            var moved = 0;
+            var removed = false;
+            foreach (var (id, u) in _users)
             {
-                list = new List<Bookmark>();
-                u.Bookmarks[bookId] = list;
-            }
-
-            if (list.Count >= MaxBookmarksPerBook)
-            {
-                return null;
-            }
-
-            list.Add(bm);
-            MarkDirty();
-        }
-
-        return bm;
-    }
-
-    public bool DeleteBookmark(Guid userId, Guid bookId, string bookmarkId)
-    {
-        lock (_lock)
-        {
-            if (_users.TryGetValue(userId, out var u) && u.Bookmarks.TryGetValue(bookId, out var list))
-            {
-                var removed = list.RemoveAll(b => b.Id == bookmarkId) > 0;
-                if (removed)
+                if ((userId is not null && id != userId) || !u.Settings.Remove(fromBook, out var s))
                 {
-                    MarkDirty();
+                    continue;
                 }
 
-                return removed;
+                removed = true; // saved even when the new id keeps its own, so the file matches
+                s.Follow(firstFile);
+                if (u.Settings.TryAdd(toBook, s))
+                {
+                    moved++;
+                }
             }
 
-            return false;
+            if (removed)
+            {
+                MarkDirty();
+            }
+
+            return moved;
         }
     }
 

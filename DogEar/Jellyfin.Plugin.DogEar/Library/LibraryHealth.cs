@@ -19,6 +19,7 @@ namespace Jellyfin.Plugin.DogEar.Library;
 public sealed partial class LibraryHealth
 {
     private static readonly TimeSpan LongBook = TimeSpan.FromHours(2);
+    private static readonly string[] Order = { "layout", "duplicate", "gap", "unprobed", "nomatch", "nocover", "nochapters" };
     private readonly BookIndex _index;
     private readonly IChapterManager _chapters;
     private readonly ILogger<LibraryHealth> _logger;
@@ -123,8 +124,6 @@ public sealed partial class LibraryHealth
             .ThenBy(i => i.Title, NaturalStringComparer.Instance)
             .ToList();
     }
-
-    private static readonly string[] Order = { "layout", "duplicate", "gap", "unprobed", "nomatch", "nocover", "nochapters" };
 
     // Part numbers per folder (disc folders restart their numbering); only when most files are numbered.
     internal static string Gaps(Book b)

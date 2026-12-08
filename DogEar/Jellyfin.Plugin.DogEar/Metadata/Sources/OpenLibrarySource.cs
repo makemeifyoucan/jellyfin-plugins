@@ -16,14 +16,14 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public sealed class OpenLibrarySource : SourceBase
 {
+    private const string Fields = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,subject,publisher";
+
     public OpenLibrarySource(IHttpClientFactory http, ILogger<OpenLibrarySource> logger)
         : base(http, logger)
     {
     }
 
     public override string Name => "OpenLibrary";
-
-    private const string Fields = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,subject,publisher";
 
     public override async Task<IReadOnlyList<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct)
     {

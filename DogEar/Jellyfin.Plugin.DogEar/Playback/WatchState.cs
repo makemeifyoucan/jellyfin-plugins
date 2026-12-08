@@ -40,8 +40,6 @@ public sealed class WatchState : IDisposable
         _userData.UserDataSaved += OnSaved;
     }
 
-    public readonly record struct Entry(long PositionTicks, bool Played, DateTime? LastPlayedUtc);
-
     /// <summary>The watched state of a file; the item's own copy for anything not saved since the server started.</summary>
     public Entry Get(User user, BaseItem item)
     {
@@ -125,4 +123,6 @@ public sealed class WatchState : IDisposable
             }
         }
     }
+
+    public readonly record struct Entry(long PositionTicks, bool Played, DateTime? LastPlayedUtc);
 }

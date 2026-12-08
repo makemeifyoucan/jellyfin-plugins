@@ -43,13 +43,6 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
         _logger = logger;
     }
 
-    private enum Target
-    {
-        None,
-        Index,
-        Config
-    }
-
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
     {
         return app =>
@@ -247,5 +240,12 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
             await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
         }
+    }
+
+    private enum Target
+    {
+        None,
+        Index,
+        Config
     }
 }

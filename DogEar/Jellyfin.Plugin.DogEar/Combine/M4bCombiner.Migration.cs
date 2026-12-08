@@ -51,6 +51,18 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // A change that failed after recording its migration: there will be no new files to move anything to.
+    private void ForgetMigration(IReadOnlyList<string> newPaths)
+    {
+        lock (_pendingLock)
+        {
+            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
+            {
+                SavePending();
+            }
+        }
+    }
+
     private void OnRebuilt(object? sender, EventArgs e) => _ = ApplyPendingAsync(_index.GetBooks());
 
     /// <summary>Moves progress and bookmarks to new files that are now in the library.</summary>
@@ -194,18 +206,6 @@ public sealed partial class M4bCombiner
         else
         {
             _pendingFile.Write(JsonSerializer.Serialize(_pending));
-        }
-    }
-
-    // A change that failed after recording its migration: there will be no new files to move anything to.
-    private void ForgetMigration(IReadOnlyList<string> newPaths)
-    {
-        lock (_pendingLock)
-        {
-            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
-            {
-                SavePending();
-            }
         }
     }
 

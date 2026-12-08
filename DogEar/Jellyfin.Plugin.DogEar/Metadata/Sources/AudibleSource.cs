@@ -16,6 +16,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public sealed partial class AudibleSource : SourceBase
 {
+    private const string ProductGroups = "response_groups=contributors,product_desc,media,product_attrs,series,category_ladders&image_sizes=500,1024";
+
     public AudibleSource(IHttpClientFactory http, ILogger<AudibleSource> logger)
         : base(http, logger)
     {
@@ -24,8 +26,6 @@ public sealed partial class AudibleSource : SourceBase
     public override string Name => "Audible";
 
     private static string Region => Regions.Code;
-
-    private const string ProductGroups = "response_groups=contributors,product_desc,media,product_attrs,series,category_ladders&image_sizes=500,1024";
 
     private static string CatalogUrl => $"https://api.audible.{Regions.AudibleDomain}/1.0/catalog/products";
 
