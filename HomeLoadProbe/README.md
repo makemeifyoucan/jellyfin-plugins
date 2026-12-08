@@ -14,6 +14,13 @@ plugin such as DogEar.
 3. Open Dashboard › Home Load Probe (in the side panel), tick **Measure home screen loading on every device**, then Save.
 4. Reload the web client. In the Android app, close it from the recent apps screen and open it again.
 
+An update waits for a restart of Jellyfin, as every plugin's does. Installing an older version over a newer one makes
+Jellyfin 12.4 load both copies at the next start: the newer copy stands aside (the server log says so) and the older one
+runs, with the settings and measurements as they were. At the restart after that, Jellyfin deletes the older copy and
+runs the newer one alone. To keep the older version, stop Jellyfin before that and delete the newer copy's folder
+(`plugins/Home Load Probe_<newer version>`, which the server log names), then start it. Versions up to 1.0.4.0 can't
+stand aside: with two of them loaded, every request to the server fails until Jellyfin restarts.
+
 ## Use
 
 Open the home screen as you normally would. Each load that ends on the home screen is measured once the screen has
@@ -53,13 +60,17 @@ is recorded. Measurements stay on your server in `plugins/configurations/HomeLoa
 
 Switched off, nothing is added to the page; the server only checks the setting when it serves `index.html`. Switched
 on, each device loads one small script (about 11 KB, cached), which watches the page and sends one report per measured
-load. In tests in Jellyfin 12.4's web client, its numbers matched an outside measurement of the same loads to within
-1 ms.
+load. The page that carries the script still goes out compressed as the device asks (about 1.5 KB with Brotli), and a
+reload of an unchanged page gets a 304, as Jellyfin answers it without the probe. In tests in Jellyfin 12.4's web client,
+its numbers matched an outside measurement of the same loads to within 1 ms.
 
 ## Build
 
-    dotnet build Jellyfin.Plugin.HomeLoadProbe -c Release            # NuGet Jellyfin.Controller 12.*
+    dotnet build Jellyfin.Plugin.HomeLoadProbe -c Release            # NuGet Jellyfin.Controller 12.0.0
     dotnet build Jellyfin.Plugin.HomeLoadProbe -c Release -p:JellyfinRefDir=/path/to/jellyfin   # offline
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin] [-p:DogEarDll=…]
     npm ci                                      # once, at the repository root
     node tests/js/page.test.js
+
+A compiler or analyzer warning, an unused using included, fails the build (the repository's `Directory.Build.targets`).
+While you fix one, `-p:TreatWarningsAsErrors=false` builds past it.
