@@ -36,10 +36,12 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
 
 ## Budgets (sci.js, loaded by every device)
 
-- **Size:** 24 KB as devices get it (Brotli at ASP.NET Core's default level, in its 64 KiB flushed writes, as Jellyfin
+- **Size:** 25 KB as devices get it (Brotli at ASP.NET Core's default level, in its 64 KiB flushed writes, as Jellyfin
   sends it): `ScriptBudgetKb` in `tests/Tests/Program.cs`. Every build prints the size on the C# suite's last line, and
   `ServerControlInterface/tools/live-pages.js` checks the bytes a real Jellyfin sends against the same number. Set at
-  22 KB when the script was 19.6 KB; raised to 24 KB for the whole-plugin review's fixes, which took it to 23.3 KB.
+  22 KB when the script was 19.6 KB; raised to 24 KB for the whole-plugin review's fixes, which took it to 23.3 KB;
+  raised to 25 KB, with the user, for the second whole-plugin review's fixes (sci.js at 23.8 KB, 178 B left, with
+  seven important bugs to fix).
   Comments are about a fifth of it: stripping them as it is served is the way to room (`sci-efficiency-ideas`).
 - **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`.
   Every test window, as it closes, fails on any other change to window, document, history, navigator, console, JSON,

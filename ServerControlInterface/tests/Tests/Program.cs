@@ -42,7 +42,7 @@ Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButt
 // fastest level for browsers and the apps, gzip for the rest, plain over HTTPS straight to Jellyfin (EnableForHttps is
 // off). The budget is on Brotli; every build prints all three. Raise it only on purpose, and say why in the commit (the
 // root CLAUDE.md, Scripts every device loads).
-const double ScriptBudgetKb = 24;
+const double ScriptBudgetKb = 25;
 byte[] script;
 var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
 using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!) // as ServerControlController serves it
