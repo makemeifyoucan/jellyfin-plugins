@@ -123,7 +123,7 @@ static class IndexPage
         check("page: another ETag: the page in full", other.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(other.Raw) == edited && Tag(other.Resp) == etag, other.Resp.StatusCode.ToString());
 
         // Maintenance mode changes the page (the script's address says so): its ETag changes, and back.
-        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null, CancellationToken.None);
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
         var during = await Load("br", etag);
         check("page: maintenance mode on changes the page and its ETag; the old ETag gets the page in full",
             during.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(during.Raw) == Edited() && Edited().Contains("&m=1", StringComparison.Ordinal) && Tag(during.Resp) != etag, $"{during.Resp.StatusCode} {Tag(during.Resp)}");

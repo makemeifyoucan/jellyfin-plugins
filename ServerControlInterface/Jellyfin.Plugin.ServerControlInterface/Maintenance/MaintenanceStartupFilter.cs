@@ -4,15 +4,18 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
@@ -27,6 +30,9 @@ namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 public sealed class MaintenanceStartupFilter : IStartupFilter
 {
     public const string MarkHeader = "X-Sci-Maintenance";
+
+    // A longer key (the joined headers can reach Kestrel's 32 KB) is looked up each time rather than remembered.
+    private const int LongestKeyKept = 1024;
 
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
 
@@ -50,7 +56,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     {
         return app =>
         {
-            app.Use((context, rest) => Plugin.StandsAside || !_maintenance.IsOn ? Off(context, rest) : CheckAsync(context, rest)); // see the remarks on Plugin
+            app.Use((context, rest) => !_maintenance.IsOn || Plugin.StandsAside ? Off(context, rest) : CheckAsync(context, rest)); // see the remarks on Plugin
             next(app);
         };
     }
@@ -77,46 +83,46 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
 
     private async Task CheckAsync(HttpContext context, RequestDelegate rest)
     {
+        Answer answer;
         try
         {
-            var request = context.Request;
-            var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", _config.GetNetworkConfiguration().BaseUrl);
-            if (MaintenanceRules.AlwaysOpen(request.Method, path))
-            {
-                await rest(context).ConfigureAwait(false);
-                return;
-            }
-
-            if (MaintenanceRules.IsSignIn(request.Method, path))
-            {
-                var name = await UserNameAsync(request).ConfigureAwait(false);
-                var user = string.IsNullOrEmpty(name) ? null : context.RequestServices.GetRequiredService<IUserManager>().GetUserByName(name);
-                if (user is not null && !MaintenanceService.IsAdministrator(user))
-                {
-                    await RefuseAsync(context, false).ConfigureAwait(false);
-                    return;
-                }
-
-                await rest(context).ConfigureAwait(false);
-                return;
-            }
-
-            var key = TokenKey(request.Headers, request.Query);
-            var who = key is null ? null : await WhoAsync(context, key).ConfigureAwait(false);
-            if (_maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId))
-            {
-                await rest(context).ConfigureAwait(false);
-                return;
-            }
-
-            await RefuseAsync(context, true).ConfigureAwait(false);
+            answer = await AnswerAsync(context).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!context.Response.HasStarted)
+        catch (Exception ex)
         {
             // Our own check failed: Jellyfin answers as it would without the plugin.
             _logger.LogError(ex, "Server Control Interface: maintenance check failed for {Path}", context.Request.Path);
-            await rest(context).ConfigureAwait(false);
+            answer = Answer.Pass;
         }
+
+        if (answer == Answer.Pass)
+        {
+            // Outside the try: what the rest of the pipeline throws is Jellyfin's, and goes on up as it would without the plugin.
+            await rest(context).ConfigureAwait(false);
+            return;
+        }
+
+        await RefuseAsync(context, answer == Answer.Refuse).ConfigureAwait(false);
+    }
+
+    // The plugin's own checks, apart from the rest of the pipeline.
+    private async Task<Answer> AnswerAsync(HttpContext context)
+    {
+        var request = context.Request;
+        var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", _config.GetNetworkConfiguration().BaseUrl);
+        if (MaintenanceRules.AlwaysOpen(request.Method, path))
+        {
+            return Answer.Pass;
+        }
+
+        if (MaintenanceRules.IsSignIn(request.Method, path))
+        {
+            return await SignInPassesAsync(context, path).ConfigureAwait(false) ? Answer.Pass : Answer.RefuseSignIn;
+        }
+
+        var key = TokenKey(request.Headers, request.Query);
+        var who = key is null ? null : await WhoAsync(context, key).ConfigureAwait(false);
+        return _maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId) ? Answer.Pass : Answer.Refuse;
     }
 
     private async Task<Who?> WhoAsync(HttpContext context, string key)
@@ -138,39 +144,71 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         }
         catch (Exception ex)
         {
-            // A token Jellyfin won't take: it answers the request itself.
+            // A token Jellyfin won't take, or a lookup that failed for now (SQLite's "database is locked" during a scan):
+            // Jellyfin answers the request itself. Not remembered: remembered, a failed lookup would let a viewer's token
+            // by for as long as it is kept.
             _logger.LogDebug(ex, "Server Control Interface: couldn't read the request's sign-in");
+            return null;
         }
 
-        if (_who.Count > 5000)
+        if (key.Length <= LongestKeyKept)
         {
-            _who.Clear();
+            if (_who.Count > 5000)
+            {
+                _who.Clear();
+            }
+
+            _who[key] = (now, who);
+            _remembers = true;
         }
 
-        _who[key] = (now, who);
-        _remembers = true;
         return who;
     }
 
-    private static async Task<string?> UserNameAsync(HttpRequest request)
+    // An administrator's sign-in passes, and one Jellyfin finds no user for (it answers that itself); anyone else's is
+    // refused. So is a body this can't read: Jellyfin's model binding reads more than this does (UTF-16 too), and a body
+    // let by unread would let any sign-in by.
+    private static async Task<bool> SignInPassesAsync(HttpContext context, string path)
+    {
+        var users = context.RequestServices.GetRequiredService<IUserManager>();
+        if (MaintenanceRules.SignInUserId(path) is { } id)
+        {
+            return AdministratorOrNobody(users.GetUserById(id));
+        }
+
+        var (read, name) = await UserNameAsync(context.Request).ConfigureAwait(false);
+        return read && AdministratorOrNobody(string.IsNullOrEmpty(name) ? null : users.GetUserByName(name));
+    }
+
+    private static bool AdministratorOrNobody(User? user) => user is null || MaintenanceService.IsAdministrator(user);
+
+    // The name in a sign-in's body as Jellyfin's model binding reads it: of several "Username" keys (in any case) the
+    // last, and none when that isn't a string. Not read: a body that isn't a JSON object in UTF-8.
+    private static async Task<(bool Read, string? Name)> UserNameAsync(HttpRequest request)
     {
         request.EnableBuffering();
         try
         {
             using var doc = await JsonDocument.ParseAsync(request.Body).ConfigureAwait(false);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return (false, null);
+            }
+
+            string? name = null;
             foreach (var p in doc.RootElement.EnumerateObject())
             {
-                if (p.Name.Equals("Username", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+                if (p.Name.Equals("Username", StringComparison.OrdinalIgnoreCase))
                 {
-                    return p.Value.GetString();
+                    name = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null;
                 }
             }
 
-            return null;
+            return (true, name);
         }
         catch (JsonException)
         {
-            return null;
+            return (false, null);
         }
         finally
         {
@@ -191,9 +229,48 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
             response.Headers["X-Application-Error-Code"] = "ParentalControl";
         }
 
+        await AllowOriginAsync(context).ConfigureAwait(false);
         response.Headers.AccessControlExposeHeaders = "X-Application-Error-Code, " + MarkHeader;
         var line = _maintenance.PublicLine();
         await response.WriteAsync(line.Message ?? MaintenanceRules.DefaultMessage, Encoding.UTF8, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    // The refusal goes out ahead of Jellyfin's UseCors (Jellyfin.Server's Startup, after the startup filters): without
+    // its headers a client on another origin (the TV apps' bundled jellyfin-web, jellyfin-vue) can't read the 403, and
+    // says the server is unreachable. So Jellyfin's policy (its CorsPolicyProvider, from the server's CORS hosts) is
+    // applied here as UseCors applies it.
+    private async Task AllowOriginAsync(HttpContext context)
+    {
+        if (StringValues.IsNullOrEmpty(context.Request.Headers.Origin))
+        {
+            return;
+        }
+
+        try
+        {
+            var services = context.RequestServices;
+            if (services.GetService<ICorsPolicyProvider>() is { } provider && services.GetService<ICorsService>() is { } cors
+                && await provider.GetPolicyAsync(context, null).ConfigureAwait(false) is { } policy)
+            {
+                cors.ApplyResult(cors.EvaluatePolicy(context, policy), context.Response);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Refused all the same, without the headers.
+            _logger.LogDebug(ex, "Server Control Interface: couldn't apply Jellyfin's CORS policy to a refusal");
+        }
+    }
+
+    private enum Answer
+    {
+        Pass,
+
+        // Signed in: ParentalControl, and the page script's maintenance screen.
+        Refuse,
+
+        // A sign-in: a plain 403.
+        RefuseSignIn
     }
 
     private sealed record Who(bool Privileged, string? DeviceId);

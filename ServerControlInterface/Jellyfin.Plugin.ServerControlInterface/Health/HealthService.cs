@@ -95,6 +95,8 @@ public sealed class HealthService
     private readonly RestartService _restart;
     private readonly MaintenanceService _maintenance;
     private readonly ILogger<HealthService> _logger;
+    private readonly object _storageLock = new();
+    private Task<List<FolderLine>>? _storage;
 
     public HealthService(
         ISystemManager system,
@@ -253,7 +255,19 @@ public sealed class HealthService
                 .OrderByDescending(t => t.EndUtc).ToList()
         };
 
-        var storage = Task.Run(Folders);
+        // One storage check at a time: one on a drive or share that doesn't answer holds its thread until it does, and a
+        // look while it hangs waits on the same check rather than hold another thread.
+        Task<List<FolderLine>> storage;
+        lock (_storageLock)
+        {
+            if (_storage is null || _storage.IsCompleted)
+            {
+                _storage = Task.Run(Folders);
+            }
+
+            storage = _storage;
+        }
+
         if (await Task.WhenAny(storage, Task.Delay(StorageWait)).ConfigureAwait(false) == storage)
         {
             var folders = await storage.ConfigureAwait(false);
@@ -266,7 +280,7 @@ public sealed class HealthService
         }
 
         report.LogErrors = await Task.Run(() => ReadLog(now)).ConfigureAwait(false);
-        var plugins = _plugins.Plugins.Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
+        var plugins = Plugin.Installed(_plugins).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
@@ -329,7 +343,18 @@ public sealed class HealthService
     private List<LogGroup> ReadLog(DateTime nowUtc)
     {
         var lines = new List<string>();
-        foreach (var name in HealthRules.LogFileNames(nowUtc).Reverse())
+        List<string> names;
+        try
+        {
+            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath, "log_*.log").Select(f => Path.GetFileName(f)), nowUtc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
+            names = new List<string>();
+        }
+
+        foreach (var name in Enumerable.Reverse(names))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
             try

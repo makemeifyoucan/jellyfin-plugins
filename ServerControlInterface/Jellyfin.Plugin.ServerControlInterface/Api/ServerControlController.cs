@@ -68,7 +68,9 @@ public sealed class ServerControlController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult Restart([FromBody] RestartRequest request)
     {
-        var by = User.Identity?.Name;
+        // Who asked, or null for an API key: Jellyfin names its requests "" (Jellyfin.Api's CustomAuthenticationHandler:
+        // User?.Username ?? string.Empty).
+        var by = User.Identity?.Name is { Length: > 0 } name ? name : null;
         var now = DateTime.UtcNow;
         var message = (request.Message ?? Plugin.Config.ViewerMessage ?? string.Empty).Trim();
         if (message.Length > 500)

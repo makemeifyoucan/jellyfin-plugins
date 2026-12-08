@@ -262,8 +262,10 @@ static class TwoCopies
 
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked, serving the web
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
-    // ahead of the copies: a startup filter registered first wraps the ones after it. IndexPage uses it too.
-    internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null)
+    // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
+    // IndexPage and MaintenanceGate use it too.
+    internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
+        Action<IServiceCollection>? inside = null)
     {
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
         {
@@ -293,6 +295,7 @@ static class TwoCopies
             ((IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, server);
         }
 
+        inside?.Invoke(services);
         services.AddControllers().ConfigureApplicationPartManager(parts =>
         {
             parts.ApplicationParts.Clear();

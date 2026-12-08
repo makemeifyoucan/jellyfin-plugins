@@ -72,7 +72,13 @@ public sealed class RestartHistory
         FilePath = Path.Combine(directory, "history.json");
         StopPath = Path.Combine(directory, "stopping.json");
         Existed = File.Exists(FilePath);
-        _entries = Read<List<RestartEntry>>(FilePath) ?? new List<RestartEntry>();
+        // A file edited by hand can hold null where the rest of the code expects a value: an entry (the typical time,
+        // the snapshot and the health check would throw on it), or an entry's plugins.
+        _entries = (Read<List<RestartEntry>>(FilePath) ?? new List<RestartEntry>()).Where(e => e is not null).ToList();
+        foreach (var e in _entries)
+        {
+            e.FailedPlugins ??= new List<string>();
+        }
     }
 
     public string FilePath { get; }

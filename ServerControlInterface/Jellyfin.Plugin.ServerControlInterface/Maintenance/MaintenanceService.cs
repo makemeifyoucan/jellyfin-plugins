@@ -79,7 +79,12 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         var dir = Path.Combine(paths.PluginConfigurationsPath, "ServerControlInterface");
         _path = Path.Combine(dir, "maintenance.json");
         _state = Read() ?? new MaintenanceState();
-        _state.Finishing.Clear(); // a restart ended their playback
+
+        // A file edited by hand can hold null where the rest of the code expects a value (and Jellyfin wouldn't start
+        // with this service throwing: both startup filters need it).
+        _state.Finishing = new List<FinishingDevice>(); // a restart ended their playback
+        _state.Message ??= string.Empty;
+        _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
     }
 
@@ -163,10 +168,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public static bool IsAdministrator(User? user) => user is not null && user.HasPermission(PermissionKind.IsAdministrator);
 
     /// <summary>
-    /// Turns it on (or changes it while on). "now" stops what viewers play, with the message on their screen;
-    /// "finish" lets each finish the item it plays and shows the message. Administrators' devices are left alone.
+    /// Turns it on, or changes its message and end while on. "now" stops what viewers play, with the message on their
+    /// screen; "finish" lets each finish the item it plays and shows the message. Administrators' devices are left
+    /// alone. While on, it keeps the mode it came on with: the devices let finish were chosen then (none for "now").
     /// </summary>
-    public async Task<MaintenanceLine> TurnOnAsync(string? by, Guid byUserId, string? message, string mode, DateTime? untilUtc, CancellationToken ct)
+    public async Task<MaintenanceLine> TurnOnAsync(string? by, Guid byUserId, string? message, string mode, DateTime? untilUtc)
     {
         var now = DateTime.UtcNow;
         var text = MaintenanceRules.CleanMessage(message);
@@ -178,12 +184,12 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             wasOn = _state.On;
             _state.On = true;
             _state.Message = text;
-            _state.Mode = finish ? "finish" : "now";
-            _state.SinceUtc = wasOn ? _state.SinceUtc : now;
-            _state.By = wasOn ? _state.By : by;
             _state.UntilUtc = untilUtc;
             if (!wasOn)
             {
+                _state.Mode = finish ? "finish" : "now";
+                _state.SinceUtc = now;
+                _state.By = by;
                 _state.Finishing = finish
                     ? viewers.Where(s => s.NowPlayingItem is not null && !string.IsNullOrEmpty(s.DeviceId)).Select(s => new FinishingDevice
                     {
@@ -201,16 +207,19 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
         if (!wasOn)
         {
-            _logger.LogInformation("Server Control Interface: maintenance mode on, by {By} ({Mode}): only administrators can use Jellyfin", by, _state.Mode);
+            _logger.LogInformation("Server Control Interface: maintenance mode on, by {By} ({Mode}): only administrators can use Jellyfin", by, finish ? "finish" : "now");
             await LogActivityAsync($"Maintenance mode on, by {by ?? "an administrator"}: only administrators can use Jellyfin", byUserId).ConfigureAwait(false);
+
+            // Not with the request's token: closing the page that asked would cancel it, and every viewer after that
+            // would be skipped (telling and stopping each go on past a failure, failing at once).
             foreach (var s in viewers)
             {
-                await TellAsync(s, finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text, ct).ConfigureAwait(false);
+                await TellAsync(s, finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text).ConfigureAwait(false);
                 if (!finish && s.NowPlayingItem is not null)
                 {
                     try
                     {
-                        await _sessions.SendPlaystateCommand(null, s.Id, new PlaystateRequest { Command = PlaystateCommand.Stop }, ct).ConfigureAwait(false);
+                        await _sessions.SendPlaystateCommand(null, s.Id, new PlaystateRequest { Command = PlaystateCommand.Stop }, CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -291,11 +300,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    private async Task TellAsync(SessionInfo s, string text, CancellationToken ct)
+    private async Task TellAsync(SessionInfo s, string text)
     {
         try
         {
-            await _sessions.SendMessageCommand(null, s.Id, new MessageCommand { Header = "Maintenance", Text = text, TimeoutMs = 20000 }, ct).ConfigureAwait(false);
+            await _sessions.SendMessageCommand(null, s.Id, new MessageCommand { Header = "Maintenance", Text = text, TimeoutMs = 20000 }, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

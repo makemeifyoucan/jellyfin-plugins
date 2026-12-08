@@ -1,0 +1,286 @@
+// ---------------- The plugin's services and controllers, with Jellyfin's services faked
+// Maintenance mode from a hand-edited file, Jellyfin's plugin list changing as it is read, the health check's storage
+// and log, and the controllers as an API key or a page that has gone away calls them.
+using System.Collections;
+using System.Globalization;
+using System.Security.Claims;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.ServerControlInterface.Api;
+using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Net;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Activity;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.System;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+
+static class Services
+{
+    private static readonly IPluginManager NoPlugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? Array.Empty<LocalPlugin>() : null);
+
+    private static readonly ISystemManager NoStorage = Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? Storage() : null);
+
+    public static async Task Run(Action<string, bool, string?> check)
+    {
+        var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
+        try
+        {
+            StateChecks(check, Path.Combine(root, "state"));
+            await PluginListChecks(check, Path.Combine(root, "plugins"));
+            await HealthChecks(check, Path.Combine(root, "health"));
+            await ControllerChecks(check, Path.Combine(root, "api"));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    // A maintenance.json edited by hand, with null where the code expects a value: Jellyfin would not start with the
+    // service throwing (both startup filters need it).
+    private static void StateChecks(Action<string, bool, string?> check, string root)
+    {
+        var file = Path.Combine(root, "plugins", "configurations", "ServerControlInterface", "maintenance.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
+        MaintenanceLine? line = null;
+        string? error = null;
+        try
+        {
+            line = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null)).Line();
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name;
+        }
+
+        check("maint: a hand-edited maintenance.json with null members starts: on, \"now\", the default message, nobody finishing",
+            line is { On: true, Mode: "now" } && line.Message == MaintenanceRules.DefaultMessage && line.Finishing.Count == 0, error ?? line?.Mode);
+    }
+
+    // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
+    private static async Task PluginListChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        var changing = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new ChangingList() : null);
+        string? snapshotError = null, healthError = null;
+        try
+        {
+            Restart(paths, changing, false).Snapshot();
+        }
+        catch (Exception ex)
+        {
+            snapshotError = ex.Message;
+        }
+
+        try
+        {
+            await Health(paths, changing, NoStorage).CheckAsync();
+        }
+        catch (Exception ex)
+        {
+            healthError = ex.Message;
+        }
+
+        check("plugins: Jellyfin's plugin list changing as it is read doesn't fail the Restart dialog's snapshot or the health check",
+            snapshotError is null && healthError is null, $"{snapshotError} | {healthError}");
+
+        // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load.
+        var history = Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
+        Directory.CreateDirectory(history);
+        File.WriteAllText(Path.Combine(history, "history.json"), "[]");
+        var restart = Restart(paths, changing, true);
+        await restart.StartAsync(CancellationToken.None);
+        for (var waited = 0; waited < 5000 && restart.History.Entries.Count == 0; waited += 50)
+        {
+            await Task.Delay(50); // its first tick notes this start
+        }
+
+        await restart.StopAsync(CancellationToken.None);
+        restart.Dispose();
+        check("plugins: a start is noted in the history while Jellyfin's plugin list changes as it is read",
+            restart.History.Entries.SingleOrDefault() is { Kind: "unexpected" }, string.Join(",", restart.History.Entries.Select(e => e.Kind)));
+    }
+
+    private static async Task HealthChecks(Action<string, bool, string?> check, string root)
+    {
+        // A drive or share that doesn't answer: two looks while the first check hangs share it, rather than each hold a
+        // thread of its own for as long as it hangs.
+        var calls = 0;
+        using var answer = new ManualResetEventSlim();
+        var hung = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref calls);
+            answer.Wait(TimeSpan.FromSeconds(30));
+            return Storage();
+        });
+        var health = Health(TwoCopies.PathsIn(root), NoPlugins, hung);
+        var first = health.CheckAsync();
+        var second = health.CheckAsync();
+        answer.Set();
+        var reports = await Task.WhenAll(first, second);
+        check("health: a look while the storage check still runs waits on that one rather than start another",
+            calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
+
+        // A day's log rolled over at 100 MB: the errors in its newest part.
+        var logs = Path.Combine(root, "log");
+        Directory.CreateDirectory(logs);
+        var now = DateTime.UtcNow;
+        string Error(DateTime at, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [ERR] [12] Some.Source: {message}\n";
+        var day = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "In the full part"));
+        File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-1), "In the newest part"));
+        var rolled = await Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage).CheckAsync();
+        check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"),
+            string.Join(" | ", rolled.LogErrors.Select(g => g.Message)));
+    }
+
+    // The controllers as an API key calls them (Jellyfin names it ""), from a page that went away at once (the request's
+    // token cancelled), with two viewers playing whom "now" tells and stops.
+    private static async Task ControllerChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        var activity = new List<string>();
+        var told = new List<string>();
+        var stopped = new List<string>();
+        var viewers = new[] { Playing("one"), Playing("two") };
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
+        {
+            "get_Sessions" => viewers,
+            nameof(ISessionManager.SendMessageCommand) => Reach(told, (string)args![1]!, (CancellationToken)args[3]!),
+            nameof(ISessionManager.SendPlaystateCommand) => Reach(stopped, (string)args![1]!, (CancellationToken)args[3]!),
+            _ => null
+        });
+        var activityLog = Fake<IActivityManager>.Of((m, args) =>
+        {
+            if (m.Name == nameof(IActivityManager.CreateAsync))
+            {
+                activity.Add(((ActivityLog)args![0]!).Name);
+            }
+
+            return null;
+        });
+        var maintenance = Maintenance(paths, sessions, activityLog);
+        var auth = Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }));
+        var apiKey = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, string.Empty) }, "Custom"));
+        using var gone = new CancellationTokenSource();
+        gone.Cancel();
+        ControllerContext Context() => new() { HttpContext = new DefaultHttpContext { User = apiKey, RequestAborted = gone.Token } };
+
+        var maintenanceApi = new MaintenanceController(maintenance, auth) { ControllerContext = Context() };
+        await maintenanceApi.TurnOn(new MaintenanceRequest { Mode = "now", Message = "Back soon" });
+        await maintenanceApi.TurnOff();
+        check("api: an API key turning maintenance mode on and off is \"an administrator\" in the activity log, not \"by \"",
+            string.Join(" | ", activity) == "Maintenance mode on, by an administrator: only administrators can use Jellyfin | Maintenance mode off, by an administrator", string.Join(" | ", activity));
+        check("maint: \"now\" from a page that went away at once still tells and stops both viewers (not with the request's token)",
+            string.Join(",", told) == "one,two" && string.Join(",", stopped) == "one,two", $"told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
+
+        var restart = Restart(paths, NoPlugins, false);
+        var serverApi = new ServerControlController(restart, maintenance) { ControllerContext = Context() };
+        var planned = serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult;
+        check("api: an API key's restart plan names nobody (not \"\")", planned?.Value is PlanLine { By: null }, (planned?.Value as PlanLine)?.By ?? "no plan");
+        restart.Cancel();
+    }
+
+    private static Task Reach(List<string> reached, string sessionId, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            return Task.FromCanceled(ct); // as Jellyfin's session manager would: cancelled, so not sent
+        }
+
+        lock (reached)
+        {
+            reached.Add(sessionId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static SessionInfo Playing(string id) => new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
+    {
+        Id = id,
+        DeviceId = id + "-tv",
+        DeviceName = "TV " + id,
+        UserName = "viewer",
+        NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Film" }
+    };
+
+    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager sessions, IActivityManager activity) =>
+        new(sessions, Fake<IUserManager>.Of((_, _) => null), activity, paths, NullLogger<MaintenanceService>.Instance);
+
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started) => new(
+        Fake<ISystemManager>.Of((_, _) => null),
+        Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
+        Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
+        Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
+        plugins,
+        paths,
+        Fake<IHostApplicationLifetime>.Of((_, _) => null),
+        NullLogger<RestartService>.Instance);
+
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system) => new(
+        system,
+        Fake<IServerApplicationHost>.Of((_, _) => null),
+        plugins,
+        Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
+        Fake<IMediaEncoder>.Of((_, _) => null),
+        Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null),
+        paths,
+        Restart(paths, plugins, false),
+        Maintenance(paths, Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null)),
+        NullLogger<HealthService>.Instance);
+
+    // No folders: the health check's storage part has nothing to measure.
+    private static SystemStorageInfo Storage() => new()
+    {
+        ProgramDataFolder = null!,
+        WebFolder = null!,
+        ImageCacheFolder = null!,
+        CacheFolder = null!,
+        LogFolder = null!,
+        InternalMetadataFolder = null!,
+        TranscodingTempFolder = null!,
+        Libraries = Array.Empty<LibraryStorageInfo>()
+    };
+}
+
+// Jellyfin's plugin list as an install changes it while it is read: reading it throws, as List<T>'s enumerator does.
+sealed class ChangingList : IReadOnlyList<LocalPlugin>
+{
+    public int Count => 1;
+
+    public LocalPlugin this[int index] => throw Changed();
+
+    public IEnumerator<LocalPlugin> GetEnumerator()
+    {
+        if (Count > 0)
+        {
+            throw Changed();
+        }
+
+        yield break;
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    private static InvalidOperationException Changed() => new("Collection was modified; enumeration operation may not execute.");
+}

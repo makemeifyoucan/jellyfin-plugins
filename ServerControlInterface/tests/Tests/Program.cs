@@ -158,6 +158,21 @@ File.WriteAllText(again.FilePath, "{not json");
 File.WriteAllText(again.StopPath, "[1,2]");
 var broken = new RestartHistory(dir, NullLogger.Instance);
 Check("history: unreadable files start fresh", broken.Entries.Count == 0 && broken.TakeStopping() is null);
+File.WriteAllText(again.FilePath, "[null,{\"stoppedUtc\":\"2026-12-07T12:00:00Z\",\"startedUtc\":\"2026-12-07T12:00:00Z\",\"readyUtc\":\"2026-12-07T12:00:20Z\",\"kind\":\"restart\",\"failedPlugins\":null}]");
+string? handEditedError = null;
+var handEdited = new RestartHistory(dir, NullLogger.Instance);
+try
+{
+    _ = handEdited.TypicalSeconds;
+    _ = handEdited.Entries.Select(HistoryLine.From).ToList();
+}
+catch (Exception ex)
+{
+    handEditedError = ex.GetType().Name;
+}
+
+Check("history: a hand-edited file's null entry left out, an entry's null plugins taken as none (the typical time and the snapshot read it)",
+    handEditedError is null && handEdited.TypicalSeconds == 20 && handEdited.Entries.Count == 1 && handEdited.Entries[0].FailedPlugins?.Count == 0, handEditedError);
 
 // ---------------- Snapshot lines
 var line = HistoryLine.From(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(12.345), Kind = "restart", FailedPlugins = { "X 1.0" } });
@@ -270,7 +285,10 @@ var dl = groups[1];
 Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == "ProviderManager" && dl.Message.Contains("2.jpg", StringComparison.Ordinal) && dl.LastUtc == new DateTime(2026, 12, 7, 8, 2, 0, DateTimeKind.Utc));
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
-Check("log: file names, tomorrow to yesterday", string.Join(",", HealthRules.LogFileNames(t0)) == "log_20261208.log,log_20261207.log,log_20261206.log");
+var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
+Check("log: files, tomorrow to yesterday, each day's newest part (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB)",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0)) == "log_20261208.log,log_20261207_002.log,log_20261206_001.log" && HealthRules.LogFiles(Array.Empty<string>(), t0).Count == 0,
+    string.Join(",", HealthRules.LogFiles(logFolder, t0)));
 
 // ---------------- Health: findings
 Check("size: words", HealthService.Size(812L * 1024 * 1024) == "812 MB" && HealthService.Size(4 * G + G / 5) == "4.2 GB" && HealthService.Size(1843L * G) == "1.8 TB");
@@ -305,7 +323,17 @@ Check("maint: signing out is open, other requests aren't", MaintenanceRules.Alwa
     && !new[] { "/Items", "/Videos/abc/stream", "/socket", "/System/Configuration", "/Users/abc", "/webx" }.Any(p => MaintenanceRules.AlwaysOpen("GET", p)));
 Check("maint: the sign-in check as a page loads is open, so nobody is signed out", MaintenanceRules.AlwaysOpen("GET", "/System/Info") && MaintenanceRules.AlwaysOpen("GET", "/Users/Me")
     && !MaintenanceRules.AlwaysOpen("POST", "/Users/Me"));
+Check("maint: the reports that end playback are open (the stream stopped, its conversion stopped); the progress reports aren't",
+    MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped") && MaintenanceRules.AlwaysOpen("delete", "/videos/activeencodings")
+    && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Progress") && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Playing/Stopped")
+    && !MaintenanceRules.AlwaysOpen("GET", "/Videos/ActiveEncodings"));
 Check("maint: sign-in found", MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName") && MaintenanceRules.IsSignIn("post", "/users/authenticatebyname") && !MaintenanceRules.IsSignIn("GET", "/Users/AuthenticateByName"));
+var someUser = Guid.NewGuid();
+Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any form of id) and with a slash at the end found; not another path",
+    MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Authenticate") && MaintenanceRules.IsSignIn("POST", $"/users/{someUser:B}/authenticate/") && MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName/")
+    && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
+    && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
+Check("maint: the user a sign-in by id names", MaintenanceRules.SignInUserId($"/Users/{someUser}/Authenticate") == someUser && MaintenanceRules.SignInUserId("/Users/AuthenticateByName") is null);
 var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
 Check("maint: anonymous, administrators and finishing devices pass", MaintenanceRules.Passes(false, false, null, finishing) && MaintenanceRules.Passes(true, true, "x", finishing) && MaintenanceRules.Passes(true, false, "tv", finishing));
 Check("maint: other viewers don't", !MaintenanceRules.Passes(true, false, "phone", finishing) && !MaintenanceRules.Passes(true, false, null, finishing) && !MaintenanceRules.Passes(true, false, "", finishing));
@@ -364,6 +392,30 @@ Check("log: following from the last entry read: it again (finished now), and the
     && followed.Entries[2].Offset == all.Last && followed.Entries[2].Level == "Fatal", string.Join(" | ", followed.Entries.Select(e => e.Message)));
 var quiet = ReadLog(grown, "Fatal", after: all.Last);
 Check("log: a quiet filter still moves on to the last entry read", quiet.Entries.Single().Level == "Fatal" && quiet.Last == grown.IndexOf("[2026-12-07 08:05", StringComparison.Ordinal));
+var followedFew = ReadLog(grown, after: all.Last, limit: 1);
+Check("log: following keeps the newest entries up to the limit, saying some were left out; it still moves on to the last entry read",
+    followedFew.Entries.Count == 1 && followedFew.Entries[0].Message == "New error" && followedFew.More && followedFew.Last == followed.Last && !followed.More,
+    $"{followedFew.Entries.Count} more={followedFew.More} last={followedFew.Last}/{followed.Last}");
+// A file that grew by more than can be read since the offset followed: only its last MaxRead bytes, the first (cut) line
+// left out, and the page told entries were left out. Long lines of filler between, so it reads fast.
+var oldEntry = "[2026-12-07 08:00:00.000 +00:00] [INF] [1] Main: before the gap\n";
+var newEntry = "[2026-12-07 09:00:00.000 +00:00] [INF] [1] Main: after the gap\n";
+var filler = new string('x', 1024 * 1024 - 1) + "\n";
+var hugeLog = new MemoryStream((int)LogReader.MaxRead + 4 * filler.Length);
+hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(oldEntry));
+var fillerBytes = System.Text.Encoding.UTF8.GetBytes(filler);
+for (var i = 0; i <= LogReader.MaxRead / fillerBytes.Length; i++)
+{
+    hugeLog.Write(fillerBytes);
+}
+
+hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(newEntry));
+var newAt = hugeLog.Length - System.Text.Encoding.UTF8.GetByteCount(newEntry);
+var acrossTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100);
+hugeLog.Dispose();
+Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out",
+    acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
+    string.Join(" | ", acrossTheGap.Entries.Select(e => e.Message)) + $" more={acrossTheGap.More} last={acrossTheGap.Last}/{newAt}");
 Check("log: size for following on", all.Size == System.Text.Encoding.UTF8.GetByteCount(LogText));
 var ffmpegLog = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ffmpeg version 7.1\n\nStream #0:0: Video: h264\n")), "FFmpeg.Transcode-x.log", "Error", null, null, null, 100);
 Check("log: another format: each line an entry without a level, shown at every level", ffmpegLog.Entries.Count == 2 && ffmpegLog.Entries.All(e => e.Level is null) && ffmpegLog.Entries[0].Message.StartsWith("Stream", StringComparison.Ordinal));
@@ -399,6 +451,7 @@ Check("atomic file: written, its folder made, replaced; a failed move throws and
     string.Join(",", Directory.GetFiles(atomicDir, "*", SearchOption.AllDirectories)));
 Directory.Delete(atomicDir, true);
 
+await Services.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);

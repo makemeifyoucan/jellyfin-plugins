@@ -75,7 +75,9 @@ public static class MaintenanceRules
     /// info and branding the sign-in page shows, and signing out. Also the server info and the user's own record:
     /// jellyfin-web checks its stored sign-in with System/Info as it loads, and forgets the sign-in when that fails
     /// (Jellyfin lets System/Info past parental schedules for the same reason), so a page loaded during maintenance
-    /// would come back signed out.
+    /// would come back signed out. And the reports that end playback (the stream stopped, its conversion stopped):
+    /// refused after "now" stops a viewer, they would leave Jellyfin showing the stream for minutes (the Restart dialog
+    /// listing it, an idle restart waiting on it) and its conversion running on.
     /// </summary>
     public static bool AlwaysOpen(string method, string relativePath)
     {
@@ -86,13 +88,30 @@ public static class MaintenanceRules
             || p.StartsWith("/Branding/", StringComparison.OrdinalIgnoreCase)
             || p.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase)
             || p.Equals("/System/Ping", StringComparison.OrdinalIgnoreCase)
-            || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && p.Equals("/Sessions/Logout", StringComparison.OrdinalIgnoreCase))
+            || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && (p.Equals("/Sessions/Logout", StringComparison.OrdinalIgnoreCase) || p.Equals("/Sessions/Playing/Stopped", StringComparison.OrdinalIgnoreCase)))
+            || (method.Equals("DELETE", StringComparison.OrdinalIgnoreCase) && p.Equals("/Videos/ActiveEncodings", StringComparison.OrdinalIgnoreCase))
             || (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && (p.Equals("/System/Info", StringComparison.OrdinalIgnoreCase) || p.Equals("/Users/Me", StringComparison.OrdinalIgnoreCase)));
     }
 
-    /// <summary>Signing in with a name and password: refused up front for anyone but an administrator.</summary>
+    /// <summary>
+    /// Signing in with a password: refused up front for anyone but an administrator. By name, or by the user's id in
+    /// the path (Jellyfin 12.4 still routes its old <c>POST Users/{userId}/Authenticate?pw=</c>, UserController's
+    /// AuthenticateUser); Jellyfin's routing takes either with a slash at the end too.
+    /// </summary>
     public static bool IsSignIn(string method, string relativePath)
-        => method.Equals("POST", StringComparison.OrdinalIgnoreCase) && relativePath.Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase);
+        => method.Equals("POST", StringComparison.OrdinalIgnoreCase)
+            && (WithoutEndSlash(relativePath).Equals("/Users/AuthenticateByName", StringComparison.OrdinalIgnoreCase) || SignInUserId(relativePath) is not null);
+
+    /// <summary>The user a sign-in by id names in its path (<c>/Users/{userId}/Authenticate</c>), or null for any other path.</summary>
+    public static Guid? SignInUserId(string relativePath)
+    {
+        const string Head = "/Users/", Tail = "/Authenticate";
+        var p = WithoutEndSlash(relativePath);
+        return p.Length > Head.Length + Tail.Length && p.StartsWith(Head, StringComparison.OrdinalIgnoreCase) && p.EndsWith(Tail, StringComparison.OrdinalIgnoreCase)
+            && Guid.TryParse(p.AsSpan(Head.Length, p.Length - Head.Length - Tail.Length), out var id) ? id : null;
+    }
+
+    private static string WithoutEndSlash(string path) => path.Length > 1 && path.EndsWith('/') ? path[..^1] : path;
 
     /// <summary>
     /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item, nobody

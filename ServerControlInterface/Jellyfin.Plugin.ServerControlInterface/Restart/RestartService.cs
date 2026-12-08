@@ -133,7 +133,7 @@ public sealed class RestartService : IHostedService, IDisposable
             _plan = null;
         }
 
-        _logger.LogInformation("Server Control Interface: restarting ({How}, asked by {By})", how, by ?? "a schedule");
+        _logger.LogInformation("Server Control Interface: restarting ({How}, asked by {By})", how, by ?? "an administrator"); // null: an API key
         _ = Task.Run(async () =>
         {
             await Task.Delay(500).ConfigureAwait(false);
@@ -149,7 +149,7 @@ public sealed class RestartService : IHostedService, IDisposable
             _lastPlanCheck = DateTime.MinValue; // its first warning goes out at the next tick
         }
 
-        _logger.LogInformation("Server Control Interface: restart scheduled ({Mode}, {At}, by {By})", plan.Mode, plan.AtUtc, plan.By);
+        _logger.LogInformation("Server Control Interface: restart scheduled ({Mode}, {At}, by {By})", plan.Mode, plan.AtUtc, plan.By ?? "an administrator");
     }
 
     public bool Cancel()
@@ -165,7 +165,7 @@ public sealed class RestartService : IHostedService, IDisposable
     /// <summary>What is happening on the server, for the Restart dialog and the settings page.</summary>
     public ServerSnapshot Snapshot()
     {
-        var plugins = _plugins.Plugins;
+        var plugins = Plugin.Installed(_plugins);
         return new ServerSnapshot
         {
             BootId = BootId,
@@ -271,7 +271,7 @@ public sealed class RestartService : IHostedService, IDisposable
             Kind = stop?.Kind ?? "unexpected",
             By = stop?.By,
             How = stop?.How,
-            FailedPlugins = _plugins.Plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList()
+            FailedPlugins = Plugin.Installed(_plugins).Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList()
         });
     }
 

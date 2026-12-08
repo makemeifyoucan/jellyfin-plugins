@@ -141,6 +141,35 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
     }
 
+    /// <summary>
+    /// A copy of Jellyfin's plugin list, or an empty one while the list keeps changing as it is read. Jellyfin's plugin
+    /// manager hands out its own plain list (PluginManager.Plugins), which an install or removal changes while other
+    /// threads read it: reading it then throws ("Collection was modified"). Pure, for tests.
+    /// </summary>
+    public static IReadOnlyList<LocalPlugin> Installed(IPluginManager plugins)
+    {
+        for (var tries = 0; tries < 3; tries++)
+        {
+            try
+            {
+                // Through its enumerator, which throws on a change, not ToList (whose CopyTo doesn't notice one).
+                var copy = new List<LocalPlugin>();
+                foreach (var plugin in plugins.Plugins)
+                {
+                    copy.Add(plugin);
+                }
+
+                return copy;
+            }
+            catch (Exception)
+            {
+                // changed as it was read: again
+            }
+        }
+
+        return Array.Empty<LocalPlugin>();
+    }
+
     /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
     public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
 

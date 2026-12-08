@@ -190,12 +190,38 @@ public static partial class HealthRules
         return groups.Values.OrderByDescending(g => g.LastUtc).ToList();
     }
 
-    /// <summary>Jellyfin's log files for the days that cover the last 24 hours, newest first: log_yyyyMMdd.log.</summary>
-    public static IEnumerable<string> LogFileNames(DateTime nowUtc)
+    /// <summary>
+    /// Of the log folder's files, the ones that cover the last 24 hours, newest first: for each day, the newest part of
+    /// its log. A day's log is log_yyyyMMdd.log, and once that is full Jellyfin's logging goes on in log_yyyyMMdd_001.log,
+    /// _002 and so on (logging.default.json: rollOnFileSizeLimit, at 100 MB), so the newest part holds the day's latest
+    /// entries.
+    /// </summary>
+    public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc)
     {
+        var newest = new Dictionary<string, (int Part, string Name)>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            var m = LogFileName().Match(name);
+            if (!m.Success)
+            {
+                continue;
+            }
+
+            var day = m.Groups["day"].Value;
+            var part = m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0;
+            if (!newest.TryGetValue(day, out var seen) || part > seen.Part)
+            {
+                newest[day] = (part, name);
+            }
+        }
+
         // The file's date is the server's local date: today, yesterday, and tomorrow for a server ahead of UTC.
-        return new[] { 1, 0, -1 }.Select(d => "log_" + nowUtc.AddDays(d).ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".log");
+        return new[] { 1, 0, -1 }.Select(d => nowUtc.AddDays(d).ToString("yyyyMMdd", CultureInfo.InvariantCulture))
+            .Where(newest.ContainsKey).Select(day => newest[day].Name).ToList();
     }
+
+    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
+    private static partial Regex LogFileName();
 
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 }

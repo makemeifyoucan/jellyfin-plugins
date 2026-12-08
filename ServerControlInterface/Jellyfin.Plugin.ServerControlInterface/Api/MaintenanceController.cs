@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using MediaBrowser.Common.Api;
@@ -36,10 +35,10 @@ public sealed class MaintenanceController : ControllerBase
         return _maintenance.PublicLine();
     }
 
-    /// <summary>Turns maintenance mode on, or changes its message or end while on.</summary>
+    /// <summary>Turns maintenance mode on, or changes its message or end while on (it keeps the mode it came on with).</summary>
     [HttpPost("Maintenance")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public async Task<ActionResult<MaintenanceLine>> TurnOn([FromBody] MaintenanceRequest request, CancellationToken ct)
+    public async Task<ActionResult<MaintenanceLine>> TurnOn([FromBody] MaintenanceRequest request)
     {
         var mode = (request.Mode ?? "now").ToLowerInvariant();
         if (mode is not ("now" or "finish"))
@@ -53,7 +52,7 @@ public sealed class MaintenanceController : ControllerBase
         }
 
         DateTime? until = request.Hours is > 0 ? DateTime.UtcNow.AddHours(request.Hours.Value) : null;
-        return await _maintenance.TurnOnAsync(User.Identity?.Name, await UserIdAsync().ConfigureAwait(false), request.Message, mode, until, ct).ConfigureAwait(false);
+        return await _maintenance.TurnOnAsync(AskedBy(), await UserIdAsync().ConfigureAwait(false), request.Message, mode, until).ConfigureAwait(false);
     }
 
     /// <summary>Turns maintenance mode off.</summary>
@@ -61,8 +60,12 @@ public sealed class MaintenanceController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<MaintenanceLine>> TurnOff()
     {
-        return await _maintenance.TurnOffAsync(User.Identity?.Name ?? "an administrator", await UserIdAsync().ConfigureAwait(false)).ConfigureAwait(false);
+        return await _maintenance.TurnOffAsync(AskedBy() ?? "an administrator", await UserIdAsync().ConfigureAwait(false)).ConfigureAwait(false);
     }
+
+    // The name of who asked, or null for an API key: Jellyfin names its requests "" (Jellyfin.Api's
+    // CustomAuthenticationHandler: User?.Username ?? string.Empty).
+    private string? AskedBy() => User.Identity?.Name is { Length: > 0 } name ? name : null;
 
     private async Task<Guid> UserIdAsync()
     {

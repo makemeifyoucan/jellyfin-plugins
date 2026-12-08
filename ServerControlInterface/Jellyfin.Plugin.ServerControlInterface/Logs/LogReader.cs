@@ -40,7 +40,11 @@ public sealed class LogPage
 
     public List<LogEntry> Entries { get; set; } = new();
 
-    /// <summary>Gets or sets a value indicating whether older entries match too (asked for with before = the last entry's offset).</summary>
+    /// <summary>
+    /// Gets or sets a value indicating whether matching entries were left out: older ones, asked for with before = the
+    /// last entry's offset; or, following, entries since the offset followed from (more than the limit, or more than
+    /// <see cref="LogReader.MaxRead"/> written since), so the page reads the newest again rather than add these.
+    /// </summary>
     public bool More { get; set; }
 
     /// <summary>
@@ -211,17 +215,24 @@ public static partial class LogReader
 
     /// <summary>
     /// A page of a file, newest first: up to <paramref name="limit"/> matching entries before the offset
-    /// <paramref name="before"/> (from the end when null), or every matching entry from <paramref name="after"/> on
-    /// (following; the entry at that offset again, as it may have grown).
+    /// <paramref name="before"/> (from the end when null), or the newest <paramref name="limit"/> from
+    /// <paramref name="after"/> on (following; the entry at that offset again, as it may have grown). Either way no more
+    /// than <see cref="MaxRead"/> bytes from the end are read.
     /// </summary>
     public static LogPage Read(Stream stream, string name, string? minLevel, string? query, long? before, long? after, int limit)
     {
         var size = stream.Length;
         var page = new LogPage { File = name, Size = size };
         long start = 0;
+        var skipped = false;
         if (after is { } a)
         {
             start = Math.Clamp(a, 0, size);
+            if (size - start > MaxRead)
+            {
+                start = size - MaxRead; // grown by more since: what was written in between is left out
+                skipped = true;
+            }
         }
         else if (size > MaxRead)
         {
@@ -231,13 +242,13 @@ public static partial class LogReader
 
         stream.Position = start;
         var lines = Lines(stream);
-        if (start > 0 && after is null)
+        if (start > 0 && (after is null || skipped))
         {
             lines = lines.Skip(1); // the first line read is most likely cut
         }
 
         var found = new Queue<LogEntry>();
-        var older = false;
+        var older = skipped;
         var last = start;
         foreach (var e in Entries(lines))
         {
@@ -254,7 +265,7 @@ public static partial class LogReader
             }
 
             found.Enqueue(e);
-            if (after is null && found.Count > limit)
+            if (found.Count > limit)
             {
                 found.Dequeue();
                 older = true;
