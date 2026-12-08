@@ -186,7 +186,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     // The name in a sign-in's body as Jellyfin reads it: of several "Username" keys (in any case) the last; a number,
     // true or false as its text, as its JsonDefaults' JsonStringConverter reads any token that isn't a string
     // (src/Jellyfin.Extensions/Json/Converters/JsonStringConverter.cs:16); null as none. Not read: a body that isn't a
-    // JSON object in UTF-8, or a name that is an object or an array (Jellyfin's binding fails on those).
+    // JSON object in UTF-8, a name that is an object or an array, or a lone surrogate (Jellyfin's binding fails on those).
     private static async Task<(bool Read, string? Name)> UserNameAsync(HttpRequest request)
     {
         request.EnableBuffering();
@@ -222,8 +222,10 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
 
             return (true, name);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
+            // InvalidOperationException: a key or name with a lone surrogate ("\ud800"), which JsonDocument parses but
+            // JsonProperty.Name and GetString throw on.
             return (false, null);
         }
         finally

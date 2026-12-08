@@ -36,6 +36,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
     private StopRecord? _asked;
+    private RestartEntry? _unnoted;
     private int _restarting;
 
     public RestartService(
@@ -224,6 +225,8 @@ public sealed class RestartService : IHostedService, IDisposable
                 OnReady();
             }
 
+            NoteStart();
+
             var now = DateTime.UtcNow;
             RestartPlan? plan;
             lock (_lock)
@@ -253,15 +256,9 @@ public sealed class RestartService : IHostedService, IDisposable
         }
     }
 
-    // Not until Jellyfin's plugin list can be read: noted while an install changes it, the start would keep "no plugin
-    // failed" in the history for good. ReadyUtc stays null meanwhile, so the next tick tries again.
+    // Ready at once (Ping, the plan's checks, the start's ready time): only the history entry waits on the plugin list.
     private void OnReady()
     {
-        if (Plugin.Installed(_plugins) is not { } plugins)
-        {
-            return;
-        }
-
         ReadyUtc = DateTime.UtcNow;
         var stop = History.TakeStopping();
         if (stop is null && !History.Existed)
@@ -271,16 +268,28 @@ public sealed class RestartService : IHostedService, IDisposable
             return;
         }
 
-        History.Add(new RestartEntry
+        Volatile.Write(ref _unnoted, new RestartEntry
         {
             StoppedUtc = stop?.AtUtc,
             StartedUtc = StartedUtc,
             ReadyUtc = ReadyUtc.Value,
             Kind = stop?.Kind ?? "unexpected",
             By = stop?.By,
-            How = stop?.How,
-            FailedPlugins = plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList()
+            How = stop?.How
         });
+    }
+
+    // Not until Jellyfin's plugin list can be read: noted while an install changes it, the start would keep "no plugin
+    // failed" in the history for good. Until then each tick tries again.
+    private void NoteStart()
+    {
+        if (Volatile.Read(ref _unnoted) is null || Plugin.Installed(_plugins) is not { } plugins || Interlocked.Exchange(ref _unnoted, null) is not { } entry)
+        {
+            return;
+        }
+
+        entry.FailedPlugins = plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList();
+        History.Add(entry);
     }
 
     private void OnStopping()

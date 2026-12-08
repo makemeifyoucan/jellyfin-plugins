@@ -232,6 +232,10 @@ static class MaintenanceGate
         var nulled = await Post("/Users/AuthenticateByName", Json("{\"Username\":\"viewer\",\"Username\":null,\"Pw\":\"x\"}"));
         check("gate: a name that is an object or an array (Jellyfin's binding fails on those) gets a plain 403; null, the last, is no name: let by (Jellyfin refuses a sign-in without one)",
             SignInRefused(nested) && SignInRefused(listed) && LetBy(nulled), $"{Seen(nested)} {Seen(listed)} {Seen(nulled)}");
+        var loneKey = await Post("/Users/AuthenticateByName", Json("{\"\\ud800\":1,\"Username\":\"viewer\",\"Pw\":\"x\"}"));
+        var loneName = await Post("/Users/AuthenticateByName", Json("{\"Username\":\"\\ud800\",\"Pw\":\"x\"}"));
+        check("gate: a lone surrogate (\\ud800) in a key or the name, which parses but can't be read as text (Jellyfin's binding fails on it), gets a plain 403: not the gate's own check failing (let by, with an error in the log each time)",
+            SignInRefused(loneKey) && SignInRefused(loneName), $"{Seen(loneKey)} {Seen(loneName)}");
 
         var emptyId = await Post($"/Users/{Guid.Empty}/Authenticate?pw=x");
         var blank = await Post("/Users/AuthenticateByName", Json("{\"Username\":\"  \",\"Pw\":\"x\"}"));

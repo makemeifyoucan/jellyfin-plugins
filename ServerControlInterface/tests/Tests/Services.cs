@@ -103,12 +103,18 @@ static class Services
             snapshotError is null && healthError is null, $"{snapshotError} | {healthError}");
 
         // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load: not while
-        // it can't be read (noted then, "none failed" would stay in the history for good), and once it can.
+        // it can't be read (noted then, "none failed" would stay in the history for good), and once it can. The server is
+        // ready all the same: Ping, the plan's checks and the start's ready time don't wait on the list.
         var history = Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
         Directory.CreateDirectory(history);
         File.WriteAllText(Path.Combine(history, "history.json"), "[]");
         var list = new ChangingList(new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned }));
         var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
+        var pingApi = new ServerControlController(restart, Maintenance(paths, Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null)))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin")); // its first check marks the server idle since then
         await restart.StartAsync(CancellationToken.None);
         for (var waited = 0; waited < 5000 && list.Reads < 3; waited += 50)
         {
@@ -118,6 +124,12 @@ static class Services
         await Task.Delay(200); // and would note the start straight after
         var notedWhileChanging = restart.History.Entries.Count;
         var readyWhileChanging = restart.ReadyUtc;
+        var pingWhileChanging = (pingApi.Ping() as OkObjectResult)?.Value?.ToString();
+        var idleSince = restart.Plan?.IdleSinceUtc;
+        restart.Cancel();
+        check("restart: the server is ready while Jellyfin's plugin list changes as it is read: Ping says so, and an idle restart's checks run (they wait on the ready time)",
+            readyWhileChanging is not null && pingWhileChanging?.Contains("ready = True", StringComparison.Ordinal) == true && idleSince is not null,
+            $"ready={readyWhileChanging} ping={pingWhileChanging} idle since={idleSince}");
         list.Changing = false;
         for (var waited = 0; waited < 5000 && restart.History.Entries.Count == 0; waited += 50)
         {
@@ -127,9 +139,9 @@ static class Services
         await restart.StopAsync(CancellationToken.None);
         restart.Dispose();
         var noted = restart.History.Entries.SingleOrDefault();
-        check("plugins: a start isn't noted while Jellyfin's plugin list changes as it is read (\"none failed\" would stay in the history), and is noted with the plugin that failed once the list reads",
-            notedWhileChanging == 0 && readyWhileChanging is null && noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0",
-            $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => e.Kind + " " + string.Join(",", e.FailedPlugins)))}");
+        check("plugins: a start isn't noted while Jellyfin's plugin list changes as it is read (\"none failed\" would stay in the history), and is noted with the plugin that failed, and the ready time from before, once the list reads",
+            notedWhileChanging == 0 && noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0" && noted.ReadyUtc == readyWhileChanging,
+            $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => $"{e.Kind} {string.Join(",", e.FailedPlugins)} ready={e.ReadyUtc:O}"))}");
     }
 
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)

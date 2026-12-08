@@ -439,6 +439,15 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "FFmpeg.Transcode-z.log", Kind = "ffmpeg", ModifiedUtc = t0.AddHours(2) },
     new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
+// In an order that is neither the names' nor its reverse, so an order that keeps ties as they came doesn't pass by luck.
+LogFileLine[] logFiles =
+[
+    new() { Name = "log_20261207.log", ModifiedUtc = t0 }, new() { Name = "log_20261206.log", ModifiedUtc = t0.AddDays(-1) }, new() { Name = "log_20261207_002.log", ModifiedUtc = t0 },
+    new() { Name = "log_20261207_001.log", ModifiedUtc = t0 }, new() { Name = "log_20261208.log", ModifiedUtc = t0.AddHours(2) }
+];
+var orderedLogs = string.Join(",", LogReader.Ordered(logFiles).Select(f => f.Name));
+Check("log: files newest first by write time, then by name (one write time, a copy or a restore: a day's later part first), the newest picked the same way",
+    orderedLogs == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206.log" && LogReader.Newest(logFiles.Where(f => f.ModifiedUtc == t0)) == "log_20261207_002.log", orderedLogs);
 
 // ---------------- AtomicFile
 var atomicDir = Directory.CreateTempSubdirectory("sci-atomic-").FullName;

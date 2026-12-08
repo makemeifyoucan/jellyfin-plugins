@@ -296,7 +296,14 @@ public static partial class LogReader
 
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
+    /// <summary>
+    /// Log files newest first: by write time, then by name (files with one write time, a copy or a restore, in one order
+    /// whatever the folder lists them in; a day's later part, log_yyyyMMdd_001.log, first).
+    /// </summary>
+    public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
+        => files.OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+
     /// <summary>The file a page shows first: the newest of Jellyfin's own logs.</summary>
     public static string? Newest(IEnumerable<LogFileLine> files)
-        => files.Where(f => f.Kind == "server").OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal).Select(f => f.Name).FirstOrDefault();
+        => Ordered(files.Where(f => f.Kind == "server")).Select(f => f.Name).FirstOrDefault();
 }
