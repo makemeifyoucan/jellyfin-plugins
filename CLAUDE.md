@@ -65,6 +65,9 @@ A conversation that runs several agents at the same time (one fix each, say) giv
   each other, or a check a few commands can do: no agent.
 - A writing agent gets its worktree with `isolation: worktree`, and links the main checkout's packages for the JS tests
   (`ln -s <main checkout>/node_modules node_modules`). The conversation stacks its commits with cherry-pick.
+- Bring the main checkout's packages up to date before making worktrees (`npm ci` at its root when `package-lock.json`
+  changed, after a merge of `main` say): while a worktree links to them, `build.sh` won't reinstall them, in the main
+  checkout or the worktree (`npm ci` would empty them under every agent), and stops until they are current.
 - Review angles run in parallel, read only, without building.
 - The brief: the goal, the diff saved to a file, what is ruled out, whether it may write, and what to return (file,
   line, the failure or the cost, whether behaviour stays exactly the same). For an independent read, leave your own
