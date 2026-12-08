@@ -18,3 +18,6 @@ c896b5d2337c83bb701c116e5433da76d256942f
 
 # DogEar: the unused usings that the first pass uncovered
 e09268d4f4639d078655a126e13afca98e84a646
+
+# Server Control Interface: reorganize sci.js
+f7cd46de1088fe04e4b3c3071dc70eac8c9a1255
