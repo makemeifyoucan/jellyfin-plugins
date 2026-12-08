@@ -517,7 +517,7 @@ File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
 var pageBuilder = WebApplication.CreateBuilder();
 pageBuilder.Logging.ClearProviders();
 pageBuilder.WebHost.UseUrls("http://127.0.0.1:0");
-pageBuilder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+pageBuilder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults (over HTTPS only static files, index.html included)
 pageBuilder.Services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
 pageBuilder.Services.AddTransient<IStartupFilter, ProbeInjectionStartupFilter>();
 pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
