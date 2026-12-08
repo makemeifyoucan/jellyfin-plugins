@@ -84,12 +84,14 @@
         } catch (e) { /* no console */ }
     }
 
-    // A fix that couldn't start, or a hook that threw: in the console and in W.failed (the start-up check reads it).
+    // A fix that couldn't start, or a hook that threw: in the console and in W.failed (the start-up check reads it), the
+    // first 20 only, so a hook that throws at every request or render doesn't fill the console for as long as the page is
+    // open.
     function noteFailure(text) {
         if (W.failed.length < 20) {
             W.failed.push(text);
+            say(text);
         }
-        say(text);
     }
 
     function message(e) {
