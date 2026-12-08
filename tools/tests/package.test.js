@@ -77,6 +77,13 @@ const versions = (root, name) => listed(root, name).map(v => v.version);
     check('CHANGED and nothing new: says to bump the version', /Alpha 1\.0\.0\.0/.test(r.stderr) && /Bump the version/.test(r.stderr), r.stderr);
 }
 {
+    // A refused run writes nothing: run again after the bump, and the manifest is the one before.
+    const root = repository({ Alpha: { version: '1.0.0.0', listed: 'other' } });
+    const before = fs.readFileSync(path.join(root, 'manifest.json'), 'utf8');
+    const r = run(root, ['--manifest']);
+    check('refused: manifest.json left as it was', r.status === 1 && fs.readFileSync(path.join(root, 'manifest.json'), 'utf8') === before, r.status);
+}
+{
     const root = repository({ Alpha: { version: '1.0.0.0', listed: 'other' } });
     const r = run(root, ['--manifest', '--replace']);
     check('--replace: a CHANGED version takes the new build, exit 0', r.status === 0 && /Release to create: alpha-1\.0\.0\.0/.test(r.stdout), r.status + ' ' + r.stdout + r.stderr);

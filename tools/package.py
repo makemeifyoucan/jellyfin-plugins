@@ -155,6 +155,12 @@ def main():
         notes.write_text(changelog + '\n')
         new.append((tag, f"{y['name']} {y['version']}", zip_path, notes))
 
+    if refused and not new:
+        # Nothing is new, so the change was meant for release: a version not bumped. Stopped before manifest.json is
+        # written, so the run after the bump starts from the same manifest.
+        print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)
+        sys.exit(1)
+
     images = []
     if update:
         # Pictures belong to the plugin, not a version: kept current for every plugin, released or not.
@@ -173,17 +179,13 @@ def main():
             print('manifest.json: new picture for ' + ', '.join(images) + ' (shown once it is on the main branch)')
         if not new and not images:
             print('manifest.json: no new versions')
-    if refused and new:
+    if refused:
         # Another plugin's code changes after its release until it sets its next version (CLAUDE.md, Releasing): this run
         # releases the new versions, and that plugin's listed version stays as it is. Which plugins the run means to
         # release isn't known, so a bump forgotten beside another plugin's new version lands here too: on stderr, last.
         print('WARNING: not released, changed since its release (expected until its next version is set; if one of these '
               'was meant for this release, bump its version). Its zip in artifacts/ is not the published one:\n  '
               + '\n  '.join(refused), file=sys.stderr)
-    elif refused:
-        # Nothing is new, so the change was meant for release: a version not bumped.
-        print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)
-        sys.exit(1)
 
 
 if __name__ == '__main__':
