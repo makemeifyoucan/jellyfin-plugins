@@ -14,6 +14,12 @@ plugin such as DogEar.
 3. Open Dashboard › Home Load Probe (in the side panel), tick **Measure home screen loading on every device**, then Save.
 4. Reload the web client. In the Android app, close it from the recent apps screen and open it again.
 
+An update waits for a restart of Jellyfin, as every plugin's does. Installing an older version over a newer one makes
+Jellyfin 12.4 load both copies at every start until one is removed: the newer copy stands aside (the server log says so)
+and the older one runs, with the settings and measurements as they were. To run one copy, uninstall the other under
+Dashboard › Plugins, or install the newer version again, then restart Jellyfin. Versions up to 1.0.4.0 can't stand
+aside: with two of them loaded, every request to the server fails until one is removed.
+
 ## Use
 
 Open the home screen as you normally would. Each load that ends on the home screen is measured once the screen has
