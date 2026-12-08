@@ -71,7 +71,7 @@
     var cardHidden = false;
     var dialog = null;
     var maint = null; // the maintenance screen, while it shows
-    var maintWaived; // the sign-in under which Sign in as an administrator was chosen
+    var maintWaived = null; // Sign in as an administrator chosen: { token } of the sign-in it was chosen under
 
     // ---------------------------------------------------------------- helpers
 
@@ -791,17 +791,23 @@
 
     // The server refused a request for maintenance. jellyfin-web goes to its sign-in page underneath ("Access is
     // currently restricted"); the screen covers it, and the page it was on is kept to return to. Not for administrators,
-    // nor after Sign in as an administrator for the requests of the same sign-in still on their way.
+    // nor, on the sign-in page after Sign in as an administrator, for the requests of the same sign-in still on their
+    // way. Off that page (gone back, still signed in) the screen shows again. A browser never signed in has no token
+    // (undefined): the same as signed out.
     function refused() {
-        if (maint || admin === true || maintWaived === token()) {
+        if (maint || admin === true || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
             return;
         }
         try {
-            if (!sessionStorage.getItem(MAINT_RETURN) && !/login|selectserver/i.test(location.hash + location.pathname)) {
+            if (!sessionStorage.getItem(MAINT_RETURN) && !onSignInPage()) {
                 sessionStorage.setItem(MAINT_RETURN, location.href);
             }
         } catch (e) { /* private mode: reloads where it is */ }
         showMaintenance();
+    }
+
+    function onSignInPage() {
+        return /login|selectserver/i.test(location.hash + location.pathname);
     }
 
     function showMaintenance() {
@@ -820,7 +826,7 @@
             '<div class="sciActions"><button type="button" class="sciButton" data-act="admin">Sign in as an administrator</button></div></div>';
         el.addEventListener('click', function (e) {
             if (e.target.closest('[data-act="admin"]')) {
-                maintWaived = token();
+                maintWaived = { token: token() || null };
                 closeMaintenance();
                 try {
                     sessionStorage.removeItem(MAINT_RETURN);

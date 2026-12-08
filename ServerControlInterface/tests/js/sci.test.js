@@ -141,6 +141,9 @@ function fakeFetch(server) {
         if (server.refuse && /\/Items/.test(url)) {
             return respond(403, {}, server.refuse === 'plain' ? {} : { 'X-Sci-Maintenance': '1', 'X-Application-Error-Code': 'ParentalControl' });
         }
+        if (server.refuse === true && /\/Users\/AuthenticateByName/.test(url)) {
+            return respond(403, {}, { 'X-Sci-Maintenance': '1' }); // a viewer's sign-in refused: the mark, no ParentalControl
+        }
         if (/\/System\/Info\/Public/.test(url)) {
             return respond(200, { Id: 'x' });
         }
@@ -805,8 +808,9 @@ async function restartThrough(t, opts = {}) {
         const asked = server.requests.filter(r => /Maintenance/.test(r.url)).length;
         await wait(100);
         check('maintenance: closed, it stops asking', server.requests.filter(r => /Maintenance/.test(r.url)).length === asked);
-        // Requests still on their way with the viewer's sign-in are refused too: the sign-in page stays. Someone else's
-        // sign-in refused shows the screen again.
+        // Requests still on their way with the viewer's sign-in are refused too: the sign-in page (where jellyfin-web went
+        // underneath) stays. Someone else's sign-in refused shows the screen again.
+        t.w.location.hash = '#/login?serverid=x';
         server.refuse = true;
         await t.w.fetch('http://srv/Items?ParentId=3');
         await wait(30);
@@ -816,6 +820,38 @@ async function restartThrough(t, opts = {}) {
         await until(() => t.doc.getElementById('sciMaintenance'), 500);
         check('maintenance: after Sign in as an administrator, refusals for the same sign-in leave the sign-in page alone; a new sign-in\'s show the screen',
             stays && !!t.doc.getElementById('sciMaintenance'), stays);
+        await shut(t);
+    }
+    {
+        // Sign in as an administrator chosen, then back where it was, still signed in as the viewer (the Back button):
+        // refusals there show the screen again, which carries on by itself when maintenance ends.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        const t = await open({ server, hash: '#/home' });
+        server.refuse = true;
+        await t.w.fetch('http://srv/Items');
+        await until(() => t.doc.getElementById('sciMaintenance'));
+        t.w.location.hash = '#/login?serverid=x';
+        t.click(t.doc.querySelector('#sciMaintenance [data-act="admin"]'));
+        t.w.location.hash = '#/home';
+        await t.w.fetch('http://srv/Items?ParentId=3');
+        await until(() => t.doc.getElementById('sciMaintenance'), 500);
+        check('maintenance: Sign in as an administrator, then back on a page as the viewer: a refusal shows the screen again', !!t.doc.getElementById('sciMaintenance'));
+        await shut(t);
+    }
+    {
+        // A browser never signed in: jellyfin-web's accessToken() is undefined there, not null as after signing out. A
+        // viewer's sign-in refused for maintenance shows the screen all the same.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        server.token = undefined;
+        const t = await open({ server, hash: '#/login?serverid=x' });
+        server.refuse = true;
+        await t.w.fetch('http://srv/Users/AuthenticateByName', { method: 'POST', body: '{"Username":"viewer","Pw":""}' });
+        await until(() => t.doc.getElementById('sciMaintenance'), 500);
+        check('maintenance: a browser never signed in (no token at all), a viewer\'s sign-in refused: the screen shows', !!t.doc.getElementById('sciMaintenance'));
         await shut(t);
     }
     {
