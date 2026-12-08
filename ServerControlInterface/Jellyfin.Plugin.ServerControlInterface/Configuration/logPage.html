@@ -277,6 +277,11 @@
                 });
             }
 
+            // The list read again with what the controls ask now, then followed if following is on.
+            function reload() {
+                return load().then(follow);
+            }
+
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 start(q('sciFile').value).then(function () { Dashboard.hideLoadingMsg(); follow(); });
@@ -285,23 +290,23 @@
 
             q('sciFile').addEventListener('change', function () {
                 if (!canFollow()) { q('sciFollow').checked = false; }
-                load().then(follow);
+                reload();
             });
-            q('sciLevel').addEventListener('change', function () { load().then(follow); });
+            q('sciLevel').addEventListener('change', reload);
             q('sciSearch').addEventListener('input', function () {
                 clearTimeout(searchTimer);
-                searchTimer = setTimeout(function () { load().then(follow); }, 400);
+                searchTimer = setTimeout(reload, 400);
             });
             q('sciSearch').addEventListener('keydown', function (e) {
                 if (e.key === 'Enter') {
                     e.preventDefault();
                     clearTimeout(searchTimer);
-                    load().then(follow);
+                    reload();
                 }
             });
             q('sciFollow').addEventListener('change', function () {
                 if (q('sciFollow').checked) {
-                    load().then(follow);
+                    reload();
                 } else {
                     clearTimeout(timer);
                     entries.forEach(function (e) { e.fresh = false; });

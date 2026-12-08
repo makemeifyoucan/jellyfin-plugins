@@ -10,11 +10,7 @@
     <style>
         #SciSessionsPage .sciIntro { margin: 0 0 2em; }
         #SciSessionsPage .sciGroup { margin-bottom: 2em; }
-        #SciSessionsPage .sciGroup > .sectionTitle,
-        #SciSessionsPage .sciHead > .sectionTitle { font-weight: 700; }
-        #SciSessionsPage .sciGroup > .sectionTitle { margin: 0 0 1em; }
-        #SciSessionsPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
-        #SciSessionsPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciSessionsPage .sciGroup > .sectionTitle { font-weight: 700; margin: 0 0 1em; }
         #SciSessionsPage .sciTiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: 1em; }
         #SciSessionsPage .sciTileValue { font-size: 1.6em; font-weight: 600; font-variant-numeric: tabular-nums; }
         #SciSessionsPage .sciNothing { opacity: .7; }
@@ -28,9 +24,9 @@
         #SciSessionsPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
         #SciSessionsPage .sciTable p { margin: 0 0 .2em; }
         #SciSessionsPage .sciLabel { display: none; }
-        #SciSessionsPage .sciStop { display: flex; gap: .5em; flex-wrap: wrap; align-items: flex-end; }
-        #SciSessionsPage .sciStop .inputContainer { flex: 1 1 16em; margin: 0; }
+        #SciSessionsPage .sciStop,
         #SciSessionsPage .sciMessage { display: flex; gap: .5em; flex-wrap: wrap; align-items: flex-end; }
+        #SciSessionsPage .sciStop .inputContainer { flex: 1 1 16em; margin: 0; }
         #SciSessionsPage .sciMessage .inputContainer { flex: 1 1 20em; margin: 0; }
         /* Phones: each row becomes a block, with the column names beside the values. */
         @media all and (max-width: 40em) {
