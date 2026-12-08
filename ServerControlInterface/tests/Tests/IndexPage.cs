@@ -3,7 +3,8 @@
 // gzip or plain), with a weak ETag from the edited page's bytes, and as a 304 to a device that has it already. A request
 // marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for a plugin wrapping index.html the same way
 // outside this one (DogEar, Home Load Probe): it takes off Accept-Encoding and If-None-Match before this one sees them.
-// After Web Client Fixes' tests of its own page edit.
+// One marked X-Vary-Hint gets a Vary from outside the edit (VariesOnAHint). After Web Client Fixes' tests of its own page
+// edit.
 using System.IO.Compression;
 using System.Net;
 using System.Text;
@@ -51,7 +52,7 @@ static class IndexPage
         Directory.CreateDirectory(web);
         File.WriteAllText(Path.Combine(web, "index.html"), Page);
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>());
+            services => services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>().AddSingleton<IStartupFilter>(VariesOnAHint()));
         try
         {
             await PageChecks(check, app, baseUrl);
@@ -66,98 +67,126 @@ static class IndexPage
     private static async Task PageChecks(Action<string, bool, string?> check, WebApplication app, string baseUrl)
     {
         var maintenance = app.Services.GetRequiredService<MaintenanceService>();
-        var url = baseUrl + "/web/";
+        var edited = Edited(maintenance);
+        using var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }) { BaseAddress = new Uri(baseUrl + "/web/") };
+        var etag = await CodingChecks(check, http, edited);
+        await NoneMatchChecks(check, http, edited, etag);
+        await MaintenanceOuterAndNameChecks(check, http, maintenance, edited, etag);
+    }
 
-        using var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None });
-        async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string? range = null)
-        {
-            var req = new HttpRequestMessage(HttpMethod.Get, url);
-            if (range is not null)
-            {
-                req.Headers.TryAddWithoutValidation("Range", range);
-            }
-
-            if (acceptEncoding.Length > 0)
-            {
-                req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
-            }
-
-            if (ifNoneMatch is not null)
-            {
-                req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
-            }
-
-            if (outer)
-            {
-                req.Headers.Add("X-Outer", "1");
-            }
-
-            var resp = await http.SendAsync(req);
-            return (resp, await resp.Content.ReadAsByteArrayAsync());
-        }
-
-        string Coding(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
-        string Tag(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
-        bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
-        var version = typeof(Plugin).Assembly.GetName().Version!.ToString();
-        string Edited() => ScriptInjectionStartupFilter.Inject(Page, version, Plugin.Config, maintenance.IsOn);
-        var edited = Edited();
-
-        var br = await Load("gzip, deflate, br, zstd");
+    // Brotli, gzip or plain as the device asks, each with the edited page, one ETag and Vary; no ranges, and Vary read as
+    // tokens. The page's ETag, for the checks after.
+    private static async Task<string> CodingChecks(Action<string, bool, string?> check, HttpClient http, string edited)
+    {
+        var br = await Load(http, "gzip, deflate, br, zstd");
         var etag = Tag(br.Resp);
         check("page: Brotli where the device takes br, the edited page inside, a weak sci- ETag, Vary",
             br.Resp.StatusCode == HttpStatusCode.OK && Coding(br.Resp) == "br" && Unbrotli(br.Raw) == edited && edited.Contains(ScriptInjectionStartupFilter.ScriptPath, StringComparison.Ordinal)
             && br.Resp.Headers.ETag is { IsWeak: true } && etag.StartsWith("W/\"sci-", StringComparison.Ordinal) && Varies(br.Resp) && br.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{Coding(br.Resp)} {etag} {br.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
-        var gz = await Load("gzip, deflate");
+        var gz = await Load(http, "gzip, deflate");
         check("page: gzipped where the device takes gzip and not br, the same page and ETag",
             gz.Resp.StatusCode == HttpStatusCode.OK && Coding(gz.Resp) == "gzip" && Gunzip(gz.Raw) == edited && Tag(gz.Resp) == etag && Varies(gz.Resp), $"{Coding(gz.Resp)} {Tag(gz.Resp)}");
-        var plain = await Load(string.Empty);
+        var plain = await Load(http, string.Empty);
         check("page: plain where the device says nothing, the same page and ETag, its length",
             plain.Resp.StatusCode == HttpStatusCode.OK && Coding(plain.Resp) == string.Empty && Encoding.UTF8.GetString(plain.Raw) == edited
             && plain.Resp.Content.Headers.ContentLength == plain.Raw.Length && Tag(plain.Resp) == etag && Varies(plain.Resp), $"{Coding(plain.Resp)} {Tag(plain.Resp)}");
         // A part of the unedited file would be no part of the edited page: a Range request gets the whole of it, and the page
         // offers no ranges (static files' Accept-Ranges was the unedited file's).
-        var ranged = await Load(string.Empty, range: "bytes=0-99");
+        var ranged = await Load(http, string.Empty, null, ("Range", "bytes=0-99"));
         check("page: a Range request gets the whole edited page (200, no Content-Range), and the page offers no ranges",
             ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && ranged.Resp.Content.Headers.ContentRange is null
             && Tag(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && !plain.Resp.Headers.AcceptRanges.Any(),
             $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {ranged.Resp.Content.Headers.ContentRange}, Accept-Ranges: {string.Join(",", plain.Resp.Headers.AcceptRanges)}");
         // Vary read as tokens: a header from outside the edit whose name only holds the text isn't Accept-Encoding. A plain
         // request, which Jellyfin's compression leaves alone (it adds Vary only where the device takes a coding).
-        var hintRequest = new HttpRequestMessage(HttpMethod.Get, url);
-        hintRequest.Headers.Add("X-Vary-Hint", "1");
-        var hinted = await http.SendAsync(hintRequest);
+        var hinted = (await Load(http, string.Empty, null, ("X-Vary-Hint", "1"))).Resp;
         check("page: Vary gets Accept-Encoding as a token of its own, beside a header whose name only holds the text",
             hinted.StatusCode == HttpStatusCode.OK && Varies(hinted) && hinted.Headers.Vary.Contains("X-Accept-Encoding-Hint"), string.Join(",", hinted.Headers.Vary));
-        var reload = await Load("gzip, deflate, br, zstd", etag);
+        return etag;
+    }
+
+    // A reload with the page's ETag gets a 304; If-None-Match read as a list, weakly, and "*"; another ETag, the page.
+    private static async Task NoneMatchChecks(Action<string, bool, string?> check, HttpClient http, string edited, string etag)
+    {
+        var reload = await Load(http, "gzip, deflate, br, zstd", etag);
         check("page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control",
             reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && Tag(reload.Resp) == etag && Varies(reload.Resp)
             && reload.Resp.Headers.CacheControl?.NoCache == true, $"{reload.Resp.StatusCode} {reload.Raw.Length} B {reload.Resp.Headers.CacheControl}");
-        var listed = await Load("br", "\"older\", " + etag);
-        var strong = await Load("br", etag.Substring(2));
-        var any = await Load(string.Empty, "*");
+        var listed = await Load(http, "br", "\"older\", " + etag);
+        var strong = await Load(http, "br", etag.Substring(2));
+        var any = await Load(http, string.Empty, "*");
         check("page: If-None-Match read as a list, weakly (the tag without W/ matches too), and \"*\"",
             new[] { listed, strong, any }.All(p => p.Resp.StatusCode == HttpStatusCode.NotModified && p.Raw.Length == 0), $"{listed.Resp.StatusCode} {strong.Resp.StatusCode} {any.Resp.StatusCode}");
-        var other = await Load("br", "\"sci-0000000000000000\", W/\"x\"");
+        var other = await Load(http, "br", "\"sci-0000000000000000\", W/\"x\"");
         check("page: another ETag: the page in full", other.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(other.Raw) == edited && Tag(other.Resp) == etag, other.Resp.StatusCode.ToString());
+    }
 
+    // The page as maintenance mode changes it, inside a plugin that took what the device asked for off, and by name.
+    private static async Task MaintenanceOuterAndNameChecks(Action<string, bool, string?> check, HttpClient http, MaintenanceService maintenance, string edited, string etag)
+    {
         // Maintenance mode changes the page (the script's address says so): its ETag changes, and back.
         await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
-        var during = await Load("br", etag);
+        var during = await Load(http, "br", etag);
         check("page: maintenance mode on changes the page and its ETag; the old ETag gets the page in full",
-            during.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(during.Raw) == Edited() && Edited().Contains("&m=1", StringComparison.Ordinal) && Tag(during.Resp) != etag, $"{during.Resp.StatusCode} {Tag(during.Resp)}");
+            during.Resp.StatusCode == HttpStatusCode.OK && Unbrotli(during.Raw) == Edited(maintenance) && Edited(maintenance).Contains("&m=1", StringComparison.Ordinal) && Tag(during.Resp) != etag,
+            $"{during.Resp.StatusCode} {Tag(during.Resp)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
-        var after = await Load("br", etag);
+        var after = await Load(http, "br", etag);
         check("page: ...and off: the first ETag answers 304 again", after.Resp.StatusCode == HttpStatusCode.NotModified, after.Resp.StatusCode.ToString());
 
-        var wrapped = await Load("gzip, deflate, br", etag, outer: true);
+        var wrapped = await Load(http, "gzip, deflate, br", etag, ("X-Outer", "1"));
         check("page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides what the device gets)",
             wrapped.Resp.StatusCode == HttpStatusCode.OK && Coding(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Tag(wrapped.Resp) == etag,
             $"{wrapped.Resp.StatusCode} {Coding(wrapped.Resp)} {Tag(wrapped.Resp)}");
 
-        var asset = await http.GetAsync(baseUrl + "/web/index.html?x");
+        var asset = await http.GetAsync("index.html?x");
         check("page: index.html by name is the same page", Encoding.UTF8.GetString(await asset.Content.ReadAsByteArrayAsync()) == edited, null);
     }
+
+    // The page (/web/, the client's base address) asking for the given codings, with If-None-Match and the other headers
+    // given; the response and its body as it came.
+    private static async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(HttpClient http, string acceptEncoding, string? ifNoneMatch = null, params (string Name, string Value)[] more)
+    {
+        var req = new HttpRequestMessage(); // a GET of the client's base address
+        if (acceptEncoding.Length > 0)
+        {
+            req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
+        }
+
+        if (ifNoneMatch is not null)
+        {
+            req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+        }
+
+        foreach (var (name, value) in more)
+        {
+            req.Headers.TryAddWithoutValidation(name, value);
+        }
+
+        var resp = await http.SendAsync(req);
+        return (resp, await resp.Content.ReadAsByteArrayAsync());
+    }
+
+    // The page as the plugin edits it, with maintenance mode as it is now.
+    private static string Edited(MaintenanceService maintenance) =>
+        ScriptInjectionStartupFilter.Inject(Page, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config, maintenance.IsOn);
+
+    private static string Coding(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
+
+    private static string Tag(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
+
+    private static bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
+
+    // Outside the plugin, on a request marked X-Vary-Hint: a Vary of a header whose name holds "Accept-Encoding".
+    private static Around VariesOnAHint() => new((context, rest) =>
+    {
+        if (context.Request.Headers.ContainsKey("X-Vary-Hint"))
+        {
+            context.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+        }
+
+        return rest(context);
+    });
 
     private static string Unbrotli(byte[] b) => new StreamReader(new BrotliStream(new MemoryStream(b), CompressionMode.Decompress)).ReadToEnd();
 
@@ -165,8 +194,7 @@ static class IndexPage
 }
 
 // Stands for a plugin wrapping index.html the same way outside this one (DogEar, Home Load Probe): on a request marked
-// X-Outer it takes off what the device asked for, so this plugin sees none of it. On one marked X-Vary-Hint it answers
-// with a Vary of a header whose name holds "Accept-Encoding".
+// X-Outer it takes off what the device asked for, so this plugin sees none of it.
 sealed class StripsLikeAnOuterPlugin : IStartupFilter
 {
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
@@ -178,11 +206,6 @@ sealed class StripsLikeAnOuterPlugin : IStartupFilter
                 context.Request.Headers.Remove("Accept-Encoding");
                 context.Request.Headers.Remove("If-None-Match");
                 context.Request.Headers.Remove("If-Modified-Since");
-            }
-
-            if (context.Request.Headers.ContainsKey("X-Vary-Hint"))
-            {
-                context.Response.Headers.Vary = "X-Accept-Encoding-Hint";
             }
 
             await inner();
