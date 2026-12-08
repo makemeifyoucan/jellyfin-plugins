@@ -103,9 +103,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             {
                 // Both load for this start only: loading a copy saves its manifest as active, its version being its
                 // assembly's as after any install (Emby.Server.Implementations/Plugins/PluginManager.cs:635-652), and
-                // the next start keeps the newest active copy and deletes the older one's folder (812-850). The dashboard's Plugins page shows only the
-                // copy that runs (one card per plugin, the first: jellyfin-web's pluginInfo.ts:8-25), so keeping the
-                // older version is done by hand.
+                // the next start keeps the newest active copy and deletes the older one's folder (812-850). The
+                // dashboard's Plugins page shows only the copy that runs (one card per plugin, the first:
+                // jellyfin-web's pluginInfo.ts:8-25), so keeping the older version is done by hand.
                 var own = OwnVersion();
                 var (newer, folder) = own >= running!.Version ? (own, Path.GetDirectoryName(AssemblyFilePath)) : (running.Version, running.Path);
                 _logger.LogWarning(
@@ -213,8 +213,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <param name="configuration">The new settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
-        // Jellyfin's sets Configuration outside its save lock (MediaBrowser.Common/Plugins/BasePluginOfT.cs:163-169): two
-        // saves at once could leave the server on one and the file on the other.
+        // Jellyfin's UpdateConfiguration sets Configuration outside its save lock
+        // (MediaBrowser.Common/Plugins/BasePluginOfT.cs:163-169): two saves at once could leave the server on one and
+        // the file on the other.
         lock (_saveLock)
         {
             base.UpdateConfiguration(configuration);
