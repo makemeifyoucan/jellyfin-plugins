@@ -23,7 +23,8 @@
 //              to run in the page before anything else, and arg, what page is called with, or a function that returns
 //              it (run once, in Node: the fix ids read from the plugin's script, say). page is sent to the page as its
 //              source, so it can use nothing of the module's, and is a plain function, arrow function or method (not
-//              async, a generator or a class); arg is JSON as it is, there at once. Errors in page count as --init's
+//              async, a generator or a class; strict only if its own body says so); arg is JSON as it is, there at
+//              once. Errors in page count as --init's
 //   --android  also as the Android app, where a script may start more: its user agent, a window.NativeInterface
 //              stub before the page, and the app's own scripts as the app loads them (its nativeshell.js, which sets
 //              window.NativeShell, in place of jellyfin-web's main bundle, then the bundle), taken from the
@@ -93,7 +94,7 @@ function parseArgs(argv) {
         }
         if (!['--plugin', '--script', '--budget', '--total', '--init', '--init-module', '--first', '--later'].includes(name)) throw new Error('unknown option: ' + name);
         const value = argv[++i];
-        if (value === undefined || value.startsWith('--')) throw new Error(name + ' needs a value');
+        if (!value || value.startsWith('--')) throw new Error(name + ' needs a value'); // '' too: an unset variable, say
         options[name === '--init-module' ? 'initModule' : name.slice(2)] = value;
     }
     for (const name of ['plugin', 'script', 'budget']) {
@@ -121,7 +122,7 @@ function moduleScript(file) {
     const where = '--init-module ' + file, usage = 'module.exports = { page: function (arg) { … }, arg }';
     let resolved, mod;
     try {
-        resolved = require.resolve(file); // as require finds it: without .js, say
+        resolved = require.resolve(path.resolve(file)); // as require finds it: without .js, say
     } catch {
         throw new Error('no --init-module file ' + file);
     }
@@ -133,7 +134,7 @@ function moduleScript(file) {
     const page = mod?.page;
     if (typeof page !== 'function') throw new Error(`${where} exports no page function: ${usage}`);
     // An async function or a generator would leave its work undone as the page goes on, and a class can't be called.
-    if (Object.getPrototypeOf(page) !== Function.prototype || /^class\b/.test(page.toString())) {
+    if (Object.getPrototypeOf(page) !== Function.prototype || /^class\s*[{\w$]/.test(page.toString())) { // not class(a) { … }
         throw new Error(`${where}: page is a plain function, arrow function or method, not async, a generator or a class`);
     }
     // A method (page(arg) { … }) is no expression until it is a function's.

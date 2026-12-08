@@ -40,6 +40,7 @@ for (const missing of ['--plugin', '--script', '--budget']) {
 }
 check('an unknown option: refused', throws(() => parseArgs([...ARGS, '--budgets', '1,2']), /unknown option: --budgets/));
 check('an option without its value: refused', throws(() => parseArgs(['--plugin', '--script', 'x', '--budget', '1,2']), /--plugin needs a value/));
+check('an empty value (an unset variable): refused', throws(() => parseArgs([...ARGS, '--init-module', '']), /--init-module needs a value/));
 for (const budget of ['80', '80,25,10', '80,x', '0,25', '-1,25']) {
     check('--budget ' + budget + ': refused', throws(() => parseArgs(['--plugin', 'P', '--script', 's', '--budget', budget]), /--budget is two numbers/));
 }
@@ -87,10 +88,15 @@ check('--init and --init-module together: refused',
     const self = file('module.exports = { ids: ["a"], page(ids) { window.ids = ids; }, arg() { return this.ids; } };');
     check('--init-module: an arg method can use this (the module)', JSON.stringify(runInPage(moduleScript(self)).ids) === '["a"]');
     check('--init-module: a path without .js, as require takes it', runInPage(moduleScript(value.replace(/\.js$/, ''))).ids.length === 2);
+    check('--init-module: a path from the working folder', runInPage(moduleScript(path.relative(process.cwd(), value))).ids.length === 2);
+    // A method named class is no class, but a reserved word can't name a function either.
+    const named = file('module.exports = { page: { class(a) { window.got = a; } }.class, arg: 5 };');
+    check('--init-module: a page method named class: refused as one that can\'t be sent, not as a class',
+        throws(() => moduleScript(named), /page can't be sent to the page/));
     check('--init-module that is missing: refused, named', throws(() => moduleScript(path.join(dir, 'none.js')), /no --init-module file .*none\.js/));
     const broken = file('module.exports = {\n    page() {} oops\n};');
     check('--init-module with a syntax error: refused, naming the module and the line',
-        throws(() => moduleScript(broken), new RegExp(`--init-module .* can't be loaded: .*${path.basename(broken)}:2: `)));
+        throws(() => moduleScript(broken), new RegExp(`--init-module .* can't be loaded: .*${path.basename(broken).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:2: `)));
     check('--init-module exporting null: refused as having no page',
         throws(() => moduleScript(file('module.exports = null;')), /exports no page function/));
     check('--init-module whose arg function throws: refused, naming the module',
