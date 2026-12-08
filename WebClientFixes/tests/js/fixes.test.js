@@ -7,9 +7,13 @@
 // Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once.
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
-// The shared helpers and fixtures, then set-up, the reports, and a section per fix in the catalogue's order (Fixes.cs,
-// which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds this file to
-// that order.
+// Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
+// query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
+// world, the library page, the video player), then set-up, the reports, and a section per fix in the catalogue's order
+// (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
+// this file to that order.
+
+// ================================================================ shared: the runner (the script, waits, test, check)
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -41,6 +45,7 @@ function checker(block) {
     };
 }
 
+// ================================================================ shared: what a page did, and cases
 // Whether a page's Events.trigger is nowplaying-stop's guard: changed from jellyfin-web's own (jellyfinTrigger), and a
 // failing playbackstop listener contained.
 const stopGuarded = (events, jellyfinTrigger) => {
@@ -79,6 +84,7 @@ const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
 const appliedDetails = (w, fix) => w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail);
 const fixStyles = doc => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
 
+// ================================================================ shared: the page (setup), events, media, requests
 const UA = {
     chrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36',
     edge: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0',
@@ -216,6 +222,7 @@ function xhrFetch(win) {
     });
 }
 
+// ================================================================ shared: the query cache and React
 // TanStack Query's query-core as jellyfin-web has it: 5.91.2 (jellyfin-web 12.4), or with master 5.104.5 (jellyfin-web
 // master, whose QueryClient has query). One copy for each page w: in the browser it shares the page's clock, timers and
 // window with this script, so its modules run with w's Date, timers and window (a browser's: gcTime counts, focus is
@@ -330,6 +337,7 @@ function renderReact(w, client) {
     root.appendChild(w.document.createElement('div'));
 }
 
+// ================================================================ shared: clocks, timers, players and playbackManager
 // A page clock ahead of the real one by by() ms.
 const shiftClock = (win, by) => { const clock = win.Date.now.bind(win.Date); win.Date.now = () => clock() + by(); };
 // A page's timers whose delay hold(ms) picks, kept in held ({ fn, ms }) for the test to run; the others set as usual.
@@ -349,6 +357,7 @@ function fakePm(extra = {}) {
 // One whose current player the test sets (_currentPlayer).
 const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, getCurrentPlayer() { return this._currentPlayer; }, getPlayerState() { return {}; } }, extra);
 
+// ================================================================ fixture: the Chromecast world
 // jellyfin-web 12.z's Chromecast player (plugins/chromecastPlayer/plugin.js), cut down to what the two cast fixes
 // touch: CastPlayer holds the session (initializeCastPlayer, sessionListener, onSessionConnected,
 // sessionUpdateListener, launchApp, sendMessage), ChromecastPlayer is the player playbackManager knows (tryPair, seek,
@@ -560,6 +569,7 @@ const castWorld = async (fixes, opts = {}) => {
     });
 };
 
+// ================================================================ fixture: the library page
 // jellyfin-web's query cache (jellyfinQueries) as the modern library page uses it, LibraryProvider's useQuery
 // rendering on it (queryHook).
 // The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
@@ -688,6 +698,7 @@ const backToSorted = async p => {
     await p.go('X', 'movies');
 };
 
+// ================================================================ fixture: the video player
 // jellyfin-web 12.4's video player (htmlVideoPlayer), for stream-speed's and stream-stop's tests (opts.player: its
 // parts changed). play(streamInfo) gives its <video> in .videoPlayerContainer a new source, making a new one if a stop
 // took it away (createMediaElement): the element back at defaultPlaybackRate (the HTML spec's load algorithm; jsdom
@@ -7294,8 +7305,9 @@ async function speedChanges(fixes, opts = {}) {
     // (and reporting progress). stop(player) is player.stop(true, true). The player's 'stopped' goes to onPlaybackStopped,
     // which returns at once while the flag is set (opts.handles: a Jellyfin that doesn't, and drops a change stopped
     // before its play), and otherwise reports the stop (stopReports: its position), fires playbackstop on the player and
-    // on playbackManager, resets the queue and destroys the player. The video player is videoPlayer's (plays(): the
-    // oldest load still waiting plays, unless a stop emptied it; opts.speed: playing at that speed, the user's).
+    // on playbackManager, resets the queue and destroys the player. The video player is videoPlayer's, in the shared
+    // helpers (plays(): the oldest load still waiting plays, unless a stop emptied it; opts.speed: playing at that speed,
+    // the user's).
     // Its position: the element's time (0 while a new stream loads) plus the stream's offset (0, HLS).
     async function streamStops(fixes, opts = {}) {
         const s = await setup(fixes, { before: win => {
@@ -7583,7 +7595,8 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('stream-stop', async check => {
         // With stream-position and stream-speed, which wrap playbackManager's changes, the player's currentTime and (the
-        // video player's) play: the three share the play's wrapper, each doing its part.
+        // video player's) play: the three share the play's wrapper, each doing its part (speedChanges, in the shared
+        // helpers).
         const t = await speedChanges(['stream-position', 'stream-speed', 'stream-stop']);
         t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
         t.reload();
@@ -9454,7 +9467,8 @@ async function speedChanges(fixes, opts = {}) {
         check('movie-posters: ...square cards there left alone', m.padding() === '100%' && m.count() === 0, m.padding());
     });
     test('movie-posters', async check => {
-        // With library-flash on too: one hook on LibraryProvider's renders serves both.
+        // With library-flash on too, on the library page (libraryPage, in the shared helpers): one hook on
+        // LibraryProvider's renders serves both.
         const p = await libraryPage(['library-flash', 'movie-posters']);
         await backToSorted(p);
         const tab = () => p.w.document.documentElement.classList.contains('wcf-movies-tab');
