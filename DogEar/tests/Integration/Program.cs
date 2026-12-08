@@ -584,9 +584,10 @@ Check("next skips finished books", svc.ToDetail(saga1, user).NextBook?.Id == hp[
 Check("last book has no next", svc.ToDetail(index.FindByAnyId(hp[2].Id)!, user).NextBook is null);
 Check("standalone has no next", svc.ToDetail(index.GetBooks().First(b => b.Series is null), user).NextBook is null);
 // The book's page lists the user's libraries once: the list its access check made also picks the series' next book.
-var listedBefore = TestRoot.Listed;
+var listings = TestRoot.CountListings();
 var sagaPage = (controller.GetBook(saga1.Id).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as BookDetailDto;
-Check("book page: the user's libraries listed once, the next book still found", sagaPage?.NextBook?.Id == hp[2].Id && TestRoot.Listed - listedBefore == 1, $"{TestRoot.Listed - listedBefore} listings");
+TestRoot.StopCounting();
+Check("book page: the user's libraries listed once, the next book still found", sagaPage?.NextBook?.Id == hp[2].Id && listings.Value == 1, $"{listings.Value} listings");
 
 // ---------- smart rewind
 Check("smart rewind steps", SmartRewind.Seconds(TimeSpan.FromSeconds(5), true, 5) == 0 && SmartRewind.Seconds(TimeSpan.FromSeconds(30), true, 5) == 2
@@ -2136,12 +2137,25 @@ public class TestRoot : Folder
     public TestRoot(BaseItem lib) { _lib = lib; }
     // Users that can open no library.
     public static HashSet<Guid> NoAccess { get; } = new();
-    // How many times a user's libraries were listed.
-    private static int _listed;
-    public static int Listed => Volatile.Read(ref _listed);
+    // Counts the listings of a user's libraries that the test's own code makes from CountListings to StopCounting (the
+    // count flows with that code, into the tasks it starts), so a save or timer from an earlier step that lists them
+    // meanwhile doesn't count.
+    private static readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<int>?> _listings = new();
+    public static System.Runtime.CompilerServices.StrongBox<int> CountListings()
+    {
+        var listings = new System.Runtime.CompilerServices.StrongBox<int>();
+        _listings.Value = listings;
+        return listings;
+    }
+
+    public static void StopCounting() => _listings.Value = null;
     public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery query = null)
     {
-        Interlocked.Increment(ref _listed);
+        if (_listings.Value is { } listings)
+        {
+            Interlocked.Increment(ref listings.Value);
+        }
+
         return NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };
     }
 }
