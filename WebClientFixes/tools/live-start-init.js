@@ -2,12 +2,9 @@
 //   JELLYFIN_LIVE_PLUGINS=WebClientFixes ./tools/live-server.sh
 //   node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
 //       --init WebClientFixes/tools/live-start-init.js
-// Run in each page before it is parsed. Its budgets are for every fix running, whatever the live server has saved (it
-// keeps its settings between runs), so the page's tag for the script is given every fix to repair (data-f) and none to
-// check or watch, as soon as the parser puts it in; the server's settings are left alone. Once the page has loaded it
-// throws, which fails the run, when a fix didn't come on or the script didn't time its own start
-// (window.__webClientFixes.startMs). The list is every FIXES['<id>'] in fixes.js, in its order: a set-up test in
-// tests/js/fixes.test.js holds it to that.
+// Run in each page before it is parsed: every fix on, whatever the server saved, and a throw once the page has loaded
+// (failing the run) when a fix didn't come on or the script didn't time its start. README *Build and test* says why;
+// a set-up test in tests/js/fixes.test.js holds the list to fixes.js's FIXES['<id>'] sections, in order.
 (function () {
     var FIXES = [
         'stale-player', 'wake-audio', 'audio-route', 'bitrate-cap', 'home-refresh', 'app-fullscreen',
@@ -19,6 +16,10 @@
         'early-tracks', 'audio-fade', 'still-watching', 'server-name', 'ui-language', 'movie-posters',
         'cast-repair', 'parental-refusal', 'keep-sign-in'
     ];
+    if (typeof module === 'object') { // the set-up test, in Node
+        module.exports = FIXES;
+        return;
+    }
     new MutationObserver(function (changes, observer) {
         var tag = document.querySelector('script[src*="WebClientFixes/fixes.js"]');
         if (tag) {
