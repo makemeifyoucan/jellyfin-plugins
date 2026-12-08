@@ -2906,6 +2906,16 @@
         return !!player && !!player.isLocalPlayer && !jellyfinPlayer(player);
     }
 
+    // Jellyfin's router going back, off Now Playing: whether it did. Its own error isn't the fix's failure.
+    function closeNowPlaying(router, back) {
+        try {
+            back.call(router);
+            return true;
+        } catch (e) {
+            return false; // still on Now Playing, as Jellyfin left it
+        }
+    }
+
     // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is the trigger it found
     // (Jellyfin's own, or another plugin's wrapper of it).
     function onStopEvent(obj, args, dispatch) {
@@ -2959,10 +2969,8 @@
                 if (nowPlayingFailure(failed, situation)) {
                     evidence('nowplaying-stop', 'bug', message(failed));
                 }
-                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
-                if (leave) {
-                    back.call(router);
-                }
+                var closed = leave && closeNowPlaying(router, back);
+                applied('nowplaying-stop', message(failed) + (closed ? '; closed Now Playing' : ''));
             } else if (situation) {
                 evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
@@ -4152,6 +4160,20 @@
         return true;
     }
 
+    // Checking, Jellyfin's updateOffset having run: whether its slider cut asked short and the fix widened it, for
+    // Jellyfin's to run again.
+    function offsetCutShort(slider, asked) {
+        if (!isFinite(asked) || Math.abs(asked) <= OFFSET_LIMIT + offsetSlack(slider)) {
+            return false; // within Jellyfin's 30 s, or no number to keep: nothing to see
+        }
+        var got = parseFloat(slider.value);
+        if (Math.abs(got - asked) <= offsetSlack(slider)) {
+            evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + asked + ' s');
+            return false;
+        }
+        return bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s') && widenOffset(slider, asked);
+    }
+
     // Jellyfin's updateOffset for one slider (update), wrapped.
     function offsetWrapper(slider, update) {
         var range = slider.min + '..' + slider.max; // Jellyfin's own, as it gives the slider its updateOffset
@@ -4172,19 +4194,10 @@
                 return result;
             }
             result = update.apply(this, arguments);
-            try {
-                if (!isFinite(asked) || Math.abs(asked) <= OFFSET_LIMIT + offsetSlack(slider)) {
-                    return result; // within Jellyfin's 30 s, or no number to keep: nothing to see
-                }
-                var got = parseFloat(slider.value);
-                if (Math.abs(got - asked) <= offsetSlack(slider)) {
-                    evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + asked + ' s');
-                } else if (bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s') && widenOffset(slider, asked)) {
-                    result = update.apply(this, arguments);
-                    stretched(asked);
-                }
-            } catch (e) {
-                hookFailed('the subtitle offset', e); // as Jellyfin left it
+            if (attempt('the subtitle offset', offsetCutShort, [slider, asked])) { // failing, as Jellyfin left it
+                widened = true; // repaired from then on, even if Jellyfin's own fails now
+                result = update.apply(this, arguments); // its error the caller's, as Jellyfin's first call's would be
+                attempt('the subtitle offset', stretched, [asked]);
             }
             return result;
         };
@@ -4570,6 +4583,7 @@
         if (!lists.some(Boolean)) {
             return result;
         }
+        var dry = false; // jellyfin-web's run, run again dry, went through
         try {
             whileSwapped(client, 'getQueryData', function (get) {
                 return function (key) {
@@ -4582,16 +4596,23 @@
                             kept.push(typeof data === 'function' ? data(undefined) : data);
                         }
                     };
-                }, run);
+                }, function () {
+                    try {
+                        run();
+                        dry = true;
+                    } catch (x) { /* jellyfin-web's own error, not the fix's: the lists as it left them */ }
+                });
             });
-            if (kept.length === lists.length) { // the same writes as the run's, in the same order
+            if (dry && kept.length === lists.length) { // the same writes as the run's, in the same order
                 lists.forEach(function (b, i) {
                     if (b && Array.isArray(kept[i])) {
                         sessionsWritten(client, b.query, b.cards, kept[i]);
                     }
                 });
             }
-        } catch (e) { /* the lists as jellyfin-web left them */ }
+        } catch (e) {
+            hookFailed('a Sessions message', e); // the lists as jellyfin-web left them
+        }
         return result;
     }
 
@@ -5064,7 +5085,9 @@
         if (repairing('home-rows')) {
             try {
                 homeRowsOf(client).forEach(staleRestored); // restored before the cache was found
-            } catch (e) { /* they keep their answers */ }
+            } catch (e) {
+                hookFailed('the home rows', e); // they keep their answers
+            }
         }
         onInvalidate(client, function (filters) {
             // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
@@ -5791,6 +5814,11 @@
         }
         player.isChangingStream = false;
         var start = reload && reload.streamInfo.playerStartPositionTicks;
+        var again = function () {
+            try {
+                dispatch();
+            } catch (e) { /* a listener of Jellyfin's failing: its own error, not the fix's; the stop carried out or not */ }
+        };
         try {
             if (typeof start === 'number') {
                 whileSwapped(foundPm, 'getPlayerState', function (own) {
@@ -5801,11 +5829,11 @@
                         }
                         return state;
                     };
-                }, dispatch);
+                }, again);
             } else {
-                dispatch();
+                again();
             }
-        } finally { // a listener of Jellyfin's failing after the stop was carried out: still carried out
+        } finally { // the fix failing after the stop was carried out: still carried out
             if (stopsHeard > before) { // else something besides the flag held it back: the bug told, nothing counted
                 if (reload) {
                     reload.abandoned = true;
@@ -6371,7 +6399,9 @@
             letGo(g, player, streamInfo);
             finishStop(g, player);
             stepped(g, done);
-        } catch (e) { /* not started all the same */ }
+        } catch (e) {
+            hookFailed('a player\'s play', e); // not started all the same
+        }
         return new Promise(noop);
     }
 
@@ -6442,7 +6472,9 @@
                     player.destroy();
                 }
                 stepped(g, 'kept the next item, loading at a Stop, from playing');
-            } catch (e) { /* withheld all the same */ }
+            } catch (e) {
+                hookFailed('a player\'s play', e); // withheld all the same
+            }
             return true;
         };
         return result.then(function (v) {
@@ -6674,6 +6706,14 @@
         }
     }
 
+    // Before the audio player's stop (cut: the fade it cuts short, if the fix saw it): whether Jellyfin's stop fades out
+    // (but on a TV), and the volume that fade should end at: the one Jellyfin's stop reads, or, fading out again, the cut
+    // fade's.
+    function fadeAhead(player, destroyPlayer, cut) {
+        var elem = player._mediaElement, fades = !!(destroyPlayer && elem && player._currentSrc);
+        return { fades: fades, volume: cut ? cut.volume : fades ? elem.volume : null };
+    }
+
     // jellyfin-web's audio player (htmlAudioPlayer): its stop wrapped, once.
     function hookFades(player) {
         if (!player || player.id !== 'htmlaudioplayer' || player.__wcfFade || typeof player.stop !== 'function') {
@@ -6682,14 +6722,23 @@
         var stop = player.stop;
         var fading = null; // the fade a stop began, { volume: what it began at, cut }, until it ends or is cut
         player.__wcfFade = true;
+        var fadeEnded = function (f) {
+            if (fading === f) {
+                fading = null;
+            }
+            if (f.cut) {
+                settleFade(player, f); // Jellyfin put back the volume this fade began at, the cut one
+            }
+        };
         player.stop = keepMarks(function (destroyPlayer) {
             var cut = fading;
             fading = null;
-            // Whether Jellyfin's stop fades out (but on a TV), and the volume that fade should end at: the one Jellyfin's
-            // stop reads, or, fading out again, the cut fade's.
-            var elem = player._mediaElement, fades = !!(destroyPlayer && elem && player._currentSrc);
-            var volume = cut ? cut.volume : fades ? elem.volume : null;
+            var ahead = attempt('the audio player\'s stop', fadeAhead, [player, destroyPlayer, cut]);
             var result = stop.apply(this, arguments);
+            if (!ahead) {
+                return result; // failing, as Jellyfin left it
+            }
+            var fades = ahead.fades, volume = ahead.volume;
             try {
                 if (!fades) {
                     if (cut || player._isFadingOut === true) {
@@ -6698,13 +6747,8 @@
                 } else if ((cut || player._isFadingOut === true) && result && typeof result.then === 'function') {
                     var f = fading = { volume: volume, cut: !!cut }; // (one cut at 0.15 or less fades in a single step)
                     result.then(function () {
-                        if (fading === f) {
-                            fading = null;
-                        }
-                        if (f.cut) {
-                            settleFade(player, f); // Jellyfin put back the volume this fade began at, the cut one
-                        }
-                    }).catch(noop);
+                        attempt('the audio player\'s stop', fadeEnded, [f]); // failing, as Jellyfin left it
+                    }, noop);
                 }
             } catch (e) {
                 hookFailed('the audio player\'s stop', e); // as Jellyfin left it
@@ -6754,20 +6798,21 @@
     // end (EndTicks, never below StartTicks), and one ending at 0 is never the current one.
     var autoNext = null;
 
+    // A playbackstop listener: its failure listed by onPlaybackEvent.
     function markAutoNext(e, info) {
         autoNext = null;
-        try {
-            var next = info && info.state && info.state.NextItem;
-            if (next && next.Type === 'Episode' && repairing('still-watching') && stillWatchingOn()) {
-                autoNext = next.Id;
+        var next = info && info.state && info.state.NextItem;
+        if (next && next.Type === 'Episode' && repairing('still-watching') && stillWatchingOn()) {
+            autoNext = next.Id;
+            try {
                 window.ApiClient.getCurrentUser().then(function (user) {
                     var config = user && user.Configuration;
                     if (config && !config.EnableNextEpisodeAutoPlay && autoNext === next.Id) {
                         autoNext = null;
                     }
                 }, noop);
-            }
-        } catch (x) { /* that episode, if marked, stays Jellyfin's to judge */ }
+            } catch (x) { /* Jellyfin's own error, not the fix's: no user to be had, the mark kept */ }
+        }
     }
 
     // Whether the plugin is about to judge an episode the user chose: a play that isn't a first item (nextTrack,
@@ -6798,16 +6843,16 @@
             return;
         }
         var wrapped = function (options) {
-            var chosen = false;
+            var copy = null;
             try {
-                chosen = userChose(options);
-                if (chosen) {
+                if (userChose(options)) {
+                    copy = copyOf(options, { isFirstItem: true });
                     applied('still-watching', 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin));
                 }
             } catch (e) {
                 hookFailed('Still Watching', e); // as Jellyfin has it
             }
-            return chosen ? intercept.call(this, copyOf(options, { isFirstItem: true })) : intercept.apply(this, arguments);
+            return copy ? intercept.call(this, copy) : intercept.apply(this, arguments);
         };
         wrapped.__wcfStillWatching = true;
         plugin.intercept = keepMarks(wrapped, intercept);
@@ -6884,11 +6929,10 @@
                 return;
             }
             var refusedAt = (query.state && query.state.errorUpdatedAt) || Date.now(), wasCached = cachedNow(cache, query) === query;
-            // The cache calls jellyfin-web's onError right after telling its listeners: looked at once that has run
-            // (a failure leaves the query as Jellyfin left it).
+            // The cache calls jellyfin-web's onError right after telling its listeners: looked at once that has run.
             Promise.resolve().then(function () {
-                judgeRefused(cache, query, refusedAt, wasCached);
-            }).catch(noop);
+                attempt('the query cache', judgeRefused, [cache, query, refusedAt, wasCached]); // failing, as Jellyfin left it
+            });
         });
     }
 

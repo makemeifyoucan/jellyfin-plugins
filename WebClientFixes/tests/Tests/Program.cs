@@ -761,7 +761,9 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"" + AllIds + "\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-    Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
+    // The Content-Length the server sent: ContentLength alone falls back to the buffered body's length.
+    var sentLength = on.Resp.Content.Headers.NonValidated.TryGetValues("Content-Length", out var sentHeader) ? sentHeader.ToString() : null;
+    Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", sentLength == on.Raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) || (sentLength is null && on.Resp.Content.Headers.ContentEncoding.Count > 0), sentLength + " for " + on.Raw.Length);
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
@@ -815,9 +817,14 @@ var (pageApp, pageBase) = await TestHost(
     });
 using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null)
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null, (string Name, string Value)? extra = null)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, pageBase + path);
+        if (extra is { } header)
+        {
+            req.Headers.TryAddWithoutValidation(header.Name, header.Value);
+        }
+
         if (range is not null)
         {
             req.Headers.TryAddWithoutValidation("Range", range);
@@ -845,7 +852,8 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
     string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
     bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
-    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.ContentLength == raw.Length;
+    // The Content-Length the server sent: ContentLength alone falls back to the buffered body's length.
+    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.NonValidated.TryGetValues("Content-Length", out var sent) && sent.ToString() == raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
     var pageVersion = typeof(Plugin).Assembly.GetName().Version!.ToString();
     string Edited() => FixesInjectionStartupFilter.Inject(bigPage, pageVersion, FixesInjectionStartupFilter.CurrentModes());
     var edited = Edited();
@@ -891,6 +899,9 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Check("0.15 page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides what the device gets)", wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag, $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
     var varied = await Load(string.Empty, path: "/varied/web/index.html");
     Check("page: Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it", varied.Resp.StatusCode == HttpStatusCode.OK && varied.Resp.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"), string.Join(",", varied.Resp.Headers.Vary));
+    var unmodified = await Load(string.Empty, extra: ("If-Unmodified-Since", "Mon, 01 Jan 1990 00:00:00 GMT"));
+    var matching = await Load(string.Empty, extra: ("If-Match", "\"jellyfins-own-tag\""));
+    Check("page: If-Unmodified-Since and If-Match aren't judged against the unedited file: the edited page (it has no Last-Modified, and its tag is its own)", new[] { unmodified, matching }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(p.Raw) == edited && TagOf(p.Resp) == etag) && hasTag, $"{unmodified.Resp.StatusCode} {matching.Resp.StatusCode}");
     var ranged = await Load(string.Empty, range: "bytes=0-99");
     Check("page: a Range request gets the whole edited page (200), not part of the unedited file, and no Accept-Ranges", ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && TagOf(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && hasTag, $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {string.Join(",", ranged.Resp.Headers.AcceptRanges)}");
 }

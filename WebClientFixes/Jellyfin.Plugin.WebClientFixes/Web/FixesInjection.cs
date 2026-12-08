@@ -154,9 +154,12 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         context.Request.Headers.Remove("If-Modified-Since");
 
         // A part of the unedited file would be no part of the edited page: the whole page goes out (RFC 9110 lets a
-        // server ignore Range).
+        // server ignore Range). The other preconditions would be judged against the unedited file too: the edited page
+        // has no Last-Modified, and its tag is its own.
         context.Request.Headers.Remove("Range");
         context.Request.Headers.Remove("If-Range");
+        context.Request.Headers.Remove("If-Match");
+        context.Request.Headers.Remove("If-Unmodified-Since");
 
         var original = context.Response.Body;
         var buffer = new MemoryStream();
