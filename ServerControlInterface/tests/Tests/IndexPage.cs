@@ -100,6 +100,11 @@ static class IndexPage
             ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && ranged.Resp.Content.Headers.ContentRange is null
             && Tag(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && !plain.Resp.Headers.AcceptRanges.Any(),
             $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {ranged.Resp.Content.Headers.ContentRange}, Accept-Ranges: {string.Join(",", plain.Resp.Headers.AcceptRanges)}");
+        // The edited page has no Last-Modified, so If-Unmodified-Since is ignored (RFC 9110 13.1.4), not checked
+        // against the unedited file's date (static files would answer 412: the file was written after it).
+        var unmodified = await Load(http, string.Empty, null, ("If-Unmodified-Since", DateTime.UtcNow.AddDays(-1).ToString("R")));
+        check("page: If-Unmodified-Since a day ago gets the whole edited page (200), not the unedited file's 412",
+            unmodified.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(unmodified.Raw) == edited && Tag(unmodified.Resp) == etag, unmodified.Resp.StatusCode.ToString());
         // Vary read as tokens: a header from outside the edit whose name only holds the text isn't Accept-Encoding. A plain
         // request, which Jellyfin's compression leaves alone (it adds Vary only where the device takes a coding).
         var hinted = (await Load(http, string.Empty, null, ("X-Vary-Hint", "1"))).Resp;

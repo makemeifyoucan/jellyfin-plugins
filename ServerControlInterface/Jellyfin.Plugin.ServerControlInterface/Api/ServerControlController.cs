@@ -84,28 +84,29 @@ public sealed class ServerControlController : ControllerBase
                 _restart.RestartSoon(by, "now");
                 return NoContent();
             case "idle":
-                _restart.Schedule(RestartPlan.Idle(now, by));
-                return Ok(PlanLine.From(_restart.Plan));
+                return Scheduled(RestartPlan.Idle(now, by));
             case "countdown":
                 if (request.Minutes is not (>= 1 and <= 1440))
                 {
                     return BadRequest("Minutes must be 1 to 1440.");
                 }
 
-                _restart.Schedule(RestartPlan.Countdown(now, request.Minutes.Value, message, by));
-                return Ok(PlanLine.From(_restart.Plan));
+                return Scheduled(RestartPlan.Countdown(now, request.Minutes.Value, message, by));
             case "at":
                 if (request.At is not { } at || at.UtcDateTime <= now || at.UtcDateTime > now.AddDays(1))
                 {
                     return BadRequest("The time must be in the next 24 hours.");
                 }
 
-                _restart.Schedule(RestartPlan.At(now, at.UtcDateTime, message, by));
-                return Ok(PlanLine.From(_restart.Plan));
+                return Scheduled(RestartPlan.At(now, at.UtcDateTime, message, by));
             default:
                 return BadRequest("Mode must be now, idle, countdown or at.");
         }
     }
+
+    // A restart already under way (or Jellyfin stopping) takes no plan: 409, saying why.
+    private ActionResult Scheduled(RestartPlan plan) =>
+        _restart.Schedule(plan) ? Ok(PlanLine.From(_restart.Plan)) : Conflict("Jellyfin is restarting or shutting down.");
 
     /// <summary>Cancels the scheduled restart.</summary>
     [HttpDelete("Restart")]

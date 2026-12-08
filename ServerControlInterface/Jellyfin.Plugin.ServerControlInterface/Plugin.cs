@@ -213,12 +213,21 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <param name="configuration">The new settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
-        // Jellyfin's UpdateConfiguration sets Configuration outside its save lock
+        // Jellyfin's UpdateConfiguration sets Configuration outside its save lock, then saves
         // (MediaBrowser.Common/Plugins/BasePluginOfT.cs:163-169): two saves at once could leave the server on one and
-        // the file on the other.
+        // the file on the other, and so would a save that fails, unless the settings that ran go back.
         lock (_saveLock)
         {
-            base.UpdateConfiguration(configuration);
+            var previous = Configuration;
+            try
+            {
+                base.UpdateConfiguration(configuration);
+            }
+            catch
+            {
+                Configuration = previous;
+                throw;
+            }
         }
     }
 
@@ -229,10 +238,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_saveLock)
         {
             // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail
-            // to serialize leave the file as it was. Written in place, as Jellyfin writes it
-            // (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:72-78), not aside and moved over: a settings
-            // file kept elsewhere through a link stays a link, and one mounted on its own into a container (where a
-            // rename over it fails) can be saved.
+            // to serialize leave the file as it was. Written aside and moved over, so a save cut off (a full disk, a
+            // power cut) leaves the old file whole; in place where it can't be (AtomicFile.WriteSettings): a settings
+            // file kept elsewhere through a link stays a link, and one mounted on its own into a container is saved.
             using var buffer = new MemoryStream();
             using (var writer = new StreamWriter(buffer, null, -1, true))
             using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
@@ -240,8 +248,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 Serializer.Serialize(xml, config);
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+            AtomicFile.WriteSettings(ConfigurationFilePath, buffer.ToArray());
         }
     }
 

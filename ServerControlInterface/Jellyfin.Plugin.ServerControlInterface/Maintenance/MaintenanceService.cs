@@ -51,7 +51,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         // A file edited by hand can hold null where the rest of the code expects a value (and Jellyfin wouldn't start
         // with this service throwing: both startup filters need it).
         _state.Finishing = new List<FinishingDevice>(); // a restart ended their playback
-        _state.Message ??= string.Empty;
+        _state.Message = MaintenanceRules.CleanMessage(_state.Message); // null or empty: the default, as TurnOnAsync stores it
         _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
     }
@@ -68,7 +68,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
         if (_on)
         {
-            _logger.LogInformation("Server Control Interface: maintenance mode is on (since {Since}, by {By}): only administrators can use Jellyfin", _state.SinceUtc, _state.By);
+            _logger.LogInformation("Server Control Interface: maintenance mode is on (since {Since}, by {By}): only administrators can use Jellyfin", _state.SinceUtc, _state.By ?? "an administrator"); // null: an API key
         }
 
         _timer = new Timer(_ => Tick(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
@@ -113,7 +113,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             return new MaintenanceLine
             {
                 On = _state.On,
-                Message = string.IsNullOrEmpty(_state.Message) ? MaintenanceRules.DefaultMessage : _state.Message,
+                Message = _state.Message,
                 Mode = _state.Mode,
                 SinceUtc = _state.On ? _state.SinceUtc : null,
                 By = _state.On ? _state.By : null,
@@ -175,7 +175,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
         if (!wasOn)
         {
-            _logger.LogInformation("Server Control Interface: maintenance mode on, by {By} ({Mode}): only administrators can use Jellyfin", by, finish ? "finish" : "now");
+            _logger.LogInformation("Server Control Interface: maintenance mode on, by {By} ({Mode}): only administrators can use Jellyfin", by ?? "an administrator", finish ? "finish" : "now");
             await LogActivityAsync($"Maintenance mode on, by {by ?? "an administrator"}: only administrators can use Jellyfin", byUserId).ConfigureAwait(false);
 
             // Not with the request's token: closing the page that asked would cancel it, and every viewer after that

@@ -35,9 +35,12 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     // If-None-Match (SendEditedAsync), its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this
     // one the same way (DogEar, Home Load Probe) has taken these off already: then the page goes to it plain and in full.
     // A part of the unedited file would be no part of the edited page (Jellyfin's static files answer Range with a 206
-    // of the file): the whole page goes out, as RFC 9110 lets a server do. HEAD isn't edited (IsIndex): no Jellyfin
-    // client asks for the page that way.
-    private static readonly string[] AskedOfTheFile = { "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "If-Range" };
+    // of the file): the whole page goes out, as RFC 9110 lets a server do. If-Unmodified-Since, which static files
+    // check against the file's date: the edited page has no Last-Modified, so it is ignored (RFC 9110 13.1.4).
+    // If-Match stays: no tag compared strongly matches the page's weak one, and static files' 412 says so for any tag
+    // but the file's own, which no device is sent ("*" passes). HEAD isn't edited (IsIndex): no Jellyfin client asks
+    // for the page that way.
+    private static readonly string[] AskedOfTheFile = { "Accept-Encoding", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "Range", "If-Range" };
 
     private readonly ILogger<ScriptInjectionStartupFilter> _logger;
     private readonly MaintenanceService _maintenance;

@@ -160,15 +160,22 @@ public sealed class RestartService : IHostedService, IDisposable
         });
     }
 
-    public void Schedule(RestartPlan plan)
+    /// <summary>Puts the plan in place of any other; false, with no plan, once Jellyfin restarts or stops.</summary>
+    public bool Schedule(RestartPlan plan)
     {
         lock (_lock)
         {
+            if (_restarting)
+            {
+                return false; // its first check would warn of a restart while the server restarts
+            }
+
             _plan = plan;
             _lastPlanCheck = DateTime.MinValue; // its first warning goes out at the next tick
         }
 
         _logger.LogInformation("Server Control Interface: restart scheduled ({Mode}, {At}, by {By})", plan.Mode, plan.AtUtc, plan.By ?? "an administrator");
+        return true;
     }
 
     public bool Cancel()
@@ -344,6 +351,13 @@ public sealed class RestartService : IHostedService, IDisposable
             StopRecord record;
             lock (_lock)
             {
+                // However Jellyfin stops (its own Restart or Shutdown, an update, docker stop), the host stops
+                // Kestrel, waiting up to 30 s for its requests, before StopAsync stops the timer (plugins' services
+                // are registered before Kestrel's, so stop after it: Jellyfin.Server/Program.cs:180-181). A tick
+                // meanwhile would take a due restart (a shutdown made a restart) or warn viewers. Taken, as a restart
+                // asked here takes it.
+                _restarting = true;
+                _plan = null;
                 record = _asked ?? new StopRecord();
             }
 

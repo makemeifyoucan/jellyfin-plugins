@@ -1,8 +1,8 @@
 // ---------------- The plugin's services and controllers, with Jellyfin's services faked
 // Maintenance mode from a hand-edited file, Jellyfin's plugin list changing as it is read, the health check's storage
 // and log, the controllers as an API key or a page that has gone away calls them, streams as the Sessions page and the
-// restart card count them, the restart plan's and maintenance mode's checks against what changes them meanwhile, and a
-// restart asked for twice.
+// restart card count them, the restart plan's and maintenance mode's checks against what changes them meanwhile, a
+// restart asked for twice, and Jellyfin stopping another way.
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
@@ -31,9 +31,12 @@ using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.System;
 using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 static class Services
@@ -49,7 +52,7 @@ static class Services
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
         try
         {
-            StateChecks(check, Path.Combine(root, "state"));
+            await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
             await ControllerChecks(check, Path.Combine(root, "api"));
@@ -58,6 +61,7 @@ static class Services
             ReadyTickChecks(check, Path.Combine(root, "ready-ticks"));
             await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
             await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
+            await StoppingChecks(check, Path.Combine(root, "stopping"));
         }
         finally
         {
@@ -66,15 +70,18 @@ static class Services
     }
 
     // A maintenance.json edited by hand, with null where the code expects a value: Jellyfin would not start with the
-    // service throwing (both startup filters need it).
-    private static void StateChecks(Action<string, bool, string?> check, string root)
+    // service throwing (both startup filters need it). Viewers get the default message too: on the maintenance screen
+    // (the public line) and in the gate's refusal.
+    private static async Task StateChecks(Action<string, bool, string?> check, string root)
     {
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
+        MaintenanceService? maintenance = null;
         MaintenanceLine? line = null;
         string? error = null;
         try
         {
-            line = Maintenance(TwoCopies.PathsIn(root)).Line();
+            maintenance = Maintenance(TwoCopies.PathsIn(root));
+            line = maintenance.Line();
         }
         catch (Exception ex)
         {
@@ -83,6 +90,29 @@ static class Services
 
         check("maint: a hand-edited maintenance.json with null members starts: on, \"now\", the default message, nobody finishing",
             line is { On: true, Mode: "now" } && line.Message == MaintenanceRules.DefaultMessage && line.Finishing.Count == 0, error ?? line?.Mode);
+        if (maintenance is null)
+        {
+            return;
+        }
+
+        // A viewer's request through the gate alone.
+        var requests = new ServiceCollection()
+            .AddSingleton(Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })))
+            .BuildServiceProvider();
+        var gate = new ApplicationBuilder(requests);
+        var network = Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration() : null);
+        new MaintenanceStartupFilter(maintenance, network, NullLogger<MaintenanceStartupFilter>.Instance).Configure(_ => { })(gate);
+        var viewer = new DefaultHttpContext { RequestServices = requests };
+        viewer.Request.Path = "/UserViews";
+        viewer.Request.Headers["X-Emby-Token"] = "viewer";
+        var refusal = new MemoryStream();
+        viewer.Response.Body = refusal;
+        await gate.Build()(viewer);
+        var screen = maintenance.PublicLine().Message;
+        var refused = System.Text.Encoding.UTF8.GetString(refusal.ToArray());
+        check("maint: ...and with no message stored, viewers get the default one: on the maintenance screen, and in a refusal",
+            screen == MaintenanceRules.DefaultMessage && viewer.Response.StatusCode == StatusCodes.Status403Forbidden && refused == MaintenanceRules.DefaultMessage,
+            $"screen: \"{screen}\", refusal: {viewer.Response.StatusCode} \"{refused}\"");
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
@@ -231,7 +261,8 @@ static class Services
 
             return null;
         });
-        var maintenance = Maintenance(paths, sessions, activityLog);
+        var logged = new List<string>();
+        var maintenance = Maintenance(paths, sessions, activityLog, logged);
         var auth = Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }));
         var apiKey = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, string.Empty) }, "Custom"));
         using var gone = new CancellationTokenSource();
@@ -240,9 +271,16 @@ static class Services
 
         var maintenanceApi = new MaintenanceController(maintenance, auth) { ControllerContext = Context() };
         await maintenanceApi.TurnOn(new MaintenanceRequest { Mode = "now", Message = "Back soon" });
+        var restarted = Maintenance(paths, logged: logged); // Jellyfin started again while it is on: who turned it on, from the file
+        await restarted.StartAsync(CancellationToken.None);
+        await restarted.StopAsync(CancellationToken.None);
+        restarted.Dispose();
         await maintenanceApi.TurnOff();
         check("api: an API key turning maintenance mode on and off is \"an administrator\" in the activity log, not \"by \"",
             string.Join(" | ", activity) == "Maintenance mode on, by an administrator: only administrators can use Jellyfin | Maintenance mode off, by an administrator", string.Join(" | ", activity));
+        var byWhom = logged.Where(l => l.Contains("maintenance mode on", StringComparison.Ordinal) || l.Contains("maintenance mode is on", StringComparison.Ordinal)).ToList();
+        check("api: ...and \"by an administrator\" in the server's log, as it comes on and after a restart, not \"by (null)\"",
+            byWhom.Count == 2 && byWhom.All(l => l.Contains(", by an administrator", StringComparison.Ordinal)), string.Join(" | ", byWhom));
         check("maint: \"now\" from a page that went away at once still tells and stops both viewers (not with the request's token)",
             string.Join(",", told) == "one,two" && string.Join(",", stopped) == "one,two", $"told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
 
@@ -407,8 +445,56 @@ static class Services
         await maintenance.TurnOffAsync("admin", Guid.Empty);
     }
 
-    // Once a restart is taken (the dialog's Now), a second ask and a plan due at the next check restart nothing more.
+    // Once a restart is taken (the dialog's Now), a second ask and a plan due at the next check restart nothing more,
+    // and a plan asked for after it is refused.
     private static async Task RestartOnceChecks(Action<string, bool, string?> check, string root)
+    {
+        var (system, restarts) = CountingRestarts();
+        var (sessions, warned) = OneViewer();
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions, system);
+        restart.RestartSoon("admin", "now");
+        restart.RestartSoon("another admin", "now");
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow.AddMinutes(-2), 1, string.Empty, "admin")); // due a minute ago
+        Private(restart, "OnTick")();
+        await TwoCopies.Until(() => restarts() > 0);
+        await Task.Delay(700); // a second restart would follow the first within its 500 ms
+        check("restart: once one is taken, a second ask and a plan due at the next check restart nothing more", restarts() == 1, $"{restarts()} restarts");
+
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it would warn at its first check
+        Private(restart, "OnTick")();
+        var api = new ServerControlController(restart, Maintenance(TwoCopies.PathsIn(root))) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var answer = api.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as ObjectResult;
+        check("restart: ...and a plan asked for after it is refused: none in place, no warning of a restart while the server restarts, 409 from the API",
+            restart.Plan is null && warned().Length == 0 && answer?.StatusCode == StatusCodes.Status409Conflict,
+            $"plan: {restart.Plan?.Mode.ToString() ?? "none"}, warned: {warned()}, answer: {answer?.StatusCode}");
+    }
+
+    // Jellyfin stopping another way (its own Restart or Shutdown, an update, docker stop): a check between the stop's
+    // start and the end of the timer takes no restart that is due, and warns nobody of one to come; a plan asked for
+    // then is refused.
+    private static async Task StoppingChecks(Action<string, bool, string?> check, string root)
+    {
+        var (system, restarts) = CountingRestarts();
+        var (sessions, warned) = OneViewer();
+        var due = Restart(TwoCopies.PathsIn(Path.Combine(root, "due")), NoPlugins, true, sessions, system);
+        due.Schedule(RestartPlan.Countdown(DateTime.UtcNow.AddMinutes(-2), 1, string.Empty, "admin")); // due a minute ago
+        var coming = Restart(TwoCopies.PathsIn(Path.Combine(root, "coming")), NoPlugins, true, sessions, system);
+        coming.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
+        foreach (var stopping in new[] { due, coming })
+        {
+            Private(stopping, "OnStopping")();
+            Private(stopping, "OnTick")();
+        }
+
+        coming.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        Private(coming, "OnTick")();
+        await Task.Delay(700); // a restart follows its check within 500 ms
+        check("restart: once Jellyfin stops another way, a check takes no restart that is due and warns nobody, and a plan asked for then is refused",
+            restarts() == 0 && warned().Length == 0 && due.Plan is null && coming.Plan is null, $"{restarts()} restarts, warned: {warned()}");
+    }
+
+    // Jellyfin's system manager, counting its restarts.
+    private static (ISystemManager System, Func<int> Restarts) CountingRestarts()
     {
         var restarts = 0;
         var system = Fake<ISystemManager>.Of((m, _) =>
@@ -420,14 +506,27 @@ static class Services
 
             return null;
         });
-        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, system: system);
-        restart.RestartSoon("admin", "now");
-        restart.RestartSoon("another admin", "now");
-        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow.AddMinutes(-2), 1, string.Empty, "admin")); // due a minute ago
-        Private(restart, "OnTick")();
-        await TwoCopies.Until(() => Volatile.Read(ref restarts) > 0);
-        await Task.Delay(700); // a second restart would follow the first within its 500 ms
-        check("restart: once one is taken, a second ask and a plan due at the next check restart nothing more", Volatile.Read(ref restarts) == 1, $"{restarts} restarts");
+        return (system, () => Volatile.Read(ref restarts));
+    }
+
+    // Jellyfin's session manager with one viewer playing, and the messages sent to it (at once: see PlanTickChecks).
+    private static (ISessionManager Sessions, Func<string> Warned) OneViewer()
+    {
+        var warned = new List<string>();
+        var viewers = new[] { Playing("one") };
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
+        {
+            "get_Sessions" => viewers,
+            nameof(ISessionManager.SendMessageCommand) => Reach(warned, ((MessageCommand)args![2]!).Text, (CancellationToken)args[3]!),
+            _ => null
+        });
+        return (sessions, () =>
+        {
+            lock (warned)
+            {
+                return string.Join(" | ", warned);
+            }
+        });
     }
 
     // A private method of the plugin's, as its timer calls it.
@@ -470,8 +569,10 @@ static class Services
     private static SessionsService Sessions(ISessionManager sessions) =>
         new(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
 
-    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null) =>
-        new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths, NullLogger<MaintenanceService>.Instance);
+    // Its log lines go to `logged` when given.
+    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null, List<string>? logged = null) =>
+        new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths,
+            logged is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged));
 
     // A server that has started, or is still starting, as `started` says.
     internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null) =>

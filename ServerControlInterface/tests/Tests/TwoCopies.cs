@@ -240,6 +240,39 @@ static class TwoCopies
             new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<CountdownMinutes>13</CountdownMinutes>", StringComparison.Ordinal)
             && beside.Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", beside));
 
+        // A plain settings file is replaced whole: the new one written beside it, flushed, and moved over it, so a save
+        // cut off (a full disk, a power cut) leaves the old one. A handle opened before the save still reads the old file.
+        var plainDir = NewDir();
+        var plainFile = SettingsIn(plainDir);
+        string held;
+        using (var old = new FileStream(plainFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            ((IHasPluginConfiguration)Alone(copyE, plainDir)).UpdateConfiguration(SettingsWith(copyE, 16));
+            held = new StreamReader(old).ReadToEnd();
+        }
+
+        var besidePlain = Directory.GetFiles(Path.GetDirectoryName(plainFile)!);
+        check("copies: a save replaces a plain settings file whole (a new file moved over it), and leaves nothing beside it",
+            held.Contains("<CountdownMinutes>9</CountdownMinutes>", StringComparison.Ordinal) && File.ReadAllText(plainFile).Contains("<CountdownMinutes>16</CountdownMinutes>", StringComparison.Ordinal)
+            && besidePlain.Length == 1, (held.Contains("<CountdownMinutes>16<", StringComparison.Ordinal) ? "written in place " : string.Empty) + string.Join(",", besidePlain.Select(Path.GetFileName)));
+
+        // A save that fails (here the settings path is a folder) puts back the settings that ran: what runs is what the
+        // file holds.
+        var failingDir = NewDir();
+        var failing = (IHasPluginConfiguration)Alone(copyE, failingDir);
+        Directory.CreateDirectory(Path.Combine(failingDir, "plugins", "configurations", "Jellyfin.Plugin.ServerControlInterface.xml"));
+        string? failed = null;
+        try
+        {
+            failing.UpdateConfiguration(SettingsWith(copyE, 17));
+        }
+        catch (Exception ex)
+        {
+            failed = ex.GetType().Name;
+        }
+
+        check("copies: a save that fails throws, and puts back the settings that ran", failed is not null && Countdown(failing.Configuration) == 5, $"{failed ?? "no error"}, {Countdown(failing.Configuration)} running");
+
         // A save keeps the settings file's mode (one made private stays private).
         if (!OperatingSystem.IsWindows())
         {
