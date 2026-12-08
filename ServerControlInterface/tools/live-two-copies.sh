@@ -13,6 +13,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 D=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}
 BASE=http://127.0.0.1:8096
+ID=cbf53e64-2d62-4883-9b0c-d1e8e0991e94 # the plugin's
+API="$BASE/Plugins/$ID/Configuration" # Jellyfin's settings API, as the settings page saves
 version=$(sed -n 's/^version: *"\(.*\)"/\1/p' ServerControlInterface/build.yaml)
 [ -n "$version" ] || { echo "couldn't read the version from ServerControlInterface/build.yaml"; exit 1; }
 newer="${version%.*}.$(( ${version##*.} + 1 ))"
@@ -57,7 +59,12 @@ XML
 FFMPEG=$(command -v ffmpeg || true)
 nohup "$D/server/jellyfin/jellyfin" --datadir "$D/data" --cachedir "$D/cache" --logdir "$D/log" \
     --webdir "$D/server/jellyfin/jellyfin-web" ${FFMPEG:+--ffmpeg "$FFMPEG"} > "$D/server.log" 2>&1 &
-up() { grep -q "Startup complete" "$D/server.log" 2>/dev/null && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
+# Up once Jellyfin has said "Startup complete" more times than given (none yet: 0) and answers.
+up() {
+    local n
+    n=$(grep -c "Startup complete" "$D/server.log" 2>/dev/null || true)
+    [ "${n:-0}" -gt "${1:-0}" ] && curl -fs -o /dev/null "$BASE/System/Info/Public"
+}
 for _ in $(seq 1 360); do up && break; sleep 0.5; done
 up || { echo "Jellyfin didn't start; see $D/server.log"; exit 1; }
 AUTH='MediaBrowser Client="live-two-copies", Device="container", DeviceId="sci-two-copies", Version="1.0"'
@@ -87,18 +94,17 @@ check "the page has one script tag" "$(is "$tags" 1)" "$tags"
 pages=$(curl -fs "$BASE/web/ConfigurationPages?enableInMainMenu=true" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Name"] for p in json.load(sys.stdin)))' || true)
 check "each page listed once" "$(is "$pages" "Server Control Interface,ServerControlSessions,ServerControlHealth,ServerControlLog")" "$pages"
 for u in ServerControlInterface/Maintenance ServerControlInterface/Status ServerControlInterface/Health ServerControlInterface/Sessions \
-    ServerControlInterface/Log/Files ServerControlInterface/sci.js "Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/Configuration" api-docs/openapi.json; do
+    ServerControlInterface/Log/Files ServerControlInterface/sci.js "Plugins/$ID/Configuration" api-docs/openapi.json; do
     code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/$u" -H "$H" || true)
     check "$u answers" "$(is "$code" 200)" "$code"
 done
 check "the settings file is as it was" "$(grep -q '<CountdownMinutes>9</CountdownMinutes>' "$settings" && echo true || echo false)" "$(head -c 300 "$settings")"
-countdown=$(curl -fs "$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/Configuration" -H "$H" | python3 -c 'import json, sys; print(json.load(sys.stdin)["CountdownMinutes"])' || true)
+countdown=$(curl -fs "$API" -H "$H" | python3 -c 'import json, sys; print(json.load(sys.stdin)["CountdownMinutes"])' || true)
 check "Jellyfin's settings API gives the file's settings" "$(is "$countdown" 9)" "$countdown"
 errors=$(grep -cE "InvalidCastException|AmbiguousMatchException" "$D/server.log" || true)
 check "no serializer or route errors in the log" "$(is "$errors" 0)" "$errors"
 
 # A save through Jellyfin's settings API, as the settings page saves: written through the link, in place, nothing beside.
-API="$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/Configuration"
 inode=$(stat -c %i "$elsewhere")
 saved=$(curl -fs "$API" -H "$H" | python3 -c 'import json, sys; c = json.load(sys.stdin); c["CountdownMinutes"] = 11; print(json.dumps(c))' |
     curl -s -o /dev/null -w '%{http_code}' -X POST "$API" -H "$H" -H 'Content-Type: application/json' -d @- || true)
@@ -111,14 +117,13 @@ check "nothing left beside the settings file" "$(is "$beside" 0)" "$beside"
 # What the warning says: the dashboard's Plugins page shows only the copy that runs (the first of the plugin's entries,
 # jellyfin-web's pluginInfo.ts:8-25), and the next start keeps the newer copy and deletes the older one's folder
 # (PluginManager.cs:812-850): a plain restart, nothing uninstalled.
-shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == "cbf53e642d6248839b0cd1e8e0991e94"))' || true)
+shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == "${ID//-/}"))' || true)
 check "the dashboard's first entry is the copy that runs (the older)" "$(is "${shown%%,*}" "$version")" "$shown"
 mark=$(wc -l < "$D/server.log")
 starts=$(grep -c "Startup complete" "$D/server.log" || true)
 curl -s -o /dev/null -X POST "$BASE/System/Restart" -H "$H" || true
-back() { [ "$(grep -c "Startup complete" "$D/server.log" || true)" -gt "$starts" ] && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
-for _ in $(seq 1 360); do back && break; sleep 0.5; done
-check "Jellyfin restarts (nothing uninstalled)" "$(back && echo true || echo false)" "see $D/server.log"
+for _ in $(seq 1 360); do up "$starts" && break; sleep 0.5; done
+check "Jellyfin restarts (nothing uninstalled)" "$(up "$starts" && echo true || echo false)" "see $D/server.log"
 after=$(tail -n +"$((mark + 1))" "$D/server.log")
 loaded=$(grep -c "Loaded plugin: Server Control Interface" <<<"$after" || true)
 check "after the restart one copy loads" "$(is "$loaded" 1)" "$loaded"
