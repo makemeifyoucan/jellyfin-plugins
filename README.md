@@ -98,8 +98,9 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    release notes to `artifacts/`. A release that changes a settings page or a device script is also checked live with
    every plugin installed (`./tools/live-server.sh`). Versions already listed are left alone. A listed version whose
    build has changed is only reported, as not released, when another version is new (a plugin changes after its
-   release until its next version is set); when none is, it stops and asks for a new version number. Run it once per version (packaging a new version
-   stamps the time, so a second run gives a new checksum), and commit `manifest.json` on the branch.
+   release until its next version is set); when none is, it stops and asks for a new version number. Run it once per
+   version (packaging a new version stamps the time, so a second run gives a new checksum), and commit `manifest.json`
+   on the branch.
 3. If `main` has moved, merge it into the branch and run `./build.sh` again: the new version must report `unchanged`,
    the same zip `manifest.json` lists.
 4. Open a pull request.

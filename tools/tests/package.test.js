@@ -52,8 +52,9 @@ function repository(plugins) {
 function run(root, args) {
     return spawnSync('python3', [path.join(root, 'tools', 'package.py'), ...args], { cwd: root, encoding: 'utf8' });
 }
-const versions = (root, name) => JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'))
-    .find(p => p.name === name)?.versions.map(v => v.version) ?? [];
+const listed = (root, name) => JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'))
+    .find(p => p.name === name)?.versions ?? [];
+const versions = (root, name) => listed(root, name).map(v => v.version);
 
 // ---- Which versions --manifest refuses
 
@@ -64,9 +65,9 @@ const versions = (root, name) => JSON.parse(fs.readFileSync(path.join(root, 'man
     const r = run(root, ['--manifest']);
     check('another plugin CHANGED: the release goes on, exit 0', r.status === 0, r.status + ' ' + r.stderr);
     check('another plugin CHANGED: the new version is listed', versions(root, 'Alpha').join() === '1.1.0.0', versions(root, 'Alpha'));
-    check('another plugin CHANGED: its listed version keeps its checksum',
-        JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')).find(p => p.name === 'Beta').versions[0].checksum === '0'.repeat(32));
-    check('another plugin CHANGED: said, as not released', /Beta 2\.0\.0\.0/.test(r.stdout + r.stderr) && /not released/i.test(r.stdout + r.stderr), r.stdout + r.stderr);
+    check('another plugin CHANGED: its listed version keeps its checksum', listed(root, 'Beta')[0].checksum === '0'.repeat(32));
+    const out = r.stdout + r.stderr;
+    check('another plugin CHANGED: said, as not released', /Beta 2\.0\.0\.0/.test(out) && /not released/i.test(out), out);
     check('another plugin CHANGED: the release to create is printed', /Release to create: alpha-1\.1\.0\.0/.test(r.stdout), r.stdout);
 }
 {
