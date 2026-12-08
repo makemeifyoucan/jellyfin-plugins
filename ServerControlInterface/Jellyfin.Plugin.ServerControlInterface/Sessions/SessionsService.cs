@@ -37,35 +37,27 @@ public sealed class SessionsService
         return Enum.GetValues<TranscodeReason>().Where(r => r != 0 && reasons.HasFlag(r)).Select(r => r.ToString()).ToList();
     }
 
-    /// <summary>Direct play, direct stream, repackaged, converting only the audio, or converting the video: from what the session reports.</summary>
+    /// <summary>What Jellyfin converts for a stream: "Transcode" (the video), "AudioTranscode" (only the audio), or null (nothing, or no report yet).</summary>
     /// <remarks>
     /// Jellyfin reports a part it doesn't copy as not direct, a part the file hasn't got too, with no codec then
     /// (<c>MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:347-363</c>, <c>ActualOutputVideoCodec</c> in
     /// <c>EncodingJobInfo.cs:420-454</c>): a song has no video to convert, as jellyfin-web's dashboard reads it
     /// (<c>src/components/playback/playMethodHelper.ts</c>). Only converting the video is heavy work.
     /// </remarks>
-    public static string How(PlayMethod? method, TranscodingInfo? t)
+    public static string? Conversion(TranscodingInfo? t) => t switch
     {
-        if (t is not null)
-        {
-            if (!t.IsVideoDirect && !string.IsNullOrEmpty(t.VideoCodec))
-            {
-                return "Transcode";
-            }
+        { IsVideoDirect: false, VideoCodec.Length: > 0 } => "Transcode",
+        { IsAudioDirect: false, AudioCodec.Length: > 0 } => "AudioTranscode",
+        _ => null
+    };
 
-            if (!t.IsAudioDirect && !string.IsNullOrEmpty(t.AudioCodec))
-            {
-                return "AudioTranscode";
-            }
-        }
-
-        return method switch
-        {
-            PlayMethod.Transcode => t is null ? "Transcode" : "Remux",
-            PlayMethod.DirectStream => "DirectStream",
-            _ => "DirectPlay"
-        };
-    }
+    /// <summary>Direct play, direct stream, repackaged, converting only the audio, or converting the video: from what the session reports.</summary>
+    public static string How(PlayMethod? method, TranscodingInfo? t) => Conversion(t) ?? method switch
+    {
+        PlayMethod.Transcode => t is null ? "Transcode" : "Remux",
+        PlayMethod.DirectStream => "DirectStream",
+        _ => "DirectPlay"
+    };
 
     public async Task<SessionsSnapshot> SnapshotAsync()
     {

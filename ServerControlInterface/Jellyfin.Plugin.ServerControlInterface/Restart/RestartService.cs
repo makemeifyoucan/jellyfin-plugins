@@ -38,7 +38,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private RestartPlan? _plan;
     private StopRecord? _asked;
     private RestartEntry? _unnoted;
-    private int _restarting;
+    private bool _restarting;
     private int _readyTaken;
 
     public RestartService(
@@ -139,11 +139,12 @@ public sealed class RestartService : IHostedService, IDisposable
     // Under the lock: the first to ask restarts, and the plan is done with.
     private bool TakeRestart(string? by, string how)
     {
-        if (Interlocked.Exchange(ref _restarting, 1) == 1)
+        if (_restarting)
         {
             return false;
         }
 
+        _restarting = true;
         _asked = new StopRecord { Kind = "restart", By = by, How = how };
         _plan = null;
         return true;
@@ -201,7 +202,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 Client = s.Client,
                 Title = Title(s),
                 Paused = s.PlayState?.IsPaused == true,
-                Transcoding = s.TranscodingInfo is not null && SessionsService.How(s.PlayState?.PlayMethod, s.TranscodingInfo) is "Transcode" or "AudioTranscode"
+                Transcoding = SessionsService.Conversion(s.TranscodingInfo) is not null
             }).ToList(),
             Tasks = _tasks.ScheduledTasks.Where(t => t.State == TaskState.Running)
                 .Select(t => new TaskLine { Name = t.Name, Progress = t.CurrentProgress }).ToList(),

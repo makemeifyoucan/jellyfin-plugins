@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Web;
@@ -29,6 +30,14 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
 
     // The script URL's ?v=: the plugin version, which only an update changes.
     private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+
+    // The plain, full body is needed to edit it. What the device asked for is answered on the edited page: its
+    // If-None-Match (SendEditedAsync), its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this
+    // one the same way (DogEar, Home Load Probe) has taken these off already: then the page goes to it plain and in full.
+    // A part of the unedited file would be no part of the edited page (Jellyfin's static files answer Range with a 206
+    // of the file): the whole page goes out, as RFC 9110 lets a server do. HEAD isn't edited (IsIndex): no Jellyfin
+    // client asks for the page that way.
+    private static readonly string[] AskedOfTheFile = { "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "If-Range" };
 
     private readonly ILogger<ScriptInjectionStartupFilter> _logger;
     private readonly MaintenanceService _maintenance;
@@ -128,22 +137,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     private async Task InjectAsync(HttpContext context, RequestDelegate next)
     {
         var maintenance = _maintenance.IsOn;
-
-        // The plain, full body is needed to edit it. What the device asked for is answered on the edited page: its
-        // If-None-Match below, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
-        // same way (DogEar, Home Load Probe) has taken these off already: then the page goes to it plain and in full.
-        var acceptEncoding = context.Request.Headers.AcceptEncoding;
-        var ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
-        context.Request.Headers.Remove("Accept-Encoding");
-        context.Request.Headers.Remove("If-None-Match");
-        context.Request.Headers.Remove("If-Modified-Since");
-
-        // A part of the unedited file would be no part of the edited page (Jellyfin's static files answer Range with a
-        // 206 of the file): the whole page goes out, as RFC 9110 lets a server do. HEAD isn't edited (IsIndex): no
-        // Jellyfin client asks for the page that way.
-        context.Request.Headers.Remove("Range");
-        context.Request.Headers.Remove("If-Range");
-
+        var (acceptEncoding, ifNoneMatch) = TakeAsked(context.Request);
         var original = context.Response.Body;
         var buffer = new MemoryStream();
         await using (buffer.ConfigureAwait(false))
@@ -163,23 +157,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
                 }
             }
 
-            byte[]? edited = null;
-            try
-            {
-                if (context.Response.StatusCode == StatusCodes.Status200OK
-                    && (context.Response.ContentType ?? string.Empty).Contains("text/html", StringComparison.OrdinalIgnoreCase)
-                    && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
-                {
-                    var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    edited = Encoding.UTF8.GetBytes(Inject(text, Version, Plugin.Config, maintenance));
-                }
-            }
-            catch (Exception ex)
-            {
-                // Only our own edit failed: the page goes out as Jellyfin made it.
-                _logger.LogError(ex, "Server Control Interface: failed to add its script to {Path}", context.Request.Path);
-            }
-
+            var edited = Edit(context, buffer, maintenance);
             if (edited is null)
             {
                 buffer.Position = 0;
@@ -187,28 +165,67 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
                 return;
             }
 
-            // Jellyfin's Cache-Control (no-cache) stays: devices ask on every load, and get a 304 while the page is the
-            // one they have.
-            var headers = context.Response.Headers;
-            var etag = EntityTag(edited);
-            headers.Remove("Last-Modified");
-            headers.Remove("Accept-Ranges"); // the unedited file's, from static files
-            headers.ETag = etag;
-            if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
-            {
-                headers.Append("Vary", "Accept-Encoding");
-            }
-
-            if (NoneMatchHas(ifNoneMatch, etag))
-            {
-                context.Response.StatusCode = StatusCodes.Status304NotModified;
-                context.Response.ContentLength = null;
-                context.Response.ContentType = null;
-                return;
-            }
-
-            context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
-            await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
+            await SendEditedAsync(context, original, edited, ifNoneMatch).ConfigureAwait(false);
         }
+    }
+
+    // Takes off what the device asked of the file on disk, and returns what is answered on the edited page.
+    private static (StringValues AcceptEncoding, string IfNoneMatch) TakeAsked(HttpRequest request)
+    {
+        var asked = (request.Headers.AcceptEncoding, request.Headers.IfNoneMatch.ToString());
+        foreach (var name in AskedOfTheFile)
+        {
+            request.Headers.Remove(name);
+        }
+
+        return asked;
+    }
+
+    // The page edited, or null when it isn't Jellyfin's plain HTML or our own edit failed: it then goes out as Jellyfin
+    // made it.
+    private byte[]? Edit(HttpContext context, MemoryStream buffer, bool maintenance)
+    {
+        try
+        {
+            if (context.Response.StatusCode == StatusCodes.Status200OK
+                && (context.Response.ContentType ?? string.Empty).Contains("text/html", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
+            {
+                var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+                return Encoding.UTF8.GetBytes(Inject(text, Version, Plugin.Config, maintenance));
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Server Control Interface: failed to add its script to {Path}", context.Request.Path);
+        }
+
+        return null;
+    }
+
+    private static async Task SendEditedAsync(HttpContext context, Stream original, byte[] edited, string ifNoneMatch)
+    {
+        // Jellyfin's Cache-Control (no-cache) stays: devices ask on every load, and get a 304 while the page is the
+        // one they have.
+        var headers = context.Response.Headers;
+        var etag = EntityTag(edited);
+        headers.Remove("Last-Modified");
+        headers.Remove("Accept-Ranges"); // the unedited file's, from static files
+        headers.ETag = etag;
+        if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
+        {
+            headers.Append("Vary", "Accept-Encoding");
+        }
+
+        if (NoneMatchHas(ifNoneMatch, etag))
+        {
+            context.Response.StatusCode = StatusCodes.Status304NotModified;
+            context.Response.ContentLength = null;
+            context.Response.ContentType = null;
+            return;
+        }
+
+        context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
+        await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
     }
 }

@@ -107,13 +107,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 // copy that runs (one card per plugin, the first: jellyfin-web's pluginInfo.ts:8-25), so keeping the
                 // older version is done by hand.
                 var own = OwnVersion();
-                var ownNewer = own >= running!.Version;
+                var (newer, folder) = own >= running!.Version ? (own, Path.GetDirectoryName(AssemblyFilePath)) : (running.Version, running.Path);
                 _logger.LogWarning(
                     "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. At its next start Jellyfin deletes the older copy and runs {Newer} alone. To keep the older version instead, stop Jellyfin and delete the newer copy's folder ({Folder}) before it starts again: the dashboard's Plugins page shows only the copy that runs",
                     own,
                     running.Version,
-                    ownNewer ? own : running.Version,
-                    ownNewer ? Path.GetDirectoryName(AssemblyFilePath) : running.Path);
+                    newer,
+                    folder);
             }
 
             return current;
