@@ -30,8 +30,16 @@ const waitFor = async (cond, ms = 3000) => {
 };
 // A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
-// A page the browser hides (a locked phone, a tab in the background): document.hidden as hidden() says, from now on.
-const hidePage = (doc, hidden = () => true) => Object.defineProperty(doc, 'hidden', { get: hidden, configurable: true });
+// A page the browser hides (a locked phone, a tab in the background) or shows again: document.hidden and visibilityState
+// from now on, and the visibilitychange event a browser fires when they change.
+const setHidden = (doc, hidden) => {
+    const was = doc.hidden;
+    Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
+    Object.defineProperty(doc, 'visibilityState', { get: () => (hidden ? 'hidden' : 'visible'), configurable: true });
+    if (was !== hidden) {
+        doc.dispatchEvent(new doc.defaultView.Event('visibilitychange'));
+    }
+};
 
 // ---- fake library: one big m4b with embedded chapters, one multi-file book
 const single = {
@@ -979,8 +987,8 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, doc } = await setup('#/home');
         await wait(1100);
-        let hidden = true, asked = 0;
-        hidePage(doc, () => hidden);
+        let asked = 0;
+        setHidden(doc, true);
         // What the timer asks for first (start()'s user check), and its watchFavorites (detailButtons' lookup needs a
         // detail page).
         const userId = w.ApiClient.getCurrentUserId, qsa = doc.querySelectorAll;
@@ -993,7 +1001,7 @@ function jellyfinBar(w, pm, player) {
         };
         await wait(1200);
         check('hidden page, nothing playing: the 1 s timer does nothing', asked === 0, asked);
-        hidden = false;
+        setHidden(doc, false);
         await waitFor(() => asked > 0, 1500);
         check('shown again: the timer runs again', asked > 0, asked);
         w.close();
@@ -1004,7 +1012,7 @@ function jellyfinBar(w, pm, player) {
     {
         let asks = 0; // for the settings; the first is refused
         const { w, doc } = await setup('#/home', { __before: d => {
-            hidePage(d);
+            setHidden(d, true);
             const api = d.defaultView.ApiClient, getJSON = api.getJSON;
             api.getJSON = url => (/Client\/Config/.test(url) && !asks++ ? Promise.reject(Object.assign(new Error('503'), { status: 503 })) : getJSON(url));
         } });
@@ -2020,13 +2028,10 @@ function jellyfinBar(w, pm, player) {
         const playing = (item, seconds, checkIn = 'report ' + ++reportsThere) => {
             session = { NowPlayingItem: { Id: item }, LastPlaybackCheckIn: checkIn, PlayState: { PositionTicks: seconds * TICKS, IsPaused: false } };
         };
-        const away = { isLocalPlayer: false, id: 'remoteplayer', getPlayerState: () => session }, here = { isLocalPlayer: true }, cast = { isLocalPlayer: false, id: 'chromecast' };
-        let current = away;
-        // jellyfin-web's playbackManager controlling another device (its cast menu): its current player is that one. As
-        // it gives them: a session's commands come from the server, Chromecast's are its own.
-        pm.getCurrentPlayer = () => current;
-        pm.getPlayerInfo = () => current === away ? { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey', 'SendString', 'DisplayMessage'] }
-            : current === cast ? { id: 'Chromecast', name: 'Chromecast', supportedCommands: ['VolumeUp', 'SetVolume', 'SetRepeatMode'] } : { id: 'local', name: 'My device' };
+        const away = { isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', getPlayerState: () => session }, cast = { isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' };
+        // jellyfin-web's playbackManager controlling another device (its cast menu): its current player is that one, with
+        // the device as its target. As it gives them: a session's commands come from the server, Chromecast's are its own.
+        pm.setActivePlayer(away, { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey', 'SendString', 'DisplayMessage'] });
         const plays = recordPlays(pm);
         const realNow = w.Date.now.bind(w.Date);
         let shift = 0;
@@ -2194,11 +2199,11 @@ function jellyfinBar(w, pm, player) {
         await wait(1100);
         check('cast: nothing playing there in Jellyfin\'s data for 10 s: stopped', paused() && !q('.abp-remote'));
         // Back to this device in Jellyfin's cast menu.
-        current = here;
+        pm.setActivePlayer('localplayer');
         await wait(1100);
         check('cast: back to this device, a goodbye there', sent().pop().op === 'bye');
         // A Chromecast can't take SendKey: nothing is sent to it, and Jellyfin's remote page stays.
-        current = cast;
+        pm.setActivePlayer(cast, { id: 'Chromecast', name: 'Chromecast', supportedCommands: ['VolumeUp', 'SetVolume', 'SetRepeatMode'] });
         await wait(1100);
         check('cast: no hello to a device that can\'t take one (Chromecast)', !calls.some(c => c.path === 'Sessions/Chromecast/Command'));
         w.close();
@@ -2373,9 +2378,8 @@ function jellyfinBar(w, pm, player) {
         const clock = setInterval(() => { if (B.hub.item() && !a.paused && !a.seeking) { B.media.advance(a, 0.1); } }, 100);
         await openQueue(B.w);
         const A = await setup('#/home', Object.assign({}, CRED_ROUTES, { __api: linked('devA', 'sessA') }));
-        const away = { isLocalPlayer: false, id: 'remoteplayer', getPlayerState: () => ({}) };
-        A.pm.getCurrentPlayer = () => away;
-        A.pm.getPlayerInfo = () => ({ id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey'] });
+        const away = { isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', getPlayerState: () => ({}) };
+        A.pm.setActivePlayer(away, { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey'] });
         A.q = sel => A.doc.querySelector('.abp-player ' + sel);
         A.paused = () => /play_circle_filled/.test(A.q('[data-act="play"] .material-icons').className);
         A.sent = () => castSent(A.calls, 'sessB');
@@ -2473,11 +2477,48 @@ function jellyfinBar(w, pm, player) {
     // telling this browser's other pages each 2 s that it controls the playing device (so they don't say bye to it)
     {
         const { A, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
-        hidePage(A.doc);
+        setHidden(A.doc, true);
         const hiddenAt = Date.now(), told = () => Number(A.w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
         await waitFor(() => told() > 0, 4000);
         check('cast, both ends: the device that controls, hidden, still tells its other pages', told() > 0, told());
         close();
+    }
+
+    // ---------------- ... the device that controls, nothing playing here nor there (no DogEar answers there), its page
+    // hidden: it goes on telling this browser's other pages that it controls that device
+    {
+        const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', getPlayerState: () => ({}) },
+            { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey'] });
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        setHidden(doc, true);
+        const hiddenAt = Date.now(), told = () => Number(w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
+        await waitFor(() => told() > 0, 4000);
+        check('cast: the device that controls, hidden, nothing playing here nor there: still tells its other pages', told() > 0, told());
+        w.close();
+    }
+
+    // jellyfin-web's session player (another device this page controls, as its cast menu sets it), with what the server
+    // last sent of that device (state()), and that device as its target.
+    const sessionPlayer = (state = () => ({})) => ({ isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', getPlayerState: state });
+    const sessionTarget = id => ({ id, name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey'] });
+
+    // ---------------- ... Jellyfin's data on the device controlled, naming that session (as the server sends it): a book
+    // playing there that DogEar hasn't reported gets a hello again, 8 s on
+    {
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const session = { Id: 'sessC', NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessC'));
+        const hellos = () => castSent(calls, 'sessC').filter(m => m.op === 'hello').length;
+        await waitFor(() => hellos() === 1, 1500);
+        await wait(1100);
+        shift += 9000;
+        await waitFor(() => hellos() === 2, 1500);
+        check('cast: Jellyfin\'s data naming the device controlled: a book playing there that DogEar hasn\'t reported, hello again', hellos() === 2, hellos());
+        w.close();
     }
 
     // ---------------- ... on the playing device, the end credits in a file of their own: a seek there (the Next of the
