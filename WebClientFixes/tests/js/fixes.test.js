@@ -7850,6 +7850,17 @@ async function speedChanges(fixes, opts = {}) {
         return Object.assign(s, { player, first, change, seen });
     }
     test('stream-early', async check => {
+        // A fix failing on a player as pluginManager registers it (here a player whose id can't be read): the player as
+        // Jellyfin has it, nothing thrown, the failure listed.
+        const s = await setup(['stream-early'], { events: jellyfinEvents() });
+        const ev = s.w.Events, pluginManager = {};
+        ev.on(pluginManager, 'registered', (e, plugin) => { plugin.isLocalPlayer = true; });
+        const player = { get id() { throw new Error('no id'); } };
+        const threw = throws(() => ev.trigger(pluginManager, 'registered', [player]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stream-early: a fix failing on a player as it is registered: Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && failed.includes('could not hook a player registering: no id'), threw + ' ' + failed.join(' | '));
+    });
+    test('stream-early', async check => {
         const runs = await Promise.all(['f=stream-early', 'f=&c=stream-early', 'f=&w=stream-early', 'f='].map(f => earlyChange(f)));
         const [fixed, asked, watched, off] = runs;
         check('stream-early: the first stream put back over a change that plays: the change made the player\'s stream again, before Jellyfin\'s listeners', [fixed, asked].every(t => t.player.streamInfo === t.change && t.seen[0] === t.change),

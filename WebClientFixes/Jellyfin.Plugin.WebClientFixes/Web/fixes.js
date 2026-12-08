@@ -926,9 +926,7 @@
     function onEachPlayer(fn) {
         onTrigger('registered', function (obj, args, dispatch) {
             var result = dispatch();
-            try {
-                fn(args && args[0]);
-            } catch (e) { /* as Jellyfin has it */ }
+            attempt('a player registering', fn, [args && args[0]]); // failing, the player as Jellyfin has it
             return result;
         });
         onPlayerStart(fn);
