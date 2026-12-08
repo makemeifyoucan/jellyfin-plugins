@@ -80,20 +80,33 @@ A conversation that runs several agents at the same time (one fix each, say) giv
 ## Changing a plugin's code
 
 Every plugin's conversation changes its code this way. A plugin's own `CLAUDE.md`, in its folder, adds only what is its
-own: its tools and their commands, its files' layout.
+own: its tools and their commands, its files' layout, how to run its tests on another version, how its code splits into
+lanes, its budgets (*Scripts every device loads*, below), and which of its parts take an `xhigh` review. Shared files
+(`build.sh`, `tools/`, the root docs) are changed only by the All plugins conversation, or when the user asks, on a
+branch with no plugin code; the same commit kinds and test rules apply, and a moved shell script is proven by reading,
+with the commit saying so.
 
 **One kind of change per commit:**
 - **Reorganize:** where code sits, comments, unused usings, layout. Nothing else, and proven (below) rather than read.
+  Rewording comments (a cited Jellyfin file and line included) goes in a reorganize of its own, which
+  `.git-blame-ignore-revs` doesn't list: the tool can't tell a reworded comment from a rewrapped one.
 - **Simplify:** the same behaviour from different code: the test that pins the path down goes first (below), and still
-  passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite.
-- **Fix:** the steps below. **Feature:** a plan first, then as a fix.
-- **Review fixes:** one commit for a review's findings. A new behaviour the review leads to gets a commit of its own.
+  passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite. Read `/simplify`'s edits
+  before committing them: undo each that changes behaviour, or take it as a fix with its test; a bug found while
+  simplifying is a fix too, in a commit of its own.
+- **Fix:** the steps below. **Feature:** a plan the user agrees to, then fix steps 3–7, its tests in its commit.
+- **Review fixes:** one commit for a review's findings. Each finding that changes behaviour comes with a test that fails
+  on the reviewed code (a fake's new model of jellyfin-web goes in the same commit), or, where no test can show it, the
+  probe that did, named in the message. A new behaviour the review leads to gets a commit of its own.
 - **Release:** version and changelog, then the manifest, as README *Releasing* says.
 - **Tests ahead of the change:** a test that passes on the old code (pinning a path before a simplify, a guard, a check
   of behaviour a change must keep) goes first, in a commit of its own; a fix's test, which fails on the old code, goes
-  in the fix's commit.
+  in the fix's commit. Where the suites already pin a path (breaking it on the old code fails a test), the simplify's
+  message names those tests instead.
 - The commit message says why, what was checked live (alone; with every plugin before a release) and what still needs
-  a device.
+  a device. A review commit names its level and the range reviewed (`/code-review xhigh, 8209802~1..4b2589f`); a
+  simplify commit names its range. A reorganize keeps every suite's pass count, and so does a simplify unless its
+  message says which tests it merged or split.
 
 **A fix:**
 1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
@@ -103,15 +116,16 @@ own: its tools and their commands, its files' layout.
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
-5. **Run the live check alone,** and say in the commit what it covered.
+5. **Run the live check alone** (per fix, or once for the batch: *When to do what*, below), and say what it covered.
 6. **Record it:** the ledger entry, a `release` item in Plugin TODOs, a `device` item for what only a device can show,
    and the other plugin's copy when the bug hits both (above).
 7. **Search for the same mistake elsewhere** in your plugin (the same call, pattern or assumption), and fix those too or
    say why they are fine. Do the same after a review finding.
 
-**Proving a reorganization:** by a tool, not by reading the diff. `tools/check-moves.sh --plugin <Folder> <base>
-[<head>]` (no `<head>`: the working tree) checks every changed file it can, and lists every other changed file in the
-repository as not checked (CSS, HTML, project files, tests' C#, README): read those.
+**Proving a reorganization:** by a tool, not by reading the diff (reorganizations checked by reading have hidden real
+changes). `tools/check-moves.sh --plugin <Folder> <base> [<head>]` (no `<head>`: the working tree) checks every changed
+file it can, and lists every other changed file in the repository as not checked (CSS, HTML, project files, tests' C#,
+README): read those.
 - Any script (`tools/check-moves.js`), tests included: in every scope (the program, an immediately-called function or
   arrow function, a function's body) the same statements, token for token, in the same order; a renamed script is
   checked against its old name. Function declarations may move within their scope (they hoist); `var` initializers,
@@ -120,20 +134,24 @@ repository as not checked (CSS, HTML, project files, tests' C#, README): read th
   each compared whole (attributes, signature, body), so a member can move but nothing inside it can; an enum's body and
   a record's parameters keep their order; a type declared in one file keeps its serialized member order (JSON and XML
   follow it); static initializers keep their order, and none names a static field, property or method from another file
-  of a partial type. It relies on four spaces a level and stops on a string literal that spans lines.
-- `--dll`, when only usings, comments or layout changed: both versions built from `git archive` copies without a PDB
-  (`-p:DebugType=none`) must give a byte-identical DLL (moving members changes it). The builds load the CPU: run it
-  through the lock. The shipped DLL can't show this: it carries its PDB's id, which changes with any edit, so after any
-  edit `build.sh` reports the released version `CHANGED`.
+  of a partial type. It relies on four spaces a level, and can't check a plugin with a string literal that spans lines
+  (exit 2): then read the C# and name it in the commit. `--dll` can show that only usings, comments or layout changed
+  (both versions built without a PDB, byte for byte; run it through the lock).
+- What the tool rejects isn't a reorganization: a changed or moved statement, or a new helper, makes it a simplify. A
+  script split into a new file is reported as new: read it, name it in the commit, and `/code-review` it at `medium`.
 - The root `.git-blame-ignore-revs` lists a commit only when `tools/check-moves.sh --plugin <Folder> <commit>^ <commit>`
   says OK with nothing not checked, or its comment there names the files that were read, under a `# <Plugin>:
   <subject>` comment. It hides the whole commit from `git blame`; for a file split off from another, `git blame -C -C`
   follows the lines.
-- Then build, run the suites and the live check alone once, on the finished stack.
+- Then build and run the suites alone on the finished stack, with the same pass counts; the live check alone only when
+  a file the tool didn't check is a page or a device script.
 
 **Organization and readability:**
-- One concern per section, and a long file opens with a map of its sections, kept in step with the headers. Not one
-  concern per file: Web Client Fixes ships one script on purpose, so each device makes a single cached request.
+- One concern per section. A script over 500 lines opens with a map of its sections, kept in step with the headers; a
+  section over 300 lines gets sub-section headers the map lists. Not one concern per file: Web Client Fixes ships one
+  script on purpose, so each device makes a single cached request.
+- A function over 80 lines (other than a closure that holds sections), and a test file whose order has drifted from its
+  code's sections, are put right by a simplify the next time that code changes: the tool can't prove either.
 - A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
 - C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
   exception).
@@ -143,13 +161,49 @@ repository as not checked (CSS, HTML, project files, tests' C#, README): read th
   unneeded: build again until none is left.
 - After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.
 
+**Scripts every device loads:** a script a plugin adds to Jellyfin's web page is loaded and run on every page load by
+every phone, TV, browser and app that opens Jellyfin, whether or not anyone uses its feature, so:
+- In every such script, each shared function it wraps (jellyfin-web's, such as `Events.trigger` and playbackManager's,
+  or the browser's, such as `fetch` and `XMLHttpRequest`) is wrapped once, through one wrapper with a table of
+  handlers. Code that runs on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is
+  off or the page isn't its own, and reads no layout (`getBoundingClientRect`, `offsetParent`, `getComputedStyle`)
+  before that; a timer that runs all the time does nothing while the page is hidden.
+- A device script over 500 lines also has budgets a test enforces: its size as devices get it (compressed), which every
+  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live. A
+  smaller script (Home Load Probe's) needs no budgets. Raise a budget, or add a wrap to the list, only on purpose, and
+  say why in the commit.
+
+Server code that runs on every request returns after one switch or path check when its feature is off.
+
 **When to do what:**
-- **Every change:** build your plugin alone (`./build.sh --plugin <Folder>`); the live check alone when a page or a
-  device script changed.
-- **Every batch of fixes:** `/simplify`, then `/code-review`, on the batch's diff (simplify first, so the review sees
-  the final code). Another round only when the last one found more than nits.
-- **Reorganize** only while no other agent is working on the plugin's code: a reorganization conflicts with every
-  parallel edit to the same file. After a large rewrite, reorganize, simplify and review the whole plugin.
+- **Every change:** build your plugin alone (`./build.sh --plugin <Folder>`).
+- **The live check alone,** when a page or a device script changed: per fix, or once per batch on the stacked result
+  before pushing, with what it covered in the pull request text.
+- **Every batch** (the commits since the last review round: a few fixes, a feature, a rewrite), before its pull request
+  and at the latest before the version commit: `/simplify` on the batch's diff, tests and tools included, then
+  `/code-review` on the same diff with the simplify's commits in, so it reads the final code. A review follows every
+  simplify, a test-only one too: simplifies meant to change nothing have shipped bugs that only the review after them
+  caught. A batch of under 50 changed lines (`git diff --shortstat`, added plus removed) skips `/simplify`. No release
+  without a review of all it ships.
+- **The review's level:** `high`; `xhigh` for a new or changed wrapper of a jellyfin-web or browser function (not a
+  handler added to a wrapper's table), the playback path, the shape of stored data, server code that runs on every
+  request, code that runs before jellyfin-web's own scripts, and a plugin's first release; `medium` for a batch of
+  tests, tools or docs alone; `max` only when the user asks. Apply the findings yourself, not with `--fix`: confirm
+  each one (a test that fails, or a probe), and name any you skip and why.
+- **Another round** of `/code-review`, on the batch with its review fixes, while the last round found a bug (a test
+  that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user.
+- **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
+  lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines, and when
+  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, also
+  reorganize what is due and simplify the whole plugin.
+- **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
+  300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
+  plugin's first release, a batch of more than 1,000 lines (above). A reorganize is a batch of its own, right after a
+  review round, so the next batch's diff starts after it. Only once every lane's work is stacked on your branch and no
+  other open branch changes the same files (`git fetch`, then `git diff --stat origin/main...<branch> -- <files>` for
+  each branch in `git branch -r --no-merged origin/main`): a reorganization conflicts with every parallel edit to them.
+  Never between a version commit and its manifest. A reorganization the tool passes with nothing not checked needs no
+  `/code-review`.
 
 ## The cloud environment
 
