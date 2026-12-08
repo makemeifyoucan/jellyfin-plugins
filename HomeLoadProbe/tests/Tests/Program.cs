@@ -281,7 +281,7 @@ using (var copiesHttp = new HttpClient())
         var bothSamplesText = await bothSamples.Content.ReadAsStringAsync();
         Check("copies: a report is kept beside the earlier samples, and the results list both " + name,
             report.StatusCode == HttpStatusCode.NoContent && bothSamples.StatusCode == HttpStatusCode.OK
-            && bothSamplesText.Contains("\"earlier\"", StringComparison.Ordinal) && bothSamplesText.Contains(homeDone.ToString(), StringComparison.Ordinal), report.StatusCode + " " + bothSamples.StatusCode + " " + bothSamplesText);
+            && bothSamplesText.Contains("\"earlier\"", StringComparison.Ordinal) && bothSamplesText.Contains("\"homeDone\":" + homeDone + "}", StringComparison.Ordinal), report.StatusCode + " " + bothSamples.StatusCode + " " + bothSamplesText);
         // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
         var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
             .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("HomeLoadProbe/", StringComparison.Ordinal)).ToList();
@@ -291,7 +291,7 @@ using (var copiesHttp = new HttpClient())
         await bothApp.DisposeAsync();
         var keptSamples = File.ReadAllText(samplesFile);
         Check("copies: samples.json has both samples after the server ran with both (no copy wrote over the other's) " + name,
-            keptSamples.Contains("\"earlier\"", StringComparison.Ordinal) && keptSamples.Contains(homeDone.ToString(), StringComparison.Ordinal), keptSamples);
+            keptSamples.Contains("\"earlier\"", StringComparison.Ordinal) && keptSamples.Contains("\"homeDone\":" + homeDone + "}", StringComparison.Ordinal), keptSamples);
         Check("copies: the settings file as it was after the server ran with both " + name, File.ReadAllText(settingsFile) == settingsSaved && ConfigIn(copyA) == "True,50" && jellyfinSerializer.Uses == 0);
     }
 

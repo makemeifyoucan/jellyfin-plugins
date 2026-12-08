@@ -15,12 +15,11 @@ plugin such as DogEar.
 4. Reload the web client. In the Android app, close it from the recent apps screen and open it again.
 
 An update waits for a restart of Jellyfin, as every plugin's does. Installing an older version over a newer one makes
-Jellyfin 12.4 load both copies at every start until one is removed: the newer copy stands aside (the server log says so)
-and the older one runs, with the settings and measurements as they were. Dashboard › Plugins then shows and uninstalls
-only the older copy, the one that runs: to keep the newer version, uninstall it there; to keep the older one, stop
-Jellyfin and delete the newer copy's folder (`plugins/Home Load Probe_<newer version>`, as the server log names it).
-Then start Jellyfin again. Versions up to 1.0.4.0 can't stand aside: with two of them loaded, every request to the
-server fails until one is removed.
+Jellyfin 12.4 load both copies at the next start: the newer copy stands aside (the server log says so) and the older one
+runs, with the settings and measurements as they were. At the restart after that, Jellyfin deletes the older copy and
+runs the newer one alone. To keep the older version, stop Jellyfin before that and delete the newer copy's folder
+(`plugins/Home Load Probe_<newer version>`, which the server log names), then start it. Versions up to 1.0.4.0 can't
+stand aside: with two of them loaded, every request to the server fails until Jellyfin restarts.
 
 ## Use
 

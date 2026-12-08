@@ -23,8 +23,10 @@ namespace Jellyfin.Plugin.HomeLoadProbe;
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts; an install while it
 /// runs waits for a restart. Installing an older version over a newer one, though, loads both at the next start:
 /// Jellyfin marks the newer one superseded (Emby.Server.Implementations/Plugins/PluginManager.cs:943-961), keeps its
-/// folder because of that, and then marks it active again since nothing newer is installed (PluginManager.cs:679-694).
-/// Both copies' middleware, controllers and pages are then in the one server. The copy Jellyfin's plugin manager gives
+/// folder because of that, and then marks it active again since nothing newer is installed (PluginManager.cs:679-694),
+/// saved to its manifest as the plugin is created (PluginManager.cs:635-652). Both copies' middleware, controllers and
+/// pages are then in the one server, for that start only: the restart after it keeps the newest active copy and
+/// deletes the older one's folder (PluginManager.cs:830-850; seen live). The copy Jellyfin's plugin manager gives
 /// for <see cref="PluginGuid"/> (the settings page and its API use it; PluginManager.cs:310, the first with an instance)
 /// is the one that acts; the other stands aside (<see cref="StandsAside"/>): <see cref="Config"/> gives it the probe switched off, so its
 /// page edit passes every page on untouched, its controller answers nothing (<see cref="Api.CurrentCopyAttribute"/>),
@@ -71,6 +73,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         _plugins = pluginManager;
         _logger = logger;
+        // Never throws: a copy whose constructor throws gets no instance (PluginManager.cs:658-672), and with no instance it
+        // would act beside the copy that runs (StandsAside is false), its routes clashing with that copy's.
         Configuration = LoadSettings(); // before Jellyfin can ask for them: it never reads them itself
         Instance = this;
     }
@@ -113,7 +117,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
                 _logger.LogWarning(
-                    "Home Load Probe {Version} stands aside: Jellyfin runs Home Load Probe {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed. The dashboard's Plugins page shows and uninstalls only the copy that runs: to keep this version, uninstall that one there; to keep the other, delete this copy's folder ({Folder}) while Jellyfin is stopped. Then restart Jellyfin",
+                    "Home Load Probe {Version} stands aside: Jellyfin runs Home Load Probe {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. At its next restart Jellyfin deletes the older copy and runs this one alone. To keep the older version instead, delete this copy's folder ({Folder}) while Jellyfin is stopped, before it starts again",
                     Version,
                     running!.Version,
                     Path.GetDirectoryName(AssemblyFilePath));
@@ -164,7 +168,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         };
     }
 
-    /// <summary>Takes new settings (the settings page's save): set and saved in one turn, so the file holds what runs.</summary>
+    /// <summary>Takes new settings (the settings page's save): set and saved in one turn, so two saves at once can't leave the server on one and the file on the other.</summary>
     /// <param name="configuration">The new settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
