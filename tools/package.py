@@ -175,8 +175,11 @@ def main():
             print('manifest.json: no new versions')
     if refused and new:
         # Another plugin's code changes after its release until it sets its next version (CLAUDE.md, Releasing): this run
-        # releases the new versions, and that plugin's listed version stays as it is.
-        print('Not released, changed since its release (expected until its next version is set):\n  ' + '\n  '.join(refused))
+        # releases the new versions, and that plugin's listed version stays as it is. Which plugins the run means to
+        # release isn't known, so a bump forgotten beside another plugin's new version lands here too: on stderr, last.
+        print('WARNING: not released, changed since its release (expected until its next version is set; if one of these '
+              'was meant for this release, bump its version). Its zip in artifacts/ is not the published one:\n  '
+              + '\n  '.join(refused), file=sys.stderr)
     elif refused:
         # Nothing is new, so the change was meant for release: a version not bumped.
         print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)

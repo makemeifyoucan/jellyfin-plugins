@@ -31,13 +31,13 @@
        deps.json lists. A test suite that references a sibling plugin only when its DLL exists (-p:DogEarDll=none with
        build.sh's plugin-alone runs) then kept the old list: the next build together compiled against DogEar, copied
        its DLL beside the tests, and crashed loading it. The references are written to a file that changes only when
-       they do, which the target takes as an input. -->
+       they do (a conditional ProjectReference too), which the target takes as an input. -->
   <Target Name="_ReferencesAsDepsInput" BeforeTargets="GenerateBuildDependencyFile" Condition="'$(GenerateDependencyFile)' == 'true'">
     <PropertyGroup>
       <_ReferencesCache>$(IntermediateOutputPath)$(MSBuildProjectName).references.cache</_ReferencesCache>
     </PropertyGroup>
-    <WriteLinesToFile File="$(_ReferencesCache)" Lines="@(Reference->'%(Identity)|%(HintPath)')" Overwrite="true"
-                      WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_ReferencesCache)" Lines="@(Reference->'%(Identity)|%(HintPath)');@(ProjectReference)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
     <PropertyGroup>
       <MSBuildAllProjects>$(MSBuildAllProjects);$(_ReferencesCache)</MSBuildAllProjects>
     </PropertyGroup>

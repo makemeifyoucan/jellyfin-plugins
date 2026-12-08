@@ -66,8 +66,7 @@ const versions = (root, name) => listed(root, name).map(v => v.version);
     check('another plugin CHANGED: the release goes on, exit 0', r.status === 0, r.status + ' ' + r.stderr);
     check('another plugin CHANGED: the new version is listed', versions(root, 'Alpha').join() === '1.1.0.0', versions(root, 'Alpha'));
     check('another plugin CHANGED: its listed version keeps its checksum', listed(root, 'Beta')[0].checksum === '0'.repeat(32));
-    const out = r.stdout + r.stderr;
-    check('another plugin CHANGED: said, as not released', /Beta 2\.0\.0\.0/.test(out) && /not released/i.test(out), out);
+    check('another plugin CHANGED: a warning on stderr, as not released', /^WARNING: not released/m.test(r.stderr) && /Beta 2\.0\.0\.0/.test(r.stderr), r.stderr);
     check('another plugin CHANGED: the release to create is printed', /Release to create: alpha-1\.1\.0\.0/.test(r.stdout), r.stdout);
 }
 {

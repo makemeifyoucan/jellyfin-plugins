@@ -97,7 +97,7 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    runs every test (the side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its
    release notes to `artifacts/`. A release that changes a settings page or a device script is also checked live with
    every plugin installed (`./tools/live-server.sh`). Versions already listed are left alone. A listed version whose
-   build has changed is only reported, as not released, when another version is new (a plugin changes after its
+   build has changed gets a warning, as not released, when another version is new (a plugin changes after its
    release until its next version is set); when none is, it stops and asks for a new version number. Run it once per
    version (packaging a new version stamps the time, so a second run gives a new checksum), and commit `manifest.json`
    on the branch.
