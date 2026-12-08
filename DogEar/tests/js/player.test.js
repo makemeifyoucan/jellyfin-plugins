@@ -7,7 +7,8 @@ const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
 
-const SRC = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/player.js'), 'utf8');
+// DOGEAR_WEB=<folder>: the scripts of another version, to see a new test fail on the code before its fix.
+const SRC = fs.readFileSync(path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web'), 'player.js'), 'utf8');
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
 const S = TICKS;
