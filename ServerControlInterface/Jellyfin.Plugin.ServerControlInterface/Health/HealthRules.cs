@@ -192,13 +192,14 @@ public static partial class HealthRules
 
     /// <summary>
     /// Of the log folder's files, the ones that cover the last 24 hours, newest first: for each day, the newest part of
-    /// its log. A day's log is log_yyyyMMdd.log, and once that is full Jellyfin's logging goes on in log_yyyyMMdd_001.log,
-    /// _002 and so on (logging.default.json: rollOnFileSizeLimit, at 100 MB), so the newest part holds the day's latest
-    /// entries.
+    /// its log and the one before it. A day's log is log_yyyyMMdd.log, and once that is full Jellyfin's logging goes on in
+    /// log_yyyyMMdd_001.log, _002 and so on (logging.default.json: rollOnFileSizeLimit, at 100 MB), so the newest part
+    /// holds the day's latest entries; right after a roll it holds almost none, and the part before holds the errors
+    /// written just before.
     /// </summary>
     public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc)
     {
-        var newest = new Dictionary<string, (int Part, string Name)>(StringComparer.Ordinal);
+        var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
         foreach (var name in names)
         {
             var m = LogFileName().Match(name);
@@ -209,15 +210,17 @@ public static partial class HealthRules
 
             var day = m.Groups["day"].Value;
             var part = m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0;
-            if (!newest.TryGetValue(day, out var seen) || part > seen.Part)
+            if (!parts.TryGetValue(day, out var list))
             {
-                newest[day] = (part, name);
+                parts[day] = list = new List<(int Part, string Name)>();
             }
+
+            list.Add((part, name));
         }
 
         // The file's date is the server's local date: today, yesterday, and tomorrow for a server ahead of UTC.
         return new[] { 1, 0, -1 }.Select(d => nowUtc.AddDays(d).ToString("yyyyMMdd", CultureInfo.InvariantCulture))
-            .Where(newest.ContainsKey).Select(day => newest[day].Name).ToList();
+            .Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
     }
 
     [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]

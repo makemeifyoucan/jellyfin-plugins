@@ -22,6 +22,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.System;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -100,21 +101,34 @@ static class Services
         check("plugins: Jellyfin's plugin list changing as it is read doesn't fail the Restart dialog's snapshot or the health check",
             snapshotError is null && healthError is null, $"{snapshotError} | {healthError}");
 
-        // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load.
+        // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load: not while
+        // it can't be read (noted then, "none failed" would stay in the history for good), and once it can.
         var history = Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
         Directory.CreateDirectory(history);
         File.WriteAllText(Path.Combine(history, "history.json"), "[]");
-        var restart = Restart(paths, changing, true);
+        var list = new ChangingList(new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned }));
+        var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
         await restart.StartAsync(CancellationToken.None);
+        for (var waited = 0; waited < 5000 && list.Reads < 3; waited += 50)
+        {
+            await Task.Delay(50); // its first tick reads the list, three tries
+        }
+
+        await Task.Delay(200); // and would note the start straight after
+        var notedWhileChanging = restart.History.Entries.Count;
+        var readyWhileChanging = restart.ReadyUtc;
+        list.Changing = false;
         for (var waited = 0; waited < 5000 && restart.History.Entries.Count == 0; waited += 50)
         {
-            await Task.Delay(50); // its first tick notes this start
+            await Task.Delay(50); // the next tick notes it
         }
 
         await restart.StopAsync(CancellationToken.None);
         restart.Dispose();
-        check("plugins: a start is noted in the history while Jellyfin's plugin list changes as it is read",
-            restart.History.Entries.SingleOrDefault() is { Kind: "unexpected" }, string.Join(",", restart.History.Entries.Select(e => e.Kind)));
+        var noted = restart.History.Entries.SingleOrDefault();
+        check("plugins: a start isn't noted while Jellyfin's plugin list changes as it is read (\"none failed\" would stay in the history), and is noted with the plugin that failed once the list reads",
+            notedWhileChanging == 0 && readyWhileChanging is null && noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0",
+            $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => e.Kind + " " + string.Join(",", e.FailedPlugins)))}");
     }
 
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)
@@ -142,17 +156,21 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
-        // A day's log rolled over at 100 MB: the errors in its newest part.
+        // A day's log rolled over at 100 MB: the errors in its newest part, and in the part before (right after the roll,
+        // the errors written just before it).
         var logs = Path.Combine(root, "log");
         Directory.CreateDirectory(logs);
         var now = DateTime.UtcNow;
-        string Error(DateTime at, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [ERR] [12] Some.Source: {message}\n";
+        string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
         var day = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "In the full part"));
-        File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-1), "In the newest part"));
+        File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "ERR", "In the full part"));
+        File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-2), "FTL", "Just before the roll"));
+        File.WriteAllText(Path.Combine(logs, $"log_{day}_002.log"), Error(now.AddMinutes(-1), "ERR", "In the newest part"));
         var rolled = await Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage).CheckAsync();
-        check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"),
-            string.Join(" | ", rolled.LogErrors.Select(g => g.Message)));
+        var rolledErrors = string.Join(" | ", rolled.LogErrors.Select(g => g.Message));
+        check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"), rolledErrors);
+        check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
+            rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
     }
 
     // The controllers as an API key calls them (Jellyfin names it ""), from a page that went away at once (the request's
@@ -285,21 +303,24 @@ static class Services
     };
 }
 
-// Jellyfin's plugin list as an install changes it while it is read: reading it throws, as List<T>'s enumerator does.
-sealed class ChangingList : IReadOnlyList<LocalPlugin>
+// Jellyfin's plugin list as an install changes it while it is read: while Changing, reading it throws, as List<T>'s
+// enumerator does; then it reads as the plugins given. Reads counts the times it was read.
+sealed class ChangingList(params LocalPlugin[] plugins) : IReadOnlyList<LocalPlugin>
 {
-    public int Count => 1;
+    private int _reads;
 
-    public LocalPlugin this[int index] => throw Changed();
+    public volatile bool Changing = true;
+
+    public int Reads => Volatile.Read(ref _reads);
+
+    public int Count => plugins.Length;
+
+    public LocalPlugin this[int index] => Changing ? throw Changed() : plugins[index];
 
     public IEnumerator<LocalPlugin> GetEnumerator()
     {
-        if (Count > 0)
-        {
-            throw Changed();
-        }
-
-        yield break;
+        Interlocked.Increment(ref _reads);
+        return Changing ? throw Changed() : ((IEnumerable<LocalPlugin>)plugins).GetEnumerator();
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

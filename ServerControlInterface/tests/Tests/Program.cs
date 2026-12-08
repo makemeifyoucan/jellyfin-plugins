@@ -286,8 +286,8 @@ Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == 
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
-Check("log: files, tomorrow to yesterday, each day's newest part (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB)",
-    string.Join(",", HealthRules.LogFiles(logFolder, t0)) == "log_20261208.log,log_20261207_002.log,log_20261206_001.log" && HealthRules.LogFiles(Array.Empty<string>(), t0).Count == 0,
+Check("log: files, tomorrow to yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && HealthRules.LogFiles(Array.Empty<string>(), t0).Count == 0,
     string.Join(",", HealthRules.LogFiles(logFolder, t0)));
 
 // ---------------- Health: findings
@@ -327,6 +327,16 @@ Check("maint: the reports that end playback are open (the stream stopped, its co
     MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped") && MaintenanceRules.AlwaysOpen("delete", "/videos/activeencodings")
     && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Progress") && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Playing/Stopped")
     && !MaintenanceRules.AlwaysOpen("GET", "/Videos/ActiveEncodings"));
+Check("maint: the old stop reports older clients send are open (DELETE PlayingItems/{itemId} and Users/{userId}/PlayingItems/{itemId}, a slash at the end too); their start and progress reports aren't",
+    MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems/abc") && MaintenanceRules.AlwaysOpen("delete", "/users/7d1e2c5a9b8f4e3d8c7b6a5f4e3d2c1b/playingitems/abc/")
+    && !MaintenanceRules.AlwaysOpen("POST", "/PlayingItems/abc") && !MaintenanceRules.AlwaysOpen("POST", "/Users/u/PlayingItems/abc") && !MaintenanceRules.AlwaysOpen("POST", "/PlayingItems/abc/Progress")
+    && !MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems/abc/Progress") && !MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems") && !MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems//")
+    && !MaintenanceRules.AlwaysOpen("DELETE", "/Users//PlayingItems/abc") && !MaintenanceRules.AlwaysOpen("DELETE", "/Users/u/PlayingItems/abc//") && !MaintenanceRules.AlwaysOpen("DELETE", "/Items/u/PlayingItems/abc")
+    && !MaintenanceRules.AlwaysOpen("DELETE", "/Users/u/PlayedItems/abc") && !MaintenanceRules.AlwaysOpen("DELETE", "/x/PlayingItems/abc/y"));
+Check("maint: the named routes that stay open take a slash at the end too, as Jellyfin's routing does (a stop report sent so isn't refused); two aren't one",
+    MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped/") && MaintenanceRules.AlwaysOpen("DELETE", "/Videos/ActiveEncodings/") && MaintenanceRules.AlwaysOpen("POST", "/Sessions/Logout/")
+    && MaintenanceRules.AlwaysOpen("GET", "/System/Info/") && MaintenanceRules.AlwaysOpen("GET", "/Users/Me/") && MaintenanceRules.AlwaysOpen("GET", "/System/Info/Public/")
+    && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped//") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Playing/Stopped/"));
 Check("maint: sign-in found", MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName") && MaintenanceRules.IsSignIn("post", "/users/authenticatebyname") && !MaintenanceRules.IsSignIn("GET", "/Users/AuthenticateByName"));
 var someUser = Guid.NewGuid();
 Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any form of id) and with a slash at the end found; not another path",

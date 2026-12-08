@@ -53,13 +53,22 @@ static class MaintenanceGate
                 _ => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })
             };
         });
-        var admin = new User("admin", "provider", "reset");
-        admin.SetPermission(PermissionKind.IsAdministrator, true);
+        // Viewers named 1234, true and false, and an administrator named 4321, for names sent as a number, true or false.
+        var admin = Administrator("admin");
         var viewer = new User("viewer", "provider", "reset");
+        User[] everyone = [admin, viewer, Administrator("4321"), new("1234", "provider", "reset"), new("true", "provider", "reset"), new("false", "provider", "reset")];
+        // As Jellyfin's UserManager, the empty id and a blank name throw (noted: the gate shouldn't ask).
+        var blankLookups = 0;
+        object Blank()
+        {
+            Interlocked.Increment(ref blankLookups);
+            throw new ArgumentException("Guid can't be empty, or invalid username");
+        }
+
         var users = Fake<IUserManager>.Of((m, args) => m.Name switch
         {
-            nameof(IUserManager.GetUserByName) => (string?)args![0] switch { "admin" => admin, "viewer" => viewer, _ => null },
-            nameof(IUserManager.GetUserById) => new[] { admin, viewer }.FirstOrDefault(u => u.Id == (Guid)args![0]!),
+            nameof(IUserManager.GetUserByName) => string.IsNullOrWhiteSpace((string?)args![0]) ? Blank() : everyone.FirstOrDefault(u => u.Username == (string)args[0]!),
+            nameof(IUserManager.GetUserById) => (Guid)args![0]! == Guid.Empty ? Blank() : everyone.FirstOrDefault(u => u.Id == (Guid)args[0]!),
             _ => null
         });
         // One viewer playing on the device that will finish its item when maintenance mode is turned on with "finish".
@@ -87,7 +96,7 @@ static class MaintenanceGate
             await GateChecks(check, maintenance, baseUrl, () => lookups);
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, () => lookups, thrown, caught);
-            await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id);
+            await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, () => blankLookups);
             await maintenance.TurnOffAsync("admin", Guid.Empty);
             await ModeChecks(check, maintenance, http, baseUrl);
         }
@@ -189,7 +198,7 @@ static class MaintenanceGate
     }
 
     // On ("now"): sign-ins, as Jellyfin reads them.
-    private static async Task SignInChecks(Action<string, bool, string?> check, HttpClient http, string baseUrl, Guid viewerId, Guid adminId)
+    private static async Task SignInChecks(Action<string, bool, string?> check, HttpClient http, string baseUrl, Guid viewerId, Guid adminId, Func<int> blankLookups)
     {
         Task<HttpResponseMessage> Post(string path, HttpContent? body = null) => Request(http, HttpMethod.Post, baseUrl + path, body: body);
         StringContent Json(string json, Encoding? encoding = null) => new(json, encoding ?? Encoding.UTF8, "application/json");
@@ -210,6 +219,24 @@ static class MaintenanceGate
         var notJson = await Post("/Users/AuthenticateByName", Json("Username=viewer"));
         check("gate: a sign-in whose body the gate can't read (UTF-16, which Jellyfin reads; not JSON) gets a plain 403, not let by unread",
             SignInRefused(utf16) && SignInRefused(notJson), $"{Seen(utf16)} {Seen(notJson)}");
+
+        // Jellyfin reads a name that isn't a string as its text (its JsonStringConverter), and fails on an object or array.
+        var number = await Post("/Users/AuthenticateByName", Json("{\"Username\":1234,\"Pw\":\"x\"}"));
+        var yes = await Post("/Users/AuthenticateByName", Json("{\"Username\":true,\"Pw\":\"x\"}"));
+        var no = await Post("/Users/AuthenticateByName", Json("{\"username\":false,\"Pw\":\"x\"}"));
+        var adminNumber = await Post("/Users/AuthenticateByName", Json("{\"Username\":\"viewer\",\"Username\":4321,\"Pw\":\"x\"}"));
+        check("gate: a name sent as a number, true or false is read as Jellyfin reads it, as its text: viewers named 1234, true and false get a plain 403; an administrator named 4321 goes by",
+            SignInRefused(number) && SignInRefused(yes) && SignInRefused(no) && LetBy(adminNumber), $"{Seen(number)} {Seen(yes)} {Seen(no)} {Seen(adminNumber)}");
+        var nested = await Post("/Users/AuthenticateByName", Json("{\"Username\":{\"Name\":\"viewer\"},\"Pw\":\"x\"}"));
+        var listed = await Post("/Users/AuthenticateByName", Json("{\"Username\":[\"viewer\"],\"Username\":\"admin\",\"Pw\":\"x\"}"));
+        var nulled = await Post("/Users/AuthenticateByName", Json("{\"Username\":\"viewer\",\"Username\":null,\"Pw\":\"x\"}"));
+        check("gate: a name that is an object or an array (Jellyfin's binding fails on those) gets a plain 403; null, the last, is no name: let by (Jellyfin refuses a sign-in without one)",
+            SignInRefused(nested) && SignInRefused(listed) && LetBy(nulled), $"{Seen(nested)} {Seen(listed)} {Seen(nulled)}");
+
+        var emptyId = await Post($"/Users/{Guid.Empty}/Authenticate?pw=x");
+        var blank = await Post("/Users/AuthenticateByName", Json("{\"Username\":\"  \",\"Pw\":\"x\"}"));
+        check("gate: a sign-in by the empty id, or with a blank name, goes by as nobody's without asking Jellyfin's user manager (which throws on them: the gate's check failed, with an error in the log each time)",
+            LetBy(emptyId) && LetBy(blank) && blankLookups() == 0, $"{Seen(emptyId)} {Seen(blank)} lookups that threw={blankLookups()}");
     }
 
     // Changed while on, it keeps the mode it came on with: "now" doesn't start letting the device playing finish, and
@@ -278,6 +305,13 @@ static class MaintenanceGate
         }
 
         return http.SendAsync(req);
+    }
+
+    private static User Administrator(string name)
+    {
+        var user = new User(name, "provider", "reset");
+        user.SetPermission(PermissionKind.IsAdministrator, true);
+        return user;
     }
 
     private static bool LetBy(HttpResponseMessage r) => r.StatusCode == HttpStatusCode.NotFound && !r.Headers.Contains(MaintenanceStartupFilter.MarkHeader);

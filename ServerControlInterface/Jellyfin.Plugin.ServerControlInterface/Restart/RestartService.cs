@@ -165,7 +165,8 @@ public sealed class RestartService : IHostedService, IDisposable
     /// <summary>What is happening on the server, for the Restart dialog and the settings page.</summary>
     public ServerSnapshot Snapshot()
     {
-        var plugins = Plugin.Installed(_plugins);
+        // A list that can't be read for now (an install changing it) shows no plugins until the next look.
+        var plugins = Plugin.Installed(_plugins) ?? Array.Empty<LocalPlugin>();
         return new ServerSnapshot
         {
             BootId = BootId,
@@ -252,8 +253,15 @@ public sealed class RestartService : IHostedService, IDisposable
         }
     }
 
+    // Not until Jellyfin's plugin list can be read: noted while an install changes it, the start would keep "no plugin
+    // failed" in the history for good. ReadyUtc stays null meanwhile, so the next tick tries again.
     private void OnReady()
     {
+        if (Plugin.Installed(_plugins) is not { } plugins)
+        {
+            return;
+        }
+
         ReadyUtc = DateTime.UtcNow;
         var stop = History.TakeStopping();
         if (stop is null && !History.Existed)
@@ -271,7 +279,7 @@ public sealed class RestartService : IHostedService, IDisposable
             Kind = stop?.Kind ?? "unexpected",
             By = stop?.By,
             How = stop?.How,
-            FailedPlugins = Plugin.Installed(_plugins).Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList()
+            FailedPlugins = plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList()
         });
     }
 

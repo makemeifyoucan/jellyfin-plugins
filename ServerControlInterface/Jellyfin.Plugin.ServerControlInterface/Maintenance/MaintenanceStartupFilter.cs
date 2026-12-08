@@ -167,23 +167,26 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
 
     // An administrator's sign-in passes, and one Jellyfin finds no user for (it answers that itself); anyone else's is
     // refused. So is a body this can't read: Jellyfin's model binding reads more than this does (UTF-16 too), and a body
-    // let by unread would let any sign-in by.
+    // let by unread would let any sign-in by. The empty id and a blank name are nobody: Jellyfin's lookups throw on them
+    // (Jellyfin.Server.Implementations/Users/UserManager.cs:125 and :156), and so does its sign-in.
     private static async Task<bool> SignInPassesAsync(HttpContext context, string path)
     {
         var users = context.RequestServices.GetRequiredService<IUserManager>();
         if (MaintenanceRules.SignInUserId(path) is { } id)
         {
-            return AdministratorOrNobody(users.GetUserById(id));
+            return id == Guid.Empty || AdministratorOrNobody(users.GetUserById(id));
         }
 
         var (read, name) = await UserNameAsync(context.Request).ConfigureAwait(false);
-        return read && AdministratorOrNobody(string.IsNullOrEmpty(name) ? null : users.GetUserByName(name));
+        return read && (string.IsNullOrWhiteSpace(name) || AdministratorOrNobody(users.GetUserByName(name)));
     }
 
     private static bool AdministratorOrNobody(User? user) => user is null || MaintenanceService.IsAdministrator(user);
 
-    // The name in a sign-in's body as Jellyfin's model binding reads it: of several "Username" keys (in any case) the
-    // last, and none when that isn't a string. Not read: a body that isn't a JSON object in UTF-8.
+    // The name in a sign-in's body as Jellyfin reads it: of several "Username" keys (in any case) the last; a number,
+    // true or false as its text, as its JsonDefaults' JsonStringConverter reads any token that isn't a string
+    // (src/Jellyfin.Extensions/Json/Converters/JsonStringConverter.cs:16); null as none. Not read: a body that isn't a
+    // JSON object in UTF-8, or a name that is an object or an array (Jellyfin's binding fails on those).
     private static async Task<(bool Read, string? Name)> UserNameAsync(HttpRequest request)
     {
         request.EnableBuffering();
@@ -200,7 +203,20 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
             {
                 if (p.Name.Equals("Username", StringComparison.OrdinalIgnoreCase))
                 {
-                    name = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null;
+                    switch (p.Value.ValueKind)
+                    {
+                        case JsonValueKind.String:
+                            name = p.Value.GetString();
+                            break;
+                        case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False:
+                            name = p.Value.GetRawText();
+                            break;
+                        case JsonValueKind.Null:
+                            name = null;
+                            break;
+                        default:
+                            return (false, null);
+                    }
                 }
             }
 

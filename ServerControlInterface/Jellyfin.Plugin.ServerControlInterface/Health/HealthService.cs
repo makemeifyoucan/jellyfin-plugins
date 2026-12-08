@@ -280,7 +280,8 @@ public sealed class HealthService
         }
 
         report.LogErrors = await Task.Run(() => ReadLog(now)).ConfigureAwait(false);
-        var plugins = Plugin.Installed(_plugins).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
+        // A list that can't be read for now (an install changing it) shows no plugins until the next look.
+        var plugins = (Plugin.Installed(_plugins) ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);

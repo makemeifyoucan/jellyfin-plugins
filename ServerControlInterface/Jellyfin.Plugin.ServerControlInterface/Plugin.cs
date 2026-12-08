@@ -142,11 +142,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     /// <summary>
-    /// A copy of Jellyfin's plugin list, or an empty one while the list keeps changing as it is read. Jellyfin's plugin
-    /// manager hands out its own plain list (PluginManager.Plugins), which an install or removal changes while other
-    /// threads read it: reading it then throws ("Collection was modified"). Pure, for tests.
+    /// A copy of Jellyfin's plugin list, or null while the list keeps changing as it is read (not an empty list: what
+    /// is stored must not take it for "no plugins"). Jellyfin's plugin manager hands out its own plain list
+    /// (PluginManager.Plugins), which an install or removal changes while other threads read it: reading it then
+    /// throws ("Collection was modified"). Pure, for tests.
     /// </summary>
-    public static IReadOnlyList<LocalPlugin> Installed(IPluginManager plugins)
+    public static IReadOnlyList<LocalPlugin>? Installed(IPluginManager plugins)
     {
         for (var tries = 0; tries < 3; tries++)
         {
@@ -167,7 +168,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             }
         }
 
-        return Array.Empty<LocalPlugin>();
+        return null;
     }
 
     /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>

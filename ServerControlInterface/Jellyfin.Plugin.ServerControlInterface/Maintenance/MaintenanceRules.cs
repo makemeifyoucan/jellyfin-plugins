@@ -77,20 +77,36 @@ public static class MaintenanceRules
     /// (Jellyfin lets System/Info past parental schedules for the same reason), so a page loaded during maintenance
     /// would come back signed out. And the reports that end playback (the stream stopped, its conversion stopped):
     /// refused after "now" stops a viewer, they would leave Jellyfin showing the stream for minutes (the Restart dialog
-    /// listing it, an idle restart waiting on it) and its conversion running on.
+    /// listing it, an idle restart waiting on it) and its conversion running on. Older clients report the stop on the
+    /// routes Jellyfin 12.4 still keeps for them (PlaystateController's OnPlaybackStopped). Jellyfin's routing takes
+    /// each named route with a slash at the end too.
     /// </summary>
     public static bool AlwaysOpen(string method, string relativePath)
     {
         var p = relativePath;
-        return p == "/" || p.Equals("/web", StringComparison.OrdinalIgnoreCase)
+        if (p == "/" || p.Equals("/web", StringComparison.OrdinalIgnoreCase)
             || p.StartsWith("/web/", StringComparison.OrdinalIgnoreCase)
             || p.StartsWith("/ServerControlInterface/", StringComparison.OrdinalIgnoreCase)
-            || p.StartsWith("/Branding/", StringComparison.OrdinalIgnoreCase)
-            || p.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase)
+            || p.StartsWith("/Branding/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        p = WithoutEndSlash(p);
+        return p.Equals("/System/Info/Public", StringComparison.OrdinalIgnoreCase)
             || p.Equals("/System/Ping", StringComparison.OrdinalIgnoreCase)
             || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && (p.Equals("/Sessions/Logout", StringComparison.OrdinalIgnoreCase) || p.Equals("/Sessions/Playing/Stopped", StringComparison.OrdinalIgnoreCase)))
-            || (method.Equals("DELETE", StringComparison.OrdinalIgnoreCase) && p.Equals("/Videos/ActiveEncodings", StringComparison.OrdinalIgnoreCase))
+            || (method.Equals("DELETE", StringComparison.OrdinalIgnoreCase) && (p.Equals("/Videos/ActiveEncodings", StringComparison.OrdinalIgnoreCase) || IsOldStop(p)))
             || (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && (p.Equals("/System/Info", StringComparison.OrdinalIgnoreCase) || p.Equals("/Users/Me", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    // The old stop report's two routes, each id one path segment: /PlayingItems/{itemId} and
+    // /Users/{userId}/PlayingItems/{itemId} (Jellyfin.Api/Controllers/PlaystateController.cs:445 and :490).
+    private static bool IsOldStop(string path)
+    {
+        var s = path.Split('/');
+        return (s.Length == 3 || (s.Length == 5 && s[1].Equals("Users", StringComparison.OrdinalIgnoreCase)))
+            && s[0].Length == 0 && s[^2].Equals("PlayingItems", StringComparison.OrdinalIgnoreCase) && s.Skip(1).All(part => part.Length > 0);
     }
 
     /// <summary>
