@@ -182,6 +182,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   click before Jellyfin's handler, and holds restart requests. During a restart it asks `Ping` once a second, and at
   once when the tab comes back to the front.
 - With both the dialog and the card off, nothing is added to the page.
+- The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
+  an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
 - **Two copies at once.** Installing an older version over a newer one makes Jellyfin 12.4 load both at every start. The
   copy Jellyfin's plugin manager gives (the older) does the work; the other stands aside: it passes every request on,
   starts no timers, writes no file and offers no page or API, and says once in the server's log which copies are

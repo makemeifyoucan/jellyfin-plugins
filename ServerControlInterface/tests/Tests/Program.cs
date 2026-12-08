@@ -315,6 +315,7 @@ Check("atomic file: written, its folder made, replaced; a failed move throws and
     string.Join(",", Directory.GetFiles(atomicDir, "*", SearchOption.AllDirectories)));
 Directory.Delete(atomicDir, true);
 
+await IndexPage.Run(Check);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");

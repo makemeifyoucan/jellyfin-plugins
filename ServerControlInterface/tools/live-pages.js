@@ -10,6 +10,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
+const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 
@@ -86,9 +88,36 @@ async function signIn(page) {
     await page.waitForTimeout(800);
 }
 
+// index.html as a browser asks for it (Node's fetch would decompress it out of sight): status, headers, the page.
+function getPage(headers) {
+    return new Promise((resolve, reject) => {
+        http.get(SERVER + '/web/', { headers }, res => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks);
+                const coding = res.headers['content-encoding'] || '';
+                const body = coding === 'br' ? zlib.brotliDecompressSync(raw) : coding === 'gzip' ? zlib.gunzipSync(raw) : raw;
+                resolve({ status: res.statusCode, headers: res.headers, raw, page: body.toString('utf8') });
+            });
+        }).on('error', reject);
+    });
+}
+
 (async () => {
     fs.mkdirSync(out, { recursive: true });
     const { token, media, socket, received } = await setUp();
+
+    // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
+    const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
+    const etag = br.headers.etag || '';
+    check('page: Brotli, with the script, a weak sci- ETag and Vary', br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
+        && /^W\/"sci-[0-9a-f]{16}"$/.test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
+    check(`page: ${br.raw.length} bytes sent for ${Buffer.byteLength(br.page)}`, br.raw.length * 3 < Buffer.byteLength(br.page));
+    const reload = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd', 'If-None-Match': etag });
+    check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
+    const gz = await getPage({ 'Accept-Encoding': 'gzip' });
+    check('page: gzip for a device without Brotli, the same page and ETag', gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
     const browser = await chromium.launch();
     try {
         for (const [device, options] of DEVICES) {
