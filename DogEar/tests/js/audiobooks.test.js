@@ -967,6 +967,28 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a hidden page (a locked phone, a tab in the background), nothing playing: the 1 s timer does nothing
+    // (root CLAUDE.md, "Scripts every device loads"), and starts again once the page shows
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        let hidden = true, asked = 0;
+        Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
+        const qsa = doc.querySelectorAll;
+        doc.querySelectorAll = function (sel) {
+            if (/favoritesTab|mainDetailButtons/.test(sel)) {
+                asked++; // the timer's watchFavorites and detailButtons
+            }
+            return qsa.apply(this, arguments);
+        };
+        await wait(2200);
+        check('hidden page, nothing playing: the 1 s timer does nothing', asked === 0, asked);
+        hidden = false;
+        await wait(1200);
+        check('shown again: the timer runs again', asked > 0, asked);
+        w.close();
+    }
+
     // ---------------- a page hidden from its start (the Android app opened in the background), its first ask for the
     // settings refused: they are asked for again, and a book played there (Play from another device) is followed
     {
