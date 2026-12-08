@@ -60,8 +60,9 @@
  * setCurrentPlayerInternal announces it: never for DogEar's own setting of _currentPlayer, which leaves the target
  * held, nor to a player whose target is the one held; setActivePlayer('localplayer') with none current, or another
  * device's, clears it. Another device (jellyfin-web's cast menu, autocast.js) is made current with setActivePlayer or
- * trySetActivePlayer (a turn later), given its player (an object with isLocalPlayer false) and its target ({id,
- * deviceName, supportedCommands}); getPlayerInfo gives them back as
+ * trySetActivePlayer (a turn later), given its player (an object with isLocalPlayer false, or the name of one in
+ * options.remotePlayers, as autocast.js and the cast menu give it) and its target ({id, deviceName, supportedCommands});
+ * getPlayerInfo gives them back as
  * jellyfin-web does. Only those, getCurrentPlayer and the events: the rest of this fake works on its one local player.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
@@ -82,7 +83,7 @@
  * RunTimeTicks, Container, AudioCodec, IsRemote, SupportsTranscoding}.
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
  * rejected play(); default 100), library (id → item, for play({ids}) and what queue translates), episodes and folders
- * (above).
+ * (above), remotePlayers (other devices' players, by name, for trySetActivePlayer and setActivePlayer).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
  * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
  * failed inside playInternal, swallowed: {itemId, error}), streamInfos (every one given to
@@ -622,26 +623,41 @@ function makePlaybackManager(window, player, options) {
         }
     }
     // jellyfin-web's (playbackmanager.js 796-857): 'localplayer' with a local player current does nothing; with none, or
-    // another device's, no player is current (and no target is held). Another device's player becomes current with its
+    // another device's, no player is current (and no target is held); trySetActivePlayer('localplayer') does nothing.
+    // A player, or its name among options.remotePlayers (none by that name: 'null player'), becomes current with its
     // target: at once with setActivePlayer, a turn later with trySetActivePlayer (its pairing: a session's resolves at
-    // once; autocast.js and the cast menu use it).
+    // once; autocast.js and the cast menu use it, with the player's name). A local player needs no target given.
+    const isLocalName = p => p === 'localplayer' || p.name === 'localplayer';
+    const named = p => {
+        const found = typeof p === 'string' ? (options.remotePlayers || []).find(r => r.name === p) : p;
+        if (!found) {
+            throw new Error('null player');
+        }
+        return found;
+    };
+    const targetOf = (p, info) => {
+        if (!info && !p.isLocalPlayer) {
+            throw new Error('targetInfo cannot be null');
+        }
+        return info;
+    };
     pm.setActivePlayer = function (p, info) {
-        if (p === 'localplayer') {
+        if (isLocalName(p)) {
             if (!(current && current.isLocalPlayer)) {
                 setCurrent(null);
             }
             return;
         }
-        if (!p || !info) {
-            throw new Error(p ? 'targetInfo cannot be null' : 'null player');
-        }
-        setCurrent(p, info);
+        p = named(p);
+        setCurrent(p, targetOf(p, info));
     };
     pm.trySetActivePlayer = function (p, info) {
-        if (!p) {
-            throw new Error('null player');
+        if (isLocalName(p)) {
+            return;
         }
-        window.Promise.resolve().then(() => setCurrent(p, info));
+        p = named(p);
+        void info.id; // jellyfin-web reads the target's id at once (a missing target throws)
+        window.Promise.resolve().then(() => setCurrent(p, targetOf(p, info)));
     };
     // The current player's name with its target's id, device and commands (a local player's target is itself).
     pm.getPlayerInfo = function () {

@@ -1001,23 +1001,23 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, doc } = await setup('#/home');
         await wait(1100);
-        let asked = 0;
+        let asked = 0, favorites = 0;
         setHidden(doc, true);
-        // What the timer asks for first (start()'s user check), and its watchFavorites (detailButtons' lookup needs a
-        // detail page).
+        // What the timer asks for first (start()'s user check, which the page's showing asks for too), and its
+        // watchFavorites, which only the timer and a DOM change ask for (detailButtons' lookup needs a detail page).
         const userId = w.ApiClient.getCurrentUserId, qsa = doc.querySelectorAll;
         w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
         doc.querySelectorAll = function (sel) {
             if (/favoritesTab/.test(sel)) {
-                asked++;
+                favorites++;
             }
             return qsa.apply(this, arguments);
         };
         await wait(1200);
-        check('hidden page, nothing playing: the 1 s timer does nothing', asked === 0, asked);
+        check('hidden page, nothing playing: the 1 s timer does nothing', asked === 0 && favorites === 0, asked + ' ' + favorites);
         setHidden(doc, false);
-        await waitFor(() => asked > 0, 1500);
-        check('shown again: the timer runs again', asked > 0, asked);
+        await waitFor(() => favorites > 0, 1500);
+        check('shown again: the timer runs again', favorites > 0, favorites);
         w.close();
     }
 
@@ -1046,6 +1046,30 @@ function jellyfinBar(w, pm, player) {
         check('hidden from its start, settings refused once, a book playing before they come: followed once they do', before === 1 && config.asks === 2 && bar() === 'Open the audiobook player', before + ' ' + config.asks + ' ' + bar());
         w.close();
     }
+    {
+        // The same, with an error from Jellyfin's player as they come (another script's wrapper of getCurrentPlayer
+        // failing once, say): the book is still followed.
+        let asks = 0, answered = false, threw = false;
+        const { w, doc, pm } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url)
+                : ++asks === 1 ? REFUSED() : getJSON(url).then(conf => { answered = true; return conf; }));
+        } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const getCurrentPlayer = pm.getCurrentPlayer;
+        pm.getCurrentPlayer = function () {
+            if (answered && !threw) {
+                threw = true;
+                throw new Error('a wrapper failed');
+            }
+            return getCurrentPlayer.apply(this, arguments);
+        };
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        check('... an error from Jellyfin\'s player as the settings come: the book is still followed', threw && bar() === 'Open the audiobook player', threw + ' ' + bar());
+        w.close();
+    }
 
     // ---------------- ... the settings refused every time: asked again after 1, 2, 4 s ..., not each second, and at once
     // when the page shows
@@ -1058,6 +1082,33 @@ function jellyfinBar(w, pm, player) {
         await turns();
         check('settings refused every time, the page hidden: asked again less and less often (at most 3 asks in 4.5 s)', hiddenAsks <= 3, hiddenAsks);
         check('settings refused every time: asked again at once when the page shows', config.asks === hiddenAsks + 1, config.asks - hiddenAsks);
+        w.close();
+    }
+    {
+        // On a page that stays shown, where DogEar is seen missing: asked again each second.
+        let asks = 0;
+        const { w } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    asks++;
+                    return REFUSED();
+                }
+                return getJSON(url);
+            };
+        } });
+        await wait(4200);
+        check('settings refused every time, the page shown: asked again each second (at least 4 asks in 4 s)', asks >= 4, asks);
+        w.close();
+    }
+    {
+        // A hidden page whose clock is set back an hour just after a refusal: no wait outlasts its backoff.
+        const config = refusingConfig();
+        const { w } = await setup('#/home', { __before: config.before });
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 3600000;
+        await waitFor(() => config.asks === 2, 2500);
+        check('settings refused, the clock set back an hour, the page hidden: asked again', config.asks === 2, config.asks);
         w.close();
     }
 
@@ -2615,13 +2666,13 @@ function jellyfinBar(w, pm, player) {
 
     // ---------------- ... from one device to another: Jellyfin's session player still holds the first one's data until
     // the server reports the new one (sessionPlayer/plugin.js), which isn't the new device's: the book playing on the first
-    // isn't taken for one playing on the second (a hello for it, 8 s on); the second's own data is
+    // isn't taken for one playing on the second (a hello for it, 8 s on; the second's own data is read: the test above)
     {
         const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
         const realNow = w.Date.now.bind(w.Date);
         let shift = 0;
         w.Date.now = () => realNow() + shift;
-        let session = { Id: 'sessB', NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        const session = { Id: 'sessB', NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
         const away = sessionPlayer(() => session);
         pm.setActivePlayer(away, sessionTarget('sessB'));
         await waitFor(() => hellosTo(calls, 'sessB') === 1, 1500);
@@ -2631,6 +2682,32 @@ function jellyfinBar(w, pm, player) {
         shift += 9000;
         await wait(1300);
         check('cast: another device\'s data, still held after a switch, isn\'t the new device\'s (no hello for its book)', hellos() === 1, hellos());
+        w.close();
+    }
+
+    // ---------------- an error at Jellyfin's change of player (another script's wrapper of getPlayerInfo failing, say)
+    // stays out of jellyfin-web's start of playback (its later handlers still run), and is still reported, a turn later
+    {
+        const { w, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60); // the page's first play: the player follows playbackManager from it
+        await wait(300);
+        pm.stop();
+        await wait(300);
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        let failing = true, later = false;
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () {
+            if (failing) {
+                throw new Error('a wrapper failed');
+            }
+            return getPlayerInfo.apply(this, arguments);
+        };
+        w.Events.on(pm, 'playerchange', () => { later = true; });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        failing = false;
+        await wait(50);
+        check('an error at Jellyfin\'s change of player: its later handlers still run, and the error is reported', later && errors.some(m => /a wrapper failed/.test(m)), later + ' ' + JSON.stringify(errors));
         w.close();
     }
 

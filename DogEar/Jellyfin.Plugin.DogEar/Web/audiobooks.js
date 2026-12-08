@@ -175,6 +175,17 @@
         }
     }
 
+    // Runs fn with its error kept from the caller (jellyfin-web's start of playback, the settings' arrival): logged, and
+    // still reported a turn later, as a listener's error is.
+    function safely(what, fn) {
+        try {
+            fn();
+        } catch (e) {
+            diag(what, String(e));
+            setTimeout(function () { throw e; }, 0);
+        }
+    }
+
     // At most once every two minutes; it ends up in Jellyfin's log (Dashboard › Logs) as "DogEar diagnostics".
     function sendDiagnostics(reason) {
         if (Date.now() - diagSentAt < 120000 || !client()) {
@@ -723,14 +734,10 @@
         // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
         // device controlled from here follows at once, hidden page or not. jellyfin-web announces it from inside its own
         // start of playback, before it reports the start, and calls each handler without a catch (playbackmanager.js,
-        // setCurrentPlayerInternal 944-972; utils/events.ts): an error stays here.
+        // setCurrentPlayerInternal 944-972; utils/events.ts): an error stays out of it, reported a turn later.
         events.on(pm, 'playerchange', function () {
             if (cfg) {
-                try {
-                    watchRemote();
-                } catch (e) {
-                    diag('device change', String(e));
-                }
+                safely('device change', watchRemote);
             }
         });
         events.on(pm, 'playbackstop', function (e, info) {
@@ -2892,7 +2899,7 @@
             s = player && typeof player.getPlayerState === 'function' ? player.getPlayerState() : null;
         } catch (e) { /* none yet */ }
         var item = s && s.NowPlayingItem, ps = (s && s.PlayState) || {};
-        if (!item || !item.Id || normId(s.Id) !== normId(remote.id)) {
+        if (!item || !item.Id || (s.Id && normId(s.Id) !== normId(remote.id))) {
             return null;
         }
         var r = { item: normId(item.Id), pos: ps.PositionTicks || 0, paused: !!ps.IsPaused };
@@ -6565,7 +6572,6 @@
     var configRetry = { at: 0, ms: 1000 };
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden) {
-            configRetry.at = 0;
             start();
         }
     });
@@ -6583,8 +6589,11 @@
         if (uid === userId || configLoading) {
             return true; // this user's settings are loaded, or on their way (a failed request clears userId to retry)
         }
-        if (Date.now() < configRetry.at) {
-            return true; // asked again once the wait after a failed load is over
+        // After a failed load a hidden page waits (1 s, doubling up to a minute); a shown page, where DogEar is seen
+        // missing, asks again each time (each second, each page). No wait outlasts its backoff: the clock set back.
+        var wait = configRetry.at - Date.now();
+        if (document.hidden && wait > 0 && wait <= configRetry.ms) {
+            return true;
         }
         userId = uid;
         configLoading = true;
@@ -6612,12 +6621,12 @@
             }
             takeOver();
             onRoute();
-            // What waited for the settings: the Android app's hooks, the device controlled from here (its answer to the
-            // hello comes through hookRemote's subscription, above), and a look at the player (a book that started
-            // before they came: its events found no settings to act on).
-            hookAndroid();
-            watchRemote();
+            // What waited for the settings: a look at the player (a book that started before they came: its events found
+            // no settings to act on), the Android app's hooks, and the device controlled from here (its answer to the
+            // hello comes through hookRemote's subscription, above).
             tickSoon();
+            hookAndroid();
+            safely('device after settings', watchRemote);
         }, function () {
             configLoading = false;
             userId = null; // retry later (plugin disabled or not logged in yet)
