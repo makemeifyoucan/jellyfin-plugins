@@ -89,27 +89,35 @@ function parseArgs(argv) {
     return options;
 }
 
-// The script's evaluation in a Chromium trace (devtools.timeline): its EvaluateScript event's length in ms, or null.
+// The trace's events that ran the script's code (EvaluateScript, FunctionCall) and have a length.
+function scriptEvents(trace, scriptPart) {
+    return (JSON.parse(trace.toString('utf8')).traceEvents || []).filter(e =>
+        (e.name === 'EvaluateScript' || e.name === 'FunctionCall') && typeof e.dur === 'number' &&
+        String(e.args?.data?.url ?? '').includes(scriptPart));
+}
+
+// The script's evaluation among its events: its EvaluateScript event's length in ms, or null.
 // Throws when the part names more than one script (its query left out): the time would be whichever came first.
-function evaluationMs(trace, scriptPart) {
-    const events = (JSON.parse(trace.toString('utf8')).traceEvents || []).filter(e => e.name === 'EvaluateScript' &&
-        String(e.args?.data?.url ?? '').includes(scriptPart) && typeof e.dur === 'number');
-    const scripts = [...new Set(events.map(e => e.args.data.url.split('?')[0]))];
+function evaluationFrom(events, scriptPart) {
+    const evaluations = events.filter(e => e.name === 'EvaluateScript');
+    const scripts = [...new Set(evaluations.map(e => e.args.data.url.split('?')[0]))];
     if (scripts.length > 1) throw new Error(`--script ${scriptPart} matches more than one script: ${scripts.join(', ')}`);
-    return events.length ? events[0].dur / 1000 : null;
+    return evaluations.length ? evaluations[0].dur / 1000 : null;
+}
+
+// The script's evaluation in a Chromium trace (devtools.timeline), in ms, or null.
+function evaluationMs(trace, scriptPart) {
+    return evaluationFrom(scriptEvents(trace, scriptPart), scriptPart);
 }
 
 // The script's main-thread time in a trace, in ms: its evaluation, and its total with every call the browser made into
 // it (FunctionCall events whose function is the script's: listeners, timers), overlapping events counted once. Both
 // null when it never ran.
 function scriptTimes(trace, scriptPart) {
-    const evaluation = evaluationMs(trace, scriptPart);
+    const events = scriptEvents(trace, scriptPart);
+    const evaluation = evaluationFrom(events, scriptPart);
     if (evaluation === null) return { evaluation: null, total: null };
-    const spans = (JSON.parse(trace.toString('utf8')).traceEvents || [])
-        .filter(e => (e.name === 'EvaluateScript' || e.name === 'FunctionCall') && typeof e.dur === 'number' &&
-            String(e.args?.data?.url ?? '').includes(scriptPart))
-        .map(e => [e.tid, e.ts, e.ts + e.dur])
-        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const spans = events.map(e => [e.tid, e.ts, e.ts + e.dur]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     let total = 0, tid = null, end = -Infinity;
     for (const [t, from, to] of spans) {
         if (t !== tid) { tid = t; end = -Infinity; }
@@ -124,11 +132,16 @@ function median(list) {
 }
 
 // What the run found against its budgets: a line per set and per page error, and whether it passed. An error whose
-// stack names the script fails the run: a script that throws early starts fast. With totals, a line per set for those
-// too, held to totalBudget when there is one.
+// stack names the script fails the run: a script that throws early starts fast.
 function verdict(times, budget, errors = [], scriptPart = '', totals = null, totalBudget = null) {
     const lines = [];
     let ok = true;
+    const report = (label, list, limit) => {
+        const m = median(list), pass = !limit || m <= limit;
+        ok = ok && pass;
+        lines.push(`${label}: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)})` +
+            (limit ? `, budget ${limit} ms: ${pass ? 'ok' : 'OVER'}` : ''));
+    };
     for (const set of ['first', 'later']) {
         const list = times[set];
         const missing = list.filter(v => v === null).length;
@@ -137,19 +150,11 @@ function verdict(times, budget, errors = [], scriptPart = '', totals = null, tot
             lines.push(`${LABEL[set]}: the script never ran in ${missing} of ${list.length} loads`);
             continue;
         }
-        const m = median(list);
-        const pass = m <= budget[set];
-        ok = ok && pass;
-        lines.push(`${LABEL[set]}: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)}), budget ${budget[set]} ms: ${pass ? 'ok' : 'OVER'}`);
+        report(LABEL[set], list, budget[set]);
     }
     for (const set of totals ? ['first', 'later'] : []) {
         const list = totals[set].filter(v => v !== null);
-        if (!list.length) continue;
-        const m = median(list), limit = totalBudget && totalBudget[set];
-        const pass = !limit || m <= limit;
-        ok = ok && pass;
-        lines.push(`${LABEL[set]}, with its later work: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)})` +
-            (limit ? `, budget ${limit} ms: ${pass ? 'ok' : 'OVER'}` : ''));
+        if (list.length) report(LABEL[set] + ', with its later work', list, totalBudget && totalBudget[set]);
     }
     for (const error of errors) {
         const own = scriptPart && error.includes(scriptPart);

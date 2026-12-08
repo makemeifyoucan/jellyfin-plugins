@@ -61,8 +61,8 @@ const evaluate = (url, dur) => ({ name: 'EvaluateScript', ph: 'X', dur, args: { 
 
 // The script's total: its evaluation and the browser's calls into it
 {
-    const call = (url, ts, dur, tid = 1) => ({ name: 'FunctionCall', ts, dur, tid, args: { data: { url } } });
-    const ev = (url, ts, dur, tid = 1) => ({ name: 'EvaluateScript', ts, dur, tid, args: { data: { url } } });
+    const span = name => (url, ts, dur, tid = 1) => ({ name, ts, dur, tid, args: { data: { url } } });
+    const call = span('FunctionCall'), ev = span('EvaluateScript');
     const F = 'http://srv/WebClientFixes/fixes.js?v=1';
     const t = trace([
         ev(F, 1000, 10000),
@@ -130,7 +130,7 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
 // The Android app
 {
     const window = {};
-    DEVICES.android.init.call(null, window);
+    DEVICES.android.init(window);
     const ni = window.NativeInterface;
     check("the app's NativeInterface, every method a function",
         ['getDeviceInformation', 'openUrl', 'updateMediaSession', 'execCast', 'exitApp'].every(m => typeof ni[m] === 'function'), Object.keys(ni || {}).join(','));
