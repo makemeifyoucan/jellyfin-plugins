@@ -230,6 +230,8 @@ async function setup(hash, overrides) {
     delete extra.__deps;
     const morePm = extra.__pm; // more of the playbackManager's options (fake-jellyfin.js: jellyfinPlayer, Jellyfin's own player)
     delete extra.__pm;
+    const made = extra.__made; // (playbackManager, deps) => ...: as jellyfin-web has made them, before DogEar's player is
+    delete extra.__made;
     Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
     Object.assign(routes, extra);
     const parse = url => {
@@ -327,6 +329,9 @@ async function setup(hash, overrides) {
         delete deps.toast;
         delete deps.confirm;
         Object.assign(deps, moreDeps || {});
+        if (made) {
+            made(pm, deps);
+        }
         player = new Player(deps);
         pm.attach(player);
         // jellyfin-web's media session handlers (mediaSessionSubscriber.ts): the media keys are playbackManager's.
@@ -5611,6 +5616,174 @@ function jellyfinBar(w, pm, player) {
         a.play();
         await wait(1300);
         check('playing again: the same rows, the indicator plays', list.querySelector('[data-chapter]') === row && !pausedLook());
+        w.close();
+    }
+
+    // ================================================================ budgets: what every device loads
+    // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
+    // version and runs them on every page load, whether or not it ever plays a book. Raise a budget, or add a wrap to
+    // the list, only on purpose, and say why in the commit.
+    // [name, text, size budget in KB]. player.js first: a function is the first script's whose text holds its source.
+    const SCRIPTS = [['player.js', playerScript, 31], ['audiobooks.js', script, 112]];
+
+    // ---------------- the scripts' size with Brotli as Jellyfin compresses them, each held to a budget
+    {
+        // DogEar sends each script as it is (ClientController.Resource), and Jellyfin's response compression compresses
+        // it with Brotli for a device that asks for it: at ASP.NET's default level (CompressionLevel.Fastest, quality
+        // 1), flushed at each 64 KB the file is written in (FileStreamResult's buffer). Jellyfin 12.4 sent this
+        // branch's scripts at 0.9.5.0 within 8 bytes of this (audiobooks.js 109,078 bytes, player.js 29,709). A measure
+        // of growth more than of every download: browsers ask for Brotli only over HTTPS, so over plain HTTP they get
+        // gzip (about a quarter larger), and over HTTPS that Jellyfin serves itself it compresses nothing
+        // (AddResponseCompression with ASP.NET's defaults). The sizes go to stderr, which build.sh shows (of the rest
+        // it shows only the last line).
+        const zlib = require('zlib');
+        const served = async text => {
+            const br = zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 1 } });
+            let size = 0;
+            br.on('data', d => { size += d.length; });
+            const file = Buffer.from(text, 'utf8');
+            for (let at = 0; at < file.length; at += 65536) {
+                br.write(file.subarray(at, at + 65536));
+                await new Promise(resolve => br.flush(zlib.constants.BROTLI_OPERATION_FLUSH, resolve));
+            }
+            br.end();
+            await require('events').once(br, 'end');
+            return size;
+        };
+        for (const [name, text, budgetKb] of SCRIPTS) {
+            const bytes = await served(text);
+            console.error(`${name}: ${Math.round(bytes / 1024)} KB with Brotli as Jellyfin compresses it (${Math.round(Buffer.byteLength(text) / 1024)} KB as it is); budget ${budgetKb} KB`);
+            check(`size budget: ${name} at most ${budgetKb} KB with Brotli as Jellyfin compresses it`, bytes <= budgetKb * 1024, bytes + ' bytes');
+        }
+        // Past 2,000 lines a device script also needs a start-up budget, checked live (audiobooks.js has one: DogEar's
+        // CLAUDE.md): give player.js one there, then take this check out.
+        const playerLines = playerScript.replace(/\n$/, '').split('\n').length;
+        check('player.js at most 2,000 lines, so with no start-up budget of its own', playerLines <= 2000, playerLines + ' lines');
+    }
+
+    // ---------------- the shared functions each script wraps: each once, the list as recorded
+    // Watched from before the scripts start: jellyfin-web's Events and playbackManager, its router (one of the parts it
+    // hands its plugins), the page's history, a browser's media session, the Android app's NativeShell and
+    // NavigationHelper, and the now-playing bar's slider. Each function a script puts in one of their properties goes
+    // on top of that property's wraps, and comes off when the property is set back to what the script found there
+    // (player.js wraps two for a moment: Events.trigger until jellyfin-web asks for the player, appRouter.back during a
+    // stop's listeners); Object.defineProperty is watched for them too. A function is a script's when it comes from the
+    // page (the scripts run in it; jsdom's functions and these tests' come from Node) and its source is in that
+    // script's text. Then the page, every prototype and those objects are searched for any other function of DogEar's.
+    // Through a book's play and the bar, Now Playing and home, the page hidden and back from the browser's cache, a
+    // stop, and another book's play.
+    {
+        const scriptOf = fn => {
+            const found = typeof fn === 'function' && !(fn instanceof Function) && SCRIPTS.find(([, text]) => text.includes(Function.prototype.toString.call(fn)));
+            return found ? found[0] : null;
+        };
+        const heldBy = d => d && [d.value, d.get, d.set].find(scriptOf); // a property's function of DogEar's, if it has one
+        const watched = new Map(), layers = new Map(), most = new Map(); // most: 'script: object.name' → its wraps there at once
+        const put = (where, found, fn) => {
+            const on = layers.get(where) || [];
+            layers.set(where, on);
+            const by = scriptOf(fn);
+            if (by) {
+                on.push({ by, found });
+                const key = by + ': ' + where;
+                most.set(key, Math.max(most.get(key) || 0, on.filter(l => l.by === by).length));
+            } else if (on.length && on[on.length - 1].found === fn) {
+                on.pop();
+            }
+        };
+        const watch = (obj, label, names) => {
+            watched.set(obj, label);
+            (names || Object.keys(obj)).forEach(name => {
+                const d = Object.getOwnPropertyDescriptor(obj, name) || { value: obj[name] };
+                let value = d.value;
+                if (typeof value === 'function') {
+                    Object.defineProperty(obj, name, { configurable: true, enumerable: true, get: () => value, set(fn) { put(label + '.' + name, value, fn); value = fn; } });
+                }
+            });
+        };
+        const watchDefines = win => {
+            const define = win.Object.defineProperty;
+            win.Object.defineProperty = function (obj, name, d) {
+                const fn = watched.has(obj) && heldBy(d);
+                if (fn) {
+                    put(watched.get(obj) + '.' + String(name), undefined, fn);
+                }
+                return define.apply(this, arguments);
+            };
+        };
+        const { w, pm, player: here } = await setup('#/home', {
+            __before: d => {
+                const win = d.defaultView;
+                fakeMediaSession(win, [], []);
+                win.NativeShell = { updateMediaSession() {}, hideMediaSession() {} };
+                win.NavigationHelper = { goBack() {} };
+                win.fetch = () => win.Promise.resolve({ ok: true }); // a browser's (jsdom has none): a wrap of it is seen
+                watchDefines(win);
+                watch(win.Events, 'Events');
+                watch(win.history, 'history', ['pushState', 'replaceState']);
+                watched.set(win.navigator.mediaSession, 'navigator.mediaSession'); // its metadata accessor, defined
+                watch(win.NativeShell, 'NativeShell');
+                watch(win.NavigationHelper, 'NavigationHelper');
+            },
+            __made: (made, deps) => {
+                watch(made, 'playbackManager');
+                watch(deps.appRouter, 'appRouter');
+            }
+        });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        const jf = jellyfinBar(w, pm, here);
+        watch(jf.slider, 'the now-playing bar\'s slider', ['getBubbleText', 'setBufferedRanges']);
+        await wait(1300);
+        jf.update(12 * 60, 30 * 60);
+        await openQueue(w);
+        w.location.hash = '#/home';
+        await wait(300);
+        setHidden(w.document, true);
+        await wait(1100);
+        setHidden(w.document, false);
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        await wait(1100);
+        pm.stop();
+        await wait(300);
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        await wait(1300);
+        // Anything else of DogEar's on the page, a prototype or those objects (a wrap of fetch, say), but player.js's
+        // plugin, which jellyfin-web asks for by its name on window.
+        const prototypes = Object.getOwnPropertyNames(w).map(name => [Object.getOwnPropertyDescriptor(w, name).value, name])
+            .filter(([fn]) => typeof fn === 'function' && !scriptOf(fn) && fn.prototype && typeof fn.prototype === 'object')
+            .map(([fn, name]) => [fn.prototype, name + '.prototype']);
+        const others = [];
+        [[w, 'window'], ...prototypes, [w.document, 'document'], [w.navigator, 'navigator'], ...watched].forEach(([obj, label]) => {
+            Object.getOwnPropertyNames(obj).forEach(name => {
+                const key = scriptOf(heldBy(Object.getOwnPropertyDescriptor(obj, name))) + ': ' + label + '.' + name;
+                if (!key.startsWith('null:') && !most.has(key) && key !== 'player.js: window.DogEarPlayer') {
+                    others.push(key);
+                }
+            });
+        });
+        const WRAPS = [
+            // player.js, at its first play: its own moves and stops noted, then jellyfin-web's run
+            'player.js: playbackManager.play', 'player.js: playbackManager.stop', 'player.js: playbackManager.seek',
+            'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
+            'player.js: playbackManager.setCurrentPlaylistItem',
+            // its 'playbackstop' listeners called one by one (and, for a moment, the plugin list watched), and whether
+            // one of them went back
+            'player.js: Events.trigger', 'player.js: appRouter.back',
+            // audiobooks.js: the chapter on Jellyfin's own controls (the now-playing bar, the lock screen, the
+            // notification)
+            'audiobooks.js: playbackManager.seekPercent', 'audiobooks.js: playbackManager.seekMs',
+            'audiobooks.js: playbackManager.nextTrack', 'audiobooks.js: playbackManager.previousTrack',
+            'audiobooks.js: the now-playing bar\'s slider.getBubbleText', 'audiobooks.js: the now-playing bar\'s slider.setBufferedRanges',
+            'audiobooks.js: navigator.mediaSession.metadata',
+            'audiobooks.js: NativeShell.updateMediaSession', 'audiobooks.js: NativeShell.hideMediaSession',
+            // the Android app's back closes DogEar's screens first; Jellyfin's router changes pages
+            'audiobooks.js: NavigationHelper.goBack', 'audiobooks.js: history.pushState', 'audiobooks.js: history.replaceState'
+        ];
+        const listed = [...most.keys()].sort();
+        check('wraps: each script wraps the shared functions recorded, and no others', listed.join() === [...WRAPS].sort().join(), listed.join(', '));
+        const twice = [...most].filter(([, n]) => n > 1);
+        check('wraps: each wrapped once by each script, however often its hook runs', twice.length === 0, JSON.stringify(twice));
+        check('wraps: no other function of DogEar\'s on the page, a prototype or the objects watched', others.length === 0, others.join(', '));
         w.close();
     }
 
