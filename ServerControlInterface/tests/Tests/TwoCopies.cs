@@ -219,15 +219,17 @@ static class TwoCopies
             string.Join(" | ", linesD));
     }
 
-    // The settings file, each copy alone with its own: written in place, what runs is what it holds, and one that can't be
-    // read or isn't there yet.
+    // The settings file, each copy alone with its own: written beside the file and moved over it (in place only where
+    // that can't be done), what runs is what it holds, and one that can't be read or isn't there yet.
     private static async Task SettingsFileChecks(Action<string, bool, string?> check)
     {
         var pluginDll = typeof(Plugin).Assembly.Location;
 
-        // The settings file is written in place, as Jellyfin writes it (MyXmlSerializer.cs:72-78): one kept elsewhere through
-        // a link, or mounted on its own into a container (where a rename over it fails), stays where it is, and nothing is
-        // left beside it.
+        // The settings file is written beside the file and moved over it; through a link, beside the file the link
+        // points to, so the link stays one, that file stays where it is, and nothing is left beside either. In place,
+        // as Jellyfin writes it (MyXmlSerializer.cs:72-78), only where that can't be done: a folder it can't write in,
+        // a name too long for a temporary name beside it (below), or a file mounted on its own into a container, where
+        // a rename over it fails (that needs mount: not checked here).
         var copyE = new PluginCopy("SCI E").LoadPlugin(pluginDll);
         var linkedDir = NewDir();
         var linkedFile = SettingsIn(linkedDir);

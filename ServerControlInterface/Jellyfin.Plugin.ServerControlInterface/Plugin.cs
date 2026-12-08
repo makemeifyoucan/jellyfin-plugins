@@ -239,8 +239,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         {
             // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail
             // to serialize leave the file as it was. Written aside and moved over, so a save cut off (a full disk, a
-            // power cut) leaves the old file whole; in place where it can't be (AtomicFile.WriteSettings): a settings
-            // file kept elsewhere through a link stays a link, and one mounted on its own into a container is saved.
+            // power cut) leaves the old file whole, beside the file a link points to, so a settings file kept elsewhere
+            // through a link stays a link; in place only where that can't be done (AtomicFile.WriteSettings), so one
+            // mounted on its own into a container is saved.
             using var buffer = new MemoryStream();
             using (var writer = new StreamWriter(buffer, null, -1, true))
             using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })

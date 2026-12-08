@@ -4,9 +4,9 @@
 # built as a newer version (the build's version, its last part one higher) and marked superseded, restarts, and checks
 # that one copy acts and the other stands aside, with the warning naming the newer copy and its folder: one script tag,
 # each page listed once, the plugin's API and Jellyfin's API docs answering, the settings file whole. The settings file
-# is a link to a file elsewhere: a save through Jellyfin's settings API writes through it, in place. Then what the
-# warning says: the dashboard's Plugins page shows only the copy that runs, and a plain restart deletes the older copy
-# and loads the newer one alone.
+# is a link to a file elsewhere: a save through Jellyfin's settings API writes through it, the new file written beside
+# the one it links to and moved over it. Then what the warning says: the dashboard's Plugins page shows only the copy
+# that runs, and a plain restart deletes the older copy and loads the newer one alone.
 #   ./build.sh --plugin ServerControlInterface
 #   ServerControlInterface/tools/live-two-copies.sh      (starts and stops the server itself)
 set -euo pipefail
