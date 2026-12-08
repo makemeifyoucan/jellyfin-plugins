@@ -19,7 +19,7 @@
  * gets (bootId).
  *
  * Sections:
- * - helpers: escaping, words for times and counts, the server's API, stored preferences, the latest /Status.
+ * - helpers: escaping, words for times and counts, the server's API, preferences, the latest /Status, the card element.
  * - styles: the card's, the dialog's and the maintenance screen's.
  * - wraps: the browser functions it wraps (XMLHttpRequest, fetch, WebSocket), each once, and their handler tables.
  * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
@@ -222,6 +222,35 @@
             renderPlan();
             return s;
         });
+    }
+
+    function maintenanceOn() {
+        return status && status.Maintenance && status.Maintenance.On ? status.Maintenance : null;
+    }
+
+    function cardEl() {
+        var el = document.getElementById('sciCard');
+        if (!el) {
+            addStyle();
+            el = document.createElement('div');
+            el.id = 'sciCard';
+            el.className = 'sciCard';
+            el.setAttribute('role', 'status');
+            el.setAttribute('aria-live', 'polite');
+            el.addEventListener('click', onCardClick);
+            document.body.appendChild(el);
+        }
+        var bar = document.querySelector('.nowPlayingBar');
+        el.classList.toggle('sciAbovePlayer', !!(bar && !bar.classList.contains('hide') && bar.offsetParent !== null));
+        return el;
+    }
+
+    // The card is a live region: rewritten only when what it says changes (a screen reader reads each).
+    function fill(el, html) {
+        if (el.sciHtml !== html) {
+            el.innerHTML = html;
+            el.sciHtml = html;
+        }
     }
 
     // ---------------------------------------------------------------- styles
@@ -580,10 +609,6 @@
                 sessionStorage.removeItem(STORE);
             }
         } catch (e) { /* not kept */ }
-    }
-
-    function slowAfter() {
-        return Math.max(60, 3 * (mon.typical || 20)) * 1000;
     }
 
     function tick() {
@@ -970,6 +995,13 @@
 
     // ---------------------------------------------------------------- the card
 
+    function removeCard() {
+        var el = document.getElementById('sciCard');
+        if (el) {
+            el.remove();
+        }
+    }
+
     // -------------------------------- the restart card
 
     var STEPS = ['Shutting down', 'Offline', 'Starting', 'Back'];
@@ -981,36 +1013,8 @@
         return m + ':' + (s < 10 ? '0' : '') + s;
     }
 
-    function cardEl() {
-        var el = document.getElementById('sciCard');
-        if (!el) {
-            addStyle();
-            el = document.createElement('div');
-            el.id = 'sciCard';
-            el.className = 'sciCard';
-            el.setAttribute('role', 'status');
-            el.setAttribute('aria-live', 'polite');
-            el.addEventListener('click', onCardClick);
-            document.body.appendChild(el);
-        }
-        var bar = document.querySelector('.nowPlayingBar');
-        el.classList.toggle('sciAbovePlayer', !!(bar && !bar.classList.contains('hide') && bar.offsetParent !== null));
-        return el;
-    }
-
-    // The card is a live region: rewritten only when what it says changes (a screen reader reads each).
-    function fill(el, html) {
-        if (el.sciHtml !== html) {
-            el.innerHTML = html;
-            el.sciHtml = html;
-        }
-    }
-
-    function removeCard() {
-        var el = document.getElementById('sciCard');
-        if (el) {
-            el.remove();
-        }
+    function slowAfter() {
+        return Math.max(60, 3 * (mon.typical || 20)) * 1000;
     }
 
     function heading() {
@@ -1228,10 +1232,6 @@
     }
 
     // -------------------------------- a scheduled restart and maintenance mode
-
-    function maintenanceOn() {
-        return status && status.Maintenance && status.Maintenance.On ? status.Maintenance : null;
-    }
 
     function maintenanceWords(m) {
         var since = m.SinceUtc ? new Date(m.SinceUtc) : null;
