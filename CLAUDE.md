@@ -10,8 +10,7 @@ Each plugin has its own conversation, and a conversation works only on its own p
 yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to, and tell the user you added it. A bug
 in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
 Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`. The
-plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface, whose code is on its own branch
-(`ServerControlInterface/`) until its first release reaches `main`.
+plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface.
 
 The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
 bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
