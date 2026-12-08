@@ -6567,8 +6567,8 @@
         });
     }
 
-    // A failed load of the settings is asked for again after 1 s, then 2, 4 ... up to a minute (a hidden page too), or
-    // as soon as the page shows again.
+    // After a failed load of the settings a hidden page waits before asking again: 1 s, then 2, 4 ... up to a minute. A
+    // shown page asks again each time (each second, each page), and as soon as a hidden page shows.
     var configRetry = { at: 0, ms: 1000 };
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden) {
@@ -6603,10 +6603,27 @@
             earlyHome = { at: Date.now(), promise: api.get('Home') };
             earlyHome.promise.catch(function () {});
         }
+        // An answer for a user who has since signed out (start() found someone else while it was on its way): the
+        // settings of the one signed in now are asked for instead.
+        var stale = function () {
+            if (knownUser === uid) {
+                return false;
+            }
+            configLoading = false;
+            userId = null;
+            start();
+            return true;
+        };
         api.get('Client/Config').then(function (conf) {
+            if (stale()) {
+                return;
+            }
             configLoading = false;
             configRetry.ms = 1000; // a later failure waits 1 s again
             cfg = conf;
+            // What waited for the settings, first, so that nothing failing below keeps it waiting: a look at the player
+            // (a book that started before they came: its events found no settings to act on).
+            tickSoon();
             store('homeRows', homeRowsOn(conf) ? '1' : '0');
             window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
             applySizes();
@@ -6619,17 +6636,26 @@
                 watchEnvironment();
                 watchAudioElement();
             }
-            takeOver();
-            onRoute();
-            // What waited for the settings: a look at the player (a book that started before they came: its events found
-            // no settings to act on), the Android app's hooks, and the device controlled from here (its answer to the
-            // hello comes through hookRemote's subscription, above).
-            tickSoon();
+            // The page's own work, which an error on the page (another script's) can break: that error stays out of what
+            // follows, reported a turn later.
+            safely('page after settings', function () {
+                takeOver();
+                onRoute();
+            });
+            // What else waited for the settings: the Android app's hooks, and the device controlled from here (its
+            // answer to the hello comes through hookRemote's subscription, above).
             hookAndroid();
             safely('device after settings', watchRemote);
         }, function () {
+            if (stale()) {
+                return;
+            }
             configLoading = false;
             userId = null; // retry later (plugin disabled or not logged in yet)
+            if (!document.hidden) {
+                configRetry = { at: 0, ms: 1000 }; // asked again each time: a hidden page's first wait is 1 s
+                return;
+            }
             configRetry.at = Date.now() + configRetry.ms;
             configRetry.ms = Math.min(configRetry.ms * 2, 60000);
         });

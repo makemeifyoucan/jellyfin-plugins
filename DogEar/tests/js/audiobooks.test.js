@@ -1094,6 +1094,33 @@ function jellyfinBar(w, pm, player) {
         check('... an error from Jellyfin\'s player as the settings come: the book is still followed', threw && bar() === 'Open the audiobook player', threw + ' ' + bar());
         w.close();
     }
+    {
+        // ... or an error on the page as they come (another script's wrapper of getJSON failing for DogEar's rows, asked
+        // for as the home page is gone through): the book is still followed, and the error reported.
+        let asks = 0, answered = false, threw = false;
+        const { w, doc } = await setup('#/home', { __storage: { 'abp.homeRows': '0' }, __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    return ++asks === 1 ? REFUSED() : getJSON(url).then(conf => { answered = true; return conf; });
+                }
+                if (answered && !threw && /Audiobooks\/Home/.test(url)) {
+                    threw = true;
+                    throw new Error('a wrapper failed');
+                }
+                return getJSON(url);
+            };
+        } });
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        check('... an error on the page as the settings come: the book is still followed, and the error reported', threw && bar() === 'Open the audiobook player' && errors.some(m => /a wrapper failed/.test(m)),
+            threw + ' ' + bar() + ' ' + JSON.stringify(errors));
+        w.close();
+    }
 
     // ---------------- ... the settings refused every time: asked again after 1, 2, 4 s ..., not each second, and at once
     // when the page shows
@@ -1103,9 +1130,9 @@ function jellyfinBar(w, pm, player) {
         await wait(4200); // 4.5 s from the first ask: five asks, one a second
         const hiddenAsks = config.asks;
         setHidden(doc, false);
-        await turns();
+        const shownAsks = config.asks; // read at once: the 1 s timer asks again a turn later
         check('settings refused every time, the page hidden: asked again less and less often (at most 3 asks in 4.5 s)', hiddenAsks <= 3, hiddenAsks);
-        check('settings refused every time: asked again at once when the page shows', config.asks === hiddenAsks + 1, config.asks - hiddenAsks);
+        check('settings refused every time: asked again at once when the page shows', shownAsks === hiddenAsks + 1, shownAsks - hiddenAsks);
         w.close();
     }
     {
@@ -1123,6 +1150,28 @@ function jellyfinBar(w, pm, player) {
         } });
         await wait(4200);
         check('settings refused every time, the page shown: asked again each second (at least 4 asks in 4 s)', asks >= 4, asks);
+        w.close();
+    }
+    {
+        // Refused for 4 s on a shown page, then hidden as the server comes back: asked again after the hidden page's first
+        // wait (1 s), not after a backoff the shown page's asks each second built up (16 s and more).
+        let asks = 0, refuse = true;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    asks++;
+                    return refuse ? REFUSED() : getJSON(url);
+                }
+                return getJSON(url);
+            };
+        } });
+        await wait(4200);
+        setHidden(doc, true);
+        refuse = false;
+        const before = asks;
+        await waitFor(() => asks > before, 2500);
+        check('settings refused for 4 s on a shown page, then hidden: asked again within 2.5 s', asks > before, asks - before);
         w.close();
     }
     {
@@ -1151,6 +1200,35 @@ function jellyfinBar(w, pm, player) {
         setHidden(doc, true);
         await waitFor(() => asks === 2, 3500);
         check('another user signs in, their settings refused, the page hidden: asked again', asks === 2, asks);
+        w.close();
+    }
+
+    // ---------------- ... another user signs in while the first one's settings are on their way, and the page is hidden
+    // before they come: the first one's answer isn't taken for the second's, whose settings are asked for at once
+    {
+        let user = 'user1', delayed = false, asks = 0; // user2's asks for the settings
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                if (/Client\/Config/.test(url) && delayed) {
+                    return new Promise(resolve => setTimeout(resolve, 300)).then(() => getJSON(url));
+                }
+                return getJSON(url);
+            };
+            api.accessToken = () => (delayed ? 'token' : null); // signed in only once the test says
+        } });
+        delayed = true; // user1's settings take 300 ms to come
+        await wait(150); // asked for (start() each 50 ms until someone is signed in)
+        user = 'user2';
+        w.location.hash = '#/home?u=2'; // Jellyfin's home after the sign-in, while user1's are on their way
+        await wait(20);
+        setHidden(doc, true);
+        await wait(500);
+        check('another user signs in while the first one\'s settings are on their way, the page hidden: the second one\'s asked for', asks === 1, asks);
         w.close();
     }
 
@@ -2660,6 +2738,21 @@ function jellyfinBar(w, pm, player) {
         shift += 9000;
         await waitFor(() => hellos() === 2, 1500);
         check('cast: Jellyfin\'s data naming the device controlled: a book playing there that DogEar hasn\'t reported, hello again', hellos() === 2, hellos());
+        w.close();
+    }
+    {
+        // The same with data that names no session (a player that keeps no session id): taken for the device's own.
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const session = { NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessC'));
+        const hellos = () => hellosTo(calls, 'sessC');
+        await waitFor(() => hellos() === 1, 1500);
+        shift += 9000;
+        await waitFor(() => hellos() === 2, 1500);
+        check('cast: Jellyfin\'s data naming no session: a book playing there that DogEar hasn\'t reported, hello again', hellos() === 2, hellos());
         w.close();
     }
 
