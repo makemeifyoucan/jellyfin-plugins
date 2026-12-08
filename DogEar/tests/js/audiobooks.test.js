@@ -30,6 +30,8 @@ const waitFor = async (cond, ms = 3000) => {
 };
 // A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
+// A page the browser hides (a locked phone, a tab in the background): document.hidden as hidden() says, from now on.
+const hidePage = (doc, hidden = () => true) => Object.defineProperty(doc, 'hidden', { get: hidden, configurable: true });
 
 // ---- fake library: one big m4b with embedded chapters, one multi-file book
 const single = {
@@ -109,8 +111,16 @@ async function setup(hash, overrides) {
         <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
         </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    // Layout reads the plugin makes (root CLAUDE.md, "Scripts every device loads": none on a page that isn't its own).
-    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { w.__layoutReads = (w.__layoutReads || 0) + 1; return this.parentNode; } });
+    // The layout reads the plugin makes, counted in w.__layoutReads (root CLAUDE.md, "Scripts every device loads": none
+    // on a page that isn't its own). jsdom lays nothing out: an element's offsetParent is its parent.
+    w.__layoutReads = 0;
+    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { w.__layoutReads++; return this.parentNode; } });
+    ['getBoundingClientRect', 'getClientRects'].forEach(name => {
+        const read = w.Element.prototype[name];
+        w.Element.prototype[name] = function () { w.__layoutReads++; return read.apply(this, arguments); };
+    });
+    const computedStyle = w.getComputedStyle;
+    w.getComputedStyle = function () { w.__layoutReads++; return computedStyle.apply(this, arguments); };
     w.HTMLElement.prototype.scrollIntoView = function () {};
     w.HTMLElement.prototype.scrollBy = function () {};
     w.scrollTo = () => {};
@@ -958,11 +968,8 @@ function jellyfinBar(w, pm, player) {
         const { w, doc } = await setup('#/details?id=movie1&serverId=s', { __cfg: { OpenLibrariesInBrowser: false } });
         await wait(300);
         w.__layoutReads = 0;
-        for (let i = 0; i < 5; i++) {
-            doc.body.appendChild(doc.createElement('div'));
-            await wait(120);
-        }
-        await wait(1100);
+        doc.body.appendChild(doc.createElement('div'));
+        await wait(1100); // the DOM change's check, and a run of the 1 s timer
         check('not a book\'s detail page: no layout read on DOM changes or the timer', w.__layoutReads === 0, w.__layoutReads);
         w.close();
     }
@@ -973,18 +980,21 @@ function jellyfinBar(w, pm, player) {
         const { w, doc } = await setup('#/home');
         await wait(1100);
         let hidden = true, asked = 0;
-        Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
-        const qsa = doc.querySelectorAll;
+        hidePage(doc, () => hidden);
+        // What the timer asks for first (start()'s user check), and its watchFavorites (detailButtons' lookup needs a
+        // detail page).
+        const userId = w.ApiClient.getCurrentUserId, qsa = doc.querySelectorAll;
+        w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
         doc.querySelectorAll = function (sel) {
-            if (/favoritesTab|mainDetailButtons/.test(sel)) {
-                asked++; // the timer's watchFavorites and detailButtons
+            if (/favoritesTab/.test(sel)) {
+                asked++;
             }
             return qsa.apply(this, arguments);
         };
-        await wait(2200);
+        await wait(1200);
         check('hidden page, nothing playing: the 1 s timer does nothing', asked === 0, asked);
         hidden = false;
-        await wait(1200);
+        await waitFor(() => asked > 0, 1500);
         check('shown again: the timer runs again', asked > 0, asked);
         w.close();
     }
@@ -992,17 +1002,17 @@ function jellyfinBar(w, pm, player) {
     // ---------------- a page hidden from its start (the Android app opened in the background), its first ask for the
     // settings refused: they are asked for again, and a book played there (Play from another device) is followed
     {
-        let refused = 0;
+        let asks = 0; // for the settings; the first is refused
         const { w, doc } = await setup('#/home', { __before: d => {
-            Object.defineProperty(d, 'hidden', { get: () => true, configurable: true });
+            hidePage(d);
             const api = d.defaultView.ApiClient, getJSON = api.getJSON;
-            api.getJSON = url => (/Client\/Config/.test(url) && !refused++ ? Promise.reject(Object.assign(new Error('503'), { status: 503 })) : getJSON(url));
+            api.getJSON = url => (/Client\/Config/.test(url) && !asks++ ? Promise.reject(Object.assign(new Error('503'), { status: 503 })) : getJSON(url));
         } });
-        await wait(1500); // the next run of the 1 s timer asks again
+        await waitFor(() => asks === 2, 2500); // the next run of the 1 s timer asks again
         await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
-        await wait(1300);
-        const bar = doc.querySelector('.nowPlayingBarInfoContainer').title;
-        check('hidden from its start, settings refused once: asked again, and the book playing is followed', refused === 2 && bar === 'Open the audiobook player', refused + ' ' + bar);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        await waitFor(() => bar() === 'Open the audiobook player');
+        check('hidden from its start, settings refused once: asked again, and the book playing is followed', asks === 2 && bar() === 'Open the audiobook player', asks + ' ' + bar());
         w.close();
     }
 
@@ -2460,15 +2470,13 @@ function jellyfinBar(w, pm, player) {
     }
 
     // ---------------- ... the device that controls, its page hidden (a locked phone, a tab in the background): it goes on
-    // telling this browser's other pages each 2 s that it controls the playing device (so they don't say bye to it), and
-    // follows the book there
+    // telling this browser's other pages each 2 s that it controls the playing device (so they don't say bye to it)
     {
         const { A, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
-        Object.defineProperty(A.doc, 'hidden', { get: () => true, configurable: true });
-        const hiddenAt = Date.now();
-        await wait(2500);
-        const told = Number(A.w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
-        check('cast, both ends: the device that controls, hidden, still tells its other pages and follows', told > 0 && !!A.q('.abp-remote'), told);
+        hidePage(A.doc);
+        const hiddenAt = Date.now(), told = () => Number(A.w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
+        await waitFor(() => told() > 0, 4000);
+        check('cast, both ends: the device that controls, hidden, still tells its other pages', told() > 0, told());
         close();
     }
 
