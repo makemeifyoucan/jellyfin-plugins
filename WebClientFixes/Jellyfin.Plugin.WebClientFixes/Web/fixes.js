@@ -55,7 +55,9 @@
     });
     var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [], found: {} };
     var FIXES = {}; // id -> the function that installs the fix's hooks (each fix's section ends by setting it)
-    var AFTER_START = []; // what a section does once the fixes have started, its own on or not
+    // What a section does once the fixes have started, its own on or not. Each catches its own errors: the start calls
+    // them through callEach with no name, which logs nothing when one throws.
+    var AFTER_START = [];
 
     // ================================================================== shared: modes, the console, small helpers
 
