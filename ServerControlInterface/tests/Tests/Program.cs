@@ -239,8 +239,19 @@ Check("sessions: reason flags as names", reasons.Count == 2 && reasons.Contains(
 Check("sessions: no reasons", SessionsService.ReasonNames(0).Count == 0);
 Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == "DirectPlay" && SessionsService.How(null, null) == "DirectPlay");
 Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == "DirectStream");
-Check("sessions: converting video", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true }) == "Transcode");
-Check("sessions: both copied = remux", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = true }) == "Remux");
+Check("sessions: converting video", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, VideoCodec = "h264", AudioCodec = "aac" }) == "Transcode");
+Check("sessions: converting both", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac" }) == "Transcode");
+Check("sessions: both copied = remux", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = true, VideoCodec = "h264", AudioCodec = "aac" }) == "Remux");
+// As Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): IsVideoDirect and IsAudioDirect say whether that part is
+// copied, and are false for a part the file hasn't got, whose codec is then null.
+var audioOnly = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac" });
+Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == "AudioTranscode", audioOnly);
+var song = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, AudioCodec = "aac" });
+Check("sessions: a song converted is converting the audio (no video to convert)", song == "AudioTranscode", song);
+var songCopied = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, AudioCodec = "aac" });
+Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == "Remux", songCopied);
+var silent = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = false, VideoCodec = "h264" });
+Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == "Remux", silent);
 Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
 
 // ---------------- Health: disks

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
@@ -184,7 +185,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 Client = s.Client,
                 Title = Title(s),
                 Paused = s.PlayState?.IsPaused == true,
-                Transcoding = s.TranscodingInfo is { } t && !(t.IsVideoDirect && t.IsAudioDirect)
+                Transcoding = s.TranscodingInfo is not null && SessionsService.How(s.PlayState?.PlayMethod, s.TranscodingInfo) is "Transcode" or "AudioTranscode"
             }).ToList(),
             Tasks = _tasks.ScheduledTasks.Where(t => t.State == TaskState.Running)
                 .Select(t => new TaskLine { Name = t.Name, Progress = t.CurrentProgress }).ToList(),

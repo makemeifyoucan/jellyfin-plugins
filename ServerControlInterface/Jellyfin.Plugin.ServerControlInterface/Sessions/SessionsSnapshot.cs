@@ -11,9 +11,13 @@ public sealed class SessionsSnapshot
 
     public int Playing { get; set; }
 
+    /// <summary>Gets or sets how many streams are converting their video (the heavy work).</summary>
     public int Transcoding { get; set; }
 
-    /// <summary>Gets or sets the bitrate of all conversions together, in bits per second.</summary>
+    /// <summary>Gets or sets how many streams are converting only their audio.</summary>
+    public int AudioTranscoding { get; set; }
+
+    /// <summary>Gets or sets the bitrate of the streams converting their video, together, in bits per second.</summary>
     public long TranscodeBitrate { get; set; }
 }
 
@@ -80,7 +84,7 @@ public sealed class PlayingLine
 
     public bool Paused { get; set; }
 
-    /// <summary>Gets or sets "DirectPlay", "DirectStream", "Remux" (repackaged, nothing converted) or "Transcode".</summary>
+    /// <summary>Gets or sets "DirectPlay", "DirectStream", "Remux" (repackaged, nothing converted), "AudioTranscode" (only the audio converted) or "Transcode" (the video converted).</summary>
     public string How { get; set; } = "DirectPlay";
 
     public bool? VideoDirect { get; set; }

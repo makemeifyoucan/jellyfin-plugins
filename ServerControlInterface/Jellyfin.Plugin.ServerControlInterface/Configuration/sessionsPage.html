@@ -219,11 +219,14 @@
                 } else if (p.ToAudioCodec || fromAudio) {
                     parts.push('Audio ' + (fromAudio ? esc(fromAudio) + ' → ' : '') + esc(codec(p.ToAudioCodec) || 'converted'));
                 }
+                // Only the audio converted (the video copied, or none) is light work: no warning dot, and no hardware, which
+                // converts only video.
+                var audioOnly = p.How === 'AudioTranscode';
                 var hw = p.Hardware ? HARDWARE[String(p.Hardware).toLowerCase()] || p.Hardware : null;
-                var detail = [mbps(p.Bitrate), p.VideoDirect === false && hw ? 'by ' + hw : null].filter(Boolean).join(', ');
+                var detail = [mbps(p.Bitrate), !audioOnly && p.VideoDirect === false && hw ? 'by ' + hw : null].filter(Boolean).join(', ');
                 var reasons = list(p.Reasons);
                 var hint = tip(reasons, remote);
-                return '<p><span class="sciDot"></span>Converting</p>' +
+                return (audioOnly ? '<p>Converting the audio</p>' : '<p><span class="sciDot"></span>Converting</p>') +
                     parts.map(function (x) { return '<p class="secondaryText">' + x + '</p>'; }).join('') +
                     (detail ? '<p class="secondaryText">' + esc(detail) + '</p>' : '') +
                     (reasons.length ? '<p>Because ' + esc(reasons.map(reasonWords).join('; ')) + '.</p>' : '') +
@@ -247,6 +250,7 @@
                 if (l.Cores) { note.push('CPU is a share of all ' + plural(l.Cores, 'core', 'cores') + '.'); }
                 if (l.JellyfinMemoryBytes) { note.push('Jellyfin uses ' + gb(l.JellyfinMemoryBytes) + ' of memory' + (l.MemoryTotalBytes ? ', of ' + gb(l.MemoryTotalBytes) + (l.MemoryIsContainerLimit ? ' (the container\'s limit)' : '') : '') + '.'); }
                 if (data.TranscodeBitrate) { note.push('Conversions send ' + mbps(data.TranscodeBitrate) + ' in all.'); }
+                if (data.AudioTranscoding) { note.push(plural(data.AudioTranscoding, 'stream converts only its audio', 'streams convert only their audio') + ': light work.'); }
                 q('sciLoadNote').textContent = note.join(' ');
             }
 

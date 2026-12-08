@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Globalization;
 using System.Security.Claims;
+using System.Text.Json;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Health;
@@ -24,6 +25,7 @@ using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Session;
 using MediaBrowser.Model.System;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -46,6 +48,7 @@ static class Services
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
             await ControllerChecks(check, Path.Combine(root, "api"));
+            await StreamChecks(check, Path.Combine(root, "streams"));
         }
         finally
         {
@@ -271,6 +274,37 @@ static class Services
         restart.Cancel();
     }
 
+    // Four streams as Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): a video converted, a video with only its
+    // audio converted, a song converted and a song repackaged. Read as the page gets them, in JSON.
+    private static async Task StreamChecks(Action<string, bool, string?> check, string root)
+    {
+        var streams = new[]
+        {
+            Converting("video", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac", Bitrate = 8_000_000 }),
+            Converting("audio", new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac", Bitrate = 6_000_000 }),
+            Converting("song", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, AudioCodec = "aac", Bitrate = 256_000 }),
+            Converting("copied", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, AudioCodec = "aac", Bitrate = 320_000 })
+        };
+        var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? streams : null);
+        var sessionsService = new SessionsService(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
+        using var counts = JsonDocument.Parse(JsonSerializer.Serialize(await sessionsService.SnapshotAsync()));
+        int Count(string name) => counts.RootElement.TryGetProperty(name, out var value) ? (int)value.GetInt64() : -1;
+        var seen = $"Transcoding={Count("Transcoding")} TranscodeBitrate={Count("TranscodeBitrate")} AudioTranscoding={Count("AudioTranscoding")}";
+        check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
+            Count("Transcoding") == 1 && Count("TranscodeBitrate") == 8_000_000 && Count("AudioTranscoding") == 2, seen);
+
+        var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, streams).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
+        check("restart: the card marks the three conversions, not the song repackaged (it has no video to convert)", marked == "converting,converting,converting,not", marked);
+    }
+
+    private static SessionInfo Converting(string id, TranscodingInfo info)
+    {
+        var session = Playing(id);
+        session.PlayState = new PlayerStateInfo { PlayMethod = PlayMethod.Transcode };
+        session.TranscodingInfo = info;
+        return session;
+    }
+
     private static Task Reach(List<string> reached, string sessionId, CancellationToken ct)
     {
         if (ct.IsCancellationRequested)
@@ -298,10 +332,10 @@ static class Services
     private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager sessions, IActivityManager activity) =>
         new(sessions, Fake<IUserManager>.Of((_, _) => null), activity, paths, NullLogger<MaintenanceService>.Instance);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, SessionInfo[]? playing = null) => new(
         Fake<ISystemManager>.Of((_, _) => null),
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
-        Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
+        Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? playing ?? Array.Empty<SessionInfo>() : null),
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         plugins,
         paths,

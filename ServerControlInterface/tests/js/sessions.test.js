@@ -271,6 +271,32 @@ async function open(answers, opts = {}) {
         close();
     }
     {
+        // Only the audio converted, as Jellyfin 12.4 reports it (a film with its video copied, a song with no video): light
+        // work, so no warning dot, and counted apart from the video conversions.
+        const audio = {
+            Load: { FfmpegCpu: 3, FfmpegProcesses: 2, Cores: 8 }, Playing: 2, Transcoding: 0, AudioTranscoding: 2,
+            Sessions: [
+                { Id: 'a1', User: 'Sam', Device: 'Browser', CanControl: true, LastActivityUtc: iso(Date.now()),
+                    Playing: { Title: 'A Film', How: 'AudioTranscode', VideoDirect: true, AudioDirect: false, FromVideoCodec: 'h264', FromWidth: 1920, FromHeight: 1080,
+                        FromAudioCodec: 'ac3', FromAudioChannels: 6, ToVideoCodec: 'h264', ToAudioCodec: 'aac', Bitrate: 6000000, Hardware: 'qsv', Reasons: ['AudioCodecNotSupported'] } },
+                { Id: 'a2', User: 'Kim', Device: 'Phone', CanControl: true, LastActivityUtc: iso(Date.now()),
+                    Playing: { Title: 'Song', Type: 'Audio', How: 'AudioTranscode', VideoDirect: false, AudioDirect: false, FromAudioCodec: 'flac', FromAudioChannels: 2,
+                        ToAudioCodec: 'aac', Bitrate: 256000, Hardware: 'qsv' } }
+            ]
+        };
+        const { doc, errors, close } = await open(audio);
+        const rows = doc.querySelectorAll('#sciPlaying tbody tr');
+        const film = rows[0] ? rows[0].textContent : '', song = rows[1] ? rows[1].textContent : '';
+        check('audio only: "Converting the audio", with no warning dot', /Converting the audio/.test(film) && /Converting the audio/.test(song) && !doc.querySelector('#sciPlaying .sciDot'), film + ' / ' + song);
+        check('audio only: the video kept, the audio in words, the reason', /Video kept \(H\.264 1080p\)/.test(film) && /Audio Dolby Digital 5\.1 → AAC/.test(film) && /Because /.test(film), film);
+        check('audio only: a song names no video, and no hardware (that converts video)', !/Video/.test(song) && /Audio FLAC stereo → AAC/.test(song) && !/Intel/.test(film + song), song);
+        const tiles = [...doc.querySelectorAll('#sciLoad > div')].map(t => t.textContent);
+        const note = doc.querySelector('#sciLoadNote').textContent;
+        check('audio only: the Converting tile counts the video conversions, the note the audio ones', tiles[1] === 'Converting0' && /2 streams convert only their audio: light work\./.test(note), tiles[1] + ' / ' + note);
+        check('audio only: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
         const { doc, errors, shown, close } = await open({ Sessions: [] });
         check('empty: nobody playing, faded', /Nobody is playing anything/.test(doc.querySelector('#sciPlaying .sciNothing').textContent) && /Nobody else/.test(doc.querySelector('#sciIdle').textContent));
         check('empty: tiles faded, no errors', doc.querySelectorAll('#sciLoad .sciNothing').length === 5 && errors.length === 0 && shown.loading === 0, errors.join(' | '));

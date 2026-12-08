@@ -37,12 +37,26 @@ public sealed class SessionsService
         return Enum.GetValues<TranscodeReason>().Where(r => r != 0 && reasons.HasFlag(r)).Select(r => r.ToString()).ToList();
     }
 
-    /// <summary>Direct play, direct stream (repackaged as is), or converting: from what the session reports.</summary>
+    /// <summary>Direct play, direct stream, repackaged, converting only the audio, or converting the video: from what the session reports.</summary>
+    /// <remarks>
+    /// Jellyfin reports a part it doesn't copy as not direct, a part the file hasn't got too, with no codec then
+    /// (<c>MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:347-363</c>, <c>ActualOutputVideoCodec</c> in
+    /// <c>EncodingJobInfo.cs:420-454</c>): a song has no video to convert, as jellyfin-web's dashboard reads it
+    /// (<c>src/components/playback/playMethodHelper.ts</c>). Only converting the video is heavy work.
+    /// </remarks>
     public static string How(PlayMethod? method, TranscodingInfo? t)
     {
-        if (t is not null && !(t.IsVideoDirect && t.IsAudioDirect))
+        if (t is not null)
         {
-            return "Transcode";
+            if (!t.IsVideoDirect && !string.IsNullOrEmpty(t.VideoCodec))
+            {
+                return "Transcode";
+            }
+
+            if (!t.IsAudioDirect && !string.IsNullOrEmpty(t.AudioCodec))
+            {
+                return "AudioTranscode";
+            }
         }
 
         return method switch
@@ -64,6 +78,7 @@ public sealed class SessionsService
             Sessions = lines,
             Playing = lines.Count(l => l.Playing is not null),
             Transcoding = lines.Count(l => l.Playing?.How == "Transcode"),
+            AudioTranscoding = lines.Count(l => l.Playing?.How == "AudioTranscode"),
             TranscodeBitrate = lines.Where(l => l.Playing?.How == "Transcode").Sum(l => (long)(l.Playing!.Bitrate ?? 0))
         };
     }

@@ -92,14 +92,15 @@ kept in `plugins/configurations/ServerControlInterface/history.json` (the last 3
 Dashboard › Sessions (in the side panel's Server section). It updates every 5 seconds while it is open and the tab is
 in front.
 
-- **Server load:** how many play and how many are converted, the CPU Jellyfin uses and the CPU its conversions
-  (ffmpeg) use, as a share of all cores, and the memory free. In Docker the memory is the container's limit when it has
-  one.
+- **Server load:** how many play and how many have their video converted (streams that convert only their audio, light
+  work, are counted in the line under it), the CPU Jellyfin uses and the CPU its conversions (ffmpeg) use, as a share of
+  all cores, and the memory free. In Docker the memory is the container's limit when it has one.
 - **Playing:** one row per device: who, which device and app, over the internet or at home, what and where in it, and
   how it gets there. *Direct play* (the device plays the file), *Direct stream* (sent as it is), *Repackaged* (the same
-  video and audio in another file type: light work), or *Converting*: what to what ("Video HEVC 4K HDR10 → H.264
-  1080p", "Audio kept"), the bitrate, whether the graphics hardware does it, and why, in words ("the bitrate is over
-  the limit"), with a hint where one helps (the limit is the app's quality setting or the user's streaming limit).
+  video and audio in another file type: light work), *Converting the audio* (the video kept, or a song: light work too),
+  or *Converting*: what to what ("Video HEVC 4K HDR10 → H.264 1080p", "Audio kept"), the bitrate, whether the graphics
+  hardware does it, and why, in words ("the bitrate is over the limit"), with a hint where one helps (the limit is the
+  app's quality setting or the user's streaming limit).
 - **Stop…** opens a line under the row for an optional message on their screen, then *Stop playback*. Devices that
   take no commands (some apps, DLNA) say so instead.
 - **Signed in, not playing:** the rest, with when they were last active.
