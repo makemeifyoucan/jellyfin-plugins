@@ -933,7 +933,7 @@
                     try {
                         return fn.apply(this, arguments);
                     } catch (e) {
-                        hookFailed('the event ' + type, e);
+                        hookFailed('a listener of ' + type, e); // not onTrigger's 'the event …': the others ran
                         return undefined;
                     }
                 });
@@ -2907,8 +2907,9 @@
         return !!player && !!player.isLocalPlayer && !jellyfinPlayer(player);
     }
 
-    // The fix closing Now Playing through Jellyfin's router: whether back was asked without a throw. Its failure, at
-    // once or later (jellyfin-web's back is async: router/appRouter.js:58), is listed: a step the fix takes.
+    // The fix closing Now Playing through Jellyfin's router: whether back was asked without a throw (asked, not done:
+    // jellyfin-web's back is async, router/appRouter.js:58). Its failure, at once or later, is listed: a step the fix
+    // takes.
     function closeNowPlaying(router, back) {
         var failing = function (e) {
             hookFailed('closing Now Playing', e); // still on Now Playing
@@ -2979,7 +2980,7 @@
                     evidence('nowplaying-stop', 'bug', message(failed));
                 }
                 var closed = leave && closeNowPlaying(router, back);
-                applied('nowplaying-stop', message(failed) + (closed ? '; closed Now Playing' : ''));
+                applied('nowplaying-stop', message(failed) + (closed ? '; asked Jellyfin to close Now Playing' : ''));
             } else if (situation) {
                 evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
@@ -4458,6 +4459,7 @@
         try {
             ignoreFailure(ownInvalidate(client, { queryKey: q.queryKey, exact: true }));
         } catch (e) {
+            hookFailed('the user\'s policy', e); // cached as before
             return;
         }
         applied('user-policy', (tab ? tab + ' tab saved' : 'a policy saved') + ': the user loaded again, so saving Profile won\'t undo it');
@@ -4596,8 +4598,7 @@
         if (!lists.some(Boolean)) {
             return result;
         }
-        var dry = false; // jellyfin-web's run, run again dry, went through
-        try {
+        try { // jellyfin-web's run, run again dry by the fix, is a step the fix takes: failing, listed
             whileSwapped(client, 'getQueryData', function (get) {
                 return function (key) {
                     return sessionsKey(key) ? undefined : get.apply(this, arguments);
@@ -4609,14 +4610,9 @@
                             kept.push(typeof data === 'function' ? data(undefined) : data);
                         }
                     };
-                }, function () {
-                    try {
-                        run();
-                        dry = true;
-                    } catch (x) { /* jellyfin-web's own error, not the fix's: the lists as it left them */ }
-                });
+                }, run);
             });
-            if (dry && kept.length === lists.length) { // the same writes as the run's, in the same order
+            if (kept.length === lists.length) { // the same writes as the run's, in the same order
                 lists.forEach(function (b, i) {
                     if (b && Array.isArray(kept[i])) {
                         sessionsWritten(client, b.query, b.cards, kept[i]);
@@ -4753,6 +4749,7 @@
         try {
             ignoreFailure(ownInvalidate(client, { queryKey: ['ActivityLogEntries'], predicate: function (q) { return still.indexOf(q) >= 0; } }));
         } catch (e) {
+            hookFailed('the dashboard\'s Activity', e); // as Jellyfin left it
             return;
         }
         applied('dashboard-live', 'Activity: fetched again after a new entry');
@@ -4896,7 +4893,12 @@
         });
         try {
             ignoreFailure(ownInvalidate(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } }));
-        } catch (e) { /* the rows keep their answers */ }
+        } catch (e) {
+            marking.forEach(function (q) {
+                q.__wcfMark = null; // not marked stale after all: judged again at the next look
+            });
+            hookFailed('the home rows', e); // they keep their answers
+        }
     }
 
     // A row restored with an answer saved before the page loaded, which Jellyfin would serve as it is (a success not
@@ -5810,7 +5812,7 @@
         var result = dispatch();
         // Not handOver's: userStopped dispatches again, and Jellyfin has had its 'stopped'. Failing, stopped as Jellyfin
         // left it.
-        attempt('the event stopped', userStopped, [player, changing, before, dispatch]);
+        attempt('a stop after its listeners', userStopped, [player, changing, before, dispatch]);
         return result;
     }
 
@@ -6826,7 +6828,9 @@
                         autoNext = null;
                     }
                 }, noop);
-            } catch (x) { /* Jellyfin's own error, not the fix's: no user to be had, the mark kept */ }
+            } catch (x) {
+                hookFailed('the user at a stop', x); // a step the fix takes: the mark kept
+            }
         }
     }
 
