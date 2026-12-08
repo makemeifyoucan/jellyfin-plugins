@@ -28,10 +28,9 @@ const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
 const AUTH = 'MediaBrowser Client="live-start", Device="container", DeviceId="jellyfin-plugins-live-start", Version="1.0"';
 const ROOT = path.join(__dirname, '..');
 const SLOWDOWN = 4;
-// After the page's load event and the script's response: how long the network stays quiet before a load counts as
-// done, and the most a load may take. The quiet window catches a script that another script adds after the load event.
-const QUIET_MS = 500;
-const LOAD_TIMEOUT_MS = 30000;
+// A load counts as done once the network has been quiet for 500 ms after the load event (Playwright's networkidle),
+// which catches a script that another script adds after it; this is the most it may take.
+const QUIET = { waitUntil: 'networkidle', timeout: 30000 };
 const DEVICES = {
     computer: { label: 'As a computer\'s browser' },
     android: {
@@ -139,26 +138,10 @@ async function slowPage(browser, device, errors) {
     return { context, page };
 }
 
-// One load by go(), traced until the script has come and the network has been quiet: the script's evaluation in ms.
+// One load by go(), traced: the script's evaluation in ms. A page that never goes quiet still has its trace read.
 async function tracedLoad(browser, page, go, scriptPart) {
-    let pending = 0, last = Date.now();
-    const onRequest = () => { pending++; last = Date.now(); };
-    const onDone = () => { pending = Math.max(0, pending - 1); last = Date.now(); };
-    page.on('request', onRequest);
-    page.on('requestfinished', onDone);
-    page.on('requestfailed', onDone);
     await browser.startTracing(page, { categories: ['devtools.timeline'] });
-    try {
-        const script = page.waitForResponse(r => r.url().includes(scriptPart), { timeout: LOAD_TIMEOUT_MS }).catch(() => null);
-        await go();
-        await script;
-        const end = Date.now() + LOAD_TIMEOUT_MS;
-        while (Date.now() < end && (pending > 0 || Date.now() - last < QUIET_MS)) await page.waitForTimeout(100);
-    } finally {
-        page.off('request', onRequest);
-        page.off('requestfinished', onDone);
-        page.off('requestfailed', onDone);
-    }
+    await go().catch(e => { if (e.name !== 'TimeoutError') throw e; });
     return evaluationMs(await browser.stopTracing(), scriptPart);
 }
 
@@ -168,13 +151,13 @@ async function measure(browser, device, options) {
     const times = { first: [], later: [] };
     for (let i = 0; i < options.first; i++) {
         const { context, page } = await slowPage(browser, device, errors);
-        times.first.push(await tracedLoad(browser, page, () => page.goto(url, { waitUntil: 'load' }), options.script));
+        times.first.push(await tracedLoad(browser, page, () => page.goto(url, QUIET), options.script));
         await context.close();
     }
     const { context, page } = await slowPage(browser, device, errors);
     await page.goto(url, { waitUntil: 'load' });
     for (let i = 0; i < options.later; i++) {
-        times.later.push(await tracedLoad(browser, page, () => page.reload({ waitUntil: 'load' }), options.script));
+        times.later.push(await tracedLoad(browser, page, () => page.reload(QUIET), options.script));
     }
     await context.close();
     return { times, errors: [...new Set(errors)] };
