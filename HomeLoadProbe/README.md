@@ -60,8 +60,9 @@ is recorded. Measurements stay on your server in `plugins/configurations/HomeLoa
 
 Switched off, nothing is added to the page; the server only checks the setting when it serves `index.html`. Switched
 on, each device loads one small script (about 11 KB, cached), which watches the page and sends one report per measured
-load. In tests in Jellyfin 12.4's web client, its numbers matched an outside measurement of the same loads to within
-1 ms.
+load. The page that carries the script still goes out compressed as the device asks (about 1.5 KB with Brotli), and a
+reload of an unchanged page gets a 304, as Jellyfin answers it without the probe. In tests in Jellyfin 12.4's web client,
+its numbers matched an outside measurement of the same loads to within 1 ms.
 
 ## Build
 
