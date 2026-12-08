@@ -146,6 +146,17 @@ async function open(opts = {}) {
         s.w.close();
     }
     {
+        // Shown, left and shown again on a slow server: the first showing's load answers after the second's has failed.
+        const s = await open({ load: 'slow' });
+        s.failLoads = true;
+        await s.show();
+        await wait(150);
+        await s.save();
+        check('save: refused when an earlier showing\'s load answers after this one\'s failed, and the form isn\'t filled from it',
+            s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()) && s.q('abLibraries').querySelectorAll('.abLib').length === 0, s.alerts.join(' | '));
+        s.w.close();
+    }
+    {
         const s = await open({ save: 'fail' });
         await s.save();
         check('save fails: says so, spinner gone', s.alerts.length === 1 && s.loading === 0, s.alerts.join());

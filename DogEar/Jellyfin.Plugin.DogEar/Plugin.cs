@@ -22,29 +22,34 @@ namespace Jellyfin.Plugin.DogEar;
 /// <para>
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
 /// dashboard starts it again in the same process). Installing an older version over a newer one, though, loads both at
-/// the next start: Jellyfin marks the newer one superseded, keeps both folders because of that, and then marks it
-/// active again since nothing newer is installed (PluginManager.UpdatePluginSupersededStatus), which it saves in the
-/// newer one's manifest as it creates the plugin (PluginManager.CreatePluginInstance). So at the start after that
-/// Jellyfin deletes the older copy's folder and runs the newer one alone: two copies run for one start. Both copies'
-/// services, middleware, controllers, scheduled tasks, metadata providers and pages are then in the one server. The
-/// copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the settings page and its API use it) is the one
-/// that acts; the other stands aside (<see cref="StandsAside"/>): its page edit passes every request on untouched, its
-/// controllers are left out of routing, its hosted services start nothing, it doesn't follow Jellyfin's user data
-/// saves, its scheduled tasks are hidden and do nothing, its metadata provider, Audible id and Audible link offer
-/// nothing, and it offers no page. Each of those looks at <see cref="StandsAside"/> itself: <see cref="Config"/> gives
-/// every copy the settings in the file, since settings switched off would undo things (the Recently Added exclusions)
-/// rather than leave them alone. The plugin manager gives the first copy loaded, the older one, so the newer copy, the
-/// one that ran before the older version was installed, is the one that stands aside: from this version on, installing
-/// an older one over it is safe. Its warning says how to keep the older version (delete the newer copy's folder while
-/// Jellyfin is stopped): the dashboard lists and uninstalls only the copy that runs.
+/// the next start: Jellyfin marks the newer one superseded, keeps both folders because of that (a superseded newest
+/// version keeps the older ones: `Emby.Server.Implementations/Plugins/PluginManager.cs:829-833`), and then marks it
+/// active again since nothing newer is installed (`PluginManager.cs:679-694`, UpdatePluginSupersededStatus), which it
+/// saves in the newer one's manifest as it creates the plugin (`PluginManager.cs:647-652`, CreatePluginInstance). So
+/// at the start after that Jellyfin deletes the older copy's folder and runs the newer one alone: two copies run for
+/// one start. Both copies' services, middleware, controllers, scheduled tasks, metadata providers and pages are then in
+/// the one server. The copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the settings page and its API
+/// use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>): its page edit passes every request
+/// on untouched, its controllers are left out of routing, its hosted services start nothing, it doesn't follow
+/// Jellyfin's user data saves, its scheduled tasks are hidden and do nothing, its metadata provider, Audible id and
+/// Audible link offer nothing, and it offers no page. Each of those looks at <see cref="StandsAside"/> itself:
+/// <see cref="Config"/> gives every copy the settings in the file, since settings switched off would undo things (the
+/// Recently Added exclusions) rather than leave them alone. The plugin manager gives the first copy in its list with an
+/// instance (`PluginManager.cs:310`), a list sorted oldest version first (`PluginManager.cs:810`), so the newer copy,
+/// the one that ran before the older version was installed, is the one that stands aside: from this version on,
+/// installing an older one over it is safe. Its warning says how to keep either version (delete the other copy's
+/// folder while Jellyfin is stopped): the dashboard lists and uninstalls only one copy (jellyfin-web
+/// `src/apps/dashboard/features/plugins/api/pluginInfo.ts:8`).
 /// </para>
 /// <para>
 /// The plugin reads and writes its settings file itself, with its own serializer, and never through Jellyfin's:
-/// Jellyfin keeps one serializer per type name for the whole server, so with two copies loaded whichever copy asked
-/// second failed to read the file (on every page request, which then went out without DogEar) and, failing, tried to
-/// write the defaults over it, which left nothing in it but the XML declaration. The settings are read once, as the
-/// plugin is created; a file that can't be read gives the defaults, is left as it is, and is replaced only when the
-/// settings are saved.
+/// Jellyfin keeps one serializer per type name for the whole server
+/// (`Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:20-24`), so with two copies loaded whichever copy
+/// asked second failed to read the file (on every page request, which then went out without DogEar) and, failing, tried
+/// to write the defaults over it (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:192-196`) into a file it had opened
+/// with FileMode.Create (`MyXmlSerializer.cs:74`), which left nothing in it but the XML declaration. The settings are
+/// read once, as the plugin is created; a file that can't be read gives the defaults, is left as it is, and is replaced
+/// only when the settings are saved.
 /// </para>
 /// </remarks>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
@@ -65,8 +70,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
-    // Saves and settings changes in this copy take turns, from setting the settings to the end of the write: none
-    // writes over another half-way, and the file ends with the settings the plugin has.
+    // Saves and settings changes in this copy take turns, from setting or reading the settings to the end of the write:
+    // none writes over another half-way, and the file ends with the settings the plugin has.
     private readonly object _saveLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
@@ -127,11 +132,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
-                _logger.LogWarning(
-                    "DogEar {Version} stands aside: Jellyfin runs DogEar {Running} as well, as it does at the first start after an older version is installed over a newer one. That copy does the work and this one passes everything on. At its next restart Jellyfin deletes the older copy and runs this one alone. To keep the older version instead, delete this copy's folder ({Folder}) while Jellyfin is stopped, before it starts again",
-                    OwnVersion(),
-                    running!.Version,
-                    Path.GetDirectoryName(AssemblyFilePath));
+                WarnStandingAside(running!);
             }
 
             return current;
@@ -215,10 +216,23 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     /// <summary>
+    /// Saves the settings the plugin has (Recently Added's pass saves this way), in turn with the changes. Jellyfin's
+    /// reads them before its save takes its lock (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:157-160`), so a change
+    /// made in between was saved, then written over with the settings from before it.
+    /// </summary>
+    public override void SaveConfiguration()
+    {
+        lock (_saveLock)
+        {
+            SaveConfiguration(Configuration);
+        }
+    }
+
+    /// <summary>
     /// Sets and saves new settings (Jellyfin's settings API), in turn with the saves:
-    /// <see cref="SaveConfiguration(PluginConfiguration)"/>. Jellyfin sets them outside its own save lock, so two
-    /// changes at once could leave the file with one and the plugin with the other (BasePluginOfT.cs,
-    /// UpdateConfiguration).
+    /// <see cref="SaveConfiguration(PluginConfiguration)"/>. Jellyfin sets them outside its own save lock
+    /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, the lock at `:145`), so two changes at once could leave
+    /// the file with one and the plugin with the other.
     /// </summary>
     /// <param name="configuration">The settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
@@ -226,6 +240,40 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_saveLock)
         {
             base.UpdateConfiguration(configuration);
+        }
+    }
+
+    // Says once that this copy stands aside, and how to keep either version. At its next restart Jellyfin keeps the
+    // newest copy of a name and deletes the others' folders (`PluginManager.cs:813-834`); of two of one version, either.
+    // The copy that stands aside is the newer one as Jellyfin orders them (see the remarks), but the warning doesn't
+    // count on it: following it must never delete the version someone meant to keep.
+    private void WarnStandingAside(LocalPlugin running)
+    {
+        var own = OwnVersion();
+        var folder = Path.GetDirectoryName(AssemblyFilePath);
+        if (own > running.Version)
+        {
+            _logger.LogWarning(
+                "DogEar {Version} stands aside: Jellyfin runs DogEar {Running} as well, as it does at the first start after an older version is installed over a newer one. That copy does the work and this one passes everything on. At its next restart Jellyfin deletes the older copy and runs this one alone. To keep the older version instead, delete this copy's folder ({Folder}) while Jellyfin is stopped, before it starts again",
+                own,
+                running.Version,
+                folder);
+        }
+        else if (own < running.Version)
+        {
+            _logger.LogWarning(
+                "DogEar {Version} stands aside: Jellyfin runs DogEar {Running} as well, a newer version. That copy does the work and this one passes everything on. At its next restart Jellyfin deletes this older copy and runs the newer one alone. To keep this older version instead, delete the other copy's folder ({Folder}) while Jellyfin is stopped, before it starts again",
+                own,
+                running.Version,
+                running.Path);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "DogEar {Version} stands aside: Jellyfin runs another copy of the same version as well ({Running}). That copy does the work and this one passes everything on. At its next restart Jellyfin keeps one of the two and deletes the other. To choose which, delete the other's folder while Jellyfin is stopped, before it starts again: this copy's is {Folder}",
+                own,
+                running.Path,
+                folder);
         }
     }
 

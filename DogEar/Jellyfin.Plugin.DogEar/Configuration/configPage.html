@@ -247,14 +247,21 @@
             // Whether the form shows this visit's settings. Save writes every switch and the chosen libraries, so it waits for
             // them: unloaded, the switches all read as off and no library as chosen.
             var loaded = false;
+            // Each showing of the page, counted: a load answers only the showing that asked for it, so an earlier showing's
+            // load that answers late neither fills the form nor lets Save through.
+            var visits = 0;
 
             page.addEventListener('pageshow', function () {
+                var visit = ++visits;
                 loaded = false; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 Dashboard.showLoadingMsg();
                 Promise.all([
                     ApiClient.getPluginConfiguration(pluginId),
                     ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))
                 ]).then(function (r) {
+                    if (visit !== visits) {
+                        return;
+                    }
                     var config = r[0], folders = r[1];
                     bools.forEach(function (k) { q(k).checked = !!config[k]; });
                     ints.forEach(function (k) { q(k).value = config[k]; });
@@ -278,6 +285,9 @@
                     loaded = true;
                     Dashboard.hideLoadingMsg();
                 }, function () {
+                    if (visit !== visits) {
+                        return;
+                    }
                     Dashboard.hideLoadingMsg();
                     Dashboard.alert('Could not load the DogEar settings.');
                 });

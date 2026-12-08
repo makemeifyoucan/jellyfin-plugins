@@ -181,6 +181,9 @@ static class TwoCopies
             var tasksB = Tasks(bothApp, copyB);
             check($"copies ({order}): only the acting copy's scheduled tasks are listed and run on their schedule (the other's hidden and off)",
                 tasksA.All(t => !t.IsHidden && t.IsEnabled && t.IsLogged) && tasksB.All(t => t.IsHidden && !t.IsEnabled) && tasksA.Count == 2 && tasksB.Count == 2, null);
+            var lookups = bothApp.Services.GetRequiredService<IHttpClientFactory>().CreateClient("Audiobooks").DefaultRequestHeaders;
+            check($"copies ({order}): the metadata lookups send one User-Agent and one Accept (both copies set up the one named client)",
+                lookups.UserAgent.Count == 1 && lookups.Accept.Count == 1 && lookups.UserAgent.First().Product?.Name == "Jellyfin-DogEar-Plugin", lookups.ToString());
             await bothApp.StopAsync();
             await bothApp.DisposeAsync();
             check($"copies ({order}): the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && SkipBackIn(copyA) == 17 && jellyfinSerializer.Uses == 0, null);
@@ -247,6 +250,35 @@ static class TwoCopies
         check("copies: standing aside, it writes nothing (settings, progress, scan state) and changes no user's home settings",
             Files(asideDir) == before && aside.UserUpdates == 0, Files(asideDir) + " users " + aside.UserUpdates);
 
+        // The page edit is asked of every request. Before Jellyfin has given the running copy its instance, which copy runs
+        // can't be told and is asked of Jellyfin's plugin manager each time: only for a file the edit changes, with the
+        // player on. (The first request builds the routes, whose controllers ask once each.)
+        var asks = 0;
+        var unsure = Fake<IPluginManager>.Create((m, _) =>
+        {
+            if (m.Name == nameof(IPluginManager.GetPlugin))
+            {
+                Interlocked.Increment(ref asks);
+            }
+
+            return null;
+        });
+        var copyE = new PluginCopy("DogEar E").LoadPlugin(pluginDll);
+        var unsureDir = NewDir();
+        NewPlugin(copyE, PathsIn(unsureDir), jellyfinSerializer, unsure, new List<string>());
+        var (unsureApp, unsureBase) = await Host(unsureDir, new Server(users: false), unsure, copyE);
+        var edited = await http.GetStringAsync(unsureBase + "/web/index.html");
+        var asked = Volatile.Read(ref asks);
+        await http.GetAsync(unsureBase + "/web/main.js");
+        var askedOtherFile = Volatile.Read(ref asks) - asked;
+        SetIn(copyE, nameof(PluginConfiguration.InjectWebClient), false);
+        await http.GetAsync(unsureBase + "/web/index.html");
+        var askedSwitchedOff = Volatile.Read(ref asks) - asked - askedOtherFile;
+        await unsureApp.StopAsync();
+        await unsureApp.DisposeAsync();
+        check("copies: the page edit asks which copy runs only for a file it changes with the player on (asked of every request)",
+            CountOf(edited, Player) == 1 && asked > 0 && askedOtherFile == 0 && askedSwitchedOff == 0, $"{asked} {askedOtherFile} {askedSwitchedOff}");
+
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves new
         // settings with its own serializer, which the file then has.
         ((IHasPluginConfiguration)pluginB).UpdateConfiguration(NewSettings(copyB, 25));
@@ -286,38 +318,75 @@ static class TwoCopies
             readThroughLink == 17 && new FileInfo(linkFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<SkipBackSeconds>26</SkipBackSeconds>", StringComparison.Ordinal),
             readThroughLink + " " + new FileInfo(linkFile).LinkTarget);
 
-        // Settings changed at the same moment (the settings page open in two browsers, say): each time, the file is whole and
-        // has the settings the plugin has.
+        // Settings changed at the same moment (the settings page open in two browsers, say), and the settings saved as they
+        // are (Recently Added's pass saves through Jellyfin's SaveConfiguration()) at the same moment as changes: each time,
+        // the file is whole and has the settings the plugin has.
         var raceDir = NewDir();
         IPlugin? racer = null;
         racer = NewPlugin(copyD, PathsIn(raceDir), new JellyfinXmlSerializer(), Manager(() => racer), linesD);
         var racing = (IHasPluginConfiguration)racer;
         var raceFile = Path.Combine(raceDir, "plugins", "configurations", "Jellyfin.Plugin.DogEar.xml");
-        var (broken, mismatched) = (0, 0);
-        for (var round = 0; round < 100; round++)
+        (int Broken, int Mismatched) Race(Func<int, Action> thread)
         {
-            using var together = new Barrier(8);
-            var savers = Enumerable.Range(0, 8).Select(i => new Thread(() =>
+            var (broken, mismatched) = (0, 0);
+            for (var round = 0; round < 100; round++)
             {
-                var settings = NewSettings(copyD, 100 + i);
-                together.SignalAndWait();
-                racing.UpdateConfiguration(settings);
-            })).ToList();
-            savers.ForEach(t => t.Start());
-            savers.ForEach(t => t.Join());
-            var saved = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(raceFile), "<SkipBackSeconds>([0-9]+)</SkipBackSeconds>");
-            if (!saved.Success)
-            {
-                broken++;
+                using var together = new Barrier(8);
+                var savers = Enumerable.Range(0, 8).Select(i =>
+                {
+                    var save = thread(i);
+                    return new Thread(() =>
+                    {
+                        together.SignalAndWait();
+                        save();
+                    });
+                }).ToList();
+                savers.ForEach(t => t.Start());
+                savers.ForEach(t => t.Join());
+                var saved = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(raceFile), "<SkipBackSeconds>([0-9]+)</SkipBackSeconds>");
+                if (!saved.Success)
+                {
+                    broken++;
+                }
+                else if (int.Parse(saved.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) != SkipBackIn(copyD))
+                {
+                    mismatched++;
+                }
             }
-            else if (int.Parse(saved.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) != SkipBackIn(copyD))
-            {
-                mismatched++;
-            }
+
+            return (broken, mismatched);
         }
 
+        var changes = Race(i =>
+        {
+            var settings = NewSettings(copyD, 100 + i);
+            return () => racing.UpdateConfiguration(settings);
+        });
         check("copies: settings changed at the same moment: each time the file is whole, with the settings the plugin has",
-            broken == 0 && mismatched == 0, $"{broken} broken, {mismatched} not the plugin's, of 100");
+            changes == (0, 0), $"{changes.Broken} broken, {changes.Mismatched} not the plugin's, of 100");
+        var saveAsTheyAre = racer.GetType().GetMethod(nameof(Plugin.SaveConfiguration), Type.EmptyTypes)!;
+        var saves = Race(i =>
+        {
+            var settings = NewSettings(copyD, 200 + i);
+            return i % 2 == 0 ? () => racing.UpdateConfiguration(settings) : () => saveAsTheyAre.Invoke(racer, null);
+        });
+        check("copies: settings saved as they are at the same moment as changes: each time the file is whole, with the settings the plugin has",
+            saves == (0, 0), $"{saves.Broken} broken, {saves.Mismatched} not the plugin's, of 100");
+
+        // A copy older than the one Jellyfin runs, or of the same version, that stands aside: its warning names the folder to
+        // delete to keep it, the running copy's, never its own (Jellyfin keeps the newest copy at its next restart).
+        foreach (var (version, says) in new[]
+        {
+            ("0.9.4.0", "Warning: DogEar 0.9.4.0 stands aside: Jellyfin runs DogEar 0.9.5.0 as well, a newer version. That copy does the work and this one passes everything on. At its next restart Jellyfin deletes this older copy and runs the newer one alone. To keep this older version instead, delete the other copy's folder (/plugins/DogEar_0.9.5.0) while Jellyfin is stopped"),
+            ("0.9.5.0", "Warning: DogEar 0.9.5.0 stands aside: Jellyfin runs another copy of the same version as well (/plugins/DogEar_0.9.5.0). That copy does the work and this one passes everything on. At its next restart Jellyfin keeps one of the two and deletes the other. To choose which, delete the other's folder while Jellyfin is stopped, before it starts again: this copy's is " + Path.GetDirectoryName(pluginDll))
+        })
+        {
+            var lines = new List<string>();
+            var standing = NewPlugin(copyD, PathsIn(NewDir()), new JellyfinXmlSerializer(), manager, lines); // Jellyfin runs A, 0.9.5.0
+            Listed.Add(new LocalPlugin("/plugins/DogEar_" + version, true, new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = version }) { Instance = standing });
+            check($"copies: a copy of {version} that stands aside for 0.9.5.0 says to delete the running copy's folder to keep it, not its own",
+                StandsAsideIn(copyD) && lines.Count == 1 && lines[0].StartsWith(says, StringComparison.Ordinal), string.Join(" | ", lines));
+        }
     }
 
     private static string NewDir()
@@ -371,6 +440,13 @@ static class TwoCopies
     {
         var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
         return (int)config.GetType().GetProperty(nameof(PluginConfiguration.SkipBackSeconds))!.GetValue(config)!;
+    }
+
+    // Changes a setting the copy's plugin has, as it runs (not saved).
+    private static void SetIn(Assembly copy, string setting, object value)
+    {
+        var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
+        config.GetType().GetProperty(setting)!.SetValue(config, value);
     }
 
     // A copy's scheduled tasks, made as Jellyfin makes them (from the server's services).
