@@ -54,14 +54,22 @@
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
  * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
  * holds it until it ends (pm.jellyfinEnded()) or stops, and then names the next item as onPlaybackStopped does
- * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended.
+ * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. An item marked
+ * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback). A
+ * change of current player is announced (playerchange: [new player, target, previous player]) as
+ * setCurrentPlayerInternal announces it: never for DogEar's own setting of _currentPlayer, which leaves the target
+ * held, nor to a player whose target is the one held; setActivePlayer('localplayer') with none current clears it.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
  * playqueuemanager.js's: getPlaylist (a promise of a copy), getCurrentPlaylistIndex, setRepeatMode and getRepeatMode
  * (RepeatOne plays the entry again, RepeatAll goes round; a new queue or its reset sets RepeatNone), queue and queueNext
- * (Add to queue, Play next: with the items given, at the end or after the entry playing) and removeFromPlaylist, each
- * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, repeatmodechange).
+ * (Add to queue, Play next: with the items given, at the end or after the entry playing; an entry keeps its
+ * PlaylistItemId; as jellyfin-web translates them, a lone Episode is queued as the series' episodes from it on and a
+ * Photo as its folder's, new items from the library: options.episodes, SeriesId → ids, and options.folders, ParentId →
+ * ids), removeFromPlaylist and movePlaylistItem (an entry to an index; the entry playing stays current), each
+ * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, playlistitemmove,
+ * repeatmodechange).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
@@ -69,7 +77,8 @@
  * always transcodes, unless the item says SupportsTranscoding: false. Items: {Id, Name, Type, MediaType, ServerId,
  * RunTimeTicks, Container, AudioCodec, IsRemote, SupportsTranscoding}.
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
- * rejected play(); default 100), library (id → item, for play({ids})).
+ * rejected play(); default 100), library (id → item, for play({ids}) and what queue translates), episodes and folders
+ * (above).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
  * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
  * failed inside playInternal, swallowed: {itemId, error}), streamInfos (every one given to
@@ -582,6 +591,7 @@ function makePlaybackManager(window, player, options) {
     const later = v => new window.Promise(resolve => window.setTimeout(() => resolve(v), options.delay || 0));
     const errorDelay = options.errorDelay != null ? options.errorDelay : 100;
     let current = null;          // _currentPlayer
+    let target = null;           // currentTargetInfo's id, kept apart from _currentPlayer
     let playNextAfterEnded = true;
     let sessions = 0;
     const pm = {
@@ -596,8 +606,25 @@ function makePlaybackManager(window, player, options) {
         if (!('_currentPlayer' in pm)) {
             Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: v => { current = v; } });
         }
+        const previous = current, previousTarget = target;
         current = p;
+        target = p ? p.id : null;
+        // setCurrentPlayerInternal's triggerPlayerChange: [new player, target, previous player], none when neither is one,
+        // nor to the target it held already
+        if ((p || previous) && !(target && target === previousTarget)) {
+            Events.trigger(pm, 'playerchange', [p, null, previous]);
+        }
     }
+    // jellyfin-web's: 'localplayer' with a local player current does nothing; with none, no player is current (and no
+    // target is held)
+    pm.setActivePlayer = function (player) {
+        if (player !== 'localplayer') {
+            throw new Error('the fake sets only the local player active');
+        }
+        if (!(current && current.isLocalPlayer)) {
+            setCurrent(null);
+        }
+    };
 
     // ---- the server's PlaybackInfo, and createStreamInfo
     const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);
@@ -756,8 +783,14 @@ function makePlaybackManager(window, player, options) {
             });
         }
         if (!mine && own) {
-            // the device profile asked for its play too (a test can hold it, as for this player's)
-            return window.Promise.all([promise, player.getDeviceProfile(item)]).then(() => own.play(item, onStarted));
+            // the device profile asked for its play too (a test can hold it, as for this player's); an item the server
+            // refuses (refused) goes to onPlaybackRejection
+            return window.Promise.all([promise, player.getDeviceProfile(item)]).then(() => {
+                if (item.refused) {
+                    throw new Error('refused by the server');
+                }
+                own.play(item, onStarted);
+            });
         }
         if (!mine) {
             return promise.then(() => {
@@ -1031,13 +1064,29 @@ function makePlaybackManager(window, player, options) {
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
         return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
+    // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
+    // `playbackmanager.js:1815`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2068); a
+    // Photo, its folder's (getNonItemTypePromise, 1931); each a new item. Otherwise the items themselves.
+    function translated(items) {
+        const first = items[0] || {}, fresh = ids => ids.map(id => {
+            const item = Object.assign({}, (options.library || {})[id]);
+            delete item.PlaylistItemId;
+            return item;
+        });
+        const series = first.Type === 'Episode' && items.length === 1 && (options.episodes || {})[first.SeriesId];
+        if (series) {
+            return fresh(series.slice(Math.max(0, series.indexOf(first.Id))));
+        }
+        const folder = first.MediaType === 'Photo' && (options.folders || {})[first.ParentId];
+        return folder ? fresh(folder) : items;
+    }
     // queue and queueNext (Add to queue, Play next), with the items given (jellyfin-web fetches them by id first): at the
     // queue's end, or after the entry playing; with nothing playing, a play.
     function enqueue(o, p, next) {
         if (!(p || current)) {
             return pm.play(o);
         }
-        const items = o.items.slice();
+        const items = translated(o.items.slice());
         entries(items);
         pm.playlist.splice(next && pm.index >= 0 ? pm.index + 1 : pm.playlist.length, 0, ...items);
         Events.trigger(p || current, 'playlistitemadd');
@@ -1059,6 +1108,22 @@ function makePlaybackManager(window, player, options) {
         pm.index = pm.playlist.indexOf(at);
         Events.trigger(p || current, 'playlistitemremove', [{ playlistItemIds: ids }]);
         return window.Promise.resolve();
+    };
+    // movePlaylistItem: nothing when the entry is there already (playqueuemanager.js's 'noop'), and no promise.
+    pm.movePlaylistItem = function (playlistItemId, newIndex, p) {
+        const at = pm.playlist[pm.index];
+        const from = pm.playlist.findIndex(item => item.PlaylistItemId === playlistItemId);
+        if (from < 0 || from === newIndex) {
+            return;
+        }
+        if (newIndex >= pm.playlist.length) {
+            throw new Error('newIndex out of bounds');
+        }
+        const list = pm.playlist.slice();
+        list.splice(newIndex, 0, list.splice(from, 1)[0]);
+        pm.playlist = list;
+        pm.index = list.indexOf(at);
+        Events.trigger(p || current, 'playlistitemmove', [{ playlistItemId, newIndex }]);
     };
     pm.nextTrack = function () {
         const next = nextItemInfo();
