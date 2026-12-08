@@ -24,6 +24,9 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
 {
     public const string ScriptPath = "HomeLoadProbe/probe.js";
 
+    // The script URL's ?v=: the plugin version, which only an update changes.
+    private static readonly string Version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
+
     private readonly ILogger<ProbeInjectionStartupFilter> _logger;
 
     public ProbeInjectionStartupFilter(ILogger<ProbeInjectionStartupFilter> logger)
@@ -91,6 +94,11 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
     /// </summary>
     public static bool NoneMatchHas(string ifNoneMatch, string etag)
     {
+        if (string.IsNullOrEmpty(ifNoneMatch))
+        {
+            return false; // most first loads: nothing to parse
+        }
+
         var page = EntityTagHeaderValue.Parse(etag);
         return EntityTagHeaderValue.TryParseStrictList(new[] { ifNoneMatch }, out var tags)
             && tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(page, useStrongComparison: false));
@@ -146,8 +154,7 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
                     && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
                 {
                     var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                    var version = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "1";
-                    edited = Encoding.UTF8.GetBytes(Inject(text, version, Plugin.Config.ShowResultOnDevice));
+                    edited = Encoding.UTF8.GetBytes(Inject(text, Version, Plugin.Config.ShowResultOnDevice));
                 }
             }
             catch (Exception ex)

@@ -464,6 +464,16 @@ app.Map("/jf", main =>
 // 1.0.1: a page whose own handler fails (the rest of Jellyfin's pipeline) must stay an error, not become an empty page.
 app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationException("Jellyfin's own failure")));
 await app.StartAsync();
+// A body as the device reads it: Brotli, gzip or plain, by its Content-Encoding.
+string Decode(byte[] raw, string coding)
+{
+    using var input = new MemoryStream(raw);
+    using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
+        : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
+    using var reader = new StreamReader(decoded);
+    return reader.ReadToEnd();
+}
+
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
     async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Get(string path)
@@ -474,12 +484,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         var resp = await http.SendAsync(req);
         // Compressed when DogEar is the outermost plugin (it answers the device's Accept-Encoding); plain otherwise.
         var raw = await resp.Content.ReadAsByteArrayAsync();
-        var coding = string.Join(",", resp.Content.Headers.ContentEncoding);
-        using var input = new MemoryStream(raw);
-        using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
-            : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
-        using var reader = new StreamReader(decoded);
-        return (resp, reader.ReadToEnd(), raw);
+        return (resp, Decode(raw, string.Join(",", resp.Content.Headers.ContentEncoding)), raw);
     }
 
     Plugin.Config.Enabled = false;
@@ -506,8 +511,6 @@ await app.StopAsync();
 // index.html (no-cache, so devices ask on every load). A request marked X-Outer goes through StripsLikeAnOuterPlugin
 // first, standing for another plugin wrapping this one the same way: it takes Accept-Encoding and If-None-Match off
 // before this one sees them, and then decides what the device gets.
-string Gunzip(byte[] b) => new StreamReader(new System.IO.Compression.GZipStream(new MemoryStream(b), System.IO.Compression.CompressionMode.Decompress)).ReadToEnd();
-string Unbrotli(byte[] b) => new StreamReader(new System.IO.Compression.BrotliStream(new MemoryStream(b), System.IO.Compression.CompressionMode.Decompress)).ReadToEnd();
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
 var pageRoot = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
@@ -552,19 +555,16 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
     bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
     bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.ContentLength == raw.Length;
-    var pageVersion = typeof(Plugin).Assembly.GetName().Version!.ToString();
-    string Edited() => ProbeInjectionStartupFilter.Inject(bigPage, pageVersion, Plugin.Config.ShowResultOnDevice);
-
     Plugin.Config.Enabled = true;
-    var edited = Edited();
+    var edited = ProbeInjectionStartupFilter.Inject(bigPage, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config.ShowResultOnDevice);
     var brPage = await Load("gzip, deflate, br, zstd");
     var etag = TagOf(brPage.Resp);
     var hasTag = System.Text.RegularExpressions.Regex.IsMatch(etag, "^W/\"hlp-[0-9a-f]{16}\"$");
     Check("page: Brotli where the device takes br, compressed once, the edited page inside, a weak \"hlp-\" ETag, Vary",
-        brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Unbrotli(brPage.Raw) == edited && edited.Contains(ProbeInjectionStartupFilter.ScriptPath, StringComparison.Ordinal)
+        brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Decode(brPage.Raw, "br") == edited && edited.Contains(ProbeInjectionStartupFilter.ScriptPath, StringComparison.Ordinal)
         && hasTag && Varies(brPage.Resp) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
     var gzPage = await Load("gzip, deflate");
-    Check("page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Gunzip(gzPage.Raw) == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
+    Check("page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Decode(gzPage.Raw, "gzip") == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
     var plainPage = await Load("deflate");
     var nonePage = await Load(string.Empty);
     Check("page: plain where the device takes neither (or says nothing), the same page and ETag, its length, Vary",
@@ -585,8 +585,8 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Plugin.Config.ShowResultOnDevice = true;
     var restored = await Load("br", TagOf(changed.Resp));
     Check("page: a setting changing the page changes its ETag, and back again the other no longer answers 304",
-        hasTag && changed.Resp.Headers.ETag is not null && TagOf(changed.Resp) != etag && Unbrotli(changed.Raw).Contains("&show=0", StringComparison.Ordinal)
-        && stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && Unbrotli(restored.Raw) == edited,
+        hasTag && changed.Resp.Headers.ETag is not null && TagOf(changed.Resp) != etag && Decode(changed.Raw, "br").Contains("&show=0", StringComparison.Ordinal)
+        && stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && Decode(restored.Raw, "br") == edited,
         $"{TagOf(changed.Resp)} {stale.Resp.StatusCode} {restored.Resp.StatusCode}");
     var reload = await Load("gzip, deflate, br, zstd", etag);
     Check("page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control",
@@ -600,7 +600,7 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     var junk = await Load("br", "junk, " + etag);
     var other = await Load("br", "\"hlp-0000000000000000\", W/\"x\"");
     Check("page: another ETag, or an If-None-Match that isn't a valid list: the page in full",
-        new[] { junk, other }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == "br" && Unbrotli(p.Raw) == edited && TagOf(p.Resp) == etag) && hasTag, $"{junk.Resp.StatusCode} {other.Resp.StatusCode}");
+        new[] { junk, other }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == "br" && Decode(p.Raw, "br") == edited && TagOf(p.Resp) == etag) && hasTag, $"{junk.Resp.StatusCode} {other.Resp.StatusCode}");
     var wrapped = await Load("gzip, deflate, br", etag, outer: true);
     Check("page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides)",
         wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag,
@@ -608,7 +608,7 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Plugin.Config.Enabled = false;
     var offPage = await Load("br", etag);
     Check("page: probe off, the page as Jellyfin serves it (compressed by Jellyfin, no ETag of the probe's)",
-        offPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(offPage.Resp) == "br" && Unbrotli(offPage.Raw) == bigPage && !TagOf(offPage.Resp).Contains("hlp-", StringComparison.Ordinal),
+        offPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(offPage.Resp) == "br" && Decode(offPage.Raw, "br") == bigPage && !TagOf(offPage.Resp).Contains("hlp-", StringComparison.Ordinal),
         $"{offPage.Resp.StatusCode} {CodingOf(offPage.Resp)} {TagOf(offPage.Resp)}");
 }
 
