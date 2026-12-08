@@ -77,15 +77,10 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _activity = activity;
         _logger = logger;
         var dir = Path.Combine(paths.PluginConfigurationsPath, "ServerControlInterface");
-        Directory.CreateDirectory(dir);
         _path = Path.Combine(dir, "maintenance.json");
         _state = Read() ?? new MaintenanceState();
         _state.Finishing.Clear(); // a restart ended their playback
         _on = _state.On;
-        if (_on)
-        {
-            _logger.LogInformation("Server Control Interface: maintenance mode is on (since {Since}, by {By}): only administrators can use Jellyfin", _state.SinceUtc, _state.By);
-        }
     }
 
     /// <summary>Gets a value indicating whether maintenance mode is on: read on every request, so without a lock.</summary>
@@ -93,6 +88,16 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it keeps maintenance mode
+        }
+
+        if (_on)
+        {
+            _logger.LogInformation("Server Control Interface: maintenance mode is on (since {Since}, by {By}): only administrators can use Jellyfin", _state.SinceUtc, _state.By);
+        }
+
         _timer = new Timer(_ => Tick(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         return Task.CompletedTask;
     }
@@ -308,6 +313,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         try
         {
             var temp = _path + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             File.WriteAllText(temp, JsonSerializer.Serialize(_state, Json));
             File.Move(temp, _path, true);
         }

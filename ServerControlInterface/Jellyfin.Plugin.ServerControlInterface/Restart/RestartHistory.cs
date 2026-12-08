@@ -69,7 +69,6 @@ public sealed class RestartHistory
     public RestartHistory(string directory, ILogger logger)
     {
         _logger = logger;
-        Directory.CreateDirectory(directory);
         FilePath = Path.Combine(directory, "history.json");
         StopPath = Path.Combine(directory, "stopping.json");
         Existed = File.Exists(FilePath);
@@ -173,6 +172,7 @@ public sealed class RestartHistory
             try
             {
                 var tmp = path + ".tmp";
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 File.WriteAllText(tmp, JsonSerializer.Serialize(value, Json));
                 File.Move(tmp, path, true);
             }

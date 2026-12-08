@@ -11,6 +11,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 
 /// <summary>The page script, the server's state, and restarting. All under /ServerControlInterface.</summary>
 [ApiController]
+[CurrentCopy]
 [Route("ServerControlInterface")]
 public sealed class ServerControlController : ControllerBase
 {

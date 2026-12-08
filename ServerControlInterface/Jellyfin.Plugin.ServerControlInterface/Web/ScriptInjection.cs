@@ -33,7 +33,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     {
         return app =>
         {
-            app.Use(InjectAsync);
+            app.UseWhen(_ => !Plugin.StandsAside, page => page.Use(InjectAsync)); // see the remarks on Plugin
             next(app);
         };
     }

@@ -46,7 +46,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     {
         return app =>
         {
-            app.Use(CheckAsync);
+            app.UseWhen(_ => !Plugin.StandsAside, gate => gate.Use(CheckAsync)); // see the remarks on Plugin
             next(app);
         };
     }

@@ -293,5 +293,7 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
 
+await TwoCopies.Run(Check);
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

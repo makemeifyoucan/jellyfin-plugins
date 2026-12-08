@@ -12,6 +12,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 
 /// <summary>Jellyfin's log files, read as entries: under /ServerControlInterface/Log, administrators only.</summary>
 [ApiController]
+[CurrentCopy]
 [Route("ServerControlInterface")]
 [Authorize(Policy = Policies.RequiresElevation)]
 public sealed class LogController : ControllerBase

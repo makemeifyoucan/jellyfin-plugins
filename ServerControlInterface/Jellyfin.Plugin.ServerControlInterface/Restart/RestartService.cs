@@ -87,6 +87,11 @@ public sealed class RestartService : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it keeps the history and the plan
+        }
+
         _lifetime.ApplicationStopping.Register(OnStopping);
         _timer = new Timer(_ => OnTick(), null, Tick, Tick);
         return Task.CompletedTask;

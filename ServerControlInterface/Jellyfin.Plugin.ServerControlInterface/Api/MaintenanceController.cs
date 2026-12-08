@@ -11,6 +11,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 
 /// <summary>Maintenance mode, under /ServerControlInterface/Maintenance.</summary>
 [ApiController]
+[CurrentCopy]
 [Route("ServerControlInterface")]
 public sealed class MaintenanceController : ControllerBase
 {

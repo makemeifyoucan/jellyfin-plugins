@@ -11,6 +11,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 
 /// <summary>The Sessions and Server health pages' data and actions, under /ServerControlInterface. Administrators only.</summary>
 [ApiController]
+[CurrentCopy]
 [Route("ServerControlInterface")]
 [Authorize(Policy = Policies.RequiresElevation)]
 public sealed class SessionsHealthController : ControllerBase

@@ -1,18 +1,42 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Threading;
+using System.Xml;
+using System.Xml.Serialization;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface;
 
 /// <summary>
-/// Server Control Interface: admin control of the server from the dashboard. Its first part replaces the dashboard's
-/// Restart button with a dialog (now, when nobody is watching, after warning viewers, at a set time) and follows every
-/// restart in a corner card until the server is back.
+/// Server Control Interface: admin control of the server from the dashboard. A Restart dialog in place of Jellyfin's, a
+/// corner card that follows every restart, and pages of its own: Sessions, Server health, Server log; and maintenance mode.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
+/// dashboard starts it again in the same process). Installing an older version over a newer one, though, loads both at
+/// the next start: Jellyfin marks the newer one superseded, keeps both folders because of that, and then marks it active
+/// again since nothing newer is installed. Both copies' hosted services, middleware, controllers and pages are then in the
+/// one server: two maintenance gates, two restart schedulers (a scheduled restart could fire twice), the same routes twice.
+/// The copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (its settings API uses it too) is the one that
+/// acts; the other stands aside (<see cref="StandsAside"/>): its middleware passes every request on, its hosted services
+/// do nothing, it writes no file, and it offers no page and no API. The plugin manager gives the first copy loaded, the
+/// older one, so the newer copy stands aside: from this version on, installing an older one over it is safe.
+/// </para>
+/// <para>
+/// The plugin reads and writes its settings file itself, with its own serializer, never through Jellyfin's: Jellyfin keeps
+/// one serializer per type name for the whole server, so with two copies loaded whichever asked second would fail to read
+/// the file and, failing, write over it with the defaults. The settings are read once, as the plugin is created; a file
+/// that can't be read gives the defaults, is left as it is, and is replaced only when the settings are saved.
+/// </para>
+/// </remarks>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     public const string PluginName = "Server Control Interface";
@@ -21,16 +45,31 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     private static readonly PluginConfiguration Defaults = new();
 
-    public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
+    // This copy's own: Jellyfin's is shared by every copy (see the remarks).
+    private static readonly XmlSerializer Serializer = new(typeof(PluginConfiguration));
+
+    private readonly IPluginManager _plugins;
+    private readonly ILogger _logger;
+
+    // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
+    private int _copy;
+
+    public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IPluginManager pluginManager, ILogger<Plugin> logger)
         : base(applicationPaths, xmlSerializer)
     {
+        _plugins = pluginManager;
+        _logger = logger;
+        Configuration = LoadSettings(); // before Jellyfin can ask for them: it never reads them itself then
         Instance = this;
     }
 
     public static Plugin? Instance { get; private set; }
 
-    /// <summary>Gets the configuration, or the defaults before the plugin is constructed (tests).</summary>
+    /// <summary>Gets the configuration, or the defaults before the plugin is constructed (tests). Never throws (see the remarks).</summary>
     public static PluginConfiguration Config => Instance?.Configuration ?? Defaults;
+
+    /// <summary>Gets a value indicating whether this copy of the plugin stands aside for another that Jellyfin runs (see the remarks).</summary>
+    public static bool StandsAside => Instance is { } plugin && !plugin.IsCurrent;
 
     public override string Name => PluginName;
 
@@ -38,8 +77,63 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public override string Description => "Restart Jellyfin when it suits you, and know when it's back.";
 
+    // Whether this is the copy Jellyfin's plugin manager gives for its id. Worked out at the first look once Jellyfin has
+    // created the plugins, then kept: a request costs one field read.
+    private bool IsCurrent
+    {
+        get
+        {
+            var known = Volatile.Read(ref _copy);
+            if (known != 0)
+            {
+                return known == 1;
+            }
+
+            var running = RunningCopy(_plugins);
+            if (IsCurrentCopy(running, this) is not { } current)
+            {
+                return true; // can't tell yet: act, as a plugin alone does
+            }
+
+            if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
+            {
+                _logger.LogWarning(
+                    "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
+                    Version,
+                    running!.Version);
+            }
+
+            return current;
+        }
+    }
+
+    /// <summary>
+    /// The plugin Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the first loaded copy, as Jellyfin's own
+    /// settings API finds it); null while its list changes as it is read (an install). Pure, for tests.
+    /// </summary>
+    public static LocalPlugin? RunningCopy(IPluginManager plugins)
+    {
+        try
+        {
+            return plugins.GetPlugin(PluginGuid);
+        }
+        catch (Exception)
+        {
+            return null; // read again at the next look
+        }
+    }
+
+    /// <summary>Whether <paramref name="self"/> is the running copy's instance; null when that can't tell: no copy, or no instance yet. Pure, for tests.</summary>
+    public static bool? IsCurrentCopy(LocalPlugin? running, IPlugin self) => running?.Instance is { } instance ? ReferenceEquals(instance, self) : null;
+
+    // A copy that stands aside offers no page: the dashboard would list both copies' pages.
     public IEnumerable<PluginPageInfo> GetPages()
     {
+        if (!IsCurrent)
+        {
+            return Array.Empty<PluginPageInfo>();
+        }
+
         return new[]
         {
             new PluginPageInfo
@@ -79,5 +173,59 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 MenuIcon = "receipt_long"
             }
         };
+    }
+
+    /// <summary>Saves the settings with this copy's own serializer, never Jellyfin's (see the remarks).</summary>
+    /// <param name="config">The settings.</param>
+    public override void SaveConfiguration(PluginConfiguration config)
+    {
+        // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail to
+        // serialize leave the file as it was.
+        using var buffer = new MemoryStream();
+        using (var writer = new StreamWriter(buffer, null, -1, true))
+        using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
+        {
+            Serializer.Serialize(xml, config);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+        File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+    }
+
+    // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change), or if
+    // it can't be read (left as it is).
+    private PluginConfiguration LoadSettings()
+    {
+        var path = ConfigurationFilePath;
+        if (!File.Exists(path))
+        {
+            return new PluginConfiguration();
+        }
+
+        if (TryRead(path, out var settings, out var error))
+        {
+            return settings;
+        }
+
+        _logger.LogError(error, "Server Control Interface couldn't read its settings file {Path}: using the defaults until the settings are saved (the file is left as it is)", path);
+        return new PluginConfiguration();
+    }
+
+    private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var reader = XmlReader.Create(stream);
+            settings = Serializer.Deserialize(reader) as PluginConfiguration;
+            error = settings is null ? new InvalidDataException("The settings file holds no settings") : null;
+        }
+        catch (Exception ex)
+        {
+            settings = null;
+            error = ex;
+        }
+
+        return settings is not null;
     }
 }
