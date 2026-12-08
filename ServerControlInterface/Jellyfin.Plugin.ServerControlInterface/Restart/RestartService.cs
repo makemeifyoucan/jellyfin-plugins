@@ -122,18 +122,22 @@ public sealed class RestartService : IHostedService, IDisposable
         }
     }
 
-    /// <summary>Restarts the server in a moment (after the answer to the request that asked has gone out).</summary>
-    public void RestartSoon(string? by, string how)
+    /// <summary>
+    /// Restarts the server in a moment (after the answer to the request that asked has gone out); false, restarting
+    /// nothing more, once Jellyfin restarts or stops.
+    /// </summary>
+    public bool RestartSoon(string? by, string how)
     {
         lock (_lock)
         {
             if (!TakeRestart(by, how))
             {
-                return;
+                return false;
             }
         }
 
         BeginRestart(by, how);
+        return true;
     }
 
     // Under the lock: the first to ask restarts, and the plan is done with.

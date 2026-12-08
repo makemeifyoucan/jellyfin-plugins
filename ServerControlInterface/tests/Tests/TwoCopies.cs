@@ -235,10 +235,10 @@ static class TwoCopies
         File.Move(linkedFile, linkTarget);
         File.CreateSymbolicLink(linkedFile, linkTarget);
         ((IHasPluginConfiguration)Alone(copyE, linkedDir)).UpdateConfiguration(SettingsWith(copyE, 13));
-        var beside = Directory.GetFiles(Path.GetDirectoryName(linkedFile)!);
-        check("copies: a save writes through a linked settings file, and leaves nothing beside it",
+        var beside = Directory.GetFiles(Path.GetDirectoryName(linkedFile)!).Concat(Directory.GetFiles(Path.GetDirectoryName(linkTarget)!)).ToList();
+        check("copies: a save writes through a linked settings file, and leaves nothing beside it or the file it links to",
             new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<CountdownMinutes>13</CountdownMinutes>", StringComparison.Ordinal)
-            && beside.Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", beside));
+            && beside.Count == 2, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", beside));
 
         // A plain settings file is replaced whole: the new one written beside it, flushed, and moved over it, so a save
         // cut off (a full disk, a power cut) leaves the old one. A handle opened before the save still reads the old file.
@@ -273,12 +273,14 @@ static class TwoCopies
 
         check("copies: a save that fails throws, and puts back the settings that ran", failed is not null && Countdown(failing.Configuration) == 5, $"{failed ?? "no error"}, {Countdown(failing.Configuration)} running");
 
-        // A save keeps the settings file's mode (one made private stays private).
+        // A save keeps the settings file's mode (one made private stays private). Here 0740, which no umask gives a new
+        // file (made 0666 less the umask: never an execute bit), so a save that kept no mode can't pass by chance (as
+        // 0600 did under umask 077).
         if (!OperatingSystem.IsWindows())
         {
             var privateDir = NewDir();
             var privateFile = SettingsIn(privateDir);
-            const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead;
             File.SetUnixFileMode(privateFile, Private);
             ((IHasPluginConfiguration)Alone(copyE, privateDir)).UpdateConfiguration(SettingsWith(copyE, 14));
             check("copies: a save keeps the settings file's mode",

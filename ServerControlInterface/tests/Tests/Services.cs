@@ -471,7 +471,7 @@ static class Services
 
     // Jellyfin stopping another way (its own Restart or Shutdown, an update, docker stop): a check between the stop's
     // start and the end of the timer takes no restart that is due, and warns nobody of one to come; a plan asked for
-    // then is refused.
+    // then is refused, and so is a restart now.
     private static async Task StoppingChecks(Action<string, bool, string?> check, string root)
     {
         var (system, restarts) = CountingRestarts();
@@ -491,6 +491,15 @@ static class Services
         await Task.Delay(700); // a restart follows its check within 500 ms
         check("restart: once Jellyfin stops another way, a check takes no restart that is due and warns nobody, and a plan asked for then is refused",
             restarts() == 0 && warned().Length == 0 && due.Plan is null && coming.Plan is null, $"{restarts()} restarts, warned: {warned()}");
+
+        // The dialog's Now, or the settings page's Restart: answered as a plan is then, not 204 for a restart that
+        // doesn't come.
+        var api = new ServerControlController(due, Maintenance(TwoCopies.PathsIn(root))) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var now = api.Restart(new RestartRequest { Mode = "now" });
+        await Task.Delay(700); // a restart follows its ask within 500 ms
+        check("restart: ...and a restart now asked for then restarts nothing: 409 from the API, saying why",
+            now is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && restarts() == 0,
+            $"answer: {now.GetType().Name}, {restarts()} restarts");
     }
 
     // Jellyfin's system manager, counting its restarts.

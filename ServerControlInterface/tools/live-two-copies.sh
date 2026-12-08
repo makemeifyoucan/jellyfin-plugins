@@ -43,7 +43,10 @@ m = json.load(open(sys.argv[1])); m['version'] = sys.argv[2]; m['status'] = 'Sup
 json.dump(m, open(sys.argv[1], 'w'), indent=2)
 P
 # Known settings (a 9-minute countdown), which both copies must leave as they are, in a file elsewhere that the settings
-# file links to (as a settings file kept on another disk is).
+# file links to (as a settings file kept on another disk is). A run killed before its EXIT trap (SIGKILL, a closed
+# terminal) left the live server's settings in $kept, the settings file a link to this check's or gone: put them back
+# first, or the lines below would delete the only copy.
+if [ -f "$kept" ] && { [ -L "$settings" ] || [ ! -e "$settings" ]; }; then rm -f "$settings"; mv "$kept" "$settings"; fi
 rm -f "$kept"
 [ ! -f "$settings" ] || [ -L "$settings" ] || cp -p "$settings" "$kept"
 rm -f "$settings"

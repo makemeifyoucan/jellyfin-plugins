@@ -15,6 +15,9 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 [Route("ServerControlInterface")]
 public sealed class ServerControlController : ControllerBase
 {
+    // The 409's reason, once a restart is under way or Jellyfin stops: neither a restart now nor a plan is taken then.
+    private const string Refused = "Jellyfin is restarting or shutting down.";
+
     private readonly RestartService _restart;
     private readonly MaintenanceService _maintenance;
 
@@ -81,8 +84,7 @@ public sealed class ServerControlController : ControllerBase
         switch ((request.Mode ?? string.Empty).ToLowerInvariant())
         {
             case "now":
-                _restart.RestartSoon(by, "now");
-                return NoContent();
+                return _restart.RestartSoon(by, "now") ? NoContent() : Conflict(Refused);
             case "idle":
                 return Scheduled(RestartPlan.Idle(now, by));
             case "countdown":
@@ -106,7 +108,7 @@ public sealed class ServerControlController : ControllerBase
 
     // A restart already under way (or Jellyfin stopping) takes no plan: 409, saying why.
     private ActionResult Scheduled(RestartPlan plan) =>
-        _restart.Schedule(plan) ? Ok(PlanLine.From(_restart.Plan)) : Conflict("Jellyfin is restarting or shutting down.");
+        _restart.Schedule(plan) ? Ok(PlanLine.From(_restart.Plan)) : Conflict(Refused);
 
     /// <summary>Cancels the scheduled restart.</summary>
     [HttpDelete("Restart")]

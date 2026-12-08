@@ -368,8 +368,9 @@
                     ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
                         q('sciCancel').classList.add('hide');
                         q('sciPlan').innerHTML = '<p><span class="sciDot"></span>Restarting now.</p>';
-                    }, function () {
-                        Dashboard.alert('Jellyfin didn\'t restart. Try again.');
+                    }, function (r) {
+                        // 409: a restart already under way, or Jellyfin shutting down.
+                        Dashboard.alert(r && r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
                     });
                 }
             });

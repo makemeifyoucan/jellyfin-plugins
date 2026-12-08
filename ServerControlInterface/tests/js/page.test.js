@@ -215,6 +215,14 @@ async function open(status, opts = {}) {
             unhandled.length === before && errors.length === 0, shown.alerts.join(' | ') + unhandled.slice(before).join(' | '));
     }
     {
+        // A restart already under way, or Jellyfin shutting down: the server's 409 is said as that, not as a failure.
+        const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 409 });
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, Jellyfin already restarting (409): says so, not "try again"',
+            shown.alerts.length === 1 && /already restarting or shutting down/.test(shown.alerts[0]), shown.alerts.join(' | '));
+    }
+    {
         // The settings failing to load: said, and Save writes nothing until a load succeeds.
         const { w, doc, shown } = await open({ History: [] }, { loadFails: 1 });
         const save = doc.querySelector('#ServerControlInterfaceForm [type="submit"]');

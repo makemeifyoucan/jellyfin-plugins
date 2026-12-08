@@ -20,10 +20,12 @@ public static class AtomicFile
 
     /// <summary>
     /// Writes the settings file as <see cref="Write(string, byte[])"/> does, beside the file a link points to (the link
-    /// stays one), with the old file's mode. Where the new file can't be made beside it (a folder the server can't write
-    /// in) or moved over it (a file mounted on its own into a container: a rename over it fails), in place, as Jellyfin
-    /// writes it (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:72-78), then flushed. A write that fails
-    /// part-way (a full disk) is thrown, not tried in place: truncating would free the space another process can take.
+    /// stays one), with the old file's mode where the drive keeps one. Where the new file is refused beside it (a folder
+    /// the server can't write in, a name too long for a temporary name beside it) or can't be moved over it (a file
+    /// mounted on its own into a container: a rename over it fails), in place, as Jellyfin writes it
+    /// (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:72-78), then flushed. A new file that can't be made
+    /// for want of room (a full disk, no inodes left, a quota reached) and a write that fails part-way are thrown, not
+    /// tried in place: truncating would free the space another process can take.
     /// </summary>
     public static void WriteSettings(string path, byte[] bytes)
     {
@@ -37,25 +39,25 @@ public static class AtomicFile
         Directory.CreateDirectory(folder);
         RemoveLeftovers(folder, Path.GetFileName(path));
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var writing = false;
+        var step = Step.Making;
         try
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
             {
-                if (orInPlace && !OperatingSystem.IsWindows() && File.Exists(path))
+                step = Step.Writing;
+                if (orInPlace)
                 {
-                    File.SetUnixFileMode(stream.SafeFileHandle, File.GetUnixFileMode(path));
+                    KeepMode(stream, path);
                 }
 
-                writing = true;
                 stream.Write(bytes);
                 stream.Flush(true);
-                writing = false;
             }
 
+            step = Step.Moving;
             File.Move(temp, path, true);
         }
-        catch (Exception ex) when (orInPlace && !writing && ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (orInPlace && InPlaceAfter(step, ex))
         {
             Remove(temp);
             using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
@@ -66,6 +68,34 @@ public static class AtomicFile
         {
             Remove(temp);
             throw;
+        }
+    }
+
+    // In place only where the new file is refused beside the settings file (EACCES, a folder the server can't write in:
+    // UnauthorizedAccessException; ENAMETOOLONG: PathTooLongException) or can't be moved over it (EBUSY, a file mounted
+    // on its own). Not where it can't be made for want of room: .NET gives ENOSPC and EDQUOT as a plain IOException.
+    private static bool InPlaceAfter(Step step, Exception ex) => step switch
+    {
+        Step.Making => ex is UnauthorizedAccessException or PathTooLongException,
+        Step.Moving => ex is IOException or UnauthorizedAccessException,
+        _ => false
+    };
+
+    // The old file's mode, best effort: a drive that keeps no modes or a share that refuses chmod (vfat, exFAT, some SMB
+    // and NFS mounts: EPERM) still gets the new file written beside the old one and moved over it.
+    private static void KeepMode(FileStream stream, string path)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            File.SetUnixFileMode(stream.SafeFileHandle, File.GetUnixFileMode(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -97,5 +127,12 @@ public static class AtomicFile
         {
             // tried again at the next write
         }
+    }
+
+    private enum Step
+    {
+        Making,
+        Writing,
+        Moving
     }
 }
