@@ -100,7 +100,7 @@ function statusOf(server) {
 // A fake Jellyfin: up, down (connection refused), starting (503), then up with a new boot id.
 function makeServer() {
     return {
-        boot: 'boot-1', state: 'up', admin: true, waiting: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }], failed: [],
+        boot: 'boot-1', state: 'up', admin: true, token: 'tok', userId: 'u1', waiting: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }], failed: [],
         streams: [], tasks: [], plan: null, typical: 20, history: [], requests: [], restartRequests: 0, maint: null
     };
 }
@@ -124,8 +124,11 @@ function fakeFetch(server) {
         if (server.state === 'starting') {
             return respond(503, {});
         }
+        if (server.noPlugin && /\/ServerControlInterface\//.test(url)) {
+            return respond(404, {});
+        }
         if (/\/ServerControlInterface\/Ping/.test(url)) {
-            return server.noPlugin ? respond(404, {}) : respond(200, { bootId: server.boot, ready: true });
+            return respond(200, { bootId: server.boot, ready: true });
         }
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'GET') {
             const m = server.maint;
@@ -167,6 +170,9 @@ function fakeFetch(server) {
             return delay ? wait(delay).then(answer) : answer();
         }
         if (/\/ServerControlInterface\/Restart/.test(url) && method === 'DELETE') {
+            if (server.cancelStatus) {
+                return respond(server.cancelStatus, {});
+            }
             server.plan = null;
             return respond(204, null);
         }
@@ -180,6 +186,9 @@ function fakeFetch(server) {
 
 async function open(opts = {}) {
     const server = opts.server || makeServer();
+    if (opts.noToken) {
+        server.token = null;
+    }
     const errors = [];
     const navigations = [];
     const vc = new VirtualConsole();
@@ -200,9 +209,10 @@ async function open(opts = {}) {
             if (opts.session) {
                 w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
             }
+            // Signed in as server.userId with server.token: a test signs in as someone else by changing them.
             w.ApiClient = {
-                accessToken: () => (opts.noToken ? null : 'tok'),
-                getCurrentUserId: () => 'u1',
+                accessToken: () => server.token,
+                getCurrentUserId: () => server.userId,
                 getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
             };
             w.fetch = fakeFetch(server);
@@ -609,6 +619,79 @@ async function restartThrough(t, opts = {}) {
         t.click(t.dialog().querySelector('[data-act="go"]'));
         await until(() => t.card() && /didn't restart/.test(t.card().textContent), 2000);
         check('no restart: says so after a while', /didn't restart/.test(t.card().textContent), t.card() && t.card().textContent);
+        check('no restart: the tab has the page\'s own title back', t.doc.title === 'Dashboard', t.doc.title);
+        await shut(t);
+    }
+    {
+        // One look failing while a restart shuts down (the connection's, for a moment), then the same start answering:
+        // the restart isn't under way yet, so it is still shutting down, not "Connected again, the server didn't restart".
+        const t = await open();
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await until(() => t.card());
+        const heading = () => t.card().querySelector('b').textContent;
+        t.server.state = 'down';
+        await until(() => /offline/.test(heading()));
+        t.server.state = 'up';
+        await until(() => !/offline/.test(heading()));
+        check('restart: one look failing as it shuts down, then the same start: still shutting down, not connected again',
+            heading() === 'Jellyfin is restarting' && !!t.card().querySelector('.sciSteps'), t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A restart this page slept through: the start it knows is kept current (the Ping after the connection drops, the
+        // status), so the next restart isn't back the moment the server, still going down, answers as before.
+        const t = await open();
+        const state = () => t.w.ServerControlInterface.state();
+        t.server.boot = 'boot-2';
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => state().knownBoot === 'boot-2', 500);
+        const afterDrop = state().knownBoot;
+        t.server.boot = 'boot-3';
+        await t.w.ServerControlInterface.refresh();
+        const afterStatus = state().knownBoot;
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(100);
+        check('restart: the start it knows is kept current (a dropped connection\'s Ping, the status); the next restart isn\'t back while the server answers as before',
+            afterDrop === 'boot-2' && afterStatus === 'boot-3' && !!t.card() && t.card().querySelector('b').textContent === 'Jellyfin is restarting',
+            afterDrop + ' ' + afterStatus + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // The start it began from unknown (the server's answers failed as the page loaded): not back until it has been seen
+        // down.
+        const server = makeServer();
+        server.noPlugin = true;
+        const t = await open({ server });
+        const unknown = t.w.ServerControlInterface.state().knownBoot === null;
+        server.noPlugin = false;
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(100);
+        const stopping = !!t.card() && t.card().querySelector('b').textContent === 'Jellyfin is restarting';
+        server.state = 'down';
+        await until(() => /offline/.test(t.card().querySelector('b').textContent));
+        server.boot = 'boot-2';
+        server.state = 'up';
+        await until(() => /back/.test(t.card().querySelector('b').textContent));
+        check('restart: the start it began from unknown: still shutting down while the server answers, back once it was seen down',
+            unknown && stopping && /Jellyfin is back/.test(t.card().textContent), unknown + ' ' + stopping + ' ' + t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A finished restart's report still showing (a plugin failed, so it stays): a server going down unannounced is
+        // followed all the same.
+        const t = await open({ session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: ['Broken 1.0.0.0'], stillWaiting: [], title: 'Dashboard' } });
+        await until(() => t.card() && /failed to load/.test(t.card().textContent));
+        const reportTitle = t.doc.title;
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => /Lost the connection/.test(t.card() ? t.card().textContent : ''), 1000);
+        check('lost: with a finished restart\'s report still showing, the server going down unannounced is followed', !!t.card() && /Lost the connection/.test(t.card().textContent),
+            t.card() && t.card().textContent);
+        t.server.state = 'up';
+        await until(() => t.card() && /Connected again/.test(t.card().textContent));
+        check('lost: ...and connected again, the tab has the page\'s title back, not the report\'s', /a plugin failed/.test(reportTitle) && t.doc.title === 'Dashboard', reportTitle + ' / ' + t.doc.title);
         await shut(t);
     }
     {
@@ -660,6 +743,7 @@ async function restartThrough(t, opts = {}) {
         t.server.state = 'up';
         await until(() => /back/.test(t.card().querySelector('b').textContent));
         check('no plugin after: back, and says the plugin didn\'t load', /didn't load after the restart/.test(t.card().textContent), t.card().textContent);
+        check('no plugin after: says nothing of every plugin loading (it couldn\'t ask)', !/Every plugin loaded/.test(t.card().textContent), t.card().textContent);
         await shut(t);
     }
 
@@ -721,6 +805,33 @@ async function restartThrough(t, opts = {}) {
         const asked = server.requests.filter(r => /Maintenance/.test(r.url)).length;
         await wait(100);
         check('maintenance: closed, it stops asking', server.requests.filter(r => /Maintenance/.test(r.url)).length === asked);
+        // Requests still on their way with the viewer's sign-in are refused too: the sign-in page stays. Someone else's
+        // sign-in refused shows the screen again.
+        server.refuse = true;
+        await t.w.fetch('http://srv/Items?ParentId=3');
+        await wait(30);
+        const stays = !t.doc.getElementById('sciMaintenance');
+        server.token = 'tok2';
+        await t.w.fetch('http://srv/Items?ParentId=4');
+        await until(() => t.doc.getElementById('sciMaintenance'), 500);
+        check('maintenance: after Sign in as an administrator, refusals for the same sign-in leave the sign-in page alone; a new sign-in\'s show the screen',
+            stays && !!t.doc.getElementById('sciMaintenance'), stays);
+        await shut(t);
+    }
+    {
+        // The server back without this plugin (removed, or it failed to load), Jellyfin itself answering: the screen ends.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home' });
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        await until(() => t.doc.getElementById('sciMaintenance'));
+        server.noPlugin = true;
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
+        await wait(20);
+        check('maintenance: the server back without the plugin: the screen ends, back to the page, loaded afresh', !t.doc.getElementById('sciMaintenance') && t.navigations.length === 1,
+            t.navigations.length);
         await shut(t);
     }
     {
@@ -766,7 +877,106 @@ async function restartThrough(t, opts = {}) {
         t.click(t.card().querySelector('[data-sci="maintOff"]'));
         await until(() => !t.card());
         check('admin: Turn off asks the server, and the card goes', server.requests.some(r => r.method === 'DELETE' && /Maintenance/.test(r.url)) && !t.card());
+        server.maint = Object.assign({}, maintOn);
+        server.refuse = true;
+        await t.w.fetch('http://srv/Items');
+        await wait(30);
+        check('admin: a refusal marked for maintenance shows an administrator no screen', !t.doc.getElementById('sciMaintenance'));
         check('admin: no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+
+    // ---------------- the card
+    {
+        // Screen readers: the card is a live region, rewritten only when what it says changes; the clock ticks on its own,
+        // not read.
+        const t = await open();
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        t.server.state = 'down';
+        await until(() => t.card() && /offline/.test(t.card().querySelector('b').textContent));
+        const spoken = () => {
+            const c = t.card().cloneNode(true);
+            c.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+            return c.textContent;
+        };
+        const heading = t.card().querySelector('b');
+        const said = spoken();
+        const clockWas = t.card().querySelector('.sciTime').textContent;
+        await until(() => t.card().querySelector('.sciTime').textContent !== clockWas, 2500);
+        check('card: a tick that only moves the clock leaves what a screen reader reads as it was (nothing rewritten)',
+            t.card().querySelector('.sciTime').textContent !== clockWas && spoken() === said && t.card().querySelector('b') === heading &&
+            t.card().getAttribute('aria-live') === 'polite', clockWas + ' ' + said + ' / ' + spoken());
+        await shut(t);
+    }
+    {
+        // The tab's title is the page's own again once a restart ends otherwise than with the report.
+        const t = await open();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => /↻ Offline/.test(t.doc.title));
+        const followed = /↻ Offline \d+:\d\d · Jellyfin/.test(t.doc.title);
+        t.server.state = 'up';
+        await until(() => t.card() && /Connected again/.test(t.card().textContent));
+        check('card: connected again: the tab has the page\'s own title back', followed && t.doc.title === 'Dashboard', t.doc.title);
+        await shut(t);
+    }
+    {
+        // A restart card hidden: once that restart is over, the maintenance card under it shows again.
+        const server = makeServer();
+        server.maint = Object.assign({}, maintOn);
+        const t = await open({ server, query: 'v=1&replace=1&card=1&reload=0' });
+        await until(() => t.card() && /Maintenance mode is on/.test(t.card().textContent));
+        new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await until(() => t.card() && /restarting/.test(t.card().textContent));
+        t.click(t.card().querySelector('[data-sci="hide"]'));
+        const hidden = !t.card();
+        server.state = 'down';
+        await wait(60);
+        server.boot = 'boot-2';
+        server.waiting = [];
+        server.state = 'up';
+        await until(() => t.w.ServerControlInterface.state().mon === null, 2000);
+        await until(() => t.card(), 300);
+        check('card: a restart card hidden, once that restart is over the maintenance card shows again', hidden && !!t.card() && /Maintenance mode is on/.test(t.card().textContent),
+            hidden + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // The sign-in page's notice hidden, then an administrator signs in: the dashboard's maintenance card shows.
+        const server = makeServer();
+        server.maint = Object.assign({}, maintOn);
+        const t = await open({ server, hash: '#/login', noToken: true, query: 'v=1&replace=1&card=1&reload=1&m=1' });
+        await until(() => t.card());
+        t.click(t.card().querySelector('[data-sci="hide"]'));
+        const gone = !t.card();
+        server.token = 'tok';
+        t.w.location.hash = '#/dashboard';
+        await until(() => t.card(), 1000);
+        check('card: the sign-in page\'s notice hidden, an administrator signing in still gets the maintenance card', gone && !!t.card() && /Maintenance mode is on/.test(t.card().textContent),
+            gone + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Cancel restart refused by the server: the plan stays, and the button says so and can be tried again. A plan
+        // already gone (404) counts as cancelled.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        server.cancelStatus = 403;
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]'));
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await wait(50);
+        const b = t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+        check('card: Cancel restart refused: the plan stays, the button says it didn\'t cancel and can be tried again',
+            !!b && !b.disabled && /Didn't cancel/.test(b.textContent) && /Restart scheduled/.test(t.card().textContent) && !!t.w.ServerControlInterface.state().status.Plan,
+            t.card() && t.card().textContent);
+        server.cancelStatus = 404;
+        if (b) {
+            t.click(b);
+        }
+        await until(() => !t.card());
+        check('card: ...and a plan already gone (404) counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
         await shut(t);
     }
 
@@ -841,6 +1051,7 @@ async function restartThrough(t, opts = {}) {
         t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         const escaped = !t.dialog();
         if (!escaped) {
+            t.doc.querySelector('.sciBackdrop').dispatchEvent(new t.w.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
             t.click(t.doc.querySelector('.sciBackdrop'));
         }
         if (t.dialog()) {
@@ -963,7 +1174,13 @@ async function restartThrough(t, opts = {}) {
         const second = held();
         check('dialog: a second request while it is open is cancelled; the open one still decides',
             second.aborted && !first.aborted && t.doc.querySelectorAll('.sciDialog').length === 1 && t.xhrSent.length === 0);
-        t.click(t.doc.querySelector('.sciBackdrop'));
+        const backdrop = t.doc.querySelector('.sciBackdrop');
+        const press = el => el.dispatchEvent(new t.w.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        press(t.dialog().querySelector('[data-part="message"]'));
+        t.click(backdrop);
+        check('dialog: a drag from inside it that ends beside it leaves it open', !!t.dialog() && !first.aborted);
+        press(backdrop);
+        t.click(backdrop);
         check('dialog: a click beside it cancels the held request', first.aborted && !t.dialog());
 
         t.w.ServerControlInterface.openRestartDialog();
@@ -1003,6 +1220,13 @@ async function restartThrough(t, opts = {}) {
         await until(() => /isn't loaded/.test(part('error').textContent));
         check('dialog: the plugin missing on the server: says to use Jellyfin\'s own button', /Restart from Jellyfin's own button instead/.test(part('error').textContent), part('error').textContent);
         t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        // ...which then works: the dashboard's button reaches Jellyfin's own confirm, and its request goes.
+        t.click(t.doc.querySelector('#restart svg'));
+        const own = new t.w.XMLHttpRequest();
+        own.open('POST', 'http://srv/System/Restart');
+        own.send();
+        check('dialog: ...and then Jellyfin\'s own button and restart request are Jellyfin\'s again', !t.dialog() && t.reactClicks.length === 1 && t.xhrSent.includes(own),
+            t.reactClicks.join() + ' ' + !!t.dialog());
 
         server.restartStatus = 0;
         server.statusStatus = 500;
@@ -1011,6 +1235,62 @@ async function restartThrough(t, opts = {}) {
         check('dialog: no answer about the server: says so, and Now is picked', /Couldn't ask the server what is happening \(HTTP 500\)\./.test(part('now').textContent) && picked() === 'now', part('now').textContent);
         check('no errors', t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
+    }
+
+    // ---------------- start
+    {
+        // jellyfin-web's router (createHashRouter) moves with history.pushState, which fires neither hashchange nor
+        // popstate: the next request the page sends has the script look again. So the dashboard opened from the menu gets
+        // its card, going back looks once (popstate and hashchange both fire), and signing in as someone else is noticed.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server, hash: '#/home' });
+        const noneAtHome = !t.card();
+        t.w.history.pushState(null, '', '#/dashboard');
+        await t.w.fetch('http://srv/System/Info/Public');
+        await until(() => t.card(), 500);
+        check('start: a page the router goes to (pushState) is looked at with its next request: the dashboard gets its card',
+            noneAtHome && !!t.card() && /Restart scheduled/.test(t.card().textContent), noneAtHome + ' ' + (t.card() && t.card().textContent));
+        const statusReads = () => server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
+        const before = statusReads();
+        t.w.history.replaceState(null, '', '#/dashboard/plugins');
+        t.w.dispatchEvent(new t.w.PopStateEvent('popstate'));
+        t.w.dispatchEvent(new t.w.HashChangeEvent('hashchange'));
+        await wait(50);
+        check('start: going back (popstate, then hashchange) looks once', statusReads() === before + 1, statusReads() - before);
+        server.userId = 'u2';
+        server.token = 'tok2';
+        server.admin = false;
+        await t.w.fetch('http://srv/System/Info/Public');
+        await until(() => t.w.ServerControlInterface.state().admin === false, 500);
+        check('start: signing in as someone else is noticed with the next request: not an administrator, no plan card',
+            t.w.ServerControlInterface.state().admin === false && !t.card(), JSON.stringify(t.w.ServerControlInterface.state().admin));
+        await shut(t);
+    }
+    {
+        // Going to a page that isn't the dashboard's (home, an item, the video player): the plan card goes.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card());
+        t.w.location.hash = '#/home';
+        await until(() => !t.card(), 500);
+        check('start: going from the dashboard to another page takes the plan card away', !t.card());
+        await shut(t);
+    }
+    {
+        // The dashboard's pages and plugins' settings pages only: not a page with such a word further on or in its query.
+        const shown = [];
+        for (const hash of ['#/search?query=plugins', '#/mypreferencesplayback', '#/dashboard/playback/transcoding', '#/configurationpage?name=Server%20Control%20Interface']) {
+            const server = makeServer();
+            server.plan = { Mode: 'idle', By: 'admin' };
+            const t = await open({ server, hash });
+            await wait(30);
+            shown.push(!!t.card());
+            await shut(t);
+        }
+        check('start: the plan card on the dashboard\'s and plugins\' pages only (not search for "plugins", not the playback preferences)',
+            shown.join() === 'false,false,true,true', shown.join());
     }
 
     check('wraps: in every test window, after all it was made to do, nothing changed but the listed shared functions and its own global',

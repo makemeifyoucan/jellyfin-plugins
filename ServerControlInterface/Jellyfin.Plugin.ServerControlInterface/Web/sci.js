@@ -29,7 +29,7 @@
  * - the dialog: the Restart dialog.
  *   - what it shows: what is happening on the server, the choices and what each would do.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
- * - start: who is signed in, picking up a restart in progress, waiting for jellyfin-web.
+ * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
  */
 (function () {
     'use strict';
@@ -56,6 +56,7 @@
     var MAINT_RETURN = 'sci-maintenance-return';
     var MARK = 'X-Sci-Maintenance';
     var ACTIVE = { stopping: 1, offline: 1, starting: 1 };
+    var OUR_TITLE = /^[↻✓⚠] /; // the tab's title while it follows a restart
 
     var prevFetch = window.fetch;
     var nativeFetch = prevFetch ? function () { return prevFetch.apply(window, arguments); } : null;
@@ -70,6 +71,7 @@
     var cardHidden = false;
     var dialog = null;
     var maint = null; // the maintenance screen, while it shows
+    var maintWaived; // the sign-in under which Sign in as an administrator was chosen
 
     // ---------------------------------------------------------------- helpers
 
@@ -182,17 +184,26 @@
         } catch (e) { /* private mode: not kept */ }
     }
 
+    // jellyfin-web's admin routes (apps/dashboard/routes/routes.tsx), not such a word in another page's name or query.
     function onAdminPage() {
-        return /dashboard|configurationpage|plugins|scheduledtasks|activity|users|libraries|playback|networking|logs/i
-            .test(location.hash + location.pathname);
+        return /^#!?\/(dashboard|configurationpage)\b/i.test(location.hash);
+    }
+
+    function following() {
+        return !!(mon && ACTIVE[mon.phase]);
+    }
+
+    // While no restart is followed: an old one (a restart slept through) would take the next, still stopping, for back.
+    function sawBoot(id) {
+        if (id && !following()) {
+            knownBoot = id;
+        }
     }
 
     function loadStatus() {
         return api('ServerControlInterface/Status').then(json).then(function (s) {
             status = s;
-            if (s && s.BootId) {
-                knownBoot = knownBoot || s.BootId;
-            }
+            sawBoot(s && s.BootId);
             renderPlan();
             return s;
         });
@@ -486,7 +497,7 @@
             }
         });
         ws.addEventListener('close', function () {
-            if (!mon && !reloading) {
+            if (!following() && !reloading) {
                 setTimeout(checkLost, T.lostCheck);
             }
         });
@@ -494,16 +505,20 @@
 
     // The connection closed with no word from the server: follow it only if the server has really gone.
     function checkLost() {
-        if (mon || admin !== true) {
+        if (following() || admin !== true) {
             return;
         }
         get('ServerControlInterface/Ping').then(function (r) {
             if (r.status === 503 || r.status === 502 || r.status === 504) {
                 follow('lost');
+            } else {
+                return json(r).then(function (p) {
+                    sawBoot(p.bootId);
+                });
             }
         }, function () {
             follow('lost');
-        });
+        }).catch(function () { /* not its Ping's answer */ });
     }
 
     // ---------------------------------------------------------------- following a restart
@@ -533,7 +548,7 @@
             wentDown: kind === 'lost',
             typical: typical || null,
             waiting: status && status.WaitingPlugins ? status.WaitingPlugins.map(function (p) { return p.Name + ' ' + p.Version; }) : [],
-            title: document.title
+            title: mon && OUR_TITLE.test(document.title) ? mon.title : document.title // the page's, not a finished restart's
         };
         cardHidden = false;
         closeDialog(true); // the restart is under way: a held request has nothing left to decide
@@ -606,12 +621,14 @@
     function answered(ping) {
         var same = ping.bootId && mon.oldBoot && ping.bootId === mon.oldBoot;
         if (same) {
-            if (mon.kind === 'lost' || mon.wentDown) {
+            if (mon.kind === 'lost') {
                 // The same start of the server: the connection dropped, the server didn't.
                 mon.phase = 'reconnected';
                 setTimeout(dismissIf(mon), 3000);
-            } else if (Date.now() - mon.startedAt > T.noRestartAfter) {
-                mon.phase = 'norestart';
+            } else {
+                // A restart or shutdown not under way yet: a look that failed meanwhile was the connection's.
+                mon.phase = Date.now() - mon.startedAt > T.noRestartAfter ? 'norestart' : 'stopping';
+                mon.wentDown = false;
             }
             return;
         }
@@ -620,8 +637,8 @@
             mon.phase = 'starting';
             return;
         }
-        if (!ping.bootId && !mon.wentDown) {
-            return; // no id to compare (the plugin is missing) and never seen down: still stopping
+        if (!(ping.bootId && mon.oldBoot) && !mon.wentDown) {
+            return; // no ids to compare (the plugin is missing, or its first start unknown) and never seen down: still stopping
         }
         back(ping);
     }
@@ -629,11 +646,20 @@
     function dismissIf(which) {
         return function () {
             if (mon === which) {
-                mon = null;
-                save();
-                render();
+                dismiss();
             }
         };
+    }
+
+    // The restart's card goes: the tab's title is the page's again, and the card hidden under it (a plan's) can show.
+    function dismiss() {
+        if (mon) {
+            restoreTitle(mon);
+            mon = null;
+            save();
+        }
+        cardHidden = false;
+        render();
     }
 
     function back(ping) {
@@ -653,7 +679,7 @@
             which.failed = (s.FailedPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
             which.stillWaiting = (s.WaitingPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
         }, function () {
-            which.failed = which.failed || [];
+            which.failed = null; // not known: nothing said about the plugins
             which.stillWaiting = [];
         }).then(function () {
             if (mon !== which) {
@@ -764,9 +790,10 @@
     });
 
     // The server refused a request for maintenance. jellyfin-web goes to its sign-in page underneath ("Access is
-    // currently restricted"); the screen covers it, and the page it was on is kept to return to.
+    // currently restricted"); the screen covers it, and the page it was on is kept to return to. Not for administrators,
+    // nor after Sign in as an administrator for the requests of the same sign-in still on their way.
     function refused() {
-        if (maint) {
+        if (maint || admin === true || maintWaived === token()) {
             return;
         }
         try {
@@ -793,6 +820,7 @@
             '<div class="sciActions"><button type="button" class="sciButton" data-act="admin">Sign in as an administrator</button></div></div>';
         el.addEventListener('click', function (e) {
             if (e.target.closest('[data-act="admin"]')) {
+                maintWaived = token();
                 closeMaintenance();
                 try {
                     sessionStorage.removeItem(MAINT_RETURN);
@@ -838,7 +866,16 @@
             } else {
                 endMaintenance();
             }
-        }, again); // a restart during maintenance: keep waiting
+        }, function (e) {
+            // A restart during maintenance: keep waiting. Back without this plugin (removed, or it failed to load): over.
+            (e && e.status === 404 ? get('System/Info/Public') : Promise.reject()).then(function (p) {
+                if (p.ok && maint === which) {
+                    endMaintenance();
+                } else {
+                    again();
+                }
+            }).catch(again);
+        });
     }
 
     // Over: back to the page it was on, signed in as before (nothing signed anyone out), loaded afresh.
@@ -1023,10 +1060,19 @@
         } else if ((mon.phase === 'back' && mon.failed !== undefined) || mon.without || mon.phase === 'report' || mon.phase === 'norestart') {
             actions = '<button type="button" class="sciButton sciPrimary" data-sci="done">Done</button>';
         }
-        el.innerHTML = '<div class="sciHead"><span class="sciDot ' + dot + '"></span><b>' + esc(heading()) + '</b>' +
-            (ACTIVE[mon.phase] ? '<span class="sciTime">' + clock(Date.now() - mon.startedAt) + '</span>' : '') +
+        var html = '<div class="sciHead"><span class="sciDot ' + dot + '"></span><b>' + esc(heading()) + '</b>' +
+            (ACTIVE[mon.phase] ? '<span class="sciTime" aria-hidden="true"></span>' : '') +
             '<button type="button" class="sciClose" data-sci="hide" aria-label="Hide" title="Hide">×</button></div>' +
             steps + '<div class="sciDetail">' + detail() + '</div>' + (actions ? '<div class="sciActions">' + actions + '</div>' : '');
+        // A live region: rewritten only when what it says changes (a screen reader reads each), the clock (not read) apart.
+        if (el.sciHtml !== html) {
+            el.innerHTML = html;
+            el.sciHtml = html;
+        }
+        var time = el.querySelector('.sciTime');
+        if (time) {
+            time.textContent = clock(Date.now() - mon.startedAt);
+        }
         // The clock runs between the server's answers too.
         clearTimeout(render.timer);
         if (ACTIVE[mon.phase] || (mon.phase === 'back' && mon.reloadAt)) {
@@ -1045,28 +1091,29 @@
         } else if (what === 'stay') {
             showReport(mon);
         } else if (what === 'done') {
-            if (mon) {
-                mon = null;
-                save();
-            }
-            render();
+            dismiss();
         } else if (what === 'hide') {
-            if (mon && !ACTIVE[mon.phase]) {
-                mon = null;
-                save();
-            } else {
+            if (!mon) {
+                removeCard(); // the sign-in page's notice: nothing else hides with it
+            } else if (following()) {
                 cardHidden = true;
+                render();
+            } else {
+                dismiss();
             }
-            render();
         } else if (what === 'cancelPlan') {
             b.disabled = true;
-            api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function () {
+            api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
+                if (!r.ok && r.status !== 404) { // 404: no plan left to cancel
+                    throw new Error();
+                }
                 if (status) {
                     status.Plan = null;
                 }
                 renderPlan();
-            }, function () {
+            }).catch(function () {
                 b.disabled = false;
+                b.textContent = 'Didn\'t cancel. Try again';
             });
         } else if (what === 'planNow') {
             tryOpenDialog('now');
@@ -1083,7 +1130,7 @@
         }
     }
 
-    // The tab's title follows the restart, for an administrator who switched to another tab.
+    // The tab's title follows the restart, for an administrator who switched to another tab, then is the page's again.
     function updateTitle() {
         if (!mon) {
             return;
@@ -1101,6 +1148,15 @@
                     }
                 }, 10000);
             }
+        } else {
+            restoreTitle(mon); // connected again, or it didn't restart
+        }
+    }
+
+    // Unless the page changed it since.
+    function restoreTitle(which) {
+        if (which.title && OUR_TITLE.test(document.title)) {
+            document.title = which.title;
         }
     }
 
@@ -1127,8 +1183,9 @@
         var plan = status && status.Plan;
         var m = maintenanceOn();
         if ((!plan && !m) || admin !== true || !onAdminPage()) {
-            if (admin === true) {
-                removeCard();
+            var shown = document.querySelector('#sciCard:not([data-notice])'); // the sign-in page's notice stays
+            if (shown) {
+                shown.remove();
             }
             return;
         }
@@ -1336,6 +1393,9 @@
         try {
             document.body.appendChild(root);
             document.addEventListener('keydown', d.onKey, true);
+            root.addEventListener('mousedown', function (e) {
+                d.downOnBackdrop = e.target === root;
+            });
             root.addEventListener('click', function (e) {
                 onDialogClick(d, e);
             });
@@ -1422,10 +1482,11 @@
     }
 
     // While the dialog's own request is on its way, it can't be closed: the server makes the plan either way, so its
-    // answer is shown (or its failure, which makes it closable again).
+    // answer is shown (or its failure, which makes it closable again). Beside it, only a click that began there closes
+    // it (not a drag out of it, selecting text).
     function onDialogClick(d, e) {
         if (e.target === d.root) {
-            if (!d.busy) {
+            if (!d.busy && d.downOnBackdrop) {
                 closeDialog(true);
             }
             return;
@@ -1514,7 +1575,11 @@
                 loadStatus().catch(function () { renderPlan(); });
             }
         }, function (e) {
-            dialogFail(d, e && e.status === 404
+            var gone = e && e.status === 404;
+            if (gone) {
+                OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
+            }
+            dialogFail(d, gone
                 ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
                 : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
         });
@@ -1584,25 +1649,48 @@
         });
     }
 
+    var seenHref; // the page and the sign-in the last prepare() was for
+    var seenToken;
+
     function prepare() {
-        var notice = token() && document.querySelector('#sciCard[data-notice]');
+        var t = token();
+        seenHref = location.href;
+        if (t !== seenToken) {
+            seenToken = t; // signed in or out: asked again, nothing left hidden
+            admin = null;
+            if (!following()) {
+                cardHidden = false;
+            }
+        }
+        var notice = t && document.querySelector('#sciCard[data-notice]');
         if (notice) {
             notice.remove();
         }
         checkAdmin().then(function (isAdmin) {
-            if (isAdmin !== true) {
-                return;
-            }
-            if (!knownBoot) {
+            if (isAdmin === true && !knownBoot) {
                 get('ServerControlInterface/Ping').then(json).then(function (p) {
-                    knownBoot = knownBoot || p.bootId;
+                    sawBoot(p.bootId);
                 }, function () { /* asked again later */ });
             }
-            if (onAdminPage() && !mon) {
+            if (mon) {
+                return;
+            }
+            if (isAdmin === true && onAdminPage()) {
                 loadStatus().catch(function () { /* the card waits for the next look */ });
+            } else {
+                renderPlan(); // off the dashboard: no plan card
             }
         });
     }
+
+    // Again on each page and sign-in: jellyfin-web's router (createHashRouter, RootAppRouter.tsx) moves with pushState,
+    // which fires neither hashchange nor popstate, but each page sends requests. Once a move: going back fires both.
+    function moved() {
+        if (location.href !== seenHref || token() !== seenToken) {
+            prepare();
+        }
+    }
+    REQUEST_HANDLERS.push({ answered: moved });
 
     // jellyfin-web sets window.ApiClient as it starts, and again on signing in.
     var tries = 0;
@@ -1610,7 +1698,7 @@
     var lookForClient = function () {
         if ((client() && token()) || ++tries > 120) {
             clearInterval(waitClient);
-            prepare();
+            moved();
             return true;
         }
         return false;
@@ -1618,8 +1706,8 @@
     if (!lookForClient()) {
         waitClient = setInterval(lookForClient, 500);
     }
-    window.addEventListener('hashchange', prepare);
-    window.addEventListener('popstate', prepare);
+    window.addEventListener('hashchange', moved);
+    window.addEventListener('popstate', moved);
     setInterval(function () {
         if (!document.hidden && admin === true && onAdminPage() && !mon && (status && (status.Plan || maintenanceOn()))) {
             loadStatus().catch(function () { /* next time */ });
