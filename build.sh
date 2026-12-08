@@ -68,7 +68,23 @@ if [ "$TESTS" = 1 ]; then
             (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
         done
     done
-    [ -d node_modules ] || npm ci --no-audit --no-fund
+    # Installs again when a package package.json names is missing or not the version the lock file names (a checkout
+    # whose packages were installed before one was added, say), not only when node_modules is missing. It compares
+    # versions rather than file dates, which an agent's worktree whose node_modules links to the main checkout's
+    # would set off. A linked node_modules is never reinstalled from here: npm ci would empty it under every worktree
+    # sharing it, so the build stops and says to install in the checkout it links to.
+    if ! node -e '
+        const fs = require("fs"), lock = require("./package-lock.json").packages;
+        const stale = n => { const p = "node_modules/" + n + "/package.json", locked = lock["node_modules/" + n];
+            return !locked || !fs.existsSync(p) || JSON.parse(fs.readFileSync(p, "utf8")).version !== locked.version; };
+        process.exit(Object.keys(require("./package.json").devDependencies).some(stale) ? 1 : 0);'; then
+        if [ -L node_modules ]; then
+            echo "node_modules links to $(readlink -f node_modules), whose packages aren't the ones package-lock.json" \
+                "names: run npm ci in that checkout, then build again." >&2
+            exit 1
+        fi
+        npm ci --no-audit --no-fund
+    fi
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
             echo "== $suite"
