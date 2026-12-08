@@ -2820,6 +2820,22 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... and it looks at the device controlled each 2 s, on a timer of its own (not the 1 s timer, which
+    // does nothing on a hidden page)
+    {
+        const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        await wait(1100); // a run of the timer that follows it, on a shown page
+        setHidden(doc, true);
+        let looks = 0; // getPlayerInfo is what watchRemote asks first
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () { looks++; return getPlayerInfo.apply(this, arguments); };
+        await wait(4100);
+        check('cast: the device that controls, hidden: the device controlled looked at each 2 s (2 or 3 looks in 4 s)', looks >= 2 && looks <= 3, looks);
+        w.close();
+    }
+
     // ---------------- ... Jellyfin's data on the device controlled, naming that session (as the server sends it): a book
     // playing there that DogEar hasn't reported gets a hello again, 8 s on
     {

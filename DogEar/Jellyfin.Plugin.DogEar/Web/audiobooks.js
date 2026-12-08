@@ -2662,6 +2662,7 @@
     var REMOTE_GONE_MS = 10000;    // Jellyfin's session data showing nothing playing there this long: it stopped
     var TAB = Math.random().toString(36).slice(2, 10);
     var remote = null;   // here, controlling another device (see watchRemote)
+    var remoteTimer = null; // watchRemote's next run while it controls one
     var watchers = {};   // there, controlled from other devices: their session id -> what they call this one
     var reported = { key: null, at: 0, owed: false }; // the report last sent to them, when, and one held back
     var observed = null; // the position at the last look, to see a jump
@@ -2847,10 +2848,14 @@
         return playingHere() || remoteOn();
     }
 
-    // Each second, at Jellyfin's change of player (playerchange) and once the settings come: follows Jellyfin's choice
-    // of device (hello to DogEar on a new one), shows the book playing there, keeps its position by Jellyfin's session
-    // data, moves the shown position on, and keeps a credits pick by it.
+    // At Jellyfin's change of player (playerchange), once the settings come and each second of a shown page: follows
+    // Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there, keeps its position by
+    // Jellyfin's session data, moves the shown position on, and keeps a credits pick by it. While it controls a device it
+    // runs on a timer of its own: each second on a shown page (the time shown moves on), each 2 s on a hidden one, which
+    // still tells this browser's other pages each time that it controls that device (fromRemote there allows 5 s).
     function watchRemote() {
+        clearTimeout(remoteTimer);
+        remoteTimer = null;
         var p = remotePlayer(), now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
             leaveRemote();
@@ -2858,14 +2863,15 @@
         if (!p) {
             return;
         }
+        remoteTimer = setTimeout(watchRemote, document.hidden ? 2000 : 1000);
         if (!remote) {
             remote = { id: p.id, name: p.name, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
                 session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0, storedAt: 0 };
         }
         remote.name = p.name || remote.name;
-        if (now - remote.storedAt >= 2000) {
+        if (now - remote.storedAt >= 1500) {
             remote.storedAt = now;
-            store('remote.' + remote.id, now); // other pages here: this one controls it (fromRemote allows 5 s)
+            store('remote.' + remote.id, now); // other pages here: this one controls it (each 2 s: every other run when shown)
         }
         if (remote.helloDue && now >= remote.helloDue) {
             hello(remote);
@@ -2959,6 +2965,8 @@
     function leaveRemote() {
         var id = remote.id;
         remote = null;
+        clearTimeout(remoteTimer);
+        remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
         sendRemote(id, 'bye');
@@ -6773,13 +6781,12 @@
     }
 
     // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book that the
-    // player's own events don't: this user's settings, until it has them (the hooks on playbackManager and a look at the
-    // player follow them), and the device controlled from here (watchRemote tells this browser's other pages each 2 s
-    // that this one controls it; Jellyfin's choice of device reaches watchRemote by its playerchange). Its own page
-    // waits until it shows.
+    // player's own events and watchRemote's own timer don't: this user's settings, until it has them (the hooks on
+    // playbackManager and a look at the player follow them; Jellyfin's choice of device reaches watchRemote by its
+    // playerchange). Its own page waits until it shows.
     function eachSecond() {
         var hidden = document.hidden;
-        if (hidden && cfg && userId && !remote) {
+        if (hidden && cfg && userId) {
             return;
         }
         if (!start()) {
@@ -6787,7 +6794,11 @@
         }
         if (cfg) {
             hookAndroid();
-            watchRemote();
+            // A device chosen without a change of player (its commands known only later, say). Once one is controlled
+            // from here, watchRemote's own timer follows it.
+            if (!remote) {
+                watchRemote();
+            }
             if (hidden) {
                 return;
             }
