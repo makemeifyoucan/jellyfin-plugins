@@ -164,7 +164,31 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   the version moved, read the item again and redo the change on what is there now, never over it.
 - **A fix committed but not yet released** keeps its item `open`, with `kind` `release` and a note in `details`: "Done
   in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after the merge set
-  `status` to `done`, `closedIn` to the release tag, and `updated` to today. An item waiting on a device closes once it
-  has been checked on one.
+  `status` to `done`, `closedIn` to the release tag, and `updated` to today. A device checklist closes once every
+  step on it has been checked (below).
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
+- **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
+  release (to collect its `release` items and the steps for the device checklists). After reading at the start and
+  after a task, list the two or three open items you would do next, with their `effort`, and wait for the user to pick.
+- **Write when you find it, not at the end:** work outside your plugin goes in an item at once, since a context summary
+  or a crash loses it otherwise. Writes made at the same moment go in one `batch`. No progress notes in the middle of a
+  task: the commits and the conversation hold those.
+- **Hand it over with a ping.** After adding an item for another plugin, tell that plugin's conversation. Each one is
+  titled with its plugin's name: `send_message` with `session_name` set to it and no `session_id` returns its session
+  id; then send it the item's id and one line, with `priority` `later`. A conversation pinged this way notes the item
+  and tells its user, and starts the work only when the user picks it. When no conversation has that title (and for an
+  `all-` item), tell your user the item is waiting. The item is the record: a ping never replaces it.
+- **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
+  commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
+  characters.
+- **Device checklists:** one open `device` item per plugin and device, with the id `<prefix>-device-<device>`
+  (`wcf-device-android-app`, `-tv`, `-desktop`, `-browsers`, `-ios`, …). Each step says what to do and what the user
+  should see, and names the version it shipped in; a checklist may run past 2,000 characters, a short paragraph a
+  step. A release adds its steps to the right checklist instead of opening an item of its own. The user checks rarely,
+  one sitting per device, and marks the item done on the page once every step passed. After a partial sitting the user
+  tells your conversation which steps passed: trim the list, and turn a step that failed into a fix.
+- **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit
+  items. Don't reopen an item the user closed; ask only when something was still pending on it.
+- **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
+  `details`. It becomes `release`, or closes, once that work is in.
