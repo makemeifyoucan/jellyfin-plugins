@@ -21,6 +21,7 @@
  * Sections:
  * - helpers: escaping, words for times and counts, the server's API, stored preferences, the latest /Status.
  * - styles: the card's, the dialog's and the maintenance screen's.
+ * - wraps: the browser functions it wraps (XMLHttpRequest, fetch, WebSocket), each once, and their handler tables.
  * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
  * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
@@ -251,6 +252,126 @@
         (document.head || document.documentElement).appendChild(style);
     }
 
+    // ---------------------------------------------------------------- wraps
+
+    // The browser functions this script wraps, each once, here: XMLHttpRequest's open and send (jellyfin-web's SDK,
+    // axios, sends with it), fetch (its older ApiClient) and WebSocket (its live connection). sci.test.js's WRAPS is the
+    // list. A wrapper calls the function it found (the browser's, or another plugin's wrapper) and does nothing itself:
+    // the sections add handlers to its table. A handler's failure never reaches the page's request.
+    //
+    // REQUEST_HANDLERS, for every request sent with XMLHttpRequest or fetch, each with either or both of:
+    //   hold(request): to take it over, returns function (send, cancel), which later lets it go or cancels it. The first
+    //     handler that takes it has it.
+    //   answered(request, status, header): its answer; header(name) gives a header of it.
+    // request: { method, url }.
+    var REQUEST_HANDLERS = [];
+    // SOCKET_HANDLERS: function (ws, url), for every WebSocket opened.
+    var SOCKET_HANDLERS = [];
+
+    function holderOf(request) {
+        for (var i = 0; i < REQUEST_HANDLERS.length; i++) {
+            var hold = null;
+            try {
+                hold = REQUEST_HANDLERS[i].hold ? REQUEST_HANDLERS[i].hold(request) : null;
+            } catch (e) { /* never in the way of the request */ }
+            if (hold) {
+                return hold;
+            }
+        }
+        return null;
+    }
+
+    function requestAnswered(request, status, header) {
+        REQUEST_HANDLERS.forEach(function (h) {
+            try {
+                if (h.answered) {
+                    h.answered(request, status, header);
+                }
+            } catch (e) { /* never in the way of the request */ }
+        });
+    }
+
+    if (window.XMLHttpRequest) {
+        var XP = window.XMLHttpRequest.prototype;
+        var openXhr = XP.open;
+        var sendXhr = XP.send;
+        XP.open = function (method, url) {
+            this.__sciRequest = { method: method, url: url };
+            return openXhr.apply(this, arguments);
+        };
+        XP.send = function () {
+            var xhr = this;
+            var args = arguments;
+            var request = xhr.__sciRequest || {};
+            xhr.addEventListener('load', function () {
+                requestAnswered(request, xhr.status, function (name) { return xhr.getResponseHeader(name); });
+            });
+            var hold = holderOf(request);
+            if (hold) {
+                hold(function () { sendXhr.apply(xhr, args); }, function () { xhr.abort(); });
+                return undefined;
+            }
+            return sendXhr.apply(xhr, args);
+        };
+    }
+
+    if (prevFetch) {
+        window.fetch = function (input, init) {
+            var self = this;
+            var args = arguments;
+            var request = {
+                method: (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET',
+                url: typeof input === 'string' ? input : input && (input.url || String(input))
+            };
+            var send = function () {
+                var p = prevFetch.apply(self, args);
+                if (p && typeof p.then === 'function') {
+                    p.then(function (r) {
+                        requestAnswered(request, r && r.status, function (name) {
+                            return r && r.headers && typeof r.headers.get === 'function' ? r.headers.get(name) : null;
+                        });
+                    }, function () { /* the caller sees it */ });
+                }
+                return p;
+            };
+            var hold = holderOf(request);
+            if (!hold) {
+                return send();
+            }
+            return new Promise(function (resolve, reject) {
+                hold(function () {
+                    resolve(send());
+                }, function () {
+                    var e;
+                    try {
+                        e = new DOMException('Restart cancelled', 'AbortError');
+                    } catch (x) {
+                        e = new Error('Restart cancelled');
+                    }
+                    reject(e);
+                });
+            });
+        };
+    }
+
+    if (window.WebSocket) {
+        var NativeSocket = window.WebSocket;
+        var Socket = function (url, protocols) {
+            var ws = arguments.length > 1 ? new NativeSocket(url, protocols) : new NativeSocket(url);
+            SOCKET_HANDLERS.forEach(function (h) {
+                try {
+                    h(ws, url);
+                } catch (e) { /* never in the way of the connection */ }
+            });
+            return ws;
+        };
+        Socket.prototype = NativeSocket.prototype;
+        ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (k) {
+            Socket[k] = NativeSocket[k];
+        });
+        window.WebSocket = Socket;
+    }
+
     // ---------------------------------------------------------------- restart requests
 
     function isPost(method) {
@@ -271,94 +392,24 @@
         return null;
     }
 
-    // XMLHttpRequest: jellyfin-web's SDK (axios) sends with it.
-    if (window.XMLHttpRequest) {
-        var XP = window.XMLHttpRequest.prototype;
-        var openXhr = XP.open;
-        var sendXhr = XP.send;
-        XP.open = function (method, url) {
-            this.__sciKind = requestKind(method, url);
-            return openXhr.apply(this, arguments);
-        };
-        XP.send = function () {
-            var xhr = this;
-            var args = arguments;
-            var kind = xhr.__sciKind;
-            xhr.addEventListener('load', function () {
-                try {
-                    if (xhr.status === 403 && xhr.getResponseHeader(MARK)) {
-                        refused();
-                    }
-                } catch (e) { /* never in the way of the request */ }
-            });
-            if (kind) {
-                xhr.addEventListener('load', function () {
-                    if (xhr.status >= 200 && xhr.status < 300) {
-                        follow(kind);
-                    }
-                });
-                if (kind === 'restart' && OPT.replace && admin !== false) {
-                    openDialog({
-                        proceed: function () { sendXhr.apply(xhr, args); },
-                        cancel: function () { xhr.abort(); }
-                    });
-                    return undefined;
-                }
+    // A restart or shutdown asked for from anywhere in the web client: a restart is held for the dialog, and either is
+    // followed once the server accepts it.
+    REQUEST_HANDLERS.push({
+        hold: function (request) {
+            if (requestKind(request.method, request.url) !== 'restart' || !OPT.replace || admin === false) {
+                return null;
             }
-            return sendXhr.apply(xhr, args);
-        };
-    }
-
-    // fetch: jellyfin-web's older ApiClient sends with it.
-    if (prevFetch) {
-        window.fetch = function (input, init) {
-            var method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
-            var url = typeof input === 'string' ? input : input && (input.url || String(input));
-            var kind = requestKind(method, url);
-            if (!kind) {
-                return watchRefusal(prevFetch.apply(this, arguments));
-            }
-            var self = this;
-            var args = arguments;
-            var send = function () {
-                var p = watchRefusal(prevFetch.apply(self, args));
-                p.then(function (r) {
-                    if (r && r.ok) {
-                        follow(kind);
-                    }
-                }, function () { /* the caller sees it */ });
-                return p;
+            return function (send, cancel) {
+                openDialog({ proceed: send, cancel: cancel });
             };
-            if (kind === 'restart' && OPT.replace && admin !== false) {
-                return new Promise(function (resolve, reject) {
-                    openDialog({
-                        proceed: function () { resolve(send()); },
-                        cancel: function () {
-                            var e;
-                            try {
-                                e = new DOMException('Restart cancelled', 'AbortError');
-                            } catch (x) {
-                                e = new Error('Restart cancelled');
-                            }
-                            reject(e);
-                        }
-                    });
-                });
+        },
+        answered: function (request, status) {
+            var kind = requestKind(request.method, request.url);
+            if (kind && status >= 200 && status < 300) {
+                follow(kind);
             }
-            return send();
-        };
-    }
-
-    function watchRefusal(p) {
-        if (p && typeof p.then === 'function') {
-            p.then(function (r) {
-                if (r && r.status === 403 && r.headers && typeof r.headers.get === 'function' && r.headers.get(MARK)) {
-                    refused();
-                }
-            }, function () { /* the caller sees it */ });
         }
-        return p;
-    }
+    });
 
     // The dashboard's Restart button: Jellyfin's Material "restart" icon marks it in every language. Taken before
     // Jellyfin's own handler (React listens at its root, below the window), so only this dialog opens.
@@ -377,23 +428,11 @@
     }, true);
 
     // jellyfin-web's live connection: the server says when it restarts or shuts down, whoever asked.
-    if (window.WebSocket) {
-        var NativeSocket = window.WebSocket;
-        var Socket = function (url, protocols) {
-            var ws = arguments.length > 1 ? new NativeSocket(url, protocols) : new NativeSocket(url);
-            try {
-                if (/\/socket(\?|$)/i.test(String(url))) {
-                    watchSocket(ws);
-                }
-            } catch (e) { /* never in the way of the connection */ }
-            return ws;
-        };
-        Socket.prototype = NativeSocket.prototype;
-        ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (k) {
-            Socket[k] = NativeSocket[k];
-        });
-        window.WebSocket = Socket;
-    }
+    SOCKET_HANDLERS.push(function (ws, url) {
+        if (/\/socket(\?|$)/i.test(String(url))) {
+            watchSocket(ws);
+        }
+    });
 
     function watchSocket(ws) {
         ws.addEventListener('message', function (ev) {
@@ -680,6 +719,15 @@
         }
         return 'Until about ' + timeOfDay(d) + (d.toDateString() !== new Date().toDateString() ? ' on ' + d.toLocaleDateString([], { weekday: 'long' }) : '') + '.';
     }
+
+    // Any request the server refuses for maintenance: 403, marked.
+    REQUEST_HANDLERS.push({
+        answered: function (request, status, header) {
+            if (status === 403 && header(MARK)) {
+                refused();
+            }
+        }
+    });
 
     // The server refused a request for maintenance. jellyfin-web goes to its sign-in page underneath ("Access is
     // currently restricted"); the screen covers it, and the page it was on is kept to return to.
