@@ -1143,18 +1143,8 @@
         return html;
     }
 
-    function openDialog(held, preset) {
-        if (dialog) {
-            if (held) {
-                held.cancel(); // a second request while the dialog is open: the open one decides
-            }
-            return;
-        }
-        addStyle();
-        var p = prefs();
-        var root = document.createElement('div');
-        root.className = 'sciBackdrop';
-        root.innerHTML = '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciDialogTitle">' +
+    function dialogHtml(notify) {
+        return '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciDialogTitle">' +
             '<h2 id="sciDialogTitle">Restart Jellyfin</h2>' +
             '<div class="sciNow" data-part="now">' + nowSummary(null) + '</div>' +
             '<h3 id="sciWhen">When</h3>' +
@@ -1168,214 +1158,256 @@
             }).join('') + '</div>' +
             '<label class="sciField" data-part="messageBox"><span class="sciMuted">Message on viewers\' screens, after the time left</span>' +
             '<textarea data-part="message" maxlength="500"></textarea></label>' +
-            (OPT.card ? '<label class="sciCheck"><input type="checkbox" data-part="notify"' + (p.notify ? ' checked' : '') + '>' +
+            (OPT.card ? '<label class="sciCheck"><input type="checkbox" data-part="notify"' + (notify ? ' checked' : '') + '>' +
                 '<span>Tell me when it\'s back, with a notification and a sound, if this tab is in the background</span></label>' : '') +
             '<p class="sciError" data-part="error" hidden></p>' +
             '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel">Cancel</button>' +
             '<button type="button" class="sciButton sciPrimary" data-act="go">Restart now</button></div></div>';
+    }
+
+    function openDialog(held, preset) {
+        if (dialog) {
+            if (held) {
+                held.cancel(); // a second request while the dialog is open: the open one decides
+            }
+            return;
+        }
+        addStyle();
+        var p = prefs();
+        var root = document.createElement('div');
+        root.className = 'sciBackdrop';
+        root.innerHTML = dialogHtml(p.notify);
         document.body.appendChild(root);
 
-        var part = function (name) { return root.querySelector('[data-part="' + name + '"]'); };
         var d = {
             root: root,
             held: held,
             mode: preset || null,
             returnFocus: document.activeElement,
             onKey: function (e) {
-                if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeDialog(true);
-                } else if (e.key === 'Tab') {
-                    // Focus stays in the dialog.
-                    var f = [].slice.call(root.querySelectorAll('button,input,textarea,[role=radio][tabindex="0"]')).filter(function (x) { return !x.disabled && x.offsetParent !== null; });
-                    if (f.length) {
-                        var i = f.indexOf(document.activeElement);
-                        if (e.shiftKey && i <= 0) {
-                            e.preventDefault();
-                            f[f.length - 1].focus();
-                        } else if (!e.shiftKey && i === f.length - 1) {
-                            e.preventDefault();
-                            f[0].focus();
-                        }
-                    }
-                }
+                onDialogKey(d, e);
             }
         };
         dialog = d;
         document.addEventListener('keydown', d.onKey, true);
-        part('minutes').value = 5;
-        part('time').value = '04:00';
-
-        function update() {
-            var s = status;
-            var watching = s && s.Streams ? s.Streams.length : 0;
-            part('desc-now').textContent = watching
-                ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
-                : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
-            part('desc-idle').textContent = 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.';
-            var minutes = Math.max(1, Math.min(1440, parseInt(part('minutes').value, 10) || 5));
-            part('desc-countdown').textContent = 'Shows the countdown on every screen now, and again a minute before.';
-            var when = nextTime(part('time').value);
-            part('desc-at').textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
-                '. Viewers are warned 5 minutes before.';
-            [].forEach.call(root.querySelectorAll('.sciOption'), function (o) {
-                var on = o.getAttribute('data-mode') === d.mode;
-                o.setAttribute('aria-checked', on ? 'true' : 'false');
-                o.tabIndex = on || (!d.mode && o.getAttribute('data-mode') === 'now') ? 0 : -1;
-                o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
-            });
-            part('messageBox').hidden = d.mode !== 'countdown' && d.mode !== 'at';
-            var go = root.querySelector('[data-act="go"]');
-            go.disabled = !d.mode || d.busy;
-            go.textContent = !d.mode ? 'Pick when'
-                : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
-                    : d.mode === 'idle' ? 'Restart when nobody is watching'
-                        : d.mode === 'countdown' ? 'Restart in ' + plural(minutes, 'minute', 'minutes')
-                            : 'Restart at ' + timeOfDay(when);
-        }
-
-        function pick(mode) {
-            d.mode = mode;
-            update();
-        }
-
+        dialogPart(d, 'minutes').value = 5;
+        dialogPart(d, 'time').value = '04:00';
         root.addEventListener('click', function (e) {
-            if (e.target === root) {
-                closeDialog(true);
-                return;
-            }
-            var act = e.target.closest('[data-act]');
-            if (act) {
-                if (act.getAttribute('data-act') === 'cancel') {
-                    closeDialog(true);
-                } else {
-                    go();
-                }
-                return;
-            }
-            var option = e.target.closest('.sciOption');
-            if (option) {
-                pick(option.getAttribute('data-mode'));
-            }
+            onDialogClick(d, e);
         });
         root.addEventListener('keydown', function (e) {
-            var option = e.target.closest && e.target.closest('.sciOption');
-            if (!option || e.target.tagName === 'INPUT') {
-                return;
-            }
-            var all = [].slice.call(root.querySelectorAll('.sciOption'));
-            var i = all.indexOf(option);
-            if (e.key === ' ' || e.key === 'Enter') {
-                e.preventDefault();
-                pick(option.getAttribute('data-mode'));
-            } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-                e.preventDefault();
-                var next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
-                pick(next.getAttribute('data-mode'));
-                next.focus();
-            }
+            onOptionKey(d, e);
         });
         root.addEventListener('input', function (e) {
-            if (e.target === part('minutes')) {
-                d.mode = 'countdown';
-            } else if (e.target === part('time')) {
-                d.mode = 'at';
-            }
-            update();
+            onDialogInput(d, e);
         });
 
-        function fail(message) {
-            d.busy = false;
-            var el = part('error');
-            el.textContent = message;
-            el.hidden = false;
-            update();
-        }
-
-        function go() {
-            if (!d.mode || d.busy) {
-                return;
-            }
-            var notifyBox = part('notify');
-            if (notifyBox) {
-                var pr = prefs();
-                pr.notify = notifyBox.checked;
-                savePrefs(pr);
-                if (pr.notify && window.Notification && Notification.permission === 'default') {
-                    try {
-                        Notification.requestPermission();
-                    } catch (e) { /* not on this browser */ }
-                }
-            }
-            d.busy = true;
-            update();
-            var body = { Mode: d.mode, Message: part('message').value };
-            if (d.mode === 'countdown') {
-                body.Minutes = Math.max(1, Math.min(1440, parseInt(part('minutes').value, 10) || 5));
-            } else if (d.mode === 'at') {
-                body.At = nextTime(part('time').value).toISOString();
-            }
-            if (d.mode === 'now' && d.held) {
-                // A request of Jellyfin's own, held: let it go, so its caller sees it succeed.
-                var h = d.held;
-                d.held = null;
-                closeDialog(false);
-                h.proceed();
-                return;
-            }
-            api('ServerControlInterface/Restart', { method: 'POST', body: body }).then(json).then(function (plan) {
-                var h = d.held;
-                d.held = null;
-                closeDialog(false);
-                if (h) {
-                    h.cancel(); // scheduled instead: Jellyfin's own request doesn't go
-                }
-                if (d.mode === 'now') {
-                    follow('restart');
-                } else {
-                    if (status) {
-                        status.Plan = plan;
-                    }
-                    loadStatus().catch(function () { renderPlan(); });
-                }
-            }, function (e) {
-                fail(e && e.status === 404
-                    ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
-                    : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
-            });
-        }
-
-        update();
+        updateDialog(d);
         var first = root.querySelector('.sciOption[tabindex="0"]');
         if (first) {
             first.focus();
         }
+        fillDialog(d);
+    }
+
+    function dialogPart(d, name) {
+        return d.root.querySelector('[data-part="' + name + '"]');
+    }
+
+    // On the whole page while the dialog is open: Escape closes it, and focus stays in it.
+    function onDialogKey(d, e) {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeDialog(true);
+        } else if (e.key === 'Tab') {
+            var f = [].slice.call(d.root.querySelectorAll('button,input,textarea,[role=radio][tabindex="0"]')).filter(function (x) { return !x.disabled && x.offsetParent !== null; });
+            if (f.length) {
+                var i = f.indexOf(document.activeElement);
+                if (e.shiftKey && i <= 0) {
+                    e.preventDefault();
+                    f[f.length - 1].focus();
+                } else if (!e.shiftKey && i === f.length - 1) {
+                    e.preventDefault();
+                    f[0].focus();
+                }
+            }
+        }
+    }
+
+    function updateDialog(d) {
+        var s = status;
+        var watching = s && s.Streams ? s.Streams.length : 0;
+        dialogPart(d, 'desc-now').textContent = watching
+            ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
+            : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
+        dialogPart(d, 'desc-idle').textContent = 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.';
+        var minutes = Math.max(1, Math.min(1440, parseInt(dialogPart(d, 'minutes').value, 10) || 5));
+        dialogPart(d, 'desc-countdown').textContent = 'Shows the countdown on every screen now, and again a minute before.';
+        var when = nextTime(dialogPart(d, 'time').value);
+        dialogPart(d, 'desc-at').textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
+            '. Viewers are warned 5 minutes before.';
+        [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
+            var on = o.getAttribute('data-mode') === d.mode;
+            o.setAttribute('aria-checked', on ? 'true' : 'false');
+            o.tabIndex = on || (!d.mode && o.getAttribute('data-mode') === 'now') ? 0 : -1;
+            o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
+        });
+        dialogPart(d, 'messageBox').hidden = d.mode !== 'countdown' && d.mode !== 'at';
+        var go = d.root.querySelector('[data-act="go"]');
+        go.disabled = !d.mode || d.busy;
+        go.textContent = !d.mode ? 'Pick when'
+            : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
+                : d.mode === 'idle' ? 'Restart when nobody is watching'
+                    : d.mode === 'countdown' ? 'Restart in ' + plural(minutes, 'minute', 'minutes')
+                        : 'Restart at ' + timeOfDay(when);
+    }
+
+    function pickMode(d, mode) {
+        d.mode = mode;
+        updateDialog(d);
+    }
+
+    function onDialogClick(d, e) {
+        if (e.target === d.root) {
+            closeDialog(true);
+            return;
+        }
+        var act = e.target.closest('[data-act]');
+        if (act) {
+            if (act.getAttribute('data-act') === 'cancel') {
+                closeDialog(true);
+            } else {
+                sendDialog(d);
+            }
+            return;
+        }
+        var option = e.target.closest('.sciOption');
+        if (option) {
+            pickMode(d, option.getAttribute('data-mode'));
+        }
+    }
+
+    // The choices are a radio group: Space or Enter picks one, the arrows move to the next.
+    function onOptionKey(d, e) {
+        var option = e.target.closest && e.target.closest('.sciOption');
+        if (!option || e.target.tagName === 'INPUT') {
+            return;
+        }
+        var all = [].slice.call(d.root.querySelectorAll('.sciOption'));
+        var i = all.indexOf(option);
+        if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            pickMode(d, option.getAttribute('data-mode'));
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            var next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
+            pickMode(d, next.getAttribute('data-mode'));
+            next.focus();
+        }
+    }
+
+    function onDialogInput(d, e) {
+        if (e.target === dialogPart(d, 'minutes')) {
+            d.mode = 'countdown';
+        } else if (e.target === dialogPart(d, 'time')) {
+            d.mode = 'at';
+        }
+        updateDialog(d);
+    }
+
+    function dialogFail(d, message) {
+        d.busy = false;
+        var el = dialogPart(d, 'error');
+        el.textContent = message;
+        el.hidden = false;
+        updateDialog(d);
+    }
+
+    function keepNotifyChoice(d) {
+        var notifyBox = dialogPart(d, 'notify');
+        if (notifyBox) {
+            var pr = prefs();
+            pr.notify = notifyBox.checked;
+            savePrefs(pr);
+            if (pr.notify && window.Notification && Notification.permission === 'default') {
+                try {
+                    Notification.requestPermission();
+                } catch (e) { /* not on this browser */ }
+            }
+        }
+    }
+
+    function sendDialog(d) {
+        if (!d.mode || d.busy) {
+            return;
+        }
+        keepNotifyChoice(d);
+        d.busy = true;
+        updateDialog(d);
+        var body = { Mode: d.mode, Message: dialogPart(d, 'message').value };
+        if (d.mode === 'countdown') {
+            body.Minutes = Math.max(1, Math.min(1440, parseInt(dialogPart(d, 'minutes').value, 10) || 5));
+        } else if (d.mode === 'at') {
+            body.At = nextTime(dialogPart(d, 'time').value).toISOString();
+        }
+        if (d.mode === 'now' && d.held) {
+            // A request of Jellyfin's own, held: let it go, so its caller sees it succeed.
+            var h = d.held;
+            d.held = null;
+            closeDialog(false);
+            h.proceed();
+            return;
+        }
+        api('ServerControlInterface/Restart', { method: 'POST', body: body }).then(json).then(function (plan) {
+            var h = d.held;
+            d.held = null;
+            closeDialog(false);
+            if (h) {
+                h.cancel(); // scheduled instead: Jellyfin's own request doesn't go
+            }
+            if (d.mode === 'now') {
+                follow('restart');
+            } else {
+                if (status) {
+                    status.Plan = plan;
+                }
+                loadStatus().catch(function () { renderPlan(); });
+            }
+        }, function (e) {
+            dialogFail(d, e && e.status === 404
+                ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
+                : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
+        });
+    }
+
+    // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
+    function fillDialog(d) {
         loadStatus().then(function (s) {
             if (dialog !== d) {
                 return;
             }
-            part('now').innerHTML = nowSummary(s);
-            if (!part('minutes').matches(':focus')) {
-                part('minutes').value = s.CountdownMinutes || 5;
+            dialogPart(d, 'now').innerHTML = nowSummary(s);
+            if (!dialogPart(d, 'minutes').matches(':focus')) {
+                dialogPart(d, 'minutes').value = s.CountdownMinutes || 5;
             }
-            if (!part('message').value) {
-                part('message').value = s.ViewerMessage || '';
+            if (!dialogPart(d, 'message').value) {
+                dialogPart(d, 'message').value = s.ViewerMessage || '';
             }
             // Nobody watching: now is the sensible default. Someone watching: a warning first.
             if (!d.mode) {
                 d.mode = (s.Streams || []).length ? 'countdown' : 'now';
             }
-            update();
+            updateDialog(d);
         }, function (e) {
             if (dialog !== d) {
                 return;
             }
-            part('now').innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
+            dialogPart(d, 'now').innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
             if (!d.mode) {
                 d.mode = 'now';
             }
-            update();
+            updateDialog(d);
         });
     }
 
