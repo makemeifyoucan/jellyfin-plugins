@@ -474,11 +474,12 @@
 
     // Steps into obj[name], a method: make(method) gives the function that answers its calls from now on, method being
     // what answered them until now (the fixes that stepped in before, then the method as the script found it). However
-    // many fixes step into it, obj[name] is wrapped once, by the first (the root CLAUDE.md's "Scripts every device
-    // loads"): that wrapper calls the last fix's function, so the last fix runs first, as stacked wrappers would. Its
-    // chain hangs on the wrapper itself, not in a list here, so an object that goes (a query observer) takes its chain
-    // with it, and counts the fixes in it (links) for the tests' wrapper guard. mark: set (true) on the wrapper, where
-    // tests look for it, and a fix may, not to step in twice. Whether obj has that method.
+    // many fixes step into it, obj[name] is wrapped once, by the first, while no other script wraps over that wrapper
+    // (the root CLAUDE.md's "Scripts every device loads"): that wrapper calls the last fix's function, so the last fix
+    // runs first, as stacked wrappers would. Its chain hangs on the wrapper itself, not in a list here, so an object
+    // that goes (a query observer) takes its chain with it, and counts the fixes in it (links) for the tests' wrapper
+    // guard. mark: set (true) on the wrapper, where tests look for it, and a fix may, not to step in twice. Whether obj
+    // has that method.
     function chainMethod(obj, name, make, mark) {
         var current = obj && obj[name];
         if (typeof current !== 'function') {
@@ -1023,12 +1024,13 @@
         }
     }
 
-    // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the items
-    // it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix through
-    // the player's one wrapper of it (chainMethod). handler(streamInfo, play, player) runs for each play, play() being
-    // the play before it (Jellyfin's own, or an earlier fix's part) for that very call; the handler's answer is the
-    // play's. A later fix's handler runs first. A handler failing before it calls play() lets the play go on as if that
-    // fix weren't there. Whether it stepped in now.
+    // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the
+    // items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
+    // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
+    // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
+    // earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
+    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it stepped in
+    // now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
             return false;
@@ -6088,7 +6090,7 @@
 
     // ------------------------------------------------------------------ next-stop: a Stop in a gap or a move
 
-    // stop: Jellyfin's playbackManager.stop.
+    // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
     function onNextStop(pm, info, stop) {
         var other = !!info && otherQueuedPlayer(info.player);
         if (!info || (!other && !queuedPlayer(info.player))) {

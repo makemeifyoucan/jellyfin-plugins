@@ -15,9 +15,11 @@ Web Client Fixes' own parts.
   hand (`FixedIn`).
 - **Its wrappers** of a method go through `chainMethod` (or `beforeMethod`, `afterMethod` and `onPlay`, which use it),
   so a method is wrapped once however many fixes step into it; a few older wrappers of a method only one fix steps into
-  go straight through `keepMarks`, and move onto `chainMethod` when a second fix steps in. Every wrapper goes through
-  `keepMarks`, which keeps another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for
-  the wrapper guard (below).
+  go straight through `keepMarks`, and move onto `chainMethod` when a second fix steps in. A few shared functions
+  (`Events.trigger`, `fetch`, the query client's `invalidateQueries`) have one wrapper with a table of the fixes that
+  want each call instead (`onTrigger`, `wrapFetch`, `onInvalidate`), which stay as they are. Every wrapper
+  goes through `keepMarks`, which keeps another plugin's marks on the function it wraps and counts Web Client Fixes' own
+  wraps for the wrapper guard (below).
 - **Tests on the old code:** save the old script with `git show
   HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
