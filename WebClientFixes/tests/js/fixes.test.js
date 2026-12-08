@@ -454,6 +454,27 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             String(w.Events.trigger.__otherMark) + ' ' + w.Events.trigger.__wcfWraps);
     });
     test('set-up', async check => {
+        // chainMethod alone, taken from the script with keepMarks: which chain a fix's step joins. An object that
+        // inherits a chained method (a player's play from its class) gets a chain of its own over it, the class's
+        // other objects left as they are.
+        const source = name => {
+            const start = SCRIPT.indexOf('\n    function ' + name + '(');
+            return SCRIPT.slice(start, SCRIPT.indexOf('\n    }\n', start) + 6);
+        };
+        const chainMethod = new Function('"use strict";' + source('keepMarks') + source('chainMethod') + 'return chainMethod;')();
+        const runs = [];
+        const link = id => method => function () { runs.push(id); return method.apply(this, arguments); };
+        const Player = function () {};
+        Player.prototype.play = function () { runs.push('jellyfin'); };
+        chainMethod(Player.prototype, 'play', link('every player'));
+        const one = new Player(), two = new Player();
+        chainMethod(one, 'play', link('this one'));
+        one.play();
+        two.play();
+        check('chain: an object inheriting a chained method: a chain of its own over it, the others left as they are', runs.join() === 'this one,every player,jellyfin,every player,jellyfin' &&
+            Object.prototype.hasOwnProperty.call(one, 'play') && !Object.prototype.hasOwnProperty.call(two, 'play') && one.play.__wcfWraps === 2, runs.join() + ' ' + one.play.__wcfWraps);
+    });
+    test('set-up', async check => {
         // The wrapper guard. A function the script wraps is wrapped once, however many fixes step into it (through the
         // shared hooks: chainMethod, and beforeMethod, afterMethod and onPlay on it, onTrigger, wrapFetch, onXhrOpen),
         // and the script's wraps are listed here with the fixes each call runs through (a chain's links; 1 for a
@@ -501,12 +522,14 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             } });
             events.on(pm, 'playbackstart', () => {}); // in a browser, how the script finds playbackManager
             await wait(50);
-            // jellyfin-web's video player, registered, then starting an item: what the fixes step into on a player.
-            const video = Object.assign(htmlVideoPlayer(), methods(['play', 'stop', 'currentTime', 'getDeviceProfile']));
+            // jellyfin-web's video player, registered, then starting an item: what the fixes step into on a player (its
+            // methods its class's, as jellyfin-web's players are: each fix's step goes on the player, not the class).
+            const playerClass = methods(['play', 'stop', 'currentTime', 'getDeviceProfile']);
+            const video = Object.assign(Object.create(playerClass), htmlVideoPlayer());
             events.trigger({}, 'registered', [video]);
             events.trigger(pm, 'playbackstart', [video]);
             await wait(20);
-            return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell], ['player', video]])
+            return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell], ['player', video], ['playerClass', playerClass]])
                 .flatMap(([label, obj]) => wrapsOf(label, obj));
         };
         const pages = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
