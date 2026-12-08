@@ -114,12 +114,18 @@ async function open(opts = {}) {
                     return respond(200, { Id: 'x' });
                 }
                 if (/\/ServerControlInterface\/Status/.test(url)) {
+                    if (server.statusStatus) {
+                        return respond(server.statusStatus, {});
+                    }
                     const answer = statusOf(server);
                     return server.statusDelay ? new Promise(r => setTimeout(r, server.statusDelay)).then(() => respond(200, answer)) : respond(200, answer);
                 }
                 if (/\/ServerControlInterface\/Restart/.test(url) && method === 'POST') {
                     const body = JSON.parse(init.body);
                     server.lastBody = body;
+                    if (server.restartStatus) {
+                        return respond(server.restartStatus, {});
+                    }
                     if (body.Mode === 'now') {
                         server.restartRequests++;
                         return respond(204, null);
@@ -325,6 +331,71 @@ async function restartThrough(t, opts = {}) {
         t.w.ServerControlInterface.openRestartDialog();
         t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         check('keyboard: Escape closes', !t.dialog());
+        await shut(t);
+    }
+    {
+        // The dialog's other paths: a second request while it is open, the backdrop, typed minutes and time, Space, Tab,
+        // the notification choice, the server refusing, and no answer about what is happening.
+        const server = makeServer();
+        const t = await open({ server });
+        const held = () => {
+            const xhr = new t.w.XMLHttpRequest();
+            xhr.open('POST', 'http://srv/System/Restart');
+            xhr.aborted = false;
+            xhr.abort = () => { xhr.aborted = true; };
+            xhr.send();
+            return xhr;
+        };
+        const first = held();
+        const second = held();
+        check('dialog: a second request while it is open is cancelled; the open one still decides',
+            second.aborted && !first.aborted && t.doc.querySelectorAll('.sciDialog').length === 1 && t.xhrSent.length === 0);
+        t.click(t.doc.querySelector('.sciBackdrop'));
+        check('dialog: a click beside it cancels the held request', first.aborted && !t.dialog());
+
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        const part = name => t.dialog().querySelector('[data-part="' + name + '"]');
+        const picked = () => t.dialog().querySelector('[aria-checked="true"]').getAttribute('data-mode');
+        const go = () => t.dialog().querySelector('[data-act="go"]');
+        part('minutes').value = '12';
+        part('minutes').dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        check('dialog: typing minutes picks the countdown and names them', picked() === 'countdown' && go().textContent === 'Restart in 12 minutes', go().textContent);
+        part('time').value = '23:30';
+        part('time').dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        check('dialog: typing a time picks it', picked() === 'at' && /^Restart at /.test(go().textContent), go().textContent);
+        t.dialog().querySelector('[data-mode="idle"]').dispatchEvent(new t.w.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+        check('keyboard: Space picks a choice', picked() === 'idle' && go().textContent === 'Restart when nobody is watching' && part('messageBox').hidden);
+
+        // Tab keeps focus in the dialog (jsdom lays nothing out: every element counts as shown here).
+        Object.defineProperty(t.w.HTMLElement.prototype, 'offsetParent', { configurable: true, get() { return this.ownerDocument.body; } });
+        const radio = t.dialog().querySelector('.sciOption[tabindex="0"]');
+        go().focus();
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+        const wrapped = t.doc.activeElement === radio;
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+        check('keyboard: Tab goes round inside the dialog, both ways', wrapped && t.doc.activeElement === go() && radio.getAttribute('data-mode') === 'idle', t.doc.activeElement.outerHTML.slice(0, 80));
+        delete t.w.HTMLElement.prototype.offsetParent;
+
+        part('notify').checked = true;
+        server.restartStatus = 500;
+        t.click(go());
+        await until(() => !part('error').hidden);
+        check('dialog: the server refusing: says so, nothing changed, and it can be tried again',
+            /didn't accept it \(HTTP 500\)\. Nothing was changed\./.test(part('error').textContent) && !go().disabled && server.plan === null, part('error').textContent);
+        check('dialog: the notification choice is kept', JSON.parse(t.w.localStorage.getItem('sci-prefs')).notify === true, t.w.localStorage.getItem('sci-prefs'));
+        server.restartStatus = 404;
+        t.click(go());
+        await until(() => /isn't loaded/.test(part('error').textContent));
+        check('dialog: the plugin missing on the server: says to use Jellyfin\'s own button', /Restart from Jellyfin's own button instead/.test(part('error').textContent), part('error').textContent);
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+
+        server.restartStatus = 0;
+        server.statusStatus = 500;
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => /Couldn't ask/.test(part('now').textContent));
+        check('dialog: no answer about the server: says so, and Now is picked', /Couldn't ask the server what is happening \(HTTP 500\)\./.test(part('now').textContent) && picked() === 'now', part('now').textContent);
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
     }
     {
