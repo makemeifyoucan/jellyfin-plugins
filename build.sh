@@ -68,7 +68,12 @@ if [ "$TESTS" = 1 ]; then
             (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
         done
     done
-    [ -d node_modules ] || npm ci --no-audit --no-fund
+    # The repository's own tools, whichever plugins are built.
+    for suite in tools/tests/*.test.js; do
+        echo "== $suite"
+        node "$suite" | tail -n 1
+    done
+    tools/npm-install.sh "$REFDIR"
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
             echo "== $suite"
