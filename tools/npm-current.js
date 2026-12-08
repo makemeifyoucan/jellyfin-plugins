@@ -21,25 +21,24 @@ if (!fs.existsSync(path.join(root, "node_modules"))) {
     console.error("node_modules is missing");
     process.exit(1);
 }
-let differs;
 try {
     const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
     if (!lock.packages) throw new Error("package-lock.json has no \"packages\" (lockfileVersion 2 or later is needed)");
-    differs = Object.entries(lock.packages)
+    const differs = Object.entries(lock.packages)
         // "" is the repository itself. A link has no version of its own. An optional package (one for another
         // platform, say) may be left out, but is compared when it is there.
         .filter(([dir, entry]) => dir.startsWith("node_modules/") && !entry.link)
         .flatMap(([dir, entry]) => {
             const installed = installedVersion(dir);
-            if (installed === undefined) return entry.optional ? [] : [dir + ": missing, " + entry.version + " locked"];
-            return installed === entry.version ? [] : [dir + ": " + installed + ", " + entry.version + " locked"];
+            if (installed === entry.version || (installed === undefined && entry.optional)) return [];
+            return [`${dir}: ${installed ?? "missing"}, ${entry.version} locked`];
         });
+    if (differs.length) {
+        console.error("node_modules isn't what package-lock.json names:\n  " + differs.slice(0, 10).join("\n  ") +
+            (differs.length > 10 ? "\n  and " + (differs.length - 10) + " more" : ""));
+        process.exit(1);
+    }
 } catch (error) {
     console.error("tools/npm-current.js couldn't compare node_modules with package-lock.json: " + error.message);
     process.exit(2);
-}
-if (differs.length) {
-    console.error("node_modules isn't what package-lock.json names:\n  " + differs.slice(0, 10).join("\n  ") +
-        (differs.length > 10 ? "\n  and " + (differs.length - 10) + " more" : ""));
-    process.exit(1);
 }

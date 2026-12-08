@@ -13,7 +13,7 @@ process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail); }
 }
 
 // An npm that only writes its arguments to npm.log in the repository it ran in.
@@ -32,6 +32,10 @@ const LOCK = {
     }
 };
 
+const STALE = { installed: { a: '0.9.0', 'a/node_modules/b': '2.0.0' } };
+const CI = 'ci --no-audit --no-fund';
+const TOOLS = ['npm-current.js', 'npm-install.sh'].map(name => [name, fs.readFileSync(path.join(tools, name))]);
+
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
 
@@ -39,9 +43,9 @@ let n = 0;
 // A repository with the two tools, a lock file and, unless told otherwise, node_modules as the lock file names it.
 function repo({ lock = JSON.stringify(LOCK), installed = { a: '1.0.0', 'a/node_modules/b': '2.0.0' } } = {}) {
     const dir = path.join(scratch, 'repo ' + ++n);
-    for (const tool of ['npm-current.js', 'npm-install.sh']) {
-        write(path.join(dir, 'tools', tool), fs.readFileSync(path.join(tools, tool)));
-        fs.chmodSync(path.join(dir, 'tools', tool), 0o755);
+    for (const [name, text] of TOOLS) {
+        write(path.join(dir, 'tools', name), text);
+        fs.chmodSync(path.join(dir, 'tools', name), 0o755);
     }
     if (lock !== null) write(path.join(dir, 'package-lock.json'), lock);
     if (installed) {
@@ -95,15 +99,15 @@ for (const [name, lock] of [['no lock file', null], ['a lock file that is not JS
     check('current: no npm ci', r.status === 0 && r.npm === '', r.stderr + r.npm);
 }
 {
-    const r = install(repo({ installed: { a: '0.9.0', 'a/node_modules/b': '2.0.0' } }));
-    check('not current: npm ci', r.status === 0 && r.npm === 'ci --no-audit --no-fund', r.stderr + r.npm);
+    const r = install(repo(STALE));
+    check('not current: npm ci', r.status === 0 && r.npm === CI, r.stderr + r.npm);
 }
 {
     const r = install(repo({ lock: '{' }));
     check("couldn't tell: stops, no npm ci", r.status !== 0 && r.npm === '', r.stderr + r.npm);
 }
 {
-    const main = repo({ installed: { a: '0.9.0', 'a/node_modules/b': '2.0.0' } });
+    const main = repo(STALE);
     const worktree = repo({ installed: false });
     fs.symlinkSync(path.join(main, 'node_modules'), path.join(worktree, 'node_modules'));
     const r = install(worktree);
@@ -111,7 +115,7 @@ for (const [name, lock] of [['no lock file', null], ['a lock file that is not JS
         r.status !== 0 && r.npm === '' && r.stderr.includes(fs.realpathSync(path.join(main, 'node_modules'))), r.stderr + r.npm);
 }
 {
-    const main = repo({ installed: { a: '0.9.0', 'a/node_modules/b': '2.0.0' } });
+    const main = repo(STALE);
     const worktree = path.join(scratch, 'agent worktree');
     git(main, 'worktree', 'add', '-q', '--detach', worktree);
     fs.symlinkSync(path.join(main, 'node_modules'), path.join(worktree, 'node_modules'));
@@ -120,15 +124,15 @@ for (const [name, lock] of [['no lock file', null], ['a lock file that is not JS
         r.status !== 0 && r.npm === '' && r.stderr.includes(worktree), r.stderr + r.npm);
     fs.unlinkSync(path.join(worktree, 'node_modules'));
     r = install(main);
-    check('the same once no worktree links to it: npm ci', r.status === 0 && r.npm === 'ci --no-audit --no-fund', r.stderr + r.npm);
+    check('the same once no worktree links to it: npm ci', r.status === 0 && r.npm === CI, r.stderr + r.npm);
 }
 {
-    const r = install(repo({ installed: { a: '0.9.0', 'a/node_modules/b': '2.0.0' } }), '/refs');
+    const r = install(repo(STALE), '/refs');
     check('offline (--refdir), not current: a warning, no npm ci', r.status === 0 && r.npm === '' && /warning: offline/.test(r.stderr), r.stderr + r.npm);
 }
 {
     const r = install(repo({ installed: false }), '/refs');
-    check('offline (--refdir) with no node_modules: npm ci all the same', r.status === 0 && r.npm === 'ci --no-audit --no-fund', r.stderr + r.npm);
+    check('offline (--refdir) with no node_modules: npm ci all the same', r.status === 0 && r.npm === CI, r.stderr + r.npm);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
