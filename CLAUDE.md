@@ -81,10 +81,14 @@ own: its tools and their commands, its files' layout.
 
 **One kind of change per commit:**
 - **Reorganize:** where code sits, comments, unused usings, layout. Nothing else, and proven (below) rather than read.
-- **Simplify:** the same behaviour from different code. The test that pins the path down comes first, in a commit of
-  its own that passes on the old code; then the simplify, with the test still passing. Never inside a reorganize
-  commit: a diff of moved code hides a rewrite.
+- **Simplify:** the same behaviour from different code: the test that pins the path down goes first (below), and still
+  passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite.
 - **Fix:** the steps below. **Feature:** a plan first, then as a fix.
+- **Review fixes:** one commit for a review's findings. A new behaviour the review leads to gets a commit of its own.
+- **Release:** version and changelog, then the manifest, as README *Releasing* says.
+- **Tests ahead of the change:** a test that passes on the old code (pinning a path before a simplify, a guard, a check
+  of behaviour a change must keep) goes first, in a commit of its own; a fix's test, which fails on the old code, goes
+  in the fix's commit.
 - The commit message says why, what was checked live (alone; with every plugin before a release) and what still needs
   a device.
 

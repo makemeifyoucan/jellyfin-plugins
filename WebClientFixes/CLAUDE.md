@@ -4,12 +4,6 @@ The repository's `CLAUDE.md` applies in full; its *Changing a plugin's code* say
 (one kind of change per commit, a fix's steps, proving a reorganization, organization, when to do what). This file adds
 Web Client Fixes' own parts.
 
-## Commits
-
-Besides the root's kinds of change:
-- **Review fixes:** one commit for a review's findings. A new behaviour the review leads to gets a commit of its own.
-- **Release:** version and changelog, then the manifest, as README *Releasing* says.
-
 ## A fix's parts
 
 - **Its parts:** an entry in `Fixes.cs` (id, name, log wording, switch, how it's checked, what one look settles), its
