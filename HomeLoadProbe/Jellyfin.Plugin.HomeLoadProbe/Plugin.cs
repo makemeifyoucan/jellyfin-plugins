@@ -22,20 +22,23 @@ namespace Jellyfin.Plugin.HomeLoadProbe;
 /// <para>
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts; an install while it
 /// runs waits for a restart. Installing an older version over a newer one, though, loads both at the next start:
-/// Jellyfin marks the newer one superseded, keeps its folder because of that, and then marks it active again since
-/// nothing newer is installed. Both copies' middleware, controllers and pages are then in the one server. The copy
-/// Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the settings page and its API use it) is the one that
-/// acts; the other stands aside (<see cref="StandsAside"/>): <see cref="Config"/> gives it the probe switched off, so its
+/// Jellyfin marks the newer one superseded (Emby.Server.Implementations/Plugins/PluginManager.cs:943-961), keeps its
+/// folder because of that, and then marks it active again since nothing newer is installed (PluginManager.cs:679-694).
+/// Both copies' middleware, controllers and pages are then in the one server. The copy Jellyfin's plugin manager gives
+/// for <see cref="PluginGuid"/> (the settings page and its API use it; PluginManager.cs:310, the first with an instance)
+/// is the one that acts; the other stands aside (<see cref="StandsAside"/>): <see cref="Config"/> gives it the probe switched off, so its
 /// page edit passes every page on untouched, its controller answers nothing (<see cref="Api.CurrentCopyAttribute"/>),
-/// so its sample store is never made, and it offers no page. The plugin manager gives the first copy loaded, the older
-/// one, so the newer copy, the one that ran before the older version was installed, is the one that stands aside: from
+/// so its sample store is never made, and it offers no page. Plugins load oldest first (PluginManager.cs:810), so the plugin
+/// manager gives the older copy, and the newer copy, the one that ran before the older version was installed, is the one that stands aside: from
 /// this version on, installing an older one over it is safe.
 /// </para>
 /// <para>
 /// The plugin reads and writes its settings file itself, with its own serializer (<see cref="SaveConfiguration"/>), and
-/// never through Jellyfin's: Jellyfin keeps one serializer per type name for the whole server, so with two copies loaded
-/// whichever copy asked second would fail to read the file (an InvalidCastException; before this version, on every
-/// request the server answered) and, failing, write over it with nothing. The settings are read once, as the plugin is
+/// never through Jellyfin's: Jellyfin keeps one serializer per type name for the whole server
+/// (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:20-24), so with two copies loaded whichever copy asked
+/// second would fail to read the file (an InvalidCastException; before this version, on every request the server
+/// answered) and, failing, write over it with nothing (MediaBrowser.Common/Plugins/BasePluginOfT.cs:184-197, a file
+/// opened with FileMode.Create at MyXmlSerializer.cs:74). The settings are read once, as the plugin is
 /// created; a file that can't be read gives the defaults (the probe off), logged once, and is left as it is until the
 /// settings are saved.
 /// </para>
@@ -48,14 +51,17 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     private static readonly PluginConfiguration Defaults = new();
 
-    // What a copy that stands aside reads: the probe off (the defaults, kept apart from those the tests change).
-    private static readonly PluginConfiguration Off = new();
+    // What a copy that stands aside reads: the probe off, whatever the defaults are (kept apart from those the tests change).
+    private static readonly PluginConfiguration Off = new() { Enabled = false };
 
     // This copy's own: Jellyfin's is shared by every copy (see the remarks).
     private static readonly XmlSerializer Serializer = new(typeof(PluginConfiguration));
 
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
+
+    // Saves take turns, as Jellyfin's own do (BasePluginOfT.cs:145).
+    private readonly object _saveLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
@@ -161,8 +167,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <param name="config">The settings.</param>
     public override void SaveConfiguration(PluginConfiguration config)
     {
-        // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail to
-        // serialize leave the file as it was.
+        // As Jellyfin writes it (indented, UTF-8), but made in full first, written beside the file and then put in its
+        // place: settings that fail to serialize, a full disk or a stop part-way leave the file as it was.
         using var buffer = new MemoryStream();
         using (var writer = new StreamWriter(buffer, null, -1, true))
         using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
@@ -170,8 +176,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             Serializer.Serialize(xml, config);
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-        File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+        lock (_saveLock)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            var tmp = ConfigurationFilePath + ".tmp";
+            File.WriteAllBytes(tmp, buffer.ToArray());
+            File.Move(tmp, ConfigurationFilePath, true);
+        }
     }
 
     // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change); the

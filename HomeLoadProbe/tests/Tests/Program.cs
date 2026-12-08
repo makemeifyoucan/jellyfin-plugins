@@ -163,7 +163,6 @@ Check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't
     IsCurrentIn(Manager(() => notRunning), notRunning) == true && IsCurrentIn(Manager(() => anotherRunning), notRunning) == false
     && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null && IsCurrentIn(Manager(() => null), notRunning) is null
     && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, notRunning) is null);
-Check("copies: a plugin alone (no instance: these tests) never stands aside", !Plugin.StandsAside);
 
 IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
 {
@@ -221,9 +220,10 @@ Check("copies: neither copy used Jellyfin's serializer; the file as it was", jel
 Check("copies: only the copy that acts offers its settings page (the dashboard lists every copy's)",
     ((IHasWebPages)pluginA).GetPages().Count() == 1 && !((IHasWebPages)pluginB).GetPages().Any());
 
-// In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator): B first, so its middleware is
-// outermost and sees every request first. Only the plugins' own controllers, not the tests' copy's. Every request is
-// signed in as an administrator.
+// In one server, each copy's PluginServiceRegistrator run in turn. Jellyfin runs them in the order the plugins load,
+// oldest first (PluginManager.cs:208 and :810), so the acting copy A registers first and its page edit is outermost;
+// the other order too, with the copy standing aside outermost. Only the plugins' own controllers, not the tests' copy's.
+// Every request is signed in as an administrator.
 var copiesWeb = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(copiesWeb, "index.html"), Page);
 async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, params Assembly[] copies)
@@ -261,28 +261,33 @@ async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths,
 
 using (var copiesHttp = new HttpClient())
 {
-    var (bothApp, bothBase) = await CopiesHost(copyPaths, copyB, copyA);
-    var bothPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
-    Check("copies: the page has one probe script tag, the acting copy's", System.Text.RegularExpressions.Regex.Matches(bothPage, "HomeLoadProbe/probe\\.js").Count == 1, bothPage);
-    var bothScript = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/probe.js?v=1");
-    Check("copies: probe.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__homeLoadProbe", StringComparison.Ordinal), bothScript.StatusCode.ToString());
-    var report = await copiesHttp.PostAsync(bothBase + "/HomeLoadProbe/Samples", new StringContent("{\"t\":{\"homeDone\":5678}}", Encoding.UTF8, "application/json"));
-    var bothSamples = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/Samples");
-    var bothSamplesText = await bothSamples.Content.ReadAsStringAsync();
-    Check("copies: a report is kept beside the earlier samples, and the results list both",
-        report.StatusCode == HttpStatusCode.NoContent && bothSamples.StatusCode == HttpStatusCode.OK
-        && bothSamplesText.Contains("\"earlier\"", StringComparison.Ordinal) && bothSamplesText.Contains("5678", StringComparison.Ordinal), report.StatusCode + " " + bothSamples.StatusCode + " " + bothSamplesText);
-    // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
-    var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
-        .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("HomeLoadProbe/", StringComparison.Ordinal)).ToList();
-    Check("copies: the API description has each of the plugin's routes once (the copy standing aside left out)",
-        described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET HomeLoadProbe/probe.js"), string.Join(" | ", described));
-    await bothApp.StopAsync();
-    await bothApp.DisposeAsync();
-    var keptSamples = File.ReadAllText(samplesFile);
-    Check("copies: samples.json has both samples after the server ran with both (no copy wrote over the other's)",
-        keptSamples.Contains("\"earlier\"", StringComparison.Ordinal) && keptSamples.Contains("5678", StringComparison.Ordinal), keptSamples);
-    Check("copies: the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && ConfigIn(copyA) == "True,50" && jellyfinSerializer.Uses == 0);
+    foreach (var (name, order) in new[] { ("(A outermost, as Jellyfin registers them)", new[] { copyA, copyB }), ("(B outermost)", new[] { copyB, copyA }) })
+    {
+        var homeDone = order[0] == copyA ? 5678 : 5679;
+        var (bothApp, bothBase) = await CopiesHost(copyPaths, order);
+        var bothPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
+        // One tag either way (Inject adds none to a page that has one): which copy added it shows below, with B alone.
+        Check("copies: the page has one probe script tag " + name, System.Text.RegularExpressions.Regex.Matches(bothPage, "HomeLoadProbe/probe\\.js").Count == 1, bothPage);
+        var bothScript = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/probe.js?v=1");
+        Check("copies: probe.js answers (both copies' routes, the one standing aside left out: not ambiguous) " + name, bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__homeLoadProbe", StringComparison.Ordinal), bothScript.StatusCode.ToString());
+        var report = await copiesHttp.PostAsync(bothBase + "/HomeLoadProbe/Samples", new StringContent("{\"t\":{\"homeDone\":" + homeDone + "}}", Encoding.UTF8, "application/json"));
+        var bothSamples = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/Samples");
+        var bothSamplesText = await bothSamples.Content.ReadAsStringAsync();
+        Check("copies: a report is kept beside the earlier samples, and the results list both " + name,
+            report.StatusCode == HttpStatusCode.NoContent && bothSamples.StatusCode == HttpStatusCode.OK
+            && bothSamplesText.Contains("\"earlier\"", StringComparison.Ordinal) && bothSamplesText.Contains(homeDone.ToString(), StringComparison.Ordinal), report.StatusCode + " " + bothSamples.StatusCode + " " + bothSamplesText);
+        // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
+        var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
+            .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("HomeLoadProbe/", StringComparison.Ordinal)).ToList();
+        Check("copies: the API description has each of the plugin's routes once (the copy standing aside left out) " + name,
+            described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET HomeLoadProbe/probe.js"), string.Join(" | ", described));
+        await bothApp.StopAsync();
+        await bothApp.DisposeAsync();
+        var keptSamples = File.ReadAllText(samplesFile);
+        Check("copies: samples.json has both samples after the server ran with both (no copy wrote over the other's) " + name,
+            keptSamples.Contains("\"earlier\"", StringComparison.Ordinal) && keptSamples.Contains(homeDone.ToString(), StringComparison.Ordinal), keptSamples);
+        Check("copies: the settings file as it was after the server ran with both " + name, File.ReadAllText(settingsFile) == settingsSaved && ConfigIn(copyA) == "True,50" && jellyfinSerializer.Uses == 0);
+    }
 
     // The copy that stands aside alone in a server (its own folders): nothing it does shows.
     var asideDir = Directory.CreateTempSubdirectory().FullName;
@@ -326,7 +331,8 @@ IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), serializ
 var readableDir = Directory.CreateTempSubdirectory().FullName;
 SettingsIn(readableDir);
 NewC(readableDir);
-Check("copies: the file read with the plugin's own serializer, nothing logged", ConfigIn(copyC) == "True,50" && linesC.Count == 0 && serializerC.Uses == 0, string.Join(" | ", linesC));
+Check("copies: a copy alone acts; the file read with its own serializer, nothing logged",
+    !StandsAsideIn(copyC) && ConfigIn(copyC) == "True,50" && linesC.Count == 0 && serializerC.Uses == 0, string.Join(" | ", linesC));
 
 var unreadableDir = Directory.CreateTempSubdirectory().FullName;
 var unreadableFile = SettingsIn(unreadableDir);
@@ -336,6 +342,49 @@ var configC = new[] { ConfigIn(copyC), ConfigIn(copyC) };
 Check("copies: a settings file that can't be read: the defaults (the probe off), logged once, the file as it was",
     configC.All(c => c == "False,1000") && linesC.Count == 1 && linesC[0].StartsWith("Error: Home Load Probe couldn't read its settings file", StringComparison.Ordinal)
     && File.ReadAllText(unreadableFile) == "<PluginConfiguration><Enabled>", string.Join(",", configC) + " " + string.Join(" | ", linesC));
+
+// Saves at the same moment (two admin tabs) take turns, as Jellyfin's own SaveConfiguration does
+// (MediaBrowser.Common/Plugins/BasePluginOfT.cs:143-150, under _configurationSaveLock): the file ends as one of them,
+// never one written over the other's longer tail.
+var savesDir = Directory.CreateTempSubdirectory().FullName;
+var savesFile = SettingsIn(savesDir);
+var pluginSaves = (IHasPluginConfiguration)NewC(savesDir);
+var savesType = In(copyC, typeof(PluginConfiguration));
+BasePluginConfiguration SettingsWith(int max)
+{
+    var settings = (BasePluginConfiguration)Activator.CreateInstance(savesType)!;
+    savesType.GetProperty(nameof(PluginConfiguration.MaxSamples))!.SetValue(settings, max);
+    return settings;
+}
+
+var saveErrors = 0;
+var savesReadable = true;
+for (var round = 0; round < 20 && savesReadable; round++)
+{
+    var savers = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+    {
+        try
+        {
+            pluginSaves.UpdateConfiguration(SettingsWith(i % 2 == 0 ? 1000000000 : 5));
+        }
+        catch (IOException)
+        {
+            Interlocked.Increment(ref saveErrors);
+        }
+    })).ToArray();
+    await Task.WhenAll(savers);
+    try
+    {
+        using var read = File.OpenRead(savesFile);
+        savesReadable = new XmlSerializer(typeof(PluginConfiguration)).Deserialize(read) is PluginConfiguration;
+    }
+    catch (InvalidOperationException)
+    {
+        savesReadable = false;
+    }
+}
+
+Check("copies: saves at the same moment take turns: the settings file stays readable, no save fails", savesReadable && saveErrors == 0, File.ReadAllText(savesFile) + " errors " + saveErrors);
 
 var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();
