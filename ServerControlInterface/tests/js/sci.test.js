@@ -34,6 +34,34 @@ class Loader extends ResourceLoader {
     }
 }
 
+// The shared functions sci.js wraps: the browser's (jellyfin-web's SDK sends with XMLHttpRequest, its older ApiClient
+// with fetch, and its live connection is a WebSocket). Add one only on purpose, and say why in the commit (the root
+// CLAUDE.md, Scripts every device loads).
+const WRAPS = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'window.WebSocket', 'window.fetch'];
+
+// The functions on window, on the prototypes the page's scripts share, and on jellyfin-web's ApiClient, to tell which
+// ones a script replaced.
+function functionsOf(w) {
+    const surfaces = {
+        window: w, 'XMLHttpRequest.prototype': w.XMLHttpRequest.prototype, 'WebSocket.prototype': w.WebSocket.prototype,
+        'EventTarget.prototype': w.EventTarget.prototype, 'Node.prototype': w.Node.prototype, 'Element.prototype': w.Element.prototype,
+        'HTMLElement.prototype': w.HTMLElement.prototype, 'Document.prototype': w.Document.prototype, 'History.prototype': w.History.prototype,
+        'Storage.prototype': w.Storage.prototype, 'Promise.prototype': w.Promise.prototype, ApiClient: w.ApiClient
+    };
+    const all = {};
+    for (const [name, obj] of Object.entries(surfaces)) {
+        for (const key of Object.getOwnPropertyNames(obj)) {
+            const d = Object.getOwnPropertyDescriptor(obj, key);
+            // window's getters are jsdom's own, and the page's elements by id
+            const f = 'value' in d ? d.value : obj === w ? null : d.get;
+            if (typeof f === 'function') {
+                all[name + '.' + key] = f;
+            }
+        }
+    }
+    return all;
+}
+
 function statusOf(server) {
     return {
         BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
@@ -151,6 +179,7 @@ async function open(opts = {}) {
                 constructor(url) { super(); this.url = url; w.sockets.push(this); }
             };
             w.WebSocket.OPEN = 1;
+            w.functionsBefore = functionsOf(w);
         }
     });
     const w = dom.window;
@@ -331,6 +360,61 @@ async function restartThrough(t, opts = {}) {
         t.w.ServerControlInterface.openRestartDialog();
         t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         check('keyboard: Escape closes', !t.dialog());
+        await shut(t);
+    }
+    {
+        // The shared functions it wraps: exactly the list, each once.
+        const t = await open();
+        const after = functionsOf(t.w);
+        const replaced = Object.keys(after).filter(k => after[k] !== t.w.functionsBefore[k]).sort();
+        check('wraps: exactly the listed shared functions, nothing else', JSON.stringify(replaced) === JSON.stringify(WRAPS.slice().sort()), replaced.join(', '));
+        // A GET goes straight through, its promise the page's own, its answer untouched.
+        const answer = t.w.fetch('http://srv/System/Info/Public');
+        const r = await answer;
+        check('wraps: fetch passes other requests through, with their answer', r.status === 200 && (await r.json()).Id === 'x' && !t.dialog());
+        // A shutdown sent with XMLHttpRequest goes at once, and is followed once it succeeds.
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Shutdown');
+        xhr.send();
+        const atOnce = t.xhrSent.length === 1 && !t.dialog() && !t.card();
+        Object.defineProperty(xhr, 'status', { value: 204 });
+        xhr.getResponseHeader = () => null;
+        xhr.dispatchEvent(new t.w.Event('load'));
+        await until(() => t.card());
+        check('wraps: a shutdown sent with XMLHttpRequest goes at once, and is followed once it succeeds', atOnce && !!t.card() && /shutting down/.test(t.card().textContent), t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A restart sent with fetch, held, then let go with Now: Jellyfin's own request goes, its caller gets the answer,
+        // and the restart is followed.
+        const t = await open();
+        let settled = null;
+        t.w.fetch('http://srv/System/Restart', { method: 'POST' }).then(r => { settled = r.status; }, e => { settled = e.name; });
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => settled !== null && t.card());
+        check('wraps: a held fetch let go with Now: sent, answered, followed', settled === 204 && t.server.restartRequests === 1 && !!t.card() && /restarting/i.test(t.card().textContent), settled);
+        await shut(t);
+    }
+    {
+        // Replace off: a restart sent with fetch goes at once, and is followed once it succeeds.
+        const t = await open({ query: 'v=1&replace=0&card=1&reload=1' });
+        const r = await t.w.fetch('http://srv/System/Restart', { method: 'POST' });
+        await until(() => t.card());
+        check('wraps: replace off: a restart sent with fetch goes at once, and is followed', r.status === 204 && !t.dialog() && t.server.restartRequests === 1 && !!t.card() && /restarting/i.test(t.card().textContent));
+        await shut(t);
+    }
+    {
+        // Only jellyfin-web's live connection (/socket, with its query) is watched.
+        const t = await open();
+        const other = new t.w.WebSocket('ws://srv/other');
+        other.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(30);
+        const ignored = !t.card();
+        const live = new t.w.WebSocket('ws://srv/socket?api_key=tok&deviceId=d');
+        live.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await until(() => t.card());
+        check('wraps: only the live connection is watched (another socket\'s messages are left alone)', ignored && !!t.card() && /restarting/i.test(t.card().textContent));
         await shut(t);
     }
     {
