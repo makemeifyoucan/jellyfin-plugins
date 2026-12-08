@@ -1479,7 +1479,8 @@
                 planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
                 planned.same = planned.file === playingId();
             } else {
-                planned.at = 0; // nothing to wait for
+                planned.at = 0; // nothing to wait for: where the player is counts again
+                tickSoon();
             }
             if (plan && plan.Error) {
                 toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
@@ -1523,6 +1524,7 @@
             });
         }, function () {
             planned.at = 0;
+            tickSoon();
             toast('Could not start playback');
         });
     }
@@ -2014,6 +2016,7 @@
             return false;
         }
         saveSettings(state.detail, { Boost: on });
+        tickSoon(); // remotes watching hear of it (no event of the element's tells, the book paused or not)
         return true;
     }
 
@@ -2147,6 +2150,7 @@
             }
         }
         render();
+        tickSoon(); // its moments are woken for (its last minute, its fade, its end), and remotes watching hear of it
     }
 
     // The timer an option sets: "End of chapter" ends with the chapter playing now; minutes set while the book is paused
@@ -2217,6 +2221,7 @@
             } catch (e) { /* not allowed */ }
         }
         render();
+        tickSoon(); // its new moments are woken for
     }
 
     function sleepEndsSoon(s) {
@@ -4272,6 +4277,7 @@
                     fresh.Settings = state.detail.Settings;
                     state.detail = fresh;
                     render();
+                    tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }
             }, function () {});
         }

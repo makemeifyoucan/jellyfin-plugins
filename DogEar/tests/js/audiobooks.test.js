@@ -870,6 +870,25 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a start the server refuses or never answers (a skip into another file), the place it was going to
+    // shown meanwhile (the element's next second, while the server is asked): where the book is shows again at once
+    for (const [how, answer] of [['refuses', plan => Object.assign(plan, { Error: 'busy' })], ['fails', () => { throw Object.assign(new Error('503'), { status: 503 }); }]]) {
+        const { w, doc } = await setup('#/home', { __play: plan => new Promise(resolve => setTimeout(resolve, 300)).then(() => answer(plan)) });
+        const a = await addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const chapter = () => player.querySelector('.abp-chapter-name').textContent;
+        const before = chapter();
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1: the server works out where
+        playTo(w, a, 11);
+        await wait(50);
+        const during = chapter();
+        await wait(450); // the server's answer comes at 300 ms
+        check(`a start the server ${how}: where the book is shows again at once`, /Part 2/.test(before) && /Part 1/.test(during) && /Part 2/.test(chapter()), [before, during, chapter()].join(' | '));
+        w.close();
+    }
+
     // A Stop while a start is on its way: that start doesn't play, whether the server hasn't answered it yet (its plan
     // isn't played) or jellyfin-web is already on its way to the file (it plays what it was asked even after a Stop: the
     // player refuses it), and whether the Stop is DogEar's or Jellyfin's own (its now-playing bar, the Android
@@ -2554,6 +2573,53 @@ function jellyfinBar(w, pm, player) {
         media.finish(b);
         await wait(800);
         check('cast there: the next file of the book isn\'t reported', hub.item() && hub.item().Id === B2 && reports().length === n, JSON.stringify(reports().slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... the sleep timer a remote sets, the player closed here: its moments are woken for at once (its
+    // last minute); "+5 min" from the remote in that minute: the new last minute too
+    {
+        const subs = [];
+        const { w } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const timers = captureTimers(w);
+        await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        const send = (op, data) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, data));
+        send('hello');
+        await wait(50);
+        send('sleep', { option: '5' }); // its last minute comes before the chapter's end (8 min on): the next moment
+        const endAt = w.Date.now() + 5 * 60000;
+        await wait(200);
+        check('cast there: a sleep timer from the remote, the player closed: its last minute woken for at once', !!timers.dueIn(endAt - 61000, endAt - 59000));
+        shift += 4 * 60000 + 30000; // 30 s left
+        timers.runDue();
+        await wait(50);
+        send('sleepmore');
+        await wait(200);
+        check('cast there: "+5 min" from the remote: the new last minute woken for at once', !!timers.dueIn(endAt + 4 * 60000 - 1000, endAt + 4 * 60000 + 1000));
+        w.close();
+    }
+
+    // ---------------- ... voice boost switched here while the book is paused: the remote watching hears at once
+    {
+        const subs = [];
+        const { w, calls, doc } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __audio: true, __cfg: CFG16 });
+        await addAudio(w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const reports = () => castSent(calls, 'sessA');
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(50);
+        doc.querySelector('.abp-player [data-act="play"]').click(); // paused
+        await wait(500);
+        const n = reports().length;
+        doc.querySelector('.abp-player [data-act="boost"]').click();
+        await wait(200);
+        const r = reports()[n];
+        check('cast there: voice boost switched here while paused: the remote hears at once', !!r && r.boost === true, JSON.stringify(reports().slice(n)));
         w.close();
     }
 
@@ -4904,6 +4970,44 @@ function jellyfinBar(w, pm, player) {
         await wait(200);
         const next = timers.dueIn(at + 5 * 60000 - 1000, at + 5 * 60000 + 1000); // chapter 3, at 20:00
         check('a look that fails part way: the next chapter is still woken for', !!next);
+        w.close();
+    }
+
+    // ---------------- a chapter renamed while the book plays (the chapter editor): the Android app's notification shows
+    // the new title at once
+    {
+        const sent = [];
+        let saved = null; // the chapters the server holds once they are saved
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON, ajax = api.ajax;
+            win.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => {} };
+            api.ajax = req => {
+                if (/Books\/book1\/Chapters/.test(req.url)) {
+                    saved = JSON.parse(req.data).Chapters;
+                }
+                return ajax(req);
+            };
+            api.getJSON = url => getJSON(url).then(r => {
+                if (saved && /Audiobooks\/Books\/book1(\?|$)/.test(url)) {
+                    r.Chapters.forEach((c, i) => { c.Title = saved[i].Title; });
+                }
+                return r;
+            });
+        } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+            artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, canSeek: true, isPaused: false });
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        player.querySelector('.abp-chapter-list [data-chapter-menu="1"]').click();
+        await wait(50);
+        await pick(doc, 'rename');
+        const form = doc.querySelector('.abp-prompt form');
+        form.querySelector('input').value = 'The Petrova Line';
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await waitFor(() => sent.length && sent[sent.length - 1].title === 'The Petrova Line', 600);
+        check('a chapter renamed while the book plays: the notification shows the new title at once', sent[sent.length - 1].title === 'The Petrova Line', JSON.stringify(sent[sent.length - 1]));
         w.close();
     }
     {
