@@ -83,9 +83,15 @@ async function signIn(page) {
     if (!(await page.isVisible('#txtManualName'))) { await page.click('.btnManual'); }
     await page.fill('#txtManualName', 'admin');
     await page.fill('#txtManualPassword', PASSWORD);
+    // The home screen loads the user's libraries once for jellyfin-web's toolbar and its older library menu together.
+    // Leaving it while that request runs cancels it, and the menu, which doesn't catch, reports "Uncaught
+    // CancelledError" (jellyfin-web's own, as tools/live-pages.js says): so the request is let finish first.
+    const libraries = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/UserViews'), { timeout: 30000 })
+        .then(r => r.finished()).catch(() => null);
     await page.click('.manualLoginForm button[type=submit]');
     await page.waitForURL(/#\/home/, { timeout: 30000 });
-    await page.waitForTimeout(800);
+    await libraries;
+    await page.waitForTimeout(500);
 }
 
 // A file as a browser asks for it (Node's fetch would decompress it out of sight): status, headers, the bytes sent, the

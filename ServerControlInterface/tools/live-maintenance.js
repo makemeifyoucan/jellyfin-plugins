@@ -84,7 +84,15 @@ async function browserSignIn(page, name, pw) {
     if (!(await page.isVisible('#txtManualName'))) { await page.click('.btnManual'); }
     await page.fill('#txtManualName', name);
     await page.fill('#txtManualPassword', pw);
+    // The home screen loads the user's libraries once for jellyfin-web's toolbar and its older library menu together.
+    // Leaving it while that request runs cancels it, and the menu, which doesn't catch, reports "Uncaught
+    // CancelledError" (jellyfin-web's own, as tools/live-pages.js says): so the request is let finish first.
+    const libraries = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/UserViews'), { timeout: 30000 })
+        .then(r => r.finished()).catch(() => null);
     await page.click('.manualLoginForm button[type=submit]');
+    await page.waitForURL(/#\/home/, { timeout: 30000 });
+    await libraries;
+    await page.waitForTimeout(500);
 }
 
 (async () => {
@@ -100,7 +108,6 @@ async function browserSignIn(page, name, pw) {
         const viewerPage = await viewerContext.newPage();
         viewerPage.on('pageerror', e => errors.push('viewer: ' + e.message + ' ' + String(e.stack || '').split('\n').slice(0, 4).join(' / ')));
         await browserSignIn(viewerPage, VIEWER, VIEWER_PASSWORD);
-        await viewerPage.waitForURL(/#\/home/, { timeout: 30000 });
         await viewerPage.waitForTimeout(1500);
         const viewerToken = await signIn(VIEWER, VIEWER_PASSWORD, 'Viewer TV');
         const tv = await player(viewerToken, 'Viewer TV');
@@ -111,7 +118,6 @@ async function browserSignIn(page, name, pw) {
         const adminPage = await adminContext.newPage();
         adminPage.on('pageerror', e => errors.push('admin: ' + e.message + ' ' + String(e.stack || '').split('\n').slice(0, 4).join(' / ')));
         await browserSignIn(adminPage, 'admin', PASSWORD);
-        await adminPage.waitForURL(/#\/home/, { timeout: 30000 });
         await adminPage.goto(BASE + '#/configurationpage?name=' + encodeURIComponent('Server Control Interface'), { waitUntil: 'networkidle' });
         await adminPage.waitForSelector('#sciMaintForm:not(.hide)', { timeout: 15000 });
         check('admin: maintenance mode is off, with the form', /Off\./.test(await adminPage.locator('#sciMaint').textContent()));
