@@ -16,7 +16,11 @@ status=0
 node tools/npm-current.js || status=$?
 [ "$status" = 0 ] && exit 0
 [ "$status" = 2 ] && exit 1
-[ "$status" = 1 ] || exit 0
+# Any other code (node missing, say) is no answer: stop rather than build on packages nobody checked.
+if [ "$status" != 1 ]; then
+    echo "tools/npm-current.js ended with $status: the npm packages weren't checked." >&2
+    exit 1
+fi
 
 if [ -L node_modules ]; then
     echo "node_modules links to $(cd node_modules 2>/dev/null && pwd -P || readlink node_modules): run npm ci" \

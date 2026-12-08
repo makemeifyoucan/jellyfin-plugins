@@ -107,6 +107,14 @@ for (const [name, lock] of [['no lock file', null], ['a lock file that is not JS
     check("couldn't tell: stops, no npm ci", r.status !== 0 && r.npm === '', r.stderr + r.npm);
 }
 {
+    // node missing (127), or the check crashing in a way it doesn't report itself.
+    const dir = repo(STALE);
+    fs.writeFileSync(path.join(dir, 'tools', 'npm-current.js'), 'process.exit(3);\n');
+    const r = install(dir);
+    check('the check ending in an unknown way: stops, says so, no npm ci',
+        r.status !== 0 && r.npm === '' && /tools\/npm-current\.js ended with 3/.test(r.stderr), r.stderr + r.npm);
+}
+{
     const main = repo(STALE);
     const worktree = repo({ installed: false });
     fs.symlinkSync(path.join(main, 'node_modules'), path.join(worktree, 'node_modules'));
