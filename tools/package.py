@@ -11,8 +11,10 @@ The GitHub repository is the one manifest.json already points at, or --repo OWNE
 The zips are reproducible: an unchanged version rebuilds to the same bytes and checksum (the DLL is deterministic, and
 the zip's dates come from the version's timestamp). A listed version whose build no longer matches its checksum is
 refused, since a published zip can't change under the same version number: bump the version, or, if that version was
-never published, pass --replace. When another version is new, a changed one is only reported, as not released: a plugin
-changes after its release until it sets its next version, while another plugin is released. Standard library only."""
+never published, pass --replace. --release <Folder> names the plugins this run releases: one of them changed under its
+listed version, or not changed at all, is refused, and another plugin's changed version is only warned of, as not
+released (a plugin changes after its release until it sets its next version). Without --release, a changed version is
+refused when no version is new, and only warned of when one is. Standard library only."""
 import argparse, datetime, hashlib, json, pathlib, re, sys, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -114,10 +116,16 @@ def main():
     ap.add_argument('--repo', help='GitHub OWNER/NAME of this repository (implies --manifest)')
     ap.add_argument('--replace', action='store_true', help='let a listed version that was never published take the new build')
     ap.add_argument('--plugin', action='append', default=[], help='only this plugin folder (repeatable); not with --manifest')
+    ap.add_argument('--release', action='append', default=[], help='with --manifest: a plugin folder this run releases (repeatable)')
     args = ap.parse_args()
     update = args.manifest or bool(args.repo)
     if update and args.plugin:
         raise SystemExit('--manifest packages every plugin together (the final check before a release): leave out --plugin')
+    if args.release and not update:
+        raise SystemExit('--release names a plugin that --manifest releases: add --manifest')
+    for folder in args.release:
+        if not (ROOT / folder / 'build.yaml').is_file():
+            raise SystemExit(f'--release {folder}: no plugin folder (one with a build.yaml)')
     (ROOT / 'artifacts').mkdir(exist_ok=True)
     manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else []
     now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -125,7 +133,7 @@ def main():
     if update and not repo:
         raise SystemExit('manifest.json names no GitHub repository yet: pass --repo OWNER/NAME')
 
-    new, refused = [], []
+    new, refused, unchanged = [], {}, []
     for yaml in sorted(ROOT.glob('*/build.yaml')):
         if args.plugin and yaml.parent.name not in args.plugin:
             continue
@@ -134,10 +142,12 @@ def main():
         zip_path, changelog, md5 = package(folder, y, old['timestamp'] if old else now)
         state = 'new' if old is None else 'unchanged' if old['checksum'] == md5 else 'CHANGED'
         print(f'{zip_path.relative_to(ROOT)}  md5 {md5}  ({state})')
+        if state == 'unchanged':
+            unchanged.append(folder)
         if not update or state == 'unchanged':
             continue
         if state == 'CHANGED' and not args.replace:
-            refused.append(f"{y['name']} {y['version']}: the build no longer matches the listed checksum {old['checksum']}")
+            refused[folder] = f"{y['name']} {y['version']}: the build no longer matches the listed checksum {old['checksum']}"
             continue
         tag = f"{folder.lower()}-{y['version']}"
         version = {'version': y['version'], 'changelog': changelog, 'targetAbi': y['targetAbi'],
@@ -155,10 +165,12 @@ def main():
         notes.write_text(changelog + '\n')
         new.append((tag, f"{y['name']} {y['version']}", zip_path, notes))
 
-    if refused and not new:
-        # Nothing is new, so the change was meant for release: a version not bumped. Stopped before manifest.json is
-        # written, so the run after the bump starts from the same manifest.
-        print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)
+    # A version meant for release that wasn't bumped: the plugins --release names, or without it, any changed one when
+    # nothing is new. Stopped before manifest.json is written, so the run after the bump starts from the same manifest.
+    meant = [refused[f] for f in args.release if f in refused] if args.release else [] if new else list(refused.values())
+    meant += [f'{f}: its version is already listed, unchanged: nothing to release' for f in args.release if f in unchanged]
+    if meant:
+        print('\n'.join(meant) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)
         sys.exit(1)
 
     images = []
@@ -181,11 +193,12 @@ def main():
             print('manifest.json: no new versions')
     if refused:
         # Another plugin's code changes after its release until it sets its next version (CLAUDE.md, Releasing): this run
-        # releases the new versions, and that plugin's listed version stays as it is. Which plugins the run means to
-        # release isn't known, so a bump forgotten beside another plugin's new version lands here too: on stderr, last.
+        # releases the new versions, and that plugin's listed version stays as it is. Without --release, which plugins the
+        # run means to release isn't known, so a bump forgotten beside another plugin's new version lands here too: on
+        # stderr, last.
         print('WARNING: not released, changed since its release (expected until its next version is set; if one of these '
               'was meant for this release, bump its version). Its zip in artifacts/ is not the published one:\n  '
-              + '\n  '.join(refused), file=sys.stderr)
+              + '\n  '.join(refused.values()), file=sys.stderr)
 
 
 if __name__ == '__main__':

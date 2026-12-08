@@ -270,12 +270,11 @@ before the pull request is merged. In a Claude session:
 - **Never merge before the release exists and checks out** (README step 6: tag on the head commit, zip MD5 equal to
   `manifest.json`). Merge through the API with `merge_method=merge` and `sha` set to the head SHA from
   `git rev-parse HEAD`; never type a SHA by hand.
-- **Run `./build.sh --manifest` once per version.** After that, rebuild without `--manifest` and expect `unchanged`
+- **Run `./build.sh --manifest --release <Folder>` once per version.** After that, rebuild without `--manifest` and expect `unchanged`
   until the release. Once the plugin changes after a release, rebuilds report the released version `CHANGED`: that is
-  expected until the next version is set. When any version is new, `--manifest` warns of a `CHANGED` one as not
-  released and goes on (read the warning: it can't tell another plugin's from a bump you forgot); with no new version
-  it refuses one: bump the version instead, and never `--replace` a
-  version that has been published.
+  expected until the next version is set. `--release` names the plugin released: `--manifest` refuses it when it
+  reports `CHANGED` (a version not bumped) and only warns of another plugin's: bump the version instead, and never
+  `--replace` a version that has been published.
 - **After merging**, verify README step 8, close the items the release shipped in *Plugin TODOs* (below), set the
   ledger entries of the fixes it shipped to `fixed` with `fix` and `since` (below), then fast-forward the working
   branch to `main`.

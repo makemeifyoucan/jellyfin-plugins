@@ -10,6 +10,8 @@
 #                                 each (one release per plugin version, tagged <plugin>-<version>)
 #   ./build.sh --repo OWNER/NAME  the same, naming the GitHub repository (needed until manifest.json names it)
 #   ./build.sh --replace          with --manifest: a listed version that was never published takes the new build
+#   ./build.sh --release NAME     with --manifest: a plugin this run releases (its folder name; repeatable): its version
+#                                 must be new; another plugin's version changed since its release is only warned of
 #   ./build.sh --plugin NAME      only that plugin (its folder name; repeatable), as in day-to-day work: each plugin is
 #                                 built, tested and run alone, and only the final check before a release (--manifest)
 #                                 builds and tests them all together. Tests that load a sibling plugin skip it.
@@ -22,7 +24,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --refdir) REFDIR="$2"; shift 2 ;;
         --no-tests) TESTS=0; shift ;;
-        --repo) PACKAGE_ARGS+=("$1" "$2"); shift 2 ;;
+        --repo|--release) PACKAGE_ARGS+=("$1" "${2%/}"); shift 2 ;;
         --manifest|--replace) PACKAGE_ARGS+=("$1"); shift ;;
         --plugin) ONLY+=("${2%/}"); shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
