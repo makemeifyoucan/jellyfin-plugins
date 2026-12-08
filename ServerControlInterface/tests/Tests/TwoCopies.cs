@@ -40,14 +40,17 @@ static class TwoCopies
 
     public static async Task Run(Action<string, bool, string?> check)
     {
-        var notRunning = Fake<IPlugin>.Of((_, _) => null);
-        var anotherRunning = Fake<IPlugin>.Of((_, _) => null);
+        var self = Fake<IPlugin>.Of((_, _) => null);
+        var other = Fake<IPlugin>.Of((_, _) => null);
         var changing = Fake<IPluginManager>.Of((_, _) => throw new InvalidOperationException("Collection was modified"));
         bool? IsCurrentIn(IPluginManager manager, IPlugin self) => Plugin.IsCurrentCopy(Plugin.RunningCopy(manager), self);
         check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't tell with no plugin, no instance yet, or its list changing",
-            IsCurrentIn(Manager(() => notRunning), notRunning) == true && IsCurrentIn(Manager(() => anotherRunning), notRunning) == false
-            && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null && IsCurrentIn(Manager(() => null), notRunning) is null
-            && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, notRunning) is null, null);
+            IsCurrentIn(Manager(() => self), self) == true && IsCurrentIn(Manager(() => other), self) == false
+            && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), self) is null && IsCurrentIn(Manager(() => null), self) is null
+            && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, self) is null, null);
+        var unmarked = typeof(Plugin).Assembly.GetTypes().Where(t => typeof(Microsoft.AspNetCore.Mvc.ControllerBase).IsAssignableFrom(t)
+            && !t.IsDefined(typeof(Jellyfin.Plugin.ServerControlInterface.Api.CurrentCopyAttribute), true)).Select(t => t.Name).ToList();
+        check("copies: every controller answers only in the copy Jellyfin runs ([CurrentCopy])", unmarked.Count == 0, string.Join(",", unmarked));
         check("copies: a plugin alone (no instance: these tests) never stands aside", !Plugin.StandsAside, null);
 
         var copiesDir = Directory.CreateTempSubdirectory().FullName;
@@ -88,10 +91,14 @@ static class TwoCopies
             .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("ServerControlInterface/", StringComparison.Ordinal)).ToList();
         check("copies: the API description has each of the plugin's routes once (the copy standing aside left out)",
             described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET ServerControlInterface/Maintenance"), string.Join(" | ", described));
-        await Task.Delay(1500); // a tick of the restart service: the acting copy notes this start
+        var history = Path.Combine(copiesDir, "plugins", "configurations", "ServerControlInterface");
+        for (var waited = 0; waited < 5000 && !File.Exists(Path.Combine(history, "history.json")); waited += 50)
+        {
+            await Task.Delay(50); // the restart service's first tick notes this start
+        }
+
         await both.StopAsync();
         await both.DisposeAsync();
-        var history = Path.Combine(copiesDir, "plugins", "configurations", "ServerControlInterface");
         check("copies: the acting copy's restart service ran (this start in the history, the stop noted)",
             File.Exists(Path.Combine(history, "history.json")) && File.Exists(Path.Combine(history, "stopping.json")), string.Join(",", Directory.Exists(history) ? Directory.GetFiles(history).Select(Path.GetFileName) : Array.Empty<string?>()));
 
@@ -108,8 +115,7 @@ static class TwoCopies
         check("copies: standing aside, its controllers are left out", asideApi.StatusCode == HttpStatusCode.NotFound, asideApi.StatusCode.ToString());
         var asideGate = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, asideBase + "/UserViews") { Headers = { { "X-Emby-Token", "viewer" } } });
         check("copies: standing aside, its maintenance gate lets requests by", asideGate.StatusCode == HttpStatusCode.NotFound && !asideGate.Headers.Contains("X-Sci-Maintenance"), asideGate.StatusCode.ToString());
-        await Task.Delay(1500);
-        await aside.StopAsync();
+        await aside.StopAsync(); // a copy standing aside starts no timer: nothing to wait for
         await aside.DisposeAsync();
         check("copies: standing aside, its services write nothing (no history, no stop noted, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
@@ -160,7 +166,8 @@ static class TwoCopies
     {
         var file = Path.Combine(root, "plugins", "configurations", "Jellyfin.Plugin.ServerControlInterface.xml");
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        new JellyfinXmlSerializer().SerializeToFile(new PluginConfiguration { CountdownMinutes = 9 }, file);
+        using var stream = File.Create(file);
+        new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Serialize(stream, new PluginConfiguration { CountdownMinutes = 9 });
         return file;
     }
 
@@ -221,7 +228,6 @@ static class TwoCopies
                 parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(copy));
             }
         });
-        services.AddSingleton(typeof(ILogger<>), typeof(Microsoft.Extensions.Logging.Abstractions.NullLogger<>));
         var app = builder.Build();
         app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(web), RequestPath = "/web" });
         app.MapControllers();
@@ -249,7 +255,7 @@ class Fake<T> : DispatchProxy
         var type = targetMethod!.ReturnType;
         if (answer is null && type.IsValueType && type != typeof(void))
         {
-            return type == typeof(Task) ? Task.CompletedTask : Activator.CreateInstance(type);
+            return Activator.CreateInstance(type);
         }
 
         return answer ?? (type == typeof(Task) ? Task.CompletedTask : null);
@@ -272,49 +278,29 @@ sealed class PluginCopy : AssemblyLoadContext
     protected override Assembly? Load(AssemblyName name) => name.Name == _own?.GetName().Name ? _own : null;
 }
 
-// Jellyfin's settings serializer as 12.4 has it (MyXmlSerializer): one for the server, an XmlSerializer per type name,
-// made at its first use, so a second copy's type fails. Uses: the files it was asked to read or write.
+// Jellyfin's settings serializer (MyXmlSerializer), shared by every copy: 12.4's keeps one XmlSerializer per type name,
+// so it fails for a second copy's settings (seen live). The plugin must never use it: this one only counts, and refuses.
 sealed class JellyfinXmlSerializer : IXmlSerializer
 {
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Xml.Serialization.XmlSerializer> _serializers = new();
     private int _uses;
 
     public int Uses => _uses;
 
-    public object? DeserializeFromStream(Type type, Stream stream)
-    {
-        using var reader = System.Xml.XmlReader.Create(stream);
-        return For(type).Deserialize(reader);
-    }
+    public object? DeserializeFromStream(Type type, Stream stream) => Refuse();
 
-    public void SerializeToStream(object obj, Stream stream)
-    {
-        using var writer = new StreamWriter(stream, null, -1, true);
-        using var xml = new System.Xml.XmlTextWriter(writer) { Formatting = System.Xml.Formatting.Indented };
-        For(obj.GetType()).Serialize(xml, obj);
-    }
+    public void SerializeToStream(object obj, Stream stream) => Refuse();
 
-    public void SerializeToFile(object obj, string file)
+    public void SerializeToFile(object obj, string file) => Refuse();
+
+    public object? DeserializeFromFile(Type type, string file) => Refuse();
+
+    public object? DeserializeFromBytes(Type type, byte[] buffer) => Refuse();
+
+    private object? Refuse()
     {
         Interlocked.Increment(ref _uses);
-        using var stream = new FileStream(file, FileMode.Create, FileAccess.Write);
-        SerializeToStream(obj, stream);
+        throw new InvalidCastException("Jellyfin's serializer, shared by both copies");
     }
-
-    public object? DeserializeFromFile(Type type, string file)
-    {
-        Interlocked.Increment(ref _uses);
-        using var stream = File.OpenRead(file);
-        return DeserializeFromStream(type, stream);
-    }
-
-    public object? DeserializeFromBytes(Type type, byte[] buffer)
-    {
-        using var stream = new MemoryStream(buffer, false);
-        return DeserializeFromStream(type, stream);
-    }
-
-    private System.Xml.Serialization.XmlSerializer For(Type type) => _serializers.GetOrAdd(type.FullName!, _ => new System.Xml.Serialization.XmlSerializer(type));
 }
 
 // A logger for any category, another copy's types too: each line as "Level: message", into a list it shares.

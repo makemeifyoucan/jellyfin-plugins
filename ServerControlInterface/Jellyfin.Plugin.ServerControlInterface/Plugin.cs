@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using System.Xml;
@@ -188,8 +187,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             Serializer.Serialize(xml, config);
         }
 
+        // Written aside and moved over, as the plugin's other files are: a cut-off write leaves the old file whole.
+        var temp = ConfigurationFilePath + ".tmp";
         Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-        File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
+        File.WriteAllBytes(temp, buffer.ToArray());
+        File.Move(temp, ConfigurationFilePath, true);
     }
 
     // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change), or if
@@ -202,30 +204,16 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             return new PluginConfiguration();
         }
 
-        if (TryRead(path, out var settings, out var error))
-        {
-            return settings;
-        }
-
-        _logger.LogError(error, "Server Control Interface couldn't read its settings file {Path}: using the defaults until the settings are saved (the file is left as it is)", path);
-        return new PluginConfiguration();
-    }
-
-    private static bool TryRead(string path, [NotNullWhen(true)] out PluginConfiguration? settings, out Exception? error)
-    {
         try
         {
             using var stream = File.OpenRead(path);
             using var reader = XmlReader.Create(stream);
-            settings = Serializer.Deserialize(reader) as PluginConfiguration;
-            error = settings is null ? new InvalidDataException("The settings file holds no settings") : null;
+            return Serializer.Deserialize(reader) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
         }
         catch (Exception ex)
         {
-            settings = null;
-            error = ex;
+            _logger.LogError(ex, "Server Control Interface couldn't read its settings file {Path}: using the defaults until the settings are saved (the file is left as it is)", path);
+            return new PluginConfiguration();
         }
-
-        return settings is not null;
     }
 }

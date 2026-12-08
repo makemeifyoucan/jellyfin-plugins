@@ -20,13 +20,32 @@ m = json.load(open(sys.argv[1])); m['version'] = '0.1.0.1'; m['status'] = 'Super
 json.dump(m, open(sys.argv[1], 'w'), indent=2)
 P
 settings="$D/data/plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml"
+# Known settings (a 9-minute countdown), which both copies must leave as they are.
+cat > "$settings" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<PluginConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <ReplaceRestartButton>true</ReplaceRestartButton>
+  <ShowRestartCard>true</ShowRestartCard>
+  <ReloadWhenBack>true</ReloadWhenBack>
+  <CountdownMinutes>9</CountdownMinutes>
+  <ViewerMessage>Live check</ViewerMessage>
+</PluginConfiguration>
+XML
+# Started, waited for and signed in to as tools/live-server.sh does (which can't do it here: it would remove the copy).
+FFMPEG=$(command -v ffmpeg || true)
 nohup "$D/server/jellyfin/jellyfin" --datadir "$D/data" --cachedir "$D/cache" --logdir "$D/log" \
-    --webdir "$D/server/jellyfin/jellyfin-web" > "$D/server.log" 2>&1 &
-for _ in $(seq 1 90); do grep -q "Startup complete" "$D/server.log" && break; sleep 2; done
-sleep 3
+    --webdir "$D/server/jellyfin/jellyfin-web" ${FFMPEG:+--ffmpeg "$FFMPEG"} > "$D/server.log" 2>&1 &
+up() { grep -q "Startup complete" "$D/server.log" 2>/dev/null && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
+for _ in $(seq 1 360); do up && break; sleep 0.5; done
+up || { echo "Jellyfin didn't start; see $D/server.log"; exit 1; }
 AUTH='MediaBrowser Client="live-two-copies", Device="container", DeviceId="sci-two-copies", Version="1.0"'
-token=$(curl -fs -X POST "$BASE/Users/AuthenticateByName" -H 'Content-Type: application/json' -H "Authorization: $AUTH" \
-    -d "{\"Username\":\"admin\",\"Pw\":\"${JELLYFIN_LIVE_PASSWORD:-live-test}\"}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["AccessToken"])')
+token=
+for _ in $(seq 1 60); do
+    token=$(curl -fs -X POST "$BASE/Users/AuthenticateByName" -H 'Content-Type: application/json' -H "Authorization: $AUTH" \
+        -d "{\"Username\":\"admin\",\"Pw\":\"${JELLYFIN_LIVE_PASSWORD:-live-test}\"}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["AccessToken"])' 2>/dev/null) && break
+    sleep 0.5
+done
+[ -n "$token" ] || { echo "FAIL couldn't sign in as admin (with two copies loaded); see $D/server.log"; exit 1; }
 H="Authorization: $AUTH, Token=\"$token\""
 
 failed=0
@@ -46,7 +65,9 @@ for u in ServerControlInterface/Maintenance ServerControlInterface/Status Server
     code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/$u" -H "$H")
     check "$u answers" "$(is "$code" 200)" "$code"
 done
-check "the settings file is whole" "$(grep -q '<CountdownMinutes>' "$settings" && echo true || echo false)" "$(head -c 200 "$settings")"
+check "the settings file is as it was" "$(grep -q '<CountdownMinutes>9</CountdownMinutes>' "$settings" && echo true || echo false)" "$(head -c 300 "$settings")"
+countdown=$(curl -fs "$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/Configuration" -H "$H" | python3 -c 'import json, sys; print(json.load(sys.stdin)["CountdownMinutes"])')
+check "Jellyfin's settings API gives the file's settings" "$(is "$countdown" 9)" "$countdown"
 errors=$(grep -cE "InvalidCastException|AmbiguousMatchException" "$D/server.log" || true)
 check "no serializer or route errors in the log" "$(is "$errors" 0)" "$errors"
 echo
