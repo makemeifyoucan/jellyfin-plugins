@@ -11,7 +11,8 @@ The GitHub repository is the one manifest.json already points at, or --repo OWNE
 The zips are reproducible: an unchanged version rebuilds to the same bytes and checksum (the DLL is deterministic, and
 the zip's dates come from the version's timestamp). A listed version whose build no longer matches its checksum is
 refused, since a published zip can't change under the same version number: bump the version, or, if that version was
-never published, pass --replace. Standard library only."""
+never published, pass --replace. When another version is new, a changed one is only reported, as not released: a plugin
+changes after its release until it sets its next version, while another plugin is released. Standard library only."""
 import argparse, datetime, hashlib, json, pathlib, re, sys, urllib.parse, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -172,7 +173,12 @@ def main():
             print('manifest.json: new picture for ' + ', '.join(images) + ' (shown once it is on the main branch)')
         if not new and not images:
             print('manifest.json: no new versions')
-    if refused:
+    if refused and new:
+        # Another plugin's code changes after its release until it sets its next version (CLAUDE.md, Releasing): this run
+        # releases the new versions, and that plugin's listed version stays as it is.
+        print('Not released, changed since its release (expected until its next version is set):\n  ' + '\n  '.join(refused))
+    elif refused:
+        # Nothing is new, so the change was meant for release: a version not bumped.
         print('\n'.join(refused) + '\nBump the version in build.yaml and the csproj; if that version was never published, run again with --replace.', file=sys.stderr)
         sys.exit(1)
 
