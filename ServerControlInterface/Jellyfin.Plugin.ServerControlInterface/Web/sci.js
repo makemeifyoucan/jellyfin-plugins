@@ -26,6 +26,8 @@
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
  * - the card: the corner card for a restart, a scheduled restart and maintenance mode.
  * - the dialog: the Restart dialog.
+ *   - what it shows: what is happening on the server, the choices and what each would do.
+ *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
  * - start: who is signed in, picking up a restart in progress, waiting for jellyfin-web.
  */
 (function () {
@@ -1071,6 +1073,8 @@
 
     // ---------------------------------------------------------------- the dialog
 
+    // -------------------------------- what it shows
+
     var MODES = [
         ['now', 'Now'],
         ['idle', 'When nobody is watching'],
@@ -1086,22 +1090,6 @@
             d.setDate(d.getDate() + 1);
         }
         return d;
-    }
-
-    function closeDialog(cancelled) {
-        if (!dialog) {
-            return;
-        }
-        var d = dialog;
-        dialog = null;
-        d.root.remove();
-        document.removeEventListener('keydown', d.onKey, true);
-        if (cancelled && d.held) {
-            d.held.cancel();
-        }
-        if (d.returnFocus && d.returnFocus.focus) {
-            d.returnFocus.focus();
-        }
     }
 
     function nowSummary(s) {
@@ -1165,6 +1153,40 @@
             '<button type="button" class="sciButton sciPrimary" data-act="go">Restart now</button></div></div>';
     }
 
+    function dialogPart(d, name) {
+        return d.root.querySelector('[data-part="' + name + '"]');
+    }
+
+    function updateDialog(d) {
+        var s = status;
+        var watching = s && s.Streams ? s.Streams.length : 0;
+        dialogPart(d, 'desc-now').textContent = watching
+            ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
+            : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
+        dialogPart(d, 'desc-idle').textContent = 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.';
+        var minutes = Math.max(1, Math.min(1440, parseInt(dialogPart(d, 'minutes').value, 10) || 5));
+        dialogPart(d, 'desc-countdown').textContent = 'Shows the countdown on every screen now, and again a minute before.';
+        var when = nextTime(dialogPart(d, 'time').value);
+        dialogPart(d, 'desc-at').textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
+            '. Viewers are warned 5 minutes before.';
+        [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
+            var on = o.getAttribute('data-mode') === d.mode;
+            o.setAttribute('aria-checked', on ? 'true' : 'false');
+            o.tabIndex = on || (!d.mode && o.getAttribute('data-mode') === 'now') ? 0 : -1;
+            o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
+        });
+        dialogPart(d, 'messageBox').hidden = d.mode !== 'countdown' && d.mode !== 'at';
+        var go = d.root.querySelector('[data-act="go"]');
+        go.disabled = !d.mode || d.busy;
+        go.textContent = !d.mode ? 'Pick when'
+            : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
+                : d.mode === 'idle' ? 'Restart when nobody is watching'
+                    : d.mode === 'countdown' ? 'Restart in ' + plural(minutes, 'minute', 'minutes')
+                        : 'Restart at ' + timeOfDay(when);
+    }
+
+    // -------------------------------- opening it, choosing, sending
+
     function openDialog(held, preset) {
         if (dialog) {
             if (held) {
@@ -1210,8 +1232,20 @@
         fillDialog(d);
     }
 
-    function dialogPart(d, name) {
-        return d.root.querySelector('[data-part="' + name + '"]');
+    function closeDialog(cancelled) {
+        if (!dialog) {
+            return;
+        }
+        var d = dialog;
+        dialog = null;
+        d.root.remove();
+        document.removeEventListener('keydown', d.onKey, true);
+        if (cancelled && d.held) {
+            d.held.cancel();
+        }
+        if (d.returnFocus && d.returnFocus.focus) {
+            d.returnFocus.focus();
+        }
     }
 
     // On the whole page while the dialog is open: Escape closes it, and focus stays in it.
@@ -1233,39 +1267,6 @@
                 }
             }
         }
-    }
-
-    function updateDialog(d) {
-        var s = status;
-        var watching = s && s.Streams ? s.Streams.length : 0;
-        dialogPart(d, 'desc-now').textContent = watching
-            ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
-            : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
-        dialogPart(d, 'desc-idle').textContent = 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.';
-        var minutes = Math.max(1, Math.min(1440, parseInt(dialogPart(d, 'minutes').value, 10) || 5));
-        dialogPart(d, 'desc-countdown').textContent = 'Shows the countdown on every screen now, and again a minute before.';
-        var when = nextTime(dialogPart(d, 'time').value);
-        dialogPart(d, 'desc-at').textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
-            '. Viewers are warned 5 minutes before.';
-        [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
-            var on = o.getAttribute('data-mode') === d.mode;
-            o.setAttribute('aria-checked', on ? 'true' : 'false');
-            o.tabIndex = on || (!d.mode && o.getAttribute('data-mode') === 'now') ? 0 : -1;
-            o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
-        });
-        dialogPart(d, 'messageBox').hidden = d.mode !== 'countdown' && d.mode !== 'at';
-        var go = d.root.querySelector('[data-act="go"]');
-        go.disabled = !d.mode || d.busy;
-        go.textContent = !d.mode ? 'Pick when'
-            : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
-                : d.mode === 'idle' ? 'Restart when nobody is watching'
-                    : d.mode === 'countdown' ? 'Restart in ' + plural(minutes, 'minute', 'minutes')
-                        : 'Restart at ' + timeOfDay(when);
-    }
-
-    function pickMode(d, mode) {
-        d.mode = mode;
-        updateDialog(d);
     }
 
     function onDialogClick(d, e) {
@@ -1316,26 +1317,9 @@
         updateDialog(d);
     }
 
-    function dialogFail(d, message) {
-        d.busy = false;
-        var el = dialogPart(d, 'error');
-        el.textContent = message;
-        el.hidden = false;
+    function pickMode(d, mode) {
+        d.mode = mode;
         updateDialog(d);
-    }
-
-    function keepNotifyChoice(d) {
-        var notifyBox = dialogPart(d, 'notify');
-        if (notifyBox) {
-            var pr = prefs();
-            pr.notify = notifyBox.checked;
-            savePrefs(pr);
-            if (pr.notify && window.Notification && Notification.permission === 'default') {
-                try {
-                    Notification.requestPermission();
-                } catch (e) { /* not on this browser */ }
-            }
-        }
     }
 
     function sendDialog(d) {
@@ -1379,6 +1363,28 @@
                 ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
                 : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
         });
+    }
+
+    function keepNotifyChoice(d) {
+        var notifyBox = dialogPart(d, 'notify');
+        if (notifyBox) {
+            var pr = prefs();
+            pr.notify = notifyBox.checked;
+            savePrefs(pr);
+            if (pr.notify && window.Notification && Notification.permission === 'default') {
+                try {
+                    Notification.requestPermission();
+                } catch (e) { /* not on this browser */ }
+            }
+        }
+    }
+
+    function dialogFail(d, message) {
+        d.busy = false;
+        var el = dialogPart(d, 'error');
+        el.textContent = message;
+        el.hidden = false;
+        updateDialog(d);
     }
 
     // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
