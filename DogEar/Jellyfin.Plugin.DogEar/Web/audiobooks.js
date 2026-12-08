@@ -488,7 +488,6 @@
     // Reads the live player state (see "when to look at the player" below), then sets when to look again: whatever
     // fails on the way (its error still reported), the next moment that matters is woken for.
     function tick() {
-        lastTickAt = Date.now();
         try {
             look();
             syncMediaControls();
@@ -509,7 +508,7 @@
         if (!a) {
             // A stop is handled as Jellyfin stops (hookPlaybackEvents). Between two files the player holds nothing for
             // a moment (Jellyfin asks the server how to stream the next one): a switch on its way. Empty otherwise, it
-            // stopped without a word (the safety net).
+            // stopped without a word (found as the element empties).
             if (!switching()) {
                 onStopped();
             }
@@ -672,11 +671,11 @@
     // that matters: each check that waits names its moment (notYet), and nextMoment adds the timer's and the book's
     // (the next chapter, the sleep timer's end, the book's end, the up-next countdown). While credits are skipped the
     // book ends where its end credits start (that moment); otherwise its end is Jellyfin's stop at the end of its last
-    // file. While the player is open its time is shown each second of the stream (timeupdate). A slow check stays as a
-    // safety net, should an event be missed.
-    var SAFETY_MS = 10000;
+    // file. While the player is open its time is shown each second of the stream (timeupdate). Whatever else changes
+    // what a look reads looks again at once (tickSoon): the settings' arrival, a sleep timer set or extended, voice
+    // boost, a book's details loaded again, a start given up. Nothing looks at the player otherwise.
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
-    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
+    var tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
     // Whether a moment hasn't come yet. One that hasn't is a moment to look again (the soonest is woken for).
     function notYet(t) {
@@ -6773,23 +6772,20 @@
         setInterval(eachSecond, 1000);
     }
 
-    // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book: this
-    // user's settings, until it has them (the hooks on playbackManager and a look at the player follow them), then a
-    // book playing here (the safety net) or on the device controlled from here (watchRemote tells this browser's other
-    // pages each 2 s that this one controls it; Jellyfin's choice of device reaches watchRemote by its playerchange).
-    // Its own page waits until it shows.
+    // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book that the
+    // player's own events don't: this user's settings, until it has them (the hooks on playbackManager and a look at the
+    // player follow them), and the device controlled from here (watchRemote tells this browser's other pages each 2 s
+    // that this one controls it; Jellyfin's choice of device reaches watchRemote by its playerchange). Its own page
+    // waits until it shows.
     function eachSecond() {
         var hidden = document.hidden;
-        if (hidden && cfg && userId && !state.playing && !state.itemId && !remote) {
+        if (hidden && cfg && userId && !remote) {
             return;
         }
         if (!start()) {
             return;
         }
         if (cfg) {
-            if (Date.now() - lastTickAt >= SAFETY_MS) {
-                tick(); // the safety net (see "when to look at the player")
-            }
             hookAndroid();
             watchRemote();
             if (hidden) {

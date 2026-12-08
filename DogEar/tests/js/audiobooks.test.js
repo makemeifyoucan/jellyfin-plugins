@@ -1264,6 +1264,36 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a hidden page, a book playing here: its player's events and its moments follow it, so the 1 s
+    // timer does nothing there either
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        setHidden(doc, true);
+        let asked = 0;
+        const userId = w.ApiClient.getCurrentUserId;
+        w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
+        await wait(1200);
+        check('hidden page, a book playing here: the 1 s timer does nothing', asked === 0, asked);
+        w.close();
+    }
+
+    // ---------------- a shown page, the book stopped: nothing looks at the player until something happens (no check
+    // every 10 s)
+    {
+        const { w, pm } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        pm.stop();
+        await wait(500);
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        await wait(11000);
+        check('a shown page, the book stopped: no look at the player for 11 s', looks === 0, looks);
+        w.close();
+    }
+
     // ---------------- book sheet actions
     {
         const { w, calls, doc } = await setup('#/home');
