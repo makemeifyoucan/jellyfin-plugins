@@ -354,7 +354,7 @@
                 }, refresh);
             });
 
-            // The page script's corner card shows maintenance mode too: it follows at once.
+            // The page script's corner card shows the scheduled restart and maintenance mode too: it follows at once.
             function corner() {
                 if (window.ServerControlInterface && window.ServerControlInterface.refresh) {
                     window.ServerControlInterface.refresh().catch(function () { /* its next look */ });
@@ -362,7 +362,10 @@
             }
 
             q('sciCancel').addEventListener('click', function () {
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }).then(refresh, refresh);
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }).then(function () {
+                    corner();
+                    return refresh();
+                }, refresh);
             });
         })();
     </script>

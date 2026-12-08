@@ -35,7 +35,7 @@ const fullStatus = {
 async function open(status, opts = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=Server%20Control%20Interface', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0 };
+    const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0 };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -51,7 +51,10 @@ async function open(status, opts = {}) {
         ajax: o => { shown.ajax.push(o); return Promise.resolve(); }
     };
     if (opts.withScript) {
-        w.ServerControlInterface = { openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; } };
+        w.ServerControlInterface = {
+            openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; },
+            refresh: () => { shown.cornered++; return Promise.resolve(); }
+        };
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return false; };
     const errors = [];
@@ -94,6 +97,7 @@ async function open(status, opts = {}) {
         doc.querySelector('#sciCancel').click();
         await wait(20);
         check('Cancel restart: DELETE on the server', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart$/.test(shown.ajax[0].url));
+        check('Cancel restart: the page script\'s corner card follows at once (it said a restart was scheduled)', shown.cornered === 1, shown.cornered);
         check('no errors', errors.length === 0, errors.join(' | '));
         check('colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(html) &&
             (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
