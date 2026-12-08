@@ -1044,6 +1044,20 @@ async function speedChanges(fixes, opts = {}) {
         // own list of fixes would otherwise fall behind as fixes are added.
         const inInit = require('../../tools/live-start-init.js');
         check('start-up check: tools/live-start-init.js turns on every fix in fixes.js, in its order', SCRIPT_FIXES.length > 40 && inInit.join() === SCRIPT_FIXES.join(), inInit.join());
+        // A fix whose installer throws is only logged by the script's start: the run would time the script without it.
+        const initErrors = logged => {
+            const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
+            w.console.info = () => {};
+            w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
+            w.eval(fs.readFileSync(path.join(__dirname, '../../tools/live-start-init.js'), 'utf8'));
+            logged.forEach(text => w.console.info(text));
+            w.__webClientFixes = { fixes: Object.fromEntries(inInit.map(id => [id, true])), startMs: 1 };
+            w.dispatchEvent(new w.Event('load'));
+            dom.window.close();
+            return errors.join(' | ');
+        };
+        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x']), clean = initErrors(['[Web Client Fixes] something else']);
+        check('start-up check: the set-up fails the run when a fix could not start, and not otherwise', /could not start: next-stop$/.test(threw) && clean === '', threw + ' / ' + clean);
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
