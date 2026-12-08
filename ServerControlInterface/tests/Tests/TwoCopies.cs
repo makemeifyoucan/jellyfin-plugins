@@ -190,6 +190,23 @@ static class TwoCopies
         check("copies: the copy that stood aside saves new settings the file then has, without Jellyfin's serializer",
             File.ReadAllText(settingsFile).Contains("<CountdownMinutes>12</CountdownMinutes>", StringComparison.Ordinal) && jellyfinSerializer.Uses == 0, File.ReadAllText(settingsFile));
 
+        // The settings file is written in place, as Jellyfin writes it (MyXmlSerializer.cs:72-78): one kept elsewhere through
+        // a link, or mounted on its own into a container (where a rename over it fails), stays where it is, and nothing is
+        // left beside it.
+        var copyE = new PluginCopy("SCI E").LoadPlugin(pluginDll);
+        var linkedDir = NewDir();
+        var linkedFile = SettingsIn(linkedDir);
+        var linkTarget = Path.Combine(NewDir(), "settings.xml");
+        File.Move(linkedFile, linkTarget);
+        File.CreateSymbolicLink(linkedFile, linkTarget);
+        IPlugin? runningE = null;
+        runningE = NewPlugin(copyE, PathsIn(linkedDir), new JellyfinXmlSerializer(), Manager(() => runningE), new List<string>());
+        ((IHasPluginConfiguration)runningE).UpdateConfiguration(SettingsWith(copyE, 13));
+        var beside = Directory.GetFiles(Path.GetDirectoryName(linkedFile)!);
+        check("copies: a save writes through a linked settings file, and leaves nothing beside it",
+            new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<CountdownMinutes>13</CountdownMinutes>", StringComparison.Ordinal)
+            && beside.Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", beside));
+
         // A settings file that can't be read: the defaults, logged once, the file left as it is. No file yet: the
         // defaults, nothing written.
         var copyC = new PluginCopy("SCI C").LoadPlugin(pluginDll);
@@ -245,6 +262,14 @@ static class TwoCopies
     {
         var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
         return (int)config.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.GetValue(config)!;
+    }
+
+    // New settings of a copy's own type, with the countdown at the given minutes.
+    private static BasePluginConfiguration SettingsWith(Assembly copy, int minutes)
+    {
+        var settings = Activator.CreateInstance(In(copy, typeof(PluginConfiguration)))!;
+        settings.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.SetValue(settings, minutes);
+        return (BasePluginConfiguration)settings;
     }
 
     private static int CountOf(string text, string part) => (text.Length - text.Replace(part, string.Empty, StringComparison.Ordinal).Length) / part.Length;

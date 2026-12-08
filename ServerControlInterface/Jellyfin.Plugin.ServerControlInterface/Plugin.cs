@@ -51,7 +51,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
-    // Saves in this copy take turns, from serializing to the move: none writes over another half-way. (Jellyfin sets
+    // Saves in this copy take turns, from serializing to the write: none writes over another half-way. (Jellyfin sets
     // Configuration before calling SaveConfiguration, outside this lock: two saves at the same moment can still end with
     // the file holding one and memory the other, until the next save or start.)
     private readonly object _saveLock = new();
@@ -208,7 +208,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_saveLock)
         {
             // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail
-            // to serialize leave the file as it was.
+            // to serialize leave the file as it was. Written in place, as Jellyfin writes it
+            // (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:72-78), not aside and moved over: a settings
+            // file kept elsewhere through a link stays a link, and one mounted on its own into a container (where a
+            // rename over it fails) can be saved.
             using var buffer = new MemoryStream();
             using (var writer = new StreamWriter(buffer, null, -1, true))
             using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
@@ -216,7 +219,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 Serializer.Serialize(xml, config);
             }
 
-            AtomicFile.Write(ConfigurationFilePath, buffer.ToArray());
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
         }
     }
 

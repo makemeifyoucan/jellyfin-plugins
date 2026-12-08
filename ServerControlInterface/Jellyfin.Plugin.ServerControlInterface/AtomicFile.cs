@@ -3,7 +3,10 @@ using System.IO;
 
 namespace Jellyfin.Plugin.ServerControlInterface;
 
-/// <summary>How the plugin writes each of its files: aside, then moved over, so a cut-off write leaves the old file whole.</summary>
+/// <summary>
+/// How the plugin writes the files in its data folder: aside, then moved over, so a cut-off write leaves the old file
+/// whole. Not the settings file, which is written in place, as Jellyfin writes it (<c>Plugin.SaveConfiguration</c>).
+/// </summary>
 public static class AtomicFile
 {
     /// <summary>
