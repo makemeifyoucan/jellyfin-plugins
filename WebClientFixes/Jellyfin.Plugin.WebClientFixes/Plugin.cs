@@ -31,8 +31,12 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// Two copies of the plugin can run in one server. Jellyfin 12.4 loads plugins only as it starts (its Restart in the
 /// dashboard starts it again in the same process); an install while it runs waits for that. Installing an older version
 /// over a newer one, though, loads both at the next start: Jellyfin marks the newer one superseded, keeps both folders
-/// because of that, and then marks it active again since nothing newer is installed. Both copies' services, middleware,
-/// controllers and pages are then in the one server. The copy Jellyfin's plugin manager gives for <see cref="PluginGuid"/>
+/// because of that, and then marks it active again since nothing newer is installed. That is for one start only: as
+/// each copy is created Jellyfin saves its manifest as active (PluginManager.cs:635-652), and the start after keeps the
+/// newest active copy and deletes the older one's folder (PluginManager.cs:830-850; seen live in 12.4), so the older
+/// version the user chose is gone after the next restart unless the newer copy's folder is deleted first. During that
+/// one start both copies' services, middleware, controllers and pages are in the one server. The copy Jellyfin's plugin
+/// manager gives for <see cref="PluginGuid"/>
 /// (the settings page and its API use it) is the one that acts; the other stands aside (<see cref="StandsAside"/>): it
 /// passes every request on untouched, its services do nothing, and it offers no page and no API. <see cref="Config"/>
 /// gives that copy every switch off, which is what stands aside everything a switch gates; only what no switch gates
@@ -158,7 +162,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
                 _logger.LogWarning(
-                    "Web Client Fixes {Version} stands aside: Jellyfin runs Web Client Fixes {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed. The dashboard's Plugins page shows and uninstalls only the copy that runs: to keep this version, uninstall that one there; to keep the other, delete this copy's folder ({Folder}) while Jellyfin is stopped. Then restart Jellyfin",
+                    "Web Client Fixes {Version} stands aside: Jellyfin runs Web Client Fixes {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on until Jellyfin restarts. At its next start Jellyfin deletes the older copy and runs this one alone. To keep the older version instead, delete this copy's folder ({Folder}) while Jellyfin is stopped, before it starts again (the dashboard's Plugins page shows and uninstalls only the copy that runs)",
                     Version,
                     running!.Version,
                     Path.GetDirectoryName(AssemblyFilePath));
