@@ -163,6 +163,8 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
         ['var SCREENS = {\n' + fn('browser() {', 81, '}') + '\n};', 'SCREENS.browser'],
         ['a.b = { c: {\n' + fn('d: function () {', 81, '}') + '\n} };', 'a.b.c.d'],
         ['class Player {\n' + fn('play() {', 81, '}') + '\n}', 'Player.play'],
+        ['var Foo = class {\n' + fn('m() {', 81, '}') + '\n};', 'Foo.m'],
+        ['app.Bar = class {\n' + fn('m() {', 81, '}') + '\n};', 'app.Bar.m'],
         ['var o = {\n' + fn('[\'x\' + 1]: function () {', 81, '}') + '\n};', 'o.[\'x\' + 1]'],
         ['[\n' + fn('function () {', 81, '}') + '\n];', 'anonymous function'],
         [fn('export function e() {', 81), 'e']
@@ -184,6 +186,9 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
     }
     const held = fn('function Player() {', 120).replace('    x += 5;', '    // ---- a section');
     check('functions: a function that holds headers', findings(held).length === 0, findings(held));
+    const around = fn('function boot() {', 150).replace('    x += 5;', '    var a = (function () {\n        // ---- a section\n    })();');
+    check('functions: ... of its own, not a closure inside it that does',
+        keys(around, 'functions').join() === 'boot 152', keys(around, 'functions'));
     const note = fn('function f() {', 120).replace('    x += 5;', '    x += 5; // ---- after code');
     check('functions: ... not a note after code', keys(note, 'functions').join() === 'f 120', keys(note, 'functions'));
     const quoted = fn('function f() {', 120).replace('    x += 5;', '    var t = `\n// ---- in a string\n`;');
@@ -229,10 +234,15 @@ const LONG = fn('function f() {', 90);
     check('list: a function it doesn\'t name fails', r.status === 1 && r.out.includes(`${A}:1: function f: 90 lines`), r.out);
     r = run({ [A]: fn('function toString() {', 90) }, { [A]: { functions: {} } });
     check('list: ... a name like toString included', r.status === 1 && r.out.includes('function toString: 90 lines'), r.out);
+    const twice = 'function boot() {\n' + fn('    setTimeout(function () {', 85, '    }, 0);') + '\n'
+        + fn('    setTimeout(function () {', 85, '    }, 0);') + '\n}';
+    r = run({ [A]: twice }, { [A]: { functions: { boot: 200, 'setTimeout(…) callback in boot': 85 } } });
+    check('list: an entry covers one function: a second long one of the same name fails',
+        r.status === 1 && r.out.includes(':87: function setTimeout(…) callback in boot: 85 lines: another of that name'), r.out);
 }
 {
     let r = run({ [A]: LONG }, { [A]: { functions: { f: 90, g: 100 } } });
-    check('list: an entry no longer needed fails, to be removed', r.status === 1 && r.out.includes('functions "g" is listed') && r.out.includes('remove it'), r.out);
+    check('list: an entry no longer needed fails, to be removed', r.status === 1 && r.out.includes('function "g" is listed') && r.out.includes('remove it'), r.out);
     r = run({ [A]: LONG }, { [A]: { functions: { f: 90 } }, 'Jellyfin.Plugin.P/Web/gone.js': { functions: { h: 90 } } });
     check('list: a script it names that isn\'t there fails', r.status === 1 && r.out.includes('no such script'), r.out);
 }
@@ -240,6 +250,9 @@ const LONG = fn('function f() {', 90);
     const big = script('one · two', '// ======== one', 349, '// ======== two', 200);
     let r = run({ [A]: big }, { [A]: { stretches: { one: 350 } } });
     check('list: a stretch by its header\'s title', r.status === 0, r.out);
+    r = run({ [A]: script('one', '// ======== one', 400, '// ======== two', 50) }, { [A]: { stretches: { one: 401 } } });
+    check('list: a stretch listed in a script of 500 lines or less: remove it, and says why',
+        r.status === 1 && r.out.includes('stretch "one" is listed') && r.out.includes('500 lines or less'), r.out);
     const unnamed = script('one', '// ======== one', 260, '// ======== two', 260);
     r = run({ [A]: unnamed }, {});
     check('list: a map finding fails', r.status === 1 && r.out.includes('map: "two"'), r.out);
@@ -255,6 +268,13 @@ const LONG = fn('function f() {', 90);
     check('list: a script that doesn\'t parse: can\'t check, and says which', r.status === 2 && r.out.includes(`can't parse ${r.name}/${A}`), r.out);
     const none = spawnSync(process.execPath, [tool, 'nowhere'], { cwd: scratch, encoding: 'utf8' });
     check('list: not a plugin folder', none.status === 2 && none.stderr.includes('no plugin folder'), none.stderr);
+    // A copy of the tool where no node_modules is above it: acorn can't be found.
+    const alone = path.join(scratch, 'alone', 'tools', 'check-organization.js');
+    fs.mkdirSync(path.dirname(alone), { recursive: true });
+    fs.copyFileSync(tool, alone);
+    const bare = spawnSync(process.execPath, [alone, 'nowhere'], { cwd: scratch, encoding: 'utf8' });
+    check('acorn missing: can\'t check, says to run npm ci, and that an offline build (--refdir) doesn\'t',
+        bare.status === 2 && bare.stderr.includes('npm ci') && bare.stderr.includes('--refdir'), bare.stderr);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

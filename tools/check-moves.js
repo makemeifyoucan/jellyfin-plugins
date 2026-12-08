@@ -15,8 +15,8 @@ function loadAcorn() {
     try {
         return require('acorn');
     } catch (e) {
-        console.error('check-moves.js needs acorn (package.json): run npm ci in the repository root, or ./build.sh, '
-            + 'which does');
+        console.error('check-moves.js needs acorn (package.json): run npm ci in the repository root (./build.sh does,'
+            + ' unless offline with --refdir)');
         process.exit(2);
     }
 }

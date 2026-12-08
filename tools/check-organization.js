@@ -12,16 +12,16 @@
 //   it. Headers of the same rank and name in a row, with only lower ones between them, share one mention (Web Client
 //   Fixes' "fix: <id>" sections, one per fix: its server tests hold them to the catalogue's order).
 // - Stretches: in a script over 500 lines, no more than 300 lines without a header, from the top to the end.
-// - Functions: none over 80 lines, other than one that holds headers (a closure of sections) or the closure a script
-//   runs in.
+// - Functions: none over 80 lines, other than one that holds headers of its own (a closure of sections; a header is
+//   the innermost function's around it) or the closure a script runs in.
 //
 // <Folder>/tests/organization.json lists the long stretches and functions the plugin still carries, each with its
 // length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}.
-// A function is listed by the name this prints (one entry covers every long function of that name), a stretch by the
-// title of the header it starts at ("(top)" before the first). Without the file, what is found is only printed. With
-// it, anything else found fails, and so does a listed one past its ceiling or no longer there: remove it, so the list
-// only shrinks. A map is never listed: it is kept in step.
-// Exit 0: nothing the list doesn't allow (or no list yet). Exit 1: findings the list doesn't allow. Exit 2: can't check.
+// A function is listed by the name this prints, a stretch by the title of the header it starts at ("(top)" before the
+// first); an entry covers one of them, so two long functions of one name can't both be listed. Without the file, what
+// is found is only printed. With it, anything else found fails, and so does a listed one past its ceiling or no longer
+// there: remove it, so the list only shrinks. A map is never listed: it is kept in step.
+// Exit 0: nothing the list doesn't allow (or no list yet). Exit 1: what the list doesn't allow. Exit 2: can't check.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -35,8 +35,8 @@ function loadAcorn() {
     try {
         return require('acorn');
     } catch (e) {
-        console.error('check-organization.js needs acorn (package.json): run npm ci in the repository root, or '
-            + './build.sh, which does');
+        console.error('check-organization.js needs acorn (package.json): run npm ci in the repository root (./build.sh'
+            + ' does, unless offline with --refdir)');
         process.exit(2);
     }
 }
@@ -139,14 +139,28 @@ function checkStretches(heads, lines) {
     return findings;
 }
 
-// A function's name as a reader looks for it: its own, what it is assigned to, its object and key, or the call it is
-// handed to and the function that call is in.
+// A function's name as a reader looks for it: what valueName gives, or the call it is handed to and the function that
+// call is in.
 function functionName(node, ancestors, text, names) {
     const parent = ancestors[ancestors.length - 1];
     const owner = () => {
         const enclosing = ancestors.slice().reverse().find(a => names.has(a));
         return enclosing && names.get(enclosing) ? ` in ${names.get(enclosing)}` : '';
     };
+    const name = valueName(node, ancestors, text);
+    if (name) {
+        return name;
+    }
+    if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.callee !== node) {
+        return `${text(parent.callee)}(…) callback${owner()}`;
+    }
+    return `anonymous function${owner()}`;
+}
+
+// What a function, object or class is called: its own name, the name it is assigned to, or its key in the object or
+// class that holds it ("SCREENS.browser", "Player.play"); null when it has none.
+function valueName(node, ancestors, text) {
+    const parent = ancestors[ancestors.length - 1];
     if (node.id) {
         return node.id.name;
     }
@@ -157,30 +171,13 @@ function functionName(node, ancestors, text, names) {
         return text(parent.left);
     }
     if (['Property', 'MethodDefinition', 'PropertyDefinition'].includes(parent.type) && parent.value === node) {
-        return memberName(parent, ancestors.slice(0, -1), text);
+        const key = parent.computed ? `[${text(parent.key)}]` : (parent.key.name || String(parent.key.value));
+        // The object holding the property, or the class holding the method (its body in between).
+        const at = ancestors.length - (parent.type === 'Property' ? 2 : 3);
+        const holder = valueName(ancestors[at], ancestors.slice(0, at), text);
+        return holder ? `${holder}.${key}` : key;
     }
-    if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.callee !== node) {
-        return `${text(parent.callee)}(…) callback${owner()}`;
-    }
-    return `anonymous function${owner()}`;
-}
-
-// "SCREENS.browser" for a property of an object assigned to a name, "Player.play" for a class's method.
-function memberName(member, ancestors, text) {
-    const key = member.computed ? `[${text(member.key)}]` : (member.key.name || String(member.key.value));
-    const holder = ancestors[ancestors.length - 1];
-    const above = ancestors[ancestors.length - 2];
-    let ownerName = null;
-    if (holder.type === 'ClassBody') {
-        ownerName = above.id ? above.id.name : null;
-    } else if (above.type === 'VariableDeclarator' && above.id.type === 'Identifier') {
-        ownerName = above.id.name;
-    } else if (above.type === 'AssignmentExpression') {
-        ownerName = text(above.left);
-    } else if (above.type === 'Property' && above.value === holder) {
-        ownerName = memberName(above, ancestors.slice(0, -2), text);
-    }
-    return ownerName ? `${ownerName}.${key}` : key;
+    return null;
 }
 
 // The closure a script runs in: (function () { … })(), also with .call(this) or a leading "!". The ancestors run from
@@ -206,19 +203,13 @@ function checkFunctions(ast, src, heads) {
         return t.length > 60 ? t.slice(0, 59) + '…' : t;
     };
     const names = new Map(); // function node -> its name ('' for the script's closure)
-    const findings = [];
+    const functions = [];
     const visit = (node, ancestors) => {
         if (/Function/.test(node.type)) {
-            const start = node.loc.start.line;
-            const end = node.loc.end.line;
             const scriptClosure = isScriptClosure(node, ancestors);
             const name = scriptClosure ? '' : functionName(node, ancestors, text, names);
             names.set(node, name);
-            const holdsHeaders = heads.some(h => h.line > start && h.line < end);
-            const length = end - start + 1;
-            if (!scriptClosure && !holdsHeaders && length > FUNCTION_LINES) {
-                findings.push({ kind: 'functions', key: name, length, line: start, text: `function ${name}: ${length} lines` });
-            }
+            functions.push({ name, scriptClosure, start: node.loc.start.line, end: node.loc.end.line });
         }
         ancestors.push(node);
         for (const key of Object.keys(node)) {
@@ -232,7 +223,12 @@ function checkFunctions(ast, src, heads) {
         ancestors.pop();
     };
     visit(ast, []);
-    return findings;
+    // A closure of sections holds headers of its own: a header belongs to the innermost function around it (functions
+    // nest, so that is the last one, in the order they start, that holds its line), not to the ones around that.
+    const holders = new Set(heads.map(h => functions.filter(f => f.start < h.line && f.end > h.line).pop()));
+    return functions.filter(f => !f.scriptClosure && !holders.has(f) && f.end - f.start + 1 > FUNCTION_LINES)
+        .map(f => ({ kind: 'functions', key: f.name, length: f.end - f.start + 1, line: f.start,
+            text: `function ${f.name}: ${f.end - f.start + 1} lines` }));
 }
 
 // Everything the rules find in one script: {kind: 'map' | 'stretches' | 'functions', key, length, line, text}.
@@ -326,18 +322,27 @@ function judge(results, list, listName) {
         for (const [kind, entries] of Object.entries(kinds)) {
             for (const key of Object.keys(entries)) {
                 if (!results.get(script).some(f => f.kind === kind && f.key === key)) {
-                    refused.push({ script, line: 0, text: `${kind} "${key}" is listed in ${listName}, but it isn't over`
-                        + ` ${kind === 'functions' ? FUNCTION_LINES : SECTION_LINES} lines any more: remove it` });
+                    refused.push({ script, line: 0, text: kind === 'functions'
+                        ? `function "${key}" is listed in ${listName}, but no function of that name is over`
+                            + ` ${FUNCTION_LINES} lines any more: remove it`
+                        : `stretch "${key}" is listed in ${listName}, but none from a header of that title is over`
+                            + ` ${SECTION_LINES} lines any more (or the script is ${MAP_LINES} lines or less): remove it` });
                 }
             }
         }
     }
     for (const [script, findings] of results) {
+        const seen = new Set();
         for (const f of findings) {
             const entries = list[script] && list[script][f.kind]; // never a map: the list can't name one
             const ceiling = entries && Object.hasOwn(entries, f.key) ? entries[f.key] : 0;
+            const again = seen.has(f.kind + ' ' + f.key);
+            seen.add(f.kind + ' ' + f.key);
             if (!ceiling) {
                 refused.push({ script, line: f.line, text: f.text });
+            } else if (again) {
+                refused.push({ script, line: f.line, text: `${f.text}: another of that name is the one listed in`
+                    + ` ${listName}, and an entry covers one (give this one a name of its own)` });
             } else if (f.length > ceiling) {
                 refused.push({ script, line: f.line, text: `${f.text}, past its ceiling of ${ceiling} in ${listName}` });
             }
