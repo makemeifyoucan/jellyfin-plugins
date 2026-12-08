@@ -4,13 +4,18 @@
 //
 //   JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh
 //   node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android]
-//                            [--first <n>] [--later <n>] [--together]
+//                            [--total <first>,<later>] [--init <file>] [--first <n>] [--later <n>] [--together]
 //
 //   --plugin   the plugin folder whose script it is; it must be installed and active on the live server, and alone:
 //              the run stops when another of this repository's plugins is installed beside it
 //   --together the final check before a release: every plugin installed (./tools/live-server.sh with no setting)
 //   --script   a part of the script's URL that names it alone, as the page loads it: WebClientFixes/fixes.js
 //   --budget   the most the median may take, in ms, of the first visits and of the reloads: 80,25
+//   --total    a budget, as --budget, for the script's first run with its later work during the load: every call
+//              the browser makes into the script (its event listeners and timers) until the network is quiet.
+//              Always printed; held to a budget only when given.
+//   --init     a script the plugin keeps, run in the page before anything else: to set the plugin up as its budgets
+//              assume (every feature on, say), whatever the live server has saved
 //   --android  also as the Android app (its user agent, and the app's window.NativeInterface before the page), where
 //              a script may start more. The app's own NativeShell script isn't emulated.
 //   --first, --later   how many first visits (default 5) and reloads (default 10)
@@ -50,7 +55,7 @@ const DEVICES = {
     }
 };
 const LABEL = { first: 'first visits', later: 'reloads' };
-const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android] [--first <n>] [--later <n>] [--together]';
+const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--total <first>,<later>] [--init <file>] [--android] [--first <n>] [--later <n>] [--together]';
 
 // ---- Pure helpers (tools/tests/live-start.test.js) ----
 
@@ -63,7 +68,7 @@ function parseArgs(argv) {
             options[name.slice(2)] = true;
             continue;
         }
-        if (!['--plugin', '--script', '--budget', '--first', '--later'].includes(name)) throw new Error('unknown option: ' + name);
+        if (!['--plugin', '--script', '--budget', '--total', '--init', '--first', '--later'].includes(name)) throw new Error('unknown option: ' + name);
         const value = argv[++i];
         if (value === undefined || value.startsWith('--')) throw new Error(name + ' needs a value');
         options[name.slice(2)] = value;
@@ -71,9 +76,12 @@ function parseArgs(argv) {
     for (const name of ['plugin', 'script', 'budget']) {
         if (!options[name]) throw new Error('--' + name + ' is required');
     }
-    const [first, later, ...extra] = options.budget.split(',').map(Number);
-    if (extra.length || !(first > 0 && later > 0)) throw new Error('--budget is two numbers of ms, first visits and reloads: 80,25');
-    options.budget = { first, later };
+    for (const name of ['budget', 'total']) {
+        if (options[name] === undefined) continue;
+        const [first, later, ...extra] = options[name].split(',').map(Number);
+        if (extra.length || !(first > 0 && later > 0)) throw new Error(`--${name} is two numbers of ms, first visits and reloads: 80,25`);
+        options[name] = { first, later };
+    }
     for (const name of ['first', 'later']) {
         options[name] = Number(options[name]);
         if (!Number.isInteger(options[name]) || options[name] < 1) throw new Error('--' + name + ' is a whole number of loads, 1 or more');
@@ -91,14 +99,34 @@ function evaluationMs(trace, scriptPart) {
     return events.length ? events[0].dur / 1000 : null;
 }
 
+// The script's main-thread time in a trace, in ms: its evaluation, and its total with every call the browser made into
+// it (FunctionCall events whose function is the script's: listeners, timers), overlapping events counted once. Both
+// null when it never ran.
+function scriptTimes(trace, scriptPart) {
+    const evaluation = evaluationMs(trace, scriptPart);
+    if (evaluation === null) return { evaluation: null, total: null };
+    const spans = (JSON.parse(trace.toString('utf8')).traceEvents || [])
+        .filter(e => (e.name === 'EvaluateScript' || e.name === 'FunctionCall') && typeof e.dur === 'number' &&
+            String(e.args?.data?.url ?? '').includes(scriptPart))
+        .map(e => [e.tid, e.ts, e.ts + e.dur])
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let total = 0, tid = null, end = -Infinity;
+    for (const [t, from, to] of spans) {
+        if (t !== tid) { tid = t; end = -Infinity; }
+        if (to > end) { total += to - Math.max(from, end); end = to; }
+    }
+    return { evaluation, total: total / 1000 };
+}
+
 function median(list) {
     const sorted = list.slice().sort((a, b) => a - b), mid = sorted.length >> 1;
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 // What the run found against its budgets: a line per set and per page error, and whether it passed. An error whose
-// stack names the script fails the run: a script that throws early starts fast.
-function verdict(times, budget, errors = [], scriptPart = '') {
+// stack names the script fails the run: a script that throws early starts fast. With totals, a line per set for those
+// too, held to totalBudget when there is one.
+function verdict(times, budget, errors = [], scriptPart = '', totals = null, totalBudget = null) {
     const lines = [];
     let ok = true;
     for (const set of ['first', 'later']) {
@@ -113,6 +141,15 @@ function verdict(times, budget, errors = [], scriptPart = '') {
         const pass = m <= budget[set];
         ok = ok && pass;
         lines.push(`${LABEL[set]}: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)}), budget ${budget[set]} ms: ${pass ? 'ok' : 'OVER'}`);
+    }
+    for (const set of totals ? ['first', 'later'] : []) {
+        const list = totals[set].filter(v => v !== null);
+        if (!list.length) continue;
+        const m = median(list), limit = totalBudget && totalBudget[set];
+        const pass = !limit || m <= limit;
+        ok = ok && pass;
+        lines.push(`${LABEL[set]}, with its later work: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)})` +
+            (limit ? `, budget ${limit} ms: ${pass ? 'ok' : 'OVER'}` : ''));
     }
     for (const error of errors) {
         const own = scriptPart && error.includes(scriptPart);
@@ -160,38 +197,40 @@ async function installedPlugins() {
 
 // ---- Loading the page ----
 
-async function slowPage(browser, device, errors) {
+async function slowPage(browser, device, errors, init) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
     if (device.init) await context.addInitScript(device.init);
+    if (init) await context.addInitScript({ path: init });
     const page = await context.newPage();
     page.on('pageerror', e => errors.push(e.stack || e.message));
     await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
     return { context, page };
 }
 
-// One load by go(), traced: the script's evaluation in ms. A page that never goes quiet still has its trace read.
+// One load by go(), traced: the script's times in ms (scriptTimes). A page that never goes quiet still has its trace read.
 async function tracedLoad(browser, page, go, scriptPart) {
     await browser.startTracing(page, { categories: ['devtools.timeline'] });
     await go().catch(e => { if (e.name !== 'TimeoutError') throw e; });
-    return evaluationMs(await browser.stopTracing(), scriptPart);
+    return scriptTimes(await browser.stopTracing(), scriptPart);
 }
 
 async function measure(browser, device, options) {
     const errors = [];
     const url = BASE + '/web/#/login';
-    const times = { first: [], later: [] };
+    const times = { first: [], later: [] }, totals = { first: [], later: [] };
+    const note = (set, t) => { times[set].push(t.evaluation); totals[set].push(t.total); };
     for (let i = 0; i < options.first; i++) {
-        const { context, page } = await slowPage(browser, device, errors);
-        times.first.push(await tracedLoad(browser, page, () => page.goto(url, QUIET), options.script));
+        const { context, page } = await slowPage(browser, device, errors, options.init);
+        note('first', await tracedLoad(browser, page, () => page.goto(url, QUIET), options.script));
         await context.close();
     }
-    const { context, page } = await slowPage(browser, device, errors);
+    const { context, page } = await slowPage(browser, device, errors, options.init);
     await page.goto(url, { waitUntil: 'load' });
     for (let i = 0; i < options.later; i++) {
-        times.later.push(await tracedLoad(browser, page, () => page.reload(QUIET), options.script));
+        note('later', await tracedLoad(browser, page, () => page.reload(QUIET), options.script));
     }
     await context.close();
-    return { times, errors: [...new Set(errors)] };
+    return { times, totals, errors: [...new Set(errors)] };
 }
 
 async function main() {
@@ -201,6 +240,13 @@ async function main() {
     } catch (e) {
         console.error(e.message + '\n' + USAGE);
         process.exit(2);
+    }
+    if (options.init) {
+        options.init = path.resolve(options.init);
+        if (!fs.existsSync(options.init)) {
+            console.error('no --init file ' + options.init);
+            process.exit(2);
+        }
     }
     const name = pluginName(options.plugin);
     const plugins = await installedPlugins();
@@ -214,7 +260,7 @@ async function main() {
         console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh), or pass --together for the final check before a release.`);
         process.exit(2);
     }
-    console.log(`${name} ${own.Version}, ${options.script}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
+    console.log(`${name} ${own.Version}, ${options.script}${options.init ? ', set up by ' + path.relative(process.cwd(), options.init) : ''}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
         (others.length ? `; also installed: ${others.join(', ')}` : ', alone'));
 
     const { chromium } = require('playwright');
@@ -222,8 +268,8 @@ async function main() {
     let ok = true;
     try {
         for (const device of options.android ? Object.values(DEVICES) : [DEVICES.computer]) {
-            const { times, errors } = await measure(browser, device, options);
-            const result = verdict(times, options.budget, errors, options.script);
+            const { times, totals, errors } = await measure(browser, device, options);
+            const result = verdict(times, options.budget, errors, options.script, totals, options.total);
             ok = ok && result.ok;
             console.log(`\n${device.label}:`);
             for (const line of result.lines) console.log('  ' + line);
@@ -238,4 +284,4 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, evaluationMs, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, evaluationMs, scriptTimes, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES };

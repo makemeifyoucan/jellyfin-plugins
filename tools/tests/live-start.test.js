@@ -2,7 +2,7 @@
 // its verdict against the budgets. Needs nothing installed (Playwright is only loaded for a live run).
 // Run: node tools/tests/live-start.test.js
 'use strict';
-const { parseArgs, evaluationMs, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
+const { parseArgs, evaluationMs, scriptTimes, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -18,6 +18,10 @@ const ARGS = ['--plugin', 'WebClientFixes', '--script', 'WebClientFixes/fixes.js
         o.plugin === 'WebClientFixes' && o.script === 'WebClientFixes/fixes.js' && o.budget.first === 80 && o.budget.later === 25 &&
         o.first === 5 && o.later === 10 && o.android === false && o.together === false, JSON.stringify(o));
     check('--together', parseArgs([...ARGS, '--together']).together === true);
+    const more = parseArgs([...ARGS, '--total', '120,40', '--init', 'WebClientFixes/tools/every-fix-on.js']);
+    check('--total and --init', more.total.first === 120 && more.total.later === 40 && more.init === 'WebClientFixes/tools/every-fix-on.js' &&
+        o.total === undefined && o.init === undefined, JSON.stringify(more));
+    check('--total 120: refused', throws(() => parseArgs([...ARGS, '--total', '120']), /--total is two numbers/));
     const all = parseArgs([...ARGS, '--android', '--first', '3', '--later', '7']);
     check('--android, --first and --later', all.android && all.first === 3 && all.later === 7, JSON.stringify(all));
 }
@@ -55,6 +59,23 @@ const evaluate = (url, dur) => ({ name: 'EvaluateScript', ph: 'X', dur, args: { 
     check('the same script with another query: still one script', evaluationMs(versions, 'x/fixes.js') === 4);
 }
 
+// The script's total: its evaluation and the browser's calls into it
+{
+    const call = (url, ts, dur, tid = 1) => ({ name: 'FunctionCall', ts, dur, tid, args: { data: { url } } });
+    const ev = (url, ts, dur, tid = 1) => ({ name: 'EvaluateScript', ts, dur, tid, args: { data: { url } } });
+    const F = 'http://srv/WebClientFixes/fixes.js?v=1';
+    const t = trace([
+        ev(F, 1000, 10000),
+        call(F, 5000, 2000),                       // inside the evaluation: counted once
+        call(F, 20000, 3000), call(F, 21000, 1000), // a call inside a call: counted once
+        call('http://srv/web/main.js', 30000, 9000), // another script's
+        call(F, 40000, 1000, 2)                     // another thread
+    ]);
+    const r = scriptTimes(t, 'WebClientFixes/fixes.js');
+    check('the evaluation, and the total with later calls, overlaps counted once', r.evaluation === 10 && r.total === 14, JSON.stringify(r));
+    check('never ran: both null', JSON.stringify(scriptTimes(trace([call(F, 1, 1)]), 'WebClientFixes/fixes.js')) === '{"evaluation":null,"total":null}');
+}
+
 // Medians and the verdict
 check('median of an odd count', median([5, 1, 3]) === 3);
 check('median of an even count', median([4, 1, 3, 2]) === 2.5);
@@ -73,6 +94,15 @@ check('median of an even count', median([4, 1, 3, 2]) === 2.5);
 {
     const v = verdict({ first: [80], later: [25] }, { first: 80, later: 25 });
     check('a median equal to its budget passes', v.ok, v.lines.join(' | '));
+}
+
+// Totals in the verdict
+{
+    const times = { first: [30, 40, 50], later: [8, 9, 10] }, totals = { first: [60, 70, 80], later: [20, 30, 40] };
+    const shown = verdict(times, { first: 80, later: 25 }, [], 'x', totals, null);
+    check('totals without a budget: shown, never failing', shown.ok && /first visits, with its later work: median 70\.0 ms \(60\.0-80\.0\)$/.test(shown.lines[2]), shown.lines.join(' | '));
+    const held = verdict(times, { first: 80, later: 25 }, [], 'x', totals, { first: 100, later: 25 });
+    check('totals over their budget: fail', !held.ok && /reloads, with its later work: median 30\.0 ms .*budget 25 ms: OVER/.test(held.lines[3]), held.lines.join(' | '));
 }
 
 // Page errors
