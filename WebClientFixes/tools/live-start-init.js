@@ -4,8 +4,9 @@
 //       --init-module WebClientFixes/tools/live-start-init.js
 // page runs in each page before it is parsed, with every fix in fixes.js (arg, read from its FIXES['<id>'] sections):
 // every fix on, whatever the server saved, and a throw once the page has loaded (failing the run) when a fix didn't
-// come on, a fix's installer threw (the script's start catches that and only logs "<id> could not start", so the run
-// would time the script without it) or the script didn't time its start. README *Build and test* says why.
+// come on, a fix's installer threw or a hook on an object found at load (playbackManager, the query cache) failed (the
+// script catches both and only logs "<id> could not start" or "could not hook <what>", so the run would time the
+// script without them) or the script didn't time its start. README *Build and test* says why.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -14,9 +15,9 @@ module.exports = {
     page: function (FIXES) {
         var failed = [], info = console.info;
         console.info = function (text) {
-            var start = /^\[Web Client Fixes\] ([a-z-]+) could not start/.exec(text);
-            if (start) {
-                failed.push(start[1]);
+            var failure = /^\[Web Client Fixes\] ([a-z-]+ could not start|could not hook [^:]+)/.exec(text);
+            if (failure) {
+                failed.push(failure[1]);
             }
             return info.apply(this, arguments);
         };
@@ -39,7 +40,7 @@ module.exports = {
                 throw new Error('Web Client Fixes: not on: ' + off.join(', '));
             }
             if (failed.length) {
-                throw new Error('Web Client Fixes: could not start: ' + failed.join(', '));
+                throw new Error('Web Client Fixes failed at load: ' + failed.join('; '));
             }
             if (typeof W.startMs !== 'number') {
                 throw new Error('Web Client Fixes: the script didn\'t time its start');

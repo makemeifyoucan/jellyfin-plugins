@@ -598,4 +598,5 @@ computer's browser and as the Android app, and fails when compiling and running 
 (80 ms on first visits, 25 ms on reloads, the medians; with every fix on, 0.24 took 20-40 ms and 8 ms in the cloud
 container). `tools/live-start-init.js`, an `--init-module` that reads the fixes from `fixes.js`, sets each page up for
 it: every fix on, whatever the server has saved, and the run fails when a fix in the script isn't on, a fix could not
-start (the script's start only logs that) or the script didn't time its own start (`__webClientFixes.startMs`).
+start or a hook on an object found at load failed (the script only logs those) or the script didn't time its own start
+(`__webClientFixes.startMs`).

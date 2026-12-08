@@ -1045,7 +1045,8 @@ async function speedChanges(fixes, opts = {}) {
         const initFile = path.join(__dirname, '../../tools/live-start-init.js');
         const initFixes = require(initFile).arg(), initScript = require('../../../tools/live-start.js').moduleScript(initFile);
         check('start-up check: tools/live-start-init.js finds every fix in fixes.js', initFixes.length > 40 && initFixes.length === new Set(initFixes).size, initFixes.join());
-        // A fix whose installer throws is only logged by the script's start: the run would time the script without it.
+        // A fix whose installer throws, or a hook on an object found at load that fails, is only logged by the script:
+        // the run would time the script without it.
         const initErrors = logged => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
             w.console.info = () => {};
@@ -1057,8 +1058,9 @@ async function speedChanges(fixes, opts = {}) {
             dom.window.close();
             return errors.join(' | ');
         };
-        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x']), clean = initErrors(['[Web Client Fixes] something else']);
-        check('start-up check: the set-up fails the run when a fix could not start, and not otherwise', /could not start: next-stop$/.test(threw) && clean === '', threw + ' / ' + clean);
+        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x', '[Web Client Fixes] could not hook playbackManager: y']);
+        const clean = initErrors(['[Web Client Fixes] something else']);
+        check('start-up check: the set-up fails the run when a fix could not start or a hook failed at load, and not otherwise', /failed at load: next-stop could not start; could not hook playbackManager$/.test(threw) && clean === '', threw + ' / ' + clean);
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
