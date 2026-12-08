@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, makeEvents, eventsOf } = require('./fake-jellyfin');
 
 // DOGEAR_WEB=<folder>: the scripts of another version, to see a new test fail on the code before its fix.
 const SRC = fs.readFileSync(path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web'), 'player.js'), 'utf8');
@@ -247,7 +247,6 @@ async function startLikeJellyfin(list, o = {}) {
     w.OtherPlugin = () => Promise.resolve(function OtherPlugin() { this.id = 'other'; this.type = 'general'; });
     let Events = o.eventsFirst ? eventsOf(w) : null;
     let chain = Events && followTrigger(Events);
-    let trigger = Events && Events.trigger;
     w.eval(SRC);
     await turns(3);
     if (!Events) {
@@ -256,7 +255,6 @@ async function startLikeJellyfin(list, o = {}) {
         if (o.wrapFirst) {
             wrapTrigger(Events, false);
         }
-        trigger = Events.trigger;
         const script = w.document.createElement('script');
         w.document.head.appendChild(script);
         script.dispatchEvent(new w.Event('load')); // once it has run
@@ -292,7 +290,7 @@ async function startLikeJellyfin(list, o = {}) {
     };
     await Promise.all(list.map(spec => pluginManager.loadPlugin(spec)));
     await turns(10);
-    return { w, hub, rec, Events, trigger, chain, pluginManager, loads, afterRegistered, afterAsked, asked, errors, close: () => w.close() };
+    return { w, hub, rec, Events, chain, pluginManager, loads, afterRegistered, afterAsked, asked, errors, close: () => w.close() };
 }
 const reportsOf = (t, kind, itemId) => t.pm.reports.filter(r => r.kind === kind && (!itemId || r.ItemId === itemId));
 const lastProgress = t => last(reportsOf(t, 'progress'));
@@ -378,31 +376,37 @@ function done(t, name) {
         check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
         t.close();
     }
+    // The stop guard of the player made in t, on the Events object given: a 'playbackstop' listener that throws neither
+    // stops the listeners after it nor escapes the trigger; its error goes to the console.
+    async function guardHolds(t, events, player) {
+        let after = 0, escaped = null;
+        events.on(player, 'playbackstop', () => { throw new Error('a playbackstop listener failing'); });
+        events.on(player, 'playbackstop', () => { after++; });
+        try {
+            events.trigger(player, 'playbackstop', [{}]);
+        } catch (e) {
+            escaped = e;
+        }
+        await turns(2);
+        const held = escaped === null && after === 1 && t.errors.length === 1 && /a playbackstop listener failing/.test(t.errors[0]);
+        return { held, escaped: String(escaped), errors: t.errors.splice(0) };
+    }
     // The watch on from the moment player.js runs (window.Events there), then another plugin's wrapper on top of it
-    // before jellyfin-web asks for the player (Web Client Fixes', which keeps the marks of the function it wraps, or one
-    // that doesn't): the stop guard, set up as the player is made, is a job of the watch's wrapper, not a second one.
-    for (const [list, wrapAfter] of [[['DogEarPlayer', 'OtherPlugin'], 'keepMarks'], [['DogEarPlayer', 'OtherPlugin'], 'plain'],
-        [['OtherPlugin'], 'keepMarks'], [['OtherPlugin'], 'plain']]) {
-        const t = await startLikeJellyfin(list, { eventsFirst: true, wrapAfter });
-        const onList = list.length > 1, player = t.hub.player;
+    // before jellyfin-web asks for the player (Web Client Fixes', which keeps the marks of the function it wraps, or
+    // one that doesn't): the stop guard, set up as the player is made, is a job of the watch's wrapper, not a second
+    // one.
+    for (const [onList, wrapAfter] of [true, false].flatMap(on => ['keepMarks', 'plain'].map(wrap => [on, wrap]))) {
+        const t = await startLikeJellyfin(onList ? ['DogEarPlayer', 'OtherPlugin'] : ['OtherPlugin'], { eventsFirst: true, wrapAfter });
+        const player = t.hub.player;
         const name = (onList ? 'on the list' : 'left out') + ', another plugin\'s wrapper on Events.trigger over the watch ('
             + (wrapAfter === 'keepMarks' ? 'keeping its marks' : 'keeping none') + ')';
         check(name + ': the player made once' + (onList ? ', by jellyfin-web' : ', added by the watch through it'), !!player
             && t.pluginManager.plugins.filter(p => p.id === 'dogearplayer').length === 1 && (onList ? !t.hub.added : !!t.hub.added), t.hub.added);
         check(name + ': one function of player.js\'s in Events.trigger\'s chain at every moment', t.chain.most === 1 && t.chain.ofPlayer() === 1,
             { most: t.chain.most, now: t.chain.ofPlayer() });
-        let after = 0, escaped = null;
-        t.Events.on(player, 'playbackstop', () => { throw new Error('a playbackstop listener failing'); });
-        t.Events.on(player, 'playbackstop', () => { after++; });
-        try {
-            t.Events.trigger(player, 'playbackstop', [{}]);
-        } catch (e) {
-            escaped = e;
-        }
-        await turns(2);
+        const guard = await guardHolds(t, t.Events, player);
         check(name + ': the stop guard through it: nothing escapes, the listener after the failing one runs, the failure on the console',
-            escaped === null && after === 1 && t.errors.length === 1 && /a playbackstop listener failing/.test(t.errors[0]), { escaped: String(escaped), errors: t.errors });
-        t.errors.length = 0;
+            guard.held, guard);
         const other = {}, heard = [];
         t.Events.on(other, 'something', (e, a) => heard.push(e.type + ' ' + a));
         t.Events.trigger(other, 'something', [1]);
@@ -413,23 +417,14 @@ function done(t, name) {
     {
         // A page whose parts hand the player another Events object than window.Events: one wrapper on each, the stop
         // guard on the player's.
-        const depsEvents = eventsOf({});
+        const depsEvents = makeEvents();
         const depsChain = followTrigger(depsEvents);
         const t = await startLikeJellyfin(['OtherPlugin'], { eventsFirst: true, wrapAfter: 'plain', depsEvents });
         const player = t.hub.player;
         check('another Events object for the player: one function of player.js\'s in each one\'s chain at every moment', !!player && t.hub.deps.events === depsEvents
             && t.chain.most === 1 && depsChain.most === 1 && depsChain.ofPlayer() === 1, { window: t.chain.most, deps: depsChain.most });
-        let after = 0, escaped = null;
-        depsEvents.on(player, 'playbackstop', () => { throw new Error('a playbackstop listener failing'); });
-        depsEvents.on(player, 'playbackstop', () => { after++; });
-        try {
-            depsEvents.trigger(player, 'playbackstop', [{}]);
-        } catch (e) {
-            escaped = e;
-        }
-        await turns(2);
-        check('another Events object for the player: the stop guard on it', escaped === null && after === 1 && t.errors.length === 1, t.errors);
-        t.errors.length = 0;
+        const guard = await guardHolds(t, depsEvents, player);
+        check('another Events object for the player: the stop guard on it', guard.held, guard);
         done(t, 'another Events object for the player');
     }
     {

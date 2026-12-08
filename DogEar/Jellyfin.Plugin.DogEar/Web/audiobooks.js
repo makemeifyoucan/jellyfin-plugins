@@ -6875,7 +6875,7 @@
             safely('remote', watchRemote); // eachSecond looks for a device only while none is controlled from here
         }
         safely('each second', eachSecond);
-        safely('page checks', pageChecks);
+        pageChecks(); // each of its steps in safely
         if (cfg) {
             tickSoon();
         }

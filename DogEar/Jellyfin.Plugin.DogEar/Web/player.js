@@ -1717,10 +1717,9 @@
     // ================================================================ registration
 
     var PLUGIN_NAME = 'DogEarPlayer';
-    var unwatch = noop; // takes the watch on plugin registrations off again (see "when jellyfin-web leaves it out")
     window[PLUGIN_NAME] = function () {
         hub.asked = true; // jellyfin-web has asked for the player: it's on the list
-        unwatch();
+        offTrigger('registered'); // the watch on plugin registrations off (see "when jellyfin-web leaves it out")
         return Promise.resolve(DogEarPlayer);
     };
 
@@ -1762,12 +1761,9 @@
     // Until the player is asked for, or the first plugin is registered: a job of the script's one wrapper of
     // Events.trigger (onTrigger), switched off then, the wrapper left for the player's guard on 'playbackstop' events.
     function watchRegistrations(ev) {
-        unwatch = function () {
-            offTrigger('registered');
-        };
         onTrigger(ev, 'registered', function (obj) {
             if (obj && typeof obj.loadPlugin === 'function') {
-                unwatch();
+                offTrigger('registered');
                 setTimeout(addTo, 0, obj);
             }
             return false;

@@ -10,6 +10,7 @@ using Jellyfin.Plugin.DogEar.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.DependencyInjection;
@@ -385,17 +386,19 @@ await app.StopAsync();
 // ---------------- DogEar's web files (ClientController), compressed by DogEar, through Jellyfin's response compression
 // A server set up around the plugin's controllers as Jellyfin 12.4 sets one up: ASP.NET's response compression with its
 // defaults (Brotli and gzip at their fastest; over HTTPS only the files of the static files middleware, which asks for
-// it), Jellyfin's own web files, then routing and authorization. Ahead of them a request with X-Test-Https is taken as
-// HTTPS, as Jellyfin's own TLS or a proxy it trusts (its forwarded headers) makes one. Of DogEar's controllers only
+// it), Jellyfin's own web files, then routing and authorization. Ahead of them, as in Jellyfin, ASP.NET's forwarded
+// headers: a request with X-Forwarded-Proto: https from the loopback (a proxy it trusts) is taken as HTTPS, as
+// Jellyfin's own TLS makes one too. Of DogEar's controllers only
 // ClientController, made without the books and users its files don't need.
-Check("Accept-Encoding: br taken by name, in any case, with a q above 0; not by \"*\", q=0 or a header that can't be read",
-    ClientController.AcceptsBrotli("gzip, deflate, br, zstd") && ClientController.AcceptsBrotli("BR;q=0.5") && ClientController.AcceptsBrotli("*;q=0, br")
-    && !ClientController.AcceptsBrotli("br;q=0, gzip") && !ClientController.AcceptsBrotli("br; q=0.000") && !ClientController.AcceptsBrotli("*")
-    && !ClientController.AcceptsBrotli("gzip") && !ClientController.AcceptsBrotli("brotli") && !ClientController.AcceptsBrotli(string.Empty));
-Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is",
-    ClientController.AcceptsGzip("gzip, deflate") && ClientController.AcceptsGzip("GZIP;q=0.001") && ClientController.AcceptsGzip("*") && ClientController.AcceptsGzip("*;q=0, gzip")
-    && !ClientController.AcceptsGzip("gzip;q=0, *") && !ClientController.AcceptsGzip("*;q=0") && !ClientController.AcceptsGzip("br")
-    && !ClientController.AcceptsGzip("identity") && !ClientController.AcceptsGzip(string.Empty));
+// The headers a check answers wrongly, by the answer each should get.
+string WrongAnswers(Func<string, bool> accepts, params (string Header, bool Takes)[] cases)
+    => string.Join("; ", cases.Where(c => accepts(c.Header) != c.Takes).Select(c => $"\"{c.Header}\" should be {c.Takes}"));
+var wrongBrotli = WrongAnswers(ClientController.AcceptsBrotli, ("gzip, deflate, br, zstd", true), ("BR;q=0.5", true), ("*;q=0, br", true),
+    ("br;q=0, gzip", false), ("br; q=0.000", false), ("*", false), ("gzip", false), ("brotli", false), (string.Empty, false));
+Check("Accept-Encoding: br taken by name, in any case, with a q above 0; not by \"*\", q=0 or a header that can't be read", wrongBrotli.Length == 0, wrongBrotli);
+var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", true), ("GZIP;q=0.001", true), ("*", true), ("*;q=0, gzip", true),
+    ("gzip;q=0, *", false), ("*;q=0", false), ("br", false), ("identity", false), (string.Empty, false));
+Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is", wrongGzip.Length == 0, wrongGzip);
 
 var clientWeb = Directory.CreateTempSubdirectory().FullName;
 byte[] Embedded(string name)
@@ -406,7 +409,8 @@ byte[] Embedded(string name)
     return copy.ToArray();
 }
 
-File.WriteAllBytes(Path.Combine(clientWeb, "main.js"), Embedded("player.js")); // a file of Jellyfin's own, the size of DogEar's player
+var player = Embedded("player.js"); // the bytes of DogEar's player, also those of a file of Jellyfin's own and of an API answer
+File.WriteAllBytes(Path.Combine(clientWeb, "main.js"), player); // a file of Jellyfin's own, the size of DogEar's player
 var clientBuilder = WebApplication.CreateBuilder();
 clientBuilder.Logging.ClearProviders();
 clientBuilder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -424,22 +428,13 @@ clientBuilder.Services.AddControllers().ConfigureApplicationPartManager(parts =>
     parts.FeatureProviders.Add(new OnlyClientController());
 }).AddControllersAsServices();
 var clientApp = clientBuilder.Build();
-clientApp.Use((context, next) =>
-{
-    if (context.Request.Headers.ContainsKey("X-Test-Https"))
-    {
-        context.Request.Scheme = "https";
-    }
-
-    return next(context);
-});
+clientApp.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedProto });
 clientApp.UseResponseCompression();
 clientApp.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(clientWeb), RequestPath = "/web" });
 clientApp.UseRouting();
 clientApp.UseAuthorization();
 clientApp.MapControllers();
-var ownAnswer = Embedded("player.js");
-clientApp.MapGet("/Own/answer.js", () => Results.Bytes(ownAnswer, "application/javascript")); // as Jellyfin's API answers
+clientApp.MapGet("/Own/answer.js", () => Results.Bytes(player, "application/javascript")); // as Jellyfin's API answers
 await clientApp.StartAsync();
 var clientUrl = clientApp.Urls.First();
 using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
@@ -454,7 +449,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
 
         if (https)
         {
-            req.Headers.TryAddWithoutValidation("X-Test-Https", "1");
+            req.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
         }
 
         var resp = await clientHttp.SendAsync(req);
@@ -490,7 +485,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     bool VariesOnce(HttpResponseMessage resp) => resp.Headers.Vary.Count(v => v.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) == 1;
     string CacheOf(HttpResponseMessage resp) => resp.Headers.TryGetValues("Cache-Control", out var values) ? string.Join(", ", values) : string.Empty;
 
-    var sentBrotli = new Dictionary<string, (int Brotli, int Gzip)>();
+    var sent = new Dictionary<string, (int Plain, int Brotli, int Gzip)>(); // each file's size, and as DogEar sends it
     foreach (var (name, type) in new[] { ("player.js", "application/javascript"), ("audiobooks.js", "application/javascript"), ("audiobooks.css", "text/css"), ("jellyfin-fallback.css", "text/css") })
     {
         var whole = Embedded(name);
@@ -508,10 +503,9 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
             Sent(asBrotli, "br") && asBrotli.Raw.Length * 10 < whole.Length * 3, Detail(asBrotli));
         Check($"{name}: gzip where the device takes gzip and not br, compressed once, the file inside, with its length and Vary", Sent(asGzip, "gzip") && asGzip.Raw.Length < whole.Length / 2, Detail(asGzip));
         Check($"{name}: as it is where the device takes neither (no Accept-Encoding, or identity), with Vary", Sent(asIs, string.Empty) && Sent(asIdentity, string.Empty), Detail(asIs) + " / " + Detail(asIdentity));
-        sentBrotli[name] = (asBrotli.Raw.Length, asGzip.Raw.Length);
+        sent[name] = (whole.Length, asBrotli.Raw.Length, asGzip.Raw.Length);
     }
 
-    var player = Embedded("player.js");
     var refusedBr = await Served("/Audiobooks/Client/player.js", "br;q=0, gzip");
     var refusedBoth = await Served("/Audiobooks/Client/player.js", "br;q=0, gzip;q=0, deflate");
     var star = await Served("/Audiobooks/Client/player.js", "*");
@@ -531,10 +525,10 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     Check("over HTTPS Jellyfin's compression sends an API answer whole (its web files it compresses: StaticFileOptions' default), and DogEar's scripts still go out with Brotli",
         Coding(apiAnswer.Resp) == "br" && Coding(apiAnswerHttps.Resp) == string.Empty && apiAnswerHttps.Raw.SequenceEqual(player)
         && Coding(jellyfinsOwn.Resp) == "br" && Coding(jellyfinsOwnHttps.Resp) == "br"
-        && Coding(overHttps.Resp) == "br" && Decoded(overHttps.Resp, overHttps.Raw).SequenceEqual(Embedded("audiobooks.js")) && overHttps.Raw.Length == sentBrotli["audiobooks.js"].Brotli,
+        && Coding(overHttps.Resp) == "br" && Decoded(overHttps.Resp, overHttps.Raw).SequenceEqual(Embedded("audiobooks.js")) && overHttps.Raw.Length == sent["audiobooks.js"].Brotli,
         $"an API answer [{Coding(apiAnswer.Resp)}] then over HTTPS [{Coding(apiAnswerHttps.Resp)}]; a web file [{Coding(jellyfinsOwn.Resp)}] then [{Coding(jellyfinsOwnHttps.Resp)}]; DogEar's over HTTPS [{Coding(overHttps.Resp)}] {overHttps.Raw.Length} B");
     Check("DogEar's Brotli of the player is at least a fifth smaller than Jellyfin's of the same bytes",
-        sentBrotli["player.js"].Brotli * 5 < jellyfinsOwn.Raw.Length * 4, $"{sentBrotli["player.js"].Brotli} B vs Jellyfin's {jellyfinsOwn.Raw.Length} B");
+        sent["player.js"].Brotli * 5 < jellyfinsOwn.Raw.Length * 4, $"{sent["player.js"].Brotli} B vs Jellyfin's {jellyfinsOwn.Raw.Length} B");
     var head = await Served("/Audiobooks/Client/player.js?v=0.9.5.0", "br", method: HttpMethod.Head);
     Check("HEAD as before: the routes take GET only", head.Resp.StatusCode == HttpStatusCode.MethodNotAllowed && head.Raw.Length == 0, $"{(int)head.Resp.StatusCode} {head.Raw.Length} B");
 
@@ -545,8 +539,8 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // the last line).
     foreach (var (name, budgetKb) in new[] { ("player.js", 22), ("audiobooks.js", 74) })
     {
-        var (brotli, gzip) = sentBrotli[name];
-        Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(Embedded(name).Length / 1024.0)} KB as it is); budget {budgetKb} KB");
+        var (plain, brotli, gzip) = sent[name];
+        Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB as it is); budget {budgetKb} KB");
         Check($"size budget: {name} at most {budgetKb} KB with Brotli as DogEar sends it", brotli <= budgetKb * 1024, $"{brotli} bytes");
     }
 }

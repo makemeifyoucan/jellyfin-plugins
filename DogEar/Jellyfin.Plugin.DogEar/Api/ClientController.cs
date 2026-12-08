@@ -122,7 +122,7 @@ public sealed class ClientController : DogEarControllerBase
             return File(file.Gzip, contentType);
         }
 
-        return File(file.Plain, contentType);
+        return File(WebFile.Open(name)!, contentType);
     }
 
     // The coding's q where the header names it, else (with orAny) "*"'s; 0 with neither, or an unreadable header.
@@ -139,26 +139,28 @@ public sealed class ClientController : DogEarControllerBase
     }
 
     // Each file read and compressed once, the first time it is asked for (a request meanwhile waits for that one), and
-    // kept for as long as the server runs: a few hundred kilobytes in all.
+    // the two compressed copies kept for as long as the server runs: about 220 KB in all. The file as it is, which only
+    // a device that takes neither coding gets, is read from the plugin's assembly each time.
     private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
 
-    // An embedded web file as it is, and with Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js
-    // comes to about two thirds of what Jellyfin's Brotli at its fastest made of it).
-    private sealed record WebFile(byte[] Plain, byte[] Brotli, byte[] Gzip)
+    // An embedded web file with Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js comes to about
+    // two thirds of what Jellyfin's Brotli at its fastest made of it).
+    private sealed record WebFile(byte[] Brotli, byte[] Gzip)
     {
+        public static Stream? Open(string name)
+            => typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
+
         public static WebFile? Load(string name)
         {
-            var resource = typeof(Plugin).Namespace + ".Web." + name;
-            using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(resource);
+            using var stream = Open(name);
             if (stream is null)
             {
                 return null;
             }
 
-            using var plain = new MemoryStream();
-            stream.CopyTo(plain);
-            var bytes = plain.ToArray();
-            return new WebFile(bytes, Compress(bytes, true), Compress(bytes, false));
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return new WebFile(Compress(bytes, true), Compress(bytes, false));
         }
 
         private static byte[] Compress(byte[] bytes, bool brotli)

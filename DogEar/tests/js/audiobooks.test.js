@@ -53,6 +53,17 @@ const countCalls = (obj, name, match = () => true) => {
     return () => n;
 };
 const favoritesLookups = doc => countCalls(doc, 'querySelectorAll', sel => /favoritesTab/.test(sel)); // watchFavorites'
+// watchFavorites' lookup throwing from now on (another script's broken DOM): a function that puts it back.
+const failFavorites = doc => {
+    const querySelectorAll = doc.querySelectorAll;
+    doc.querySelectorAll = function (sel) {
+        if (/favoritesTab/.test(sel)) {
+            throw new Error('a wrapper failed');
+        }
+        return querySelectorAll.apply(this, arguments);
+    };
+    return () => { doc.querySelectorAll = querySelectorAll; };
+};
 
 // What Jellyfin's ApiClient gives for a request the server refuses (a restart, say).
 const REFUSED = () => Promise.reject(Object.assign(new Error('503'), { status: 503 }));
@@ -64,6 +75,23 @@ const refusingConfig = (refusals = 1) => {
         setHidden(d, true);
         const api = d.defaultView.ApiClient, getJSON = api.getJSON;
         api.getJSON = url => (/Client\/Config/.test(url) && r.asks++ < refusals ? REFUSED() : getJSON(url));
+    };
+    return r;
+};
+// The page's 1 s timers running (eachSecond's is its only one), followed from before the script starts: setup's
+// __before is .before, and .live holds their ids.
+const secondTimers = () => {
+    const r = { live: new Set() };
+    r.before = d => {
+        const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
+        win.setInterval = (fn, ms, ...args) => {
+            const id = setI(fn, ms, ...args);
+            if (ms === 1000) {
+                r.live.add(id);
+            }
+            return id;
+        };
+        win.clearInterval = id => { r.live.delete(id); return clearI(id); };
     };
     return r;
 };
@@ -1087,16 +1115,10 @@ function jellyfinBar(w, pm, player) {
         await wait(100);
         let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
         Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
-        const querySelectorAll = doc.querySelectorAll;
-        doc.querySelectorAll = function (sel) {
-            if (/favoritesTab/.test(sel)) {
-                throw new Error('a wrapper failed');
-            }
-            return querySelectorAll.apply(this, arguments);
-        };
+        const restoreFavorites = failFavorites(doc);
         setHidden(doc, false);
         await wait(100);
-        doc.querySelectorAll = querySelectorAll;
+        restoreFavorites();
         check('shown again, a check of the page throwing: the player still looked at', looks > 0, looks);
         w.close();
     }
@@ -1126,17 +1148,11 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, doc } = await setup('#/home');
         await wait(1100);
-        const querySelectorAll = doc.querySelectorAll;
-        doc.querySelectorAll = function (sel) {
-            if (/favoritesTab/.test(sel)) {
-                throw new Error('a wrapper failed');
-            }
-            return querySelectorAll.apply(this, arguments);
-        };
+        const restoreFavorites = failFavorites(doc);
         doc.querySelector('.nowPlayingBarRight .abp-native-stop').remove();
         await wait(150); // the DOM change's check (which only that check puts back)
         const back = !!doc.querySelector('.nowPlayingBarRight .abp-native-stop');
-        doc.querySelectorAll = querySelectorAll;
+        restoreFavorites();
         check('a check of the page throwing at each DOM change: the checks after it still run', back);
         w.close();
     }
@@ -1174,18 +1190,12 @@ function jellyfinBar(w, pm, player) {
         await wait(2200);
         check('the 1 s timer, the Android app\'s hooks throwing: the Favorites tab still looked at each second', favorites() >= 2, favorites());
         delete w.NavigationHelper;
-        const querySelectorAll = doc.querySelectorAll;
-        doc.querySelectorAll = function (sel) {
-            if (/favoritesTab/.test(sel)) {
-                throw new Error('a wrapper failed');
-            }
-            return querySelectorAll.apply(this, arguments);
-        };
+        const restoreFavorites = failFavorites(doc);
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 301000; // past the poll's 5 minutes (with the connection open)
         const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
         await wait(1200);
-        doc.querySelectorAll = querySelectorAll;
+        restoreFavorites();
         check('... the Favorites tab throwing: the rows\' fallback poll still asked for', homeAsks() > asked, asked + ' ' + homeAsks());
         w.close();
     }
@@ -1381,18 +1391,8 @@ function jellyfinBar(w, pm, player) {
     // never made it: no playbackManager to hook), or with a book playing here (its player's events and its moments
     // follow it); it comes back once the page shows
     for (const [noPlayer, playing] of [[false, false], [true, false], [false, true]]) {
-        const live = new Set(); // the 1 s timers running (eachSecond's is the page's only one)
-        const { w, doc } = await setup('#/home', { __noPlayer: noPlayer, __before: d => {
-            const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
-            win.setInterval = (fn, ms, ...args) => {
-                const id = setI(fn, ms, ...args);
-                if (ms === 1000) {
-                    live.add(id);
-                }
-                return id;
-            };
-            win.clearInterval = id => { live.delete(id); return clearI(id); };
-        } });
+        const timers = secondTimers(), live = timers.live;
+        const { w, doc } = await setup('#/home', { __noPlayer: noPlayer, __before: timers.before });
         if (playing) {
             await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
             await wait(1300);
@@ -1426,12 +1426,8 @@ function jellyfinBar(w, pm, player) {
     // ---------------- ... back from the browser's cache with no visibilitychange either way (frozen while shown): the
     // player looked at at once, and one 1 s timer
     {
-        const live = new Set(); // the 1 s timers running
-        const { w } = await setup('#/home', { __before: d => {
-            const win = d.defaultView, setInterval = win.setInterval, clearInterval = win.clearInterval;
-            win.setInterval = (fn, ms, ...rest) => { const id = setInterval(fn, ms, ...rest); if (ms === 1000) { live.add(id); } return id; };
-            win.clearInterval = id => { live.delete(id); return clearInterval(id); };
-        } });
+        const timers = secondTimers(), live = timers.live;
+        const { w } = await setup('#/home', { __before: timers.before });
         await wait(1100);
         let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
         Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
@@ -1445,25 +1441,20 @@ function jellyfinBar(w, pm, player) {
     // ---------------- ... back from the browser's cache after its pagehide, a visibilitychange before pageshow, after
     // it, or none (shown again with none; frozen while shown, never hidden): caught up once, at whichever comes first,
     // with one 1 s timer
-    for (const order of ['visibilitychange, pageshow', 'pageshow, visibilitychange', 'pageshow alone', 'never hidden']) {
-        const live = new Set(); // the 1 s timers running
-        const { w, doc } = await setup('#/home', { __before: d => {
-            const win = d.defaultView, setInterval = win.setInterval, clearInterval = win.clearInterval;
-            win.setInterval = (fn, ms, ...rest) => { const id = setInterval(fn, ms, ...rest); if (ms === 1000) { live.add(id); } return id; };
-            win.clearInterval = id => { live.delete(id); return clearInterval(id); };
-        } });
+    for (const [order, stepsOf] of Object.entries({
+        'visibilitychange, pageshow': (w, doc, pageshow) => [() => setHidden(doc, false), pageshow],
+        'pageshow, visibilitychange': (w, doc, pageshow) => [() => setHidden(doc, false, true), pageshow, () => doc.dispatchEvent(new w.Event('visibilitychange'))],
+        'pageshow alone': (w, doc, pageshow) => [() => setHidden(doc, false, true), pageshow],
+        'never hidden': (w, doc, pageshow) => [pageshow]
+    })) {
+        const timers = secondTimers(), live = timers.live;
+        const { w, doc } = await setup('#/home', { __before: timers.before });
         await wait(1100);
         w.dispatchEvent(new w.PageTransitionEvent('pagehide', { persisted: true })); // into the browser's cache
         if (order !== 'never hidden') {
             setHidden(doc, true);
         }
-        const pageshow = () => w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
-        const steps = {
-            'visibilitychange, pageshow': [() => setHidden(doc, false), pageshow],
-            'pageshow, visibilitychange': [() => setHidden(doc, false, true), pageshow, () => doc.dispatchEvent(new w.Event('visibilitychange'))],
-            'pageshow alone': [() => setHidden(doc, false, true), pageshow],
-            'never hidden': [pageshow]
-        }[order];
+        const steps = stepsOf(w, doc, () => w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true })));
         // A catch-up looks at the Favorites tab at once (the timer's run, the page's checks): the count after each step
         const favorites = favoritesLookups(doc);
         const counts = steps.map(step => { step(); return favorites(); });
