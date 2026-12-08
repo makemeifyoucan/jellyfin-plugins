@@ -80,8 +80,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 | `keep-sign-in` | Every web client: opening or reloading Jellyfin while the server can't answer for a moment (a reverse proxy's 502 or timeout, the connection dropping between two requests, a page reloaded quickly in some browsers) signs the user out, and the saved sign-in is gone, so they must sign in again | Once the server has answered `/System/Info/Public` (`tryReconnect`), `connectionManager.js` `validateAuthentication` checks the saved token with a GET of `/System/Info` (`utils/fetch.js` `ajax`, which rejects for a status of 400 or more, a network failure, or a body that isn't JSON), and its error handler clears `UserId` and `AccessToken` whatever the failure, not only for a refused token (401, 403). That server object is the saved one (`getAvailableServers` copies only the list), so `onSuccessfulConnection` saves it cleared to `jellyfin_credentials`, and the sign-in page comes up, after a reload too. It runs at every page load (`ConnectionRequired.tsx`) while auto-login is on. Reported as [jellyfin-web #8905](https://github.com/jellyfin/jellyfin-web/issues/8905) | That one request (a GET of `/System/Info` with a token in its `Authorization` header, before jellyfin-web's first `connected`, which follows it) is answered only once the server has really answered: a network failure, 408, 429 or 5xx is asked again after 1, 2, 4, 8, then every 16 s (later if the server's `Retry-After` says so) for up to 90 s, while jellyfin-web shows its loading spinner (the check has no timeout of its own). Any other answer (2xx, 401, 403, another 4xx, a 200 that isn't JSON) goes to jellyfin-web as it came, and so does the last one at 90 s, as Jellyfin has it now. Once the page is going (`pagehide`), nothing is answered, so a request a reload aborted never reaches the handler. Other `/System/Info` requests (the dashboard's, `apiClient.getSystemInfo`) and the sign-in without auto-login are left alone |
 
 For checking a device in its developer tools, `window.__webClientFixes` holds `modes` (each fix's mode on this page),
-`applied` (counts), `log` (the last 50 times a fix stepped in), `checks` (the last 50 check results sent) and
-`contextStates()` (the state of each Web Audio context that routes Jellyfin's audio, such as `running` or `suspended`).
+`applied` (counts), `log` (the last 50 times a fix stepped in), `checks` (the last 50 check results sent), `failed`
+(the first 20 fixes that couldn't start and hooks that threw, also in the console) and `contextStates()` (the state of each Web Audio context that routes Jellyfin's audio, such as `running` or `suspended`).
 
 ## After a Jellyfin upgrade
 
@@ -598,5 +598,5 @@ computer's browser and as the Android app, and fails when compiling and running 
 (80 ms on first visits, 25 ms on reloads, the medians; with every fix on, 0.24 took 20-40 ms and 8 ms in the cloud
 container). `tools/live-start-init.js`, an `--init-module` that reads the fixes from `fixes.js`, sets each page up for
 it: every fix on, whatever the server has saved, and the run fails when a fix in the script isn't on, a fix could not
-start or a hook on an object found at load failed (the script only logs those) or the script didn't time its own start
-(`__webClientFixes.startMs`).
+start or a hook failed before the page loaded (the script carries on without it, listing it in
+`__webClientFixes.failed`) or the script didn't time its own start (`__webClientFixes.startMs`).

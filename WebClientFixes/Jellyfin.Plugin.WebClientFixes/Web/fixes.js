@@ -22,8 +22,9 @@
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
  * report), to the server.
- * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
- * checking on a device (in its developer tools); startMs is how long the script took to start, in ms.
+ * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, failed, startMs, contextStates() },
+ * for checking on a device (in its developer tools); failed lists what threw at the start or in a hook (the console
+ * has it too), and startMs is how long the script took to start, in ms.
  */
 (function () {
     'use strict';
@@ -53,11 +54,9 @@
             }
         });
     });
-    var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [], found: {} };
+    var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [], found: {}, failed: [] };
     var FIXES = {}; // id -> the function that installs the fix's hooks (each fix's section ends by setting it)
-    // What a section does once the fixes have started, its own on or not. Each catches its own errors: the start calls
-    // them through callEach with no name, which logs nothing when one throws.
-    var AFTER_START = [];
+    var AFTER_START = []; // what a section does once the fixes have started, its own on or not
 
     // ================================================================== shared: modes, the console, small helpers
 
@@ -83,6 +82,14 @@
         try {
             console.info('[Web Client Fixes] ' + text);
         } catch (e) { /* no console */ }
+    }
+
+    // A fix that couldn't start, or a hook that threw: in the console and in W.failed (the start-up check reads it).
+    function failed(text) {
+        if (W.failed.length < 20) {
+            W.failed.push(text);
+        }
+        say(text);
     }
 
     function message(e) {
@@ -113,7 +120,7 @@
                 f.apply(null, args);
             } catch (e) {
                 if (what) {
-                    say('could not hook ' + what + ': ' + message(e));
+                    failed('could not hook ' + what + ': ' + message(e));
                 }
             }
         });
@@ -7436,11 +7443,11 @@
             try {
                 FIXES[id]();
             } catch (e) {
-                say(id + ' could not start: ' + message(e));
+                failed(id + ' could not start: ' + message(e));
             }
         }
     });
-    callEach(AFTER_START, []);
+    callEach(AFTER_START, [], 'the end of the start');
     document.addEventListener('visibilitychange', reportOnHide);
     if (startedAt !== null) {
         W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;

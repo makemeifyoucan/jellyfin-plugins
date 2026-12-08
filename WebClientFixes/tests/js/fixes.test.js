@@ -1046,22 +1046,24 @@ async function speedChanges(fixes, opts = {}) {
         const initFixes = require(initFile).arg(), initScript = require('../../../tools/live-start.js').moduleScript(initFile);
         const withSection = catalogue.filter(id => SCRIPT.includes("FIXES['" + id + "'] = ")); // another way to find them
         check('start-up check: tools/live-start-init.js finds every fix in fixes.js', withSection.length > 40 && SCRIPT_FIXES.join() === withSection.join() && (process.env.WCF_SCRIPT || initFixes.join() === SCRIPT_FIXES.join()), initFixes.join());
-        // A fix whose installer throws, or a hook on an object found at load that fails, is only logged by the script:
-        // the run would time the script without it.
-        const initErrors = logged => {
+        // A fix whose installer throws, or a hook that fails, is caught by the script, which carries on without it: it
+        // lists it in W.failed, and the set-up fails the run on it (the run would time the script without that fix).
+        const broken = await setup(['letter-bar'], { before: w => {
+            const create = w.document.createElement.bind(w.document);
+            w.document.createElement = tag => { if (tag === 'style') { throw new Error('no style'); } return create(tag); };
+        } });
+        check('start-up check: a fix that could not start is listed in __webClientFixes.failed', broken.w.__webClientFixes.failed.join() === 'letter-bar could not start: no style', broken.w.__webClientFixes.failed.join());
+        const initErrors = failed => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
-            w.console.info = () => {};
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
             w.eval(initScript);
-            logged.forEach(text => w.console.info(text));
-            w.__webClientFixes = { fixes: Object.fromEntries(initFixes.map(id => [id, true])), startMs: 1 };
+            w.__webClientFixes = { fixes: Object.fromEntries(initFixes.map(id => [id, true])), failed, startMs: 1 };
             w.dispatchEvent(new w.Event('load'));
             dom.window.close();
             return errors.join(' | ');
         };
-        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x', '[Web Client Fixes] could not hook playbackManager: y']);
-        const clean = initErrors(['[Web Client Fixes] something else']);
-        check('start-up check: the set-up fails the run when a fix could not start or a hook failed at load, and not otherwise', /failed at load: next-stop could not start; could not hook playbackManager$/.test(threw) && clean === '', threw + ' / ' + clean);
+        const threw = initErrors(['next-stop could not start: x', 'could not hook playbackManager: y']), clean = initErrors([]);
+        check('start-up check: the set-up fails the run when something failed at the start, and not otherwise', /failed at load: next-stop could not start: x; could not hook playbackManager: y$/.test(threw) && clean === '', threw + ' / ' + clean);
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
