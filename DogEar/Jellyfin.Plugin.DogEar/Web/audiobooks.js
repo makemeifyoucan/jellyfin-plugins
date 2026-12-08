@@ -678,8 +678,9 @@
     // (the next chapter, the sleep timer's end, the book's end, the up-next countdown). While credits are skipped the
     // book ends where its end credits start (that moment); otherwise its end is Jellyfin's stop at the end of its last
     // file. While the player is open on a shown page its time is shown each second of the stream (timeupdate), and its
-    // sleep timer's each second of the clock; a hidden page catches up as it shows (onShown). Whatever else changes
-    // what a look reads calls tickSoon, which looks again at once; nothing else looks at the player.
+    // sleep timer's each second of the clock; a hidden page catches up as it shows (onVisibility). Whatever else
+    // changes what a look reads calls tickSoon, which looks again at once (the arrival of a book's details calls tick
+    // itself); nothing else looks at the player.
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
     var tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
@@ -785,10 +786,10 @@
     }
 
     // How long until the next moment that matters, in ms (-1: none): those the checks named (notYet), the sleep timer
-    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter,
-    // the book's end and the up-next countdown (positions, at the element's speed). A moment a check named can have come
-    // by now (its timer fired a little early, as a busy machine's do, and the clock passed it while the player was looked
-    // at): it is due, and still woken for.
+    // (its fade, its end, its last minute, its label's seconds on the open player of a shown page), and while playing
+    // the next chapter, the book's end and the up-next countdown (positions, at the element's speed; its label's
+    // seconds on a shown page). A moment a check named can have come by now (its timer fired a little early, as a busy
+    // machine's do, and the clock passed it while the player was looked at): it is due, and still woken for.
     function nextMoment() {
         var now = Date.now();
         var at = wakeTimes.map(function (t) {
@@ -2711,8 +2712,8 @@
     // remote knows it by (from). Resolves to 'sent', 'failed', or 'gone' (the server has no such session).
     function sendRemote(to, op, data, from) {
         var c = client();
-        if (!c || !to) {
-            return Promise.resolve('failed');
+        if (!c || !to || !signedIn()) {
+            return Promise.resolve('failed'); // signed out: no token to send it with (and Jellyfin ends the session)
         }
         return (from ? Promise.resolve(from) : ownSessionId()).then(function (me) {
             if (!me) {
@@ -2861,11 +2862,11 @@
     }
 
     // At Jellyfin's change of player (playerchange), once the settings come and each second of a shown page: follows
-    // Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there, keeps its position by
-    // Jellyfin's session data, moves the shown position on, and keeps a credits pick by it. While it controls a device it
-    // runs on a timer of its own: each second on a shown page (the time shown moves on), each 2 s on a hidden one, which
-    // still tells this browser's other pages each time that it controls that device (fromRemote there allows 5 s); a run
-    // that throws doesn't end it. Signed out (Jellyfin keeps its choice of device then), it lets the device go.
+    // Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there (on a shown page), keeps
+    // its position by Jellyfin's session data and a credits pick by it. While it controls a device it runs on a
+    // timer of its own: each second on a shown page, each 2 s on a hidden one, which still tells this browser's other
+    // pages each time that it controls that device (fromRemote there allows 5 s); a run that throws doesn't end it.
+    // Signed out (Jellyfin keeps its choice of device then), it lets the device go.
     function watchRemote() {
         clearTimeout(remoteTimer);
         remoteTimer = null;
@@ -2904,6 +2905,9 @@
         if (remoteOn()) {
             syncRemotePause();
             creditsPick(state.detail);
+            if (document.hidden) {
+                return; // nothing to redraw until it shows (onVisibility runs this again then)
+            }
             var page = topScreen();
             if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
                 render(); // the time on the open player, the chapter playing on the book's page
@@ -2990,9 +2994,7 @@
         remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
-        if (signedIn()) {
-            sendRemote(id, 'bye'); // signed out, it has no token to send it with (and Jellyfin ends the session)
-        }
+        sendRemote(id, 'bye');
     }
 
     // No longer showing the controlled device's book: nothing plays there, another book does, or it's no longer
@@ -6618,7 +6620,8 @@
 
     // After a failed load of the settings a hidden page waits before asking again, on a timer of its own: 1 s, then 2,
     // 4 ... up to a minute. A shown page asks again each time (each second, each page), and as soon as a hidden page
-    // shows; a sign-in and a page change ask at once, hidden or not.
+    // shows; a page change and a sign-in ask at once, hidden or not (the sign-in once jellyfin-web has made DogEar's
+    // player, which hands over its ServerConnections: hookSignIn).
     var configRetry = { ms: 1000, timer: null };
 
     // Jellyfin's sign-in without a reload (a sign-in, a session restored once the server answers, another user or
@@ -6794,11 +6797,11 @@
 
         // The home page re-renders its sections; keep the rows in place.
         // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms. Rows waiting for the page
-        // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with Jellyfin's
-        // own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second after on a
-        // phone). At most once per 50 ms too, in case something keeps taking them off again. A hidden page isn't watched
-        // (onShown stops and starts it): it is checked as it shows, not at each change (Jellyfin's bar redraws each
-        // 700 ms while a book plays).
+        // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with
+        // Jellyfin's own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second
+        // after on a phone). At most once per 50 ms too, in case something keeps taking them off again. A hidden page
+        // isn't watched (onVisibility stops and starts it): it is checked as it shows, not at each change (Jellyfin's
+        // bar redraws each 700 ms while a book plays).
         var moQueued = false, placedAt = 0;
         pageWatcher = new MutationObserver(function (records) {
             var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
@@ -6816,12 +6819,12 @@
             }, 50);
         });
 
-        document.addEventListener('visibilitychange', onShown);
+        document.addEventListener('visibilitychange', onVisibility);
         window.addEventListener('pageshow', function (e) {
             if (e.persisted) {
                 clearInterval(secondTimer); // back from the browser's cache: caught up, with or without a visibilitychange
                 secondTimer = null;
-                onShown();
+                onVisibility();
             }
         });
         if (!document.hidden) {
@@ -6851,7 +6854,7 @@
     // again, what it and the page's checks would have done while hidden is done at once: the settings asked for, the
     // hooks, a look at the player, the device controlled from here, the page's buttons and rows.
     var secondTimer = null, pageWatcher = null; // pageWatcher: boot's, which watches the page while it shows
-    function onShown() {
+    function onVisibility() {
         if (document.hidden) {
             clearInterval(secondTimer);
             secondTimer = null;
@@ -6873,9 +6876,9 @@
         }
     }
 
-    // The 1 s timer, on a shown page only (onShown). A hidden page (a locked phone, a tab in the background) is kept by
-    // the player's own events, watchRemote's own timer, the settings' retry and Jellyfin's sign-in (hookSignIn), and
-    // Jellyfin's choice of device reaching watchRemote by its playerchange.
+    // The 1 s timer, on a shown page only (onVisibility). A hidden page (a locked phone, a tab in the background) is
+    // kept by the player's own events, watchRemote's own timer, the settings' retry and Jellyfin's sign-in (hookSignIn,
+    // with DogEar's player), and Jellyfin's choice of device reaching watchRemote by its playerchange.
     function eachSecond() {
         if (!start()) {
             return;

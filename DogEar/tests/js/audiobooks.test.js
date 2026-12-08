@@ -3078,6 +3078,53 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... on the device controlled, the user signs out there while a book plays on (Jellyfin doesn't stop
+    // it): no more reports to the device that controls it, with no token to send them with
+    {
+        let signedIn = true;
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        w.ApiClient.accessToken = () => (signedIn ? 'token' : null);
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        signedIn = false;
+        a.pause();
+        await wait(300);
+        check('cast there: signed out, a book playing on: no report to the device that controls it', n > 0 && castSent(calls, 'sessA').length === n,
+            JSON.stringify(castSent(calls, 'sessA').slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... the device that controls, hidden, its book on the open player: not redrawn each 2 s (nobody sees
+    // it), and redrawn as it shows
+    {
+        const subs = [];
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const el = () => { const e = doc.querySelector('.abp-player .abp-t-el'); return e ? e.textContent : null; };
+        setHidden(doc, true);
+        await wait(100);
+        const before = el();
+        shift += 10000; // the book plays on there: 10 s on
+        await wait(2300);
+        const hidden = el();
+        setHidden(doc, false);
+        await wait(100);
+        check('cast: the device that controls, hidden, its book on the open player: not redrawn, and redrawn as it shows',
+            before !== null && hidden === before && el() !== before, [before, hidden, el()].join(' | '));
+        w.close();
+    }
+
     // ---------------- ... Jellyfin's data on the device controlled, naming that session (as the server sends it): a book
     // playing there that DogEar hasn't reported gets a hello again, 8 s on
     {
