@@ -128,7 +128,8 @@ function fakeFetch(server) {
             return respond(404, {});
         }
         if (/\/ServerControlInterface\/Ping/.test(url)) {
-            return respond(200, { bootId: server.boot, ready: true });
+            const answer = () => respond(200, { bootId: server.boot, ready: true });
+            return server.pingDelay ? wait(server.pingDelay).then(answer) : answer();
         }
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'GET') {
             const m = server.maint;
@@ -208,7 +209,7 @@ async function open(opts = {}) {
         url: 'http://srv/web/index.html' + (opts.hash === undefined ? '#/dashboard' : opts.hash),
         runScripts: 'dangerously', resources: new Loader(), pretendToBeVisual: true, virtualConsole: vc,
         beforeParse(w) {
-            w.SCI_TEST_TIMING = { poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30 };
+            w.SCI_TEST_TIMING = Object.assign({ poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30 }, opts.timing);
             if (opts.session) {
                 w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
             }
@@ -242,6 +243,18 @@ async function open(opts = {}) {
     const dialog = () => w.document.querySelector('.sciDialog');
     const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
     return { w, doc: w.document, server, errors, navigations, reactClicks, xhrSent, card, dialog, click, dom };
+}
+
+// The server says it is restarting (or shutting down), on jellyfin-web's live connection.
+function announce(t, type = 'ServerRestarting') {
+    new t.w.WebSocket('ws://srv/socket').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: type }) }));
+}
+
+// What a screen reader reads of the card: not what is aria-hidden.
+function spokenOf(card) {
+    const c = card.cloneNode(true);
+    c.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+    return c.textContent;
 }
 
 async function restartThrough(t, opts = {}) {
@@ -423,6 +436,24 @@ async function restartThrough(t, opts = {}) {
         live.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
         await until(() => t.card());
         check('wraps: only the live connection is watched (another socket\'s messages are left alone)', ignored && !!t.card() && /restarting/i.test(t.card().textContent));
+        await shut(t);
+    }
+    {
+        // jellyfin-web connected to another server too (its multiserver option): that server's restart goes as asked,
+        // isn't followed once it succeeds, and its live connection isn't watched; this server's, by a relative address,
+        // is held for the dialog.
+        const t = await open();
+        const r = await Promise.race([t.w.fetch('http://other:8096/System/Restart', { method: 'POST' }), wait(300).then(() => 'held')]);
+        await wait(30);
+        const went = r !== 'held' && r.status === 204 && !t.dialog() && !t.card();
+        new t.w.WebSocket('ws://other:8096/socket?api_key=tok').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await wait(30);
+        const unwatched = !t.card();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', '/System/Restart');
+        xhr.send();
+        check('wraps: another server\'s restart goes and isn\'t followed, nor its live connection watched; this server\'s is held', went && unwatched && t.xhrSent.length === 0 && !!t.dialog(),
+            [went, unwatched, t.xhrSent.length, !!t.dialog()].join(' '));
         await shut(t);
     }
     {
@@ -750,6 +781,146 @@ async function restartThrough(t, opts = {}) {
         check('no plugin after: says nothing of every plugin loading (it couldn\'t ask)', !/Every plugin loaded/.test(t.card().textContent), t.card().textContent);
         await shut(t);
     }
+    {
+        // The restart card hidden: once the server is back it shows again, with the reload's countdown and Stay, so the
+        // page isn't reloaded under anything typed on it with no warning.
+        const t = await open();
+        announce(t);
+        await until(() => t.card());
+        t.click(t.card().querySelector('[data-sci="hide"]'));
+        const hidden = !t.card();
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => t.card() && t.card().querySelector('[data-sci="stay"]'), 1000);
+        const stay = t.card() && t.card().querySelector('[data-sci="stay"]');
+        if (stay) {
+            t.click(stay);
+        }
+        await wait(250);
+        check('hidden card: back, it shows again with the reload\'s countdown and Stay, which keeps the page',
+            hidden && !!stay && t.navigations.length === 0 && !!t.card(), hidden + ' ' + !!stay + ' ' + t.navigations.length);
+        await shut(t);
+    }
+    {
+        // The tab shown while a look is out sends another: only the latest look's answer counts, so the server back is
+        // seen once (one report asked for, one sound), and an older answer can't undo it.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        const statusReads = () => t.server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
+        announce(t);
+        await until(() => t.card());
+        t.server.state = 'down';
+        await until(() => /offline/.test(t.card().querySelector('b').textContent));
+        t.server.boot = 'boot-2';
+        t.server.pingDelay = 150;
+        t.server.state = 'up';
+        await wait(40);
+        const before = statusReads();
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
+        await wait(300);
+        check('looks: two out at once (the tab shown meanwhile): back is seen once', /Jellyfin is back/.test(t.card().textContent) && statusReads() - before === 1,
+            (statusReads() - before) + ' ' + t.card().textContent);
+        await shut(t);
+    }
+    {
+        // The start it knew unknown (its Ping failed as the page loaded) and the connection dropping: the server
+        // answering again is the connection back, not a restart (no "Jellyfin is back", no reload in mid-playback).
+        const server = makeServer();
+        server.noPlugin = true;
+        const t = await open({ server });
+        const unknown = t.w.ServerControlInterface.state().knownBoot === null;
+        server.noPlugin = false;
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        server.state = 'up';
+        await until(() => t.card() && !/Lost the connection/.test(t.card().textContent), 1000);
+        await wait(200);
+        check('lost: the start it knew unknown, the server answering again: connected again, no reload, and the start is known now',
+            unknown && !!t.card() && /Connected again/.test(t.card().textContent) && t.navigations.length === 0 && t.w.ServerControlInterface.state().knownBoot === 'boot-1',
+            unknown + ' ' + t.navigations.length + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // A shutdown followed for over 5 minutes, the server still gone: leaving isn't held (it may never start again),
+        // and it is looked for every 10 s rather than every second, still seen when Docker starts it again.
+        const server = makeServer();
+        server.state = 'down';
+        const t = await open({ server, session: { kind: 'shutdown', startedAt: Date.now() - 6 * 60000, phase: 'offline', oldBoot: 'boot-1', wentDown: true } });
+        await until(() => t.card() && /stopped/.test(t.card().textContent));
+        const before = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(before);
+        check('shutdown: stopped: leaving isn\'t held', !before.defaultPrevented);
+        const pings = () => server.requests.filter(r => /ServerControlInterface\/Ping/.test(r.url)).length;
+        const was = pings();
+        await wait(300);
+        const looks = pings() - was;
+        server.boot = 'boot-2';
+        server.state = 'up';
+        await until(() => /started again/.test(t.card().textContent), 1000);
+        check('shutdown: offline over 5 minutes: looked for every 10 s (200 ms here), not every second, and still seen started again',
+            looks <= 2 && /Jellyfin started again/.test(t.card().textContent), looks + ' ' + t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A shutdown said as one: the tab says shutting down while it is, and one that never happens isn't a restart.
+        const t = await open();
+        announce(t, 'ServerShuttingDown');
+        await until(() => t.card());
+        const title = t.doc.title;
+        await until(() => /didn't/.test(t.card().textContent), 2000);
+        check('shutdown: the tab says shutting down while it is; one that never happens says the shutdown didn\'t happen',
+            /^↻ Shutting down \d+:\d\d · Jellyfin$/.test(title) && t.card().querySelector('b').textContent === 'Jellyfin didn\'t shut down' &&
+            /so the shutdown didn't happen/.test(t.card().textContent), title + ' / ' + t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A dropped connection says nothing of how long a restart takes, early or late: nothing says one is under way.
+        const said = [];
+        for (const ago of [5000, 70000]) {
+            const server = makeServer();
+            server.state = 'down';
+            const t = await open({ server, session: { kind: 'lost', startedAt: Date.now() - ago, phase: 'offline', oldBoot: 'boot-1', wentDown: true, typical: 20 } });
+            await until(() => t.card());
+            said.push(t.card().textContent);
+            await shut(t);
+        }
+        check('lost: no "usually back in", nor "taking longer than usual" later', said.every(s => /Lost the connection/.test(s) && !/Usually back|Taking longer|log says/.test(s)),
+            said.join(' / '));
+    }
+    {
+        // Back while the tab is in the background, with the sound chosen: its audio context is closed once the tones
+        // end, not one more running for the page's life each restart.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        const { w } = t;
+        w.localStorage.setItem('sci-prefs', JSON.stringify({ notify: true }));
+        let made = 0, closed = 0;
+        w.AudioContext = class {
+            constructor() { made++; this.currentTime = 0; this.destination = {}; }
+            createOscillator() {
+                const o = { frequency: {}, connect() {}, start() {}, stop() { setTimeout(() => o.onended && o.onended(), 10); } };
+                return o;
+            }
+            createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+            close() { closed++; return Promise.resolve(); }
+        };
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        announce(t);
+        await until(() => t.card());
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
+        await wait(100);
+        delete t.doc.hidden;
+        delete w.AudioContext;
+        check('notify: back in the background: the two tones, then their audio context closed', made === 1 && closed === 1, made + ' ' + closed);
+        await shut(t);
+    }
 
     // ---------------- maintenance mode
     const maintOn = { On: true, Message: 'Upgrading the disks, back by 9.', SinceUtc: new Date(Date.now() - 600000).toISOString(), By: 'admin', Mode: 'finish',
@@ -889,6 +1060,35 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // A refusal from another server jellyfin-web is connected to shows no screen (this page can't ask that server
+        // whether maintenance is over, and would reload for ever); this server's own does, a relative address included.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home' });
+        await t.w.fetch('http://other:8096/Items?ParentId=1');
+        await wait(30);
+        const none = !t.doc.getElementById('sciMaintenance');
+        await t.w.fetch('/Items?ParentId=1');
+        await until(() => t.doc.getElementById('sciMaintenance'), 500);
+        check('maintenance: another server\'s refusal shows no screen; this server\'s does', none && !!t.doc.getElementById('sciMaintenance'), none);
+        await shut(t);
+    }
+    {
+        // A page with "login" further on in its address (a search for it) isn't the sign-in page: kept to return to.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        server.refuse = true;
+        const t = await open({ server, hash: '#/search?query=login' });
+        await t.w.fetch('http://srv/Items?searchTerm=login');
+        await until(() => t.doc.getElementById('sciMaintenance'));
+        check('maintenance: a page with "login" further on in its address isn\'t the sign-in page: it is kept to return to',
+            t.w.sessionStorage.getItem('sci-maintenance-return') === 'http://srv/web/index.html#/search?query=login', t.w.sessionStorage.getItem('sci-maintenance-return'));
+        await shut(t);
+    }
+    {
         // The sign-in page, served while maintenance is on.
         const server = makeServer();
         server.maint = maintOn;
@@ -963,6 +1163,39 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // The reload's countdown: its seconds move on their own, not read; what a screen reader reads stays as it was.
+        const t = await open({ timing: { reloadIn: 2500 } });
+        announce(t);
+        await until(() => t.card());
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => t.card() && t.card().querySelector('[data-sci="stay"]'), 1000);
+        const said = spokenOf(t.card());
+        const heading = t.card().querySelector('b');
+        const shown = t.card().textContent;
+        await until(() => t.card().textContent !== shown, 1500);
+        check('card: the reload\'s seconds move on, rewriting nothing a screen reader reads',
+            /Reloading the page in \d s/.test(t.card().textContent) && t.card().textContent !== shown && spokenOf(t.card()) === said && t.card().querySelector('b') === heading,
+            shown + ' / ' + t.card().textContent);
+        t.click(t.card().querySelector('[data-sci="stay"]'));
+        await shut(t);
+    }
+    {
+        // Maintenance mode on since another day, and turning off on another: the card names each day.
+        const server = makeServer();
+        const from = new Date(Date.now() - 2 * 86400000);
+        const to = new Date(Date.now() + 2 * 86400000);
+        server.maint = Object.assign({}, maintOn, { SinceUtc: from.toISOString(), UntilUtc: to.toISOString() });
+        const t = await open({ server });
+        await until(() => t.card() && /Maintenance mode is on/.test(t.card().textContent));
+        const day = d => d.toLocaleDateString([], { weekday: 'long' });
+        check('card: maintenance on since another day, turning off on another: the card names each day',
+            new RegExp('Since [^,]+ on ' + day(from) + ', by admin\\. Turns off by itself at .+ on ' + day(to) + '\\.').test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
         // The tab's title is the page's own again once a restart ends otherwise than with the report.
         const t = await open();
         const ws = new t.w.WebSocket('ws://srv/socket');
@@ -1025,6 +1258,11 @@ async function restartThrough(t, opts = {}) {
         check('card: Cancel restart refused: the plan stays, the button says it didn\'t cancel and can be tried again',
             !!b && !b.disabled && /Didn't cancel/.test(b.textContent) && /Restart scheduled/.test(t.card().textContent) && !!t.w.ServerControlInterface.state().status.Plan,
             t.card() && t.card().textContent);
+        // The 30 s look at the server, the plan as it was: nothing rewritten (read again, the button's words undone).
+        await t.w.ServerControlInterface.refresh();
+        const kept = t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+        check('card: ...and a look at the server with the plan unchanged rewrites nothing: the button still says it didn\'t cancel',
+            kept === b && /Didn't cancel/.test(kept.textContent), kept && kept.textContent);
         server.cancelStatus = 404;
         if (b) {
             t.click(b);
@@ -1162,6 +1400,79 @@ async function restartThrough(t, opts = {}) {
         await until(() => part('minutes').value === '7');
         check('dialog: ...the settings\' minutes once they do, the time as it was', part('time').value === '04:00', part('time').value);
         server.statusDelay = 0;
+        await shut(t);
+    }
+    {
+        // Minutes typed before the server's settings arrive are kept: the button says them, and sends them.
+        const server = makeServer();
+        const t = await open({ server });
+        server.statusDelay = 200;
+        t.w.ServerControlInterface.openRestartDialog();
+        const minutes = t.dialog().querySelector('[data-part="minutes"]');
+        minutes.value = '12';
+        minutes.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        await until(() => /Nobody is watching/.test(t.dialog().textContent));
+        server.statusDelay = 0;
+        const go = t.dialog().querySelector('[data-act="go"]');
+        check('dialog: minutes typed before the settings arrive are kept', minutes.value === '12' && go.textContent === 'Restart in 12 minutes', minutes.value + ' ' + go.textContent);
+        await shut(t);
+    }
+    {
+        // A time less than a minute ahead is today's (or the next minute's past midnight), not tomorrow's, which is
+        // more than 24 hours away: the server refuses it.
+        const server = makeServer();
+        const t = await open({ server });
+        if (60000 - Date.now() % 60000 < 3000) {
+            await wait(3500);
+        }
+        const next = new Date(Date.now() + 60000);
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        const time = t.dialog().querySelector('[data-part="time"]');
+        time.value = String(next.getHours()).padStart(2, '0') + ':' + String(next.getMinutes()).padStart(2, '0');
+        time.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => server.lastBody);
+        const ahead = server.lastBody ? new Date(server.lastBody.At) - Date.now() : NaN;
+        check('at: a time less than a minute ahead is sent as that time, not tomorrow\'s', ahead > 0 && ahead <= 60000, time.value + ' ' + ahead);
+        await shut(t);
+    }
+    {
+        // On the day the clocks go back, tomorrow's same time can be 25 hours away: the dialog says so, rather than
+        // send a time the server refuses (more than 24 hours ahead).
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        const tz = process.env.TZ;
+        process.env.TZ = 'Europe/London'; // back an hour at 02:00 on 25 October 2026
+        const RealDate = t.w.Date;
+        const now = new RealDate(2026, 9, 24, 10, 30).getTime();
+        t.w.Date = class extends RealDate {
+            constructor(...a) {
+                if (a.length) {
+                    super(...a);
+                } else {
+                    super(now);
+                }
+            }
+            static now() { return now; }
+        };
+        const time = t.dialog().querySelector('[data-part="time"]');
+        time.value = '10:00';
+        time.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        const error = t.dialog().querySelector('[data-part="error"]');
+        await until(() => !error.hidden || server.lastBody, 500);
+        t.w.Date = RealDate;
+        if (tz === undefined) {
+            delete process.env.TZ;
+        } else {
+            process.env.TZ = tz;
+        }
+        check('at: 25 hours away (the clocks go back tonight): the dialog says so, and sends nothing',
+            !error.hidden && /more than 24 hours away/.test(error.textContent) && !server.lastBody && !t.dialog().querySelector('[data-act="go"]').disabled,
+            error.textContent + ' ' + JSON.stringify(server.lastBody));
         await shut(t);
     }
     {

@@ -61,16 +61,20 @@ While Jellyfin is down:
   in another tab.
 - **A notification and a sound**, if you tick it in the dialog: they come when Jellyfin is back, if the tab is in the
   background.
-- **Leaving the page asks first.** Jellyfin can't send any page until it is back, so a reload too early would show
-  the browser's "can't connect" page. If you do reload while Jellyfin is starting, its own loading page shows, and the
-  card picks up where it was once the dashboard is back.
+- **Leaving the page asks first** during a restart. Jellyfin can't send any page until it is back, so a reload too
+  early would show the browser's "can't connect" page. If you do reload while Jellyfin is starting, its own loading
+  page shows, and the card picks up where it was once the dashboard is back. Leaving isn't held once a shut-down
+  server has stopped, or for a lost connection: either may never come back.
 - **Taking longer than usual?** After three times the usual restart (at least a minute), the card says so. It names
   any plugin installed or updated for this restart, the usual cause, and points to the server's log.
 - **Shut down instead of restarting:** the card says Jellyfin has stopped. In a container it adds that Docker or
   Podman may start it again, and keeps watching. With Docker's `unless-stopped` or `always` policy that is what
   happens: Jellyfin's Shut down button stops it, and Docker starts it again.
 - **A lost connection** with no word from the server (a network blip, a crash) shows "Lost the connection". If the
-  same start of the server answers again, the card says "Connected again" and goes.
+  same start of the server answers again, the card says "Connected again" and goes. So does a server that answers
+  ready when the page never learned which start it was.
+- **Down for a long time:** after 5 minutes offline, the card asks the server every 10 seconds instead of every
+  second.
 
 ## Settings
 
