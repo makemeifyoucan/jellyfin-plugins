@@ -1121,6 +1121,53 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a check of the page that throws at each DOM change (another script's broken DOM, here the
+    // Favorites tab's): the checks after it still run (the stop button put back as Jellyfin redraws its bar)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        const querySelectorAll = doc.querySelectorAll;
+        doc.querySelectorAll = function (sel) {
+            if (/favoritesTab/.test(sel)) {
+                throw new Error('a wrapper failed');
+            }
+            return querySelectorAll.apply(this, arguments);
+        };
+        doc.querySelector('.nowPlayingBarRight .abp-native-stop').remove();
+        await wait(150); // the DOM change's check (which only that check puts back)
+        const back = !!doc.querySelector('.nowPlayingBarRight .abp-native-stop');
+        doc.querySelectorAll = querySelectorAll;
+        check('a check of the page throwing at each DOM change: the checks after it still run', back);
+        w.close();
+    }
+
+    // ---------------- a step of the 1 s timer that throws each second: the steps after it still run each second. The
+    // Android app's hooks (another plugin's wrapper of NavigationHelper.goBack), then the Favorites tab's lookup
+    // (another script's broken DOM): the Favorites tab still looked at, then the rows' fallback poll still asked for
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(1100);
+        w.NavigationHelper = { get goBack() { throw new Error('a wrapper failed'); } };
+        const favorites = favoritesLookups(doc); // which only the timer, the page's showing and a DOM change ask for
+        await wait(2200);
+        check('the 1 s timer, the Android app\'s hooks throwing: the Favorites tab still looked at each second', favorites() >= 2, favorites());
+        delete w.NavigationHelper;
+        const querySelectorAll = doc.querySelectorAll;
+        doc.querySelectorAll = function (sel) {
+            if (/favoritesTab/.test(sel)) {
+                throw new Error('a wrapper failed');
+            }
+            return querySelectorAll.apply(this, arguments);
+        };
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 301000; // past the poll's 5 minutes (with the connection open)
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        await wait(1200);
+        doc.querySelectorAll = querySelectorAll;
+        check('... the Favorites tab throwing: the rows\' fallback poll still asked for', homeAsks() > asked, asked + ' ' + homeAsks());
+        w.close();
+    }
+
     // ---------------- a page hidden from its start (the Android app opened in the background), its first ask for the
     // settings refused: they are asked for again, and a book played there (Play from another device) is followed
     {

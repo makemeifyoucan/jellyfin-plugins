@@ -177,10 +177,10 @@
     }
 
     // Runs fn with its error kept from the caller (jellyfin-web's start of playback, the settings' arrival): logged, and
-    // still reported a turn later, as a listener's error is.
+    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw).
     function safely(what, fn) {
         try {
-            fn();
+            return fn();
         } catch (e) {
             diag(what, String(e));
             setTimeout(function () { throw e; }, 0);
@@ -6834,20 +6834,21 @@
     }
 
     // What the page watcher checks after DOM changes, and as the page shows again: the plugin's pages for the route, the
-    // home rows' place, the Favorites tab and a book's buttons, the stop button and the now-playing bar.
+    // home rows' place, the Favorites tab and a book's buttons, the stop button and the now-playing bar. Each runs
+    // whatever the one before it threw (another script's broken DOM), its error still reported.
     function pageChecks() {
-        if (onLocation()) {
-            onRoute();
+        if (safely('page change', onLocation)) {
+            safely('route', onRoute);
         }
-        if (shelfMisplaced()) {
-            placeShelf();
+        if (safely('home rows', shelfMisplaced)) {
+            safely('home rows', placeShelf);
         }
         if (cfg) {
-            watchFavorites();
-            detailButtons();
+            safely('favorites', watchFavorites);
+            safely('book buttons', detailButtons);
         }
-        mobileStopButton();
-        updateBar();
+        safely('stop button', mobileStopButton);
+        safely('bar', updateBar);
     }
 
     // The 1 s timer runs only while the page shows (root CLAUDE.md, "Scripts every device loads"). As the page shows
@@ -6878,20 +6879,21 @@
 
     // The 1 s timer, on a shown page only (onVisibility). A hidden page (a locked phone, a tab in the background) is
     // kept by the player's own events, watchRemote's own timer, the settings' retry and Jellyfin's sign-in (hookSignIn,
-    // with DogEar's player), and Jellyfin's choice of device reaching watchRemote by its playerchange.
+    // with DogEar's player), and Jellyfin's choice of device reaching watchRemote by its playerchange. Each step runs
+    // whatever the one before it threw (another plugin's wrapper, another script's broken DOM), its error reported.
     function eachSecond() {
         if (!start()) {
             return;
         }
         if (cfg) {
-            hookAndroid();
+            safely('android hooks', hookAndroid);
             // A device chosen without a change of player (its commands known only later, say). Once one is controlled
             // from here, watchRemote's own timer follows it.
             if (!remote) {
-                safely('remote', watchRemote); // a throw there doesn't keep the page's checks below from running
+                safely('remote', watchRemote);
             }
-            watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
-            detailButtons();
+            safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
+            safely('book buttons', detailButtons);
             // Live updates keep the rows current; polling is the fallback for when the connection is down.
             if (isHome() && Date.now() - shelfAt > (connectionOpen() ? 300000 : 60000)) {
                 refreshShelf();
