@@ -436,7 +436,7 @@
     // keeps there (the function it wrapped, say, for taking its wrapper off again): on WCF's wrapper that would take
     // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment, and is counted: how
     // many of WCF's wrappers are stacked at a function (__wcfWraps, not enumerable, so no wrapper keeps it as a mark).
-    // Every call runs each one, so the tests' wrapper guard holds the functions jellyfin-web calls often to one.
+    // The fixes that step into one method share one wrapper (chainMethod), and the tests' wrapper guard holds each to one.
     function keepMarks(wrapper, original) {
         var wraps = 1;
         if (typeof original === 'function') {
@@ -472,45 +472,65 @@
         }
     }
 
-    // Wraps obj[name], a method (usually a prototype's): the original runs as asked, then after(self, args, result),
-    // whose failure the caller never sees; an answer from after other than undefined is returned in place of the
-    // original's. The wrapper is marked mark (true) where tests look for it. Whether obj has that method.
-    function afterMethod(obj, name, mark, after) {
-        var original = obj && obj[name];
-        if (typeof original !== 'function') {
+    // Steps into obj[name], a method: make(method) gives the function that answers its calls from now on, method being
+    // what answered them until now (the fixes that stepped in before, then the method as the script found it). However
+    // many fixes step into it, obj[name] is wrapped once, by the first (the root CLAUDE.md's "Scripts every device
+    // loads"): that wrapper calls the last fix's function, so the last fix runs first, as stacked wrappers would. Its
+    // chain hangs on the wrapper itself, not in a list here, so an object that goes (a query observer) takes its chain
+    // with it. mark: set (true) on the wrapper, where tests look for it. Whether obj has that method.
+    function chainMethod(obj, name, make, mark) {
+        var current = obj && obj[name];
+        if (typeof current !== 'function') {
             return false;
         }
-        var wrapped = function () {
-            var result = original.apply(this, arguments);
-            try {
-                var answer = after(this, arguments, result);
-                if (answer !== undefined) {
-                    return answer;
-                }
-            } catch (e) { /* as the original answered */ }
-            return result;
-        };
-        if (mark) {
-            wrapped[mark] = true;
+        var chain = null;
+        try {
+            chain = current.__wcfChain;
+        } catch (e) { /* another script's wrapper that won't say: not the script's */ }
+        if (!chain || chain.obj !== obj) { // none yet, or one obj inherits (wrapped on its own, over it)
+            chain = { obj: obj, top: current, wrapper: null };
+            var wrapper = function () {
+                return chain.top.apply(this, arguments);
+            };
+            Object.defineProperty(wrapper, '__wcfChain', { value: chain }); // not enumerable: no wrapper keeps it as a mark
+            chain.wrapper = obj[name] = keepMarks(wrapper, current);
         }
-        obj[name] = keepMarks(wrapped, original);
+        chain.top = make(chain.top);
+        if (mark) {
+            chain.wrapper[mark] = true;
+        }
         return true;
     }
 
-    // Wraps obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the original as
-    // asked, whose answer is the call's. Whether obj has that method.
+    // Steps into obj[name], a method (usually a prototype's): the method runs as asked, then after(self, args, result),
+    // whose failure the caller never sees; an answer from after other than undefined is returned in place of the
+    // method's. mark: as chainMethod's. Whether obj has that method.
+    function afterMethod(obj, name, mark, after) {
+        return chainMethod(obj, name, function (method) {
+            return function () {
+                var result = method.apply(this, arguments);
+                try {
+                    var answer = after(this, arguments, result);
+                    if (answer !== undefined) {
+                        return answer;
+                    }
+                } catch (e) { /* as the method answered */ }
+                return result;
+            };
+        }, mark);
+    }
+
+    // Steps into obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the method
+    // as asked, whose answer is the call's. Whether obj has that method.
     function beforeMethod(obj, name, before) {
-        var original = obj && obj[name];
-        if (typeof original !== 'function') {
-            return false;
-        }
-        obj[name] = keepMarks(function () {
-            try {
-                before(this, arguments);
-            } catch (e) { /* the original runs all the same */ }
-            return original.apply(this, arguments);
-        }, original);
-        return true;
+        return chainMethod(obj, name, function (method) {
+            return function () {
+                try {
+                    before(this, arguments);
+                } catch (e) { /* the method runs all the same */ }
+                return method.apply(this, arguments);
+            };
+        });
     }
 
     // Puts answer(self, value) in place of the getter of proto's property name, value being what that getter gives.
@@ -1625,33 +1645,34 @@
     }
 
     function hookStalePlayer(pm) {
-        var play = pm.play;
-        pm.play = keepMarks(function (options) {
-            if (checking('stale-player')) {
-                noteInterruption(pm, options);
-            }
-            countStaleLetGo(true);
-            if (!playUnderWay()) {
-                clearLeftover(pm, 'before play'); // during another play, its change of item is what looks like one
-            }
-            var at = Date.now(), self = this, args = arguments;
-            playsUnderWay.push(at);
-            var settled = function () {
-                var i = playsUnderWay.indexOf(at);
-                if (i < 0) {
-                    return; // forgotten already (past PLAY_SETTLES): looked at then
+        chainMethod(pm, 'play', function (play) {
+            return function (options) {
+                if (checking('stale-player')) {
+                    noteInterruption(pm, options);
                 }
-                playsUnderWay.splice(i, 1);
-                if (changeUnderWay >= at) {
-                    changeUnderWay = 0; // the change of item this play announced: it has landed with it
+                countStaleLetGo(true);
+                if (!playUnderWay()) {
+                    clearLeftover(pm, 'before play'); // during another play, its change of item is what looks like one
                 }
-                playLanded();
+                var at = Date.now(), self = this, args = arguments;
+                playsUnderWay.push(at);
+                var settled = function () {
+                    var i = playsUnderWay.indexOf(at);
+                    if (i < 0) {
+                        return; // forgotten already (past PLAY_SETTLES): looked at then
+                    }
+                    playsUnderWay.splice(i, 1);
+                    if (changeUnderWay >= at) {
+                        changeUnderWay = 0; // the change of item this play announced: it has landed with it
+                    }
+                    playLanded();
+                };
+                capPlay();
+                return afterSettling(function () {
+                    return play.apply(self, args);
+                }, settled);
             };
-            capPlay();
-            return afterSettling(function () {
-                return play.apply(self, args);
-            }, settled);
-        }, play);
+        });
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
         // asynchronous bitrate detection), and it announces that stop: let go then (switched on), or look. Played by id,
         // the item wasn't at hand in play(): the stop also says what plays next. A stop that names a next item starts a
@@ -2739,16 +2760,14 @@
     // while jellyfin-web's audio player is the current player. Another plugin's wrapper of seekMs, made before this one
     // or after it, is called as it was.
     function hookNotificationSeeks(pm) {
-        var seekMs = pm.seekMs;
-        if (typeof seekMs !== 'function') {
-            return;
-        }
-        pm.seekMs = keepMarks(function (ms) {
-            if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1 && audioPlayerCurrent()) {
-                return seekMs.call(pm, Math.round(ms * notifyRate));
-            }
-            return seekMs.apply(pm, arguments);
-        }, seekMs);
+        chainMethod(pm, 'seekMs', function (seekMs) {
+            return function (ms) {
+                if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1 && audioPlayerCurrent()) {
+                    return seekMs.call(pm, Math.round(ms * notifyRate));
+                }
+                return seekMs.apply(pm, arguments);
+            };
+        });
     }
 
     FIXES['app-notification'] = function () {
@@ -5036,33 +5055,32 @@
     }
 
     function hookShuffle(pm) {
-        var play = pm.play;
-        var shufflePlay = function (options) {
-            var items = options && options.items;
-            if (options && randomSort(options.queryOptions) && Array.isArray(items) && items.length > 1) {
-                if (options.shuffle) {
-                    evidence('shuffle-order', 'clean', 'a random-sorted queue asked for shuffle');
-                } else if (!viewOrder(options.queryOptions) && items.every(function (i) { return i && !i.IsFolder; })) {
-                    var what = items.length + ' items';
-                    if (bug('shuffle-order', what + ' to play in view order')) {
-                        var queue = items.slice();
-                        for (var i = queue.length - 1; i > 0; i--) {
-                            var j = Math.floor(Math.random() * (i + 1)), t = queue[i];
-                            queue[i] = queue[j];
-                            queue[j] = t;
+        chainMethod(pm, 'play', function (play) {
+            return function (options) {
+                var items = options && options.items;
+                if (options && randomSort(options.queryOptions) && Array.isArray(items) && items.length > 1) {
+                    if (options.shuffle) {
+                        evidence('shuffle-order', 'clean', 'a random-sorted queue asked for shuffle');
+                    } else if (!viewOrder(options.queryOptions) && items.every(function (i) { return i && !i.IsFolder; })) {
+                        var what = items.length + ' items';
+                        if (bug('shuffle-order', what + ' to play in view order')) {
+                            var queue = items.slice();
+                            for (var i = queue.length - 1; i > 0; i--) {
+                                var j = Math.floor(Math.random() * (i + 1)), t = queue[i];
+                                queue[i] = queue[j];
+                                queue[j] = t;
+                            }
+                            var shuffled = copyOf(options, { items: queue, startIndex: 0 });
+                            applied('shuffle-order', 'shuffled ' + what);
+                            var args = Array.prototype.slice.call(arguments);
+                            args[0] = shuffled;
+                            return play.apply(this, args);
                         }
-                        var shuffled = copyOf(options, { items: queue, startIndex: 0 });
-                        applied('shuffle-order', 'shuffled ' + what);
-                        var args = Array.prototype.slice.call(arguments);
-                        args[0] = shuffled;
-                        return play.apply(this, args);
                     }
                 }
-            }
-            return play.apply(this, arguments);
-        };
-        shufflePlay.__wcfShuffle = true;
-        pm.play = keepMarks(shufflePlay, play);
+                return play.apply(this, arguments);
+            };
+        }, '__wcfShuffle');
     }
 
     FIXES['shuffle-order'] = function () {
@@ -5796,26 +5814,27 @@
     }
 
     function hookStops(pm) {
-        var stop = pm.stop;
-        if (typeof stop !== 'function') {
+        var hooked = chainMethod(pm, 'stop', function (stop) {
+            return function (player) {
+                var p = null;
+                try {
+                    p = player || pm.getCurrentPlayer();
+                } catch (e) { /* none known */ }
+                stopAsked = p;
+                var self = this, args = arguments;
+                // the audio player fades out first: its 'stopped' comes as its stop settles
+                return afterSettling(function () {
+                    return stop.apply(self, args);
+                }, function () {
+                    if (stopAsked === p) {
+                        stopAsked = null;
+                    }
+                });
+            };
+        });
+        if (!hooked) {
             return;
         }
-        pm.stop = keepMarks(function (player) {
-            var p = null;
-            try {
-                p = player || pm.getCurrentPlayer();
-            } catch (e) { /* none known */ }
-            stopAsked = p;
-            var self = this, args = arguments;
-            // the audio player fades out first: its 'stopped' comes as its stop settles
-            return afterSettling(function () {
-                return stop.apply(self, args);
-            }, function () {
-                if (stopAsked === p) {
-                    stopAsked = null;
-                }
-            });
-        }, stop);
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             stopsHeard++;
             if (info && jellyfinPlayer(info.player)) {
@@ -6361,27 +6380,33 @@
     // ------------------------------------------------------------------ next-stop: the hooks
 
     function hookNextStops(pm) {
-        var stop = pm.stop;
-        if (typeof stop !== 'function' || typeof pm.getPlayers !== 'function') {
+        if (typeof pm.getPlayers !== 'function') {
             return;
         }
-        pm.stop = keepMarks(function (player) {
-            var self = this, args = arguments, g = gap, h = g || (move && !move.stopped ? move : null);
-            var run = function () {
-                return stop.apply(self, args);
+        var stop = null; // playbackManager's stop under this fix's (the fixes before it, then Jellyfin's), for later too
+        var hooked = chainMethod(pm, 'stop', function (below) {
+            stop = below;
+            return function (player) {
+                var self = this, args = arguments, g = gap, h = g || (move && !move.stopped ? move : null);
+                var run = function () {
+                    return stop.apply(self, args);
+                };
+                var current = h && currentPlayer(pm);
+                if (!h || !usersStop(player, current, h)) {
+                    return run();
+                }
+                var stopIn = g ? stopInGap : stopInMove;
+                if (player || current || h.other) {
+                    return stopIn(h, player || current, run);
+                }
+                return stopIn(h, h.from, function () {
+                    return stop.call(self, h.from); // naming none, with none current: one of Jellyfin's players h began from
+                });
             };
-            var current = h && currentPlayer(pm);
-            if (!h || !usersStop(player, current, h)) {
-                return run();
-            }
-            var stopIn = g ? stopInGap : stopInMove;
-            if (player || current || h.other) {
-                return stopIn(h, player || current, run);
-            }
-            return stopIn(h, h.from, function () {
-                return stop.call(self, h.from); // naming none, with none current: one of Jellyfin's players h began from
-            });
-        }, stop);
+        });
+        if (!hooked) {
+            return;
+        }
         beforeMethod(pm, 'play', function (self, args) {
             gap = null; // something new: a Stop from here on is for it
             var held = heldGap;

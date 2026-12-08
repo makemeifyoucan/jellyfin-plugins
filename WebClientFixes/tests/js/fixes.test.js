@@ -454,10 +454,9 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             String(w.Events.trigger.__otherMark) + ' ' + w.Events.trigger.__wcfWraps);
     });
     test('set-up', async check => {
-        // The wrapper guard. Each call of a wrapped function runs every wrapper on it, so a function jellyfin-web calls
-        // often is wrapped by the script once, however many fixes hook it (through the shared hooks: onTrigger,
-        // wrapFetch, onXhrOpen, afterMethod), and the script's other wraps are listed here: a new one changes the list,
-        // and either goes through a shared hook or is added to it on purpose. Every fix on, in the Android app, in
+        // The wrapper guard. A function the script wraps is wrapped once, however many fixes step into it (through the
+        // shared hooks: chainMethod, and beforeMethod and afterMethod on it, onTrigger, wrapFetch, onXhrOpen), and
+        // the script's wraps are listed here: a new one changes the list, and is added to it on purpose. Every fix on, in the Android app, in
         // Chrome on a computer and in Jellyfin Desktop (each has fixes of its own), playbackManager found; not listed: what
         // a fix wraps on a player or the query cache as it comes, each for itself. The count is of the script's wrappers stacked together: one put
         // on another script's wrapper counts from 1 (the count isn't a mark, so that wrapper doesn't carry it).
@@ -477,8 +476,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const quoted = list => (list.match(/'\w+'/g) || []).map(s => s.slice(1, -1));
         const namedOn = obj => [...new Set([
             ...[...SCRIPT.matchAll(new RegExp('\\b' + obj + '\\.([a-z]\\w*)', 'g'))].map(m => m[1]),
-            ...[...SCRIPT.matchAll(new RegExp('\\b(?:before|after)Method\\(' + obj + ", '(\\w+)'", 'g'))].map(m => m[1]),
-            ...[...SCRIPT.matchAll(new RegExp('(\\[[^\\]]*\\]|\\b[A-Z_]+)\\.forEach\\(function \\(name\\) \\{\\s*(?:before|after)Method\\(' + obj + ', name', 'g'))]
+            ...[...SCRIPT.matchAll(new RegExp('\\b(?:before|after|chain)Method\\(' + obj + ", '(\\w+)'", 'g'))].map(m => m[1]),
+            ...[...SCRIPT.matchAll(new RegExp('(\\[[^\\]]*\\]|\\b[A-Z_]+)\\.forEach\\(function \\(name\\) \\{\\s*(?:before|after|chain)Method\\(' + obj + ', name', 'g'))]
                 .flatMap(m => quoted(m[1][0] === '[' ? m[1] : (SCRIPT.match(new RegExp('var ' + m[1] + ' = (\\[[^\\]]*\\])')) || ['', ''])[1]))
         ])];
         const pmNames = namedOn('pm'), shellNames = namedOn('shell');
@@ -502,19 +501,16 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
                 .flatMap(([label, obj]) => wrapsOf(label, obj)).map(([name, n]) => name + ':' + n).join();
         };
         const [android, chrome, desktop] = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
-        const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
-        const twice = [android, chrome, desktop].join().split(',').filter(w => hot.indexOf(w.split(':')[0]) >= 0 && !/:1$/.test(w));
-        check('wrapper guard: what jellyfin-web calls often is wrapped once', !twice.length, twice.join());
-        // playbackManager's play, stop, nextTrack and previousTrack each wrapped by more than one fix: wcf-pm-one-wrapper.
+        const twice = [android, chrome, desktop].join().split(',').filter(w => !/:1$/.test(w));
+        check('wrapper guard: each function wrapped once', !twice.length, twice.join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
+        const pmMethods = 'playbackManager.play:1,playbackManager.stop:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.seekMs:1,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1'].join(), android);
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === ['window.fetch:1,AudioContext.createMediaElementSource:1', common,
-            'Storage.getItem:1,Events.trigger:1,playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams].join(), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === ['window.fetch:1,AudioContext.createMediaElementSource:1', common,
-            'Storage.getItem:1,Events.trigger:1,playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2', pmStreams].join(), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams].join(), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams].join(), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -6387,7 +6383,6 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(20);
         check('0.15 shuffle watch: ...while Shuffle\'s call still is (and the fix is back on)', checks(posts).join() === 'shuffle-order:bug' && modeOf(w, 'shuffle-order') === 'fix', checks(posts).join());
     });
-
     test('shuffle-order', async check => {
         // Two fixes in one playbackManager method run in turn, the one hooked last first, as stacked wrappers would: in
         // the Android app, a Shuffle's play goes through shuffle-order (hooked after stale-player), whose shuffled queue
