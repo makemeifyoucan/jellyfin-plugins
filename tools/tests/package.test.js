@@ -102,6 +102,26 @@ const versions = (root, name) => listed(root, name).map(v => v.version);
 // ---- --release: the plugins this run releases, named
 
 {
+    // Spelled as a path: still the folder, so its forgotten bump is refused.
+    const root = repository({ Alpha: { version: '1.0.0.0', listed: 'other' }, Beta: { version: '2.1.0.0' } });
+    const r = run(root, ['--manifest', '--release', './Alpha']);
+    check('--release ./Alpha: the folder Alpha, its forgotten bump refused', r.status === 1 && /Alpha 1\.0\.0\.0/.test(r.stderr), r.status + ' ' + r.stderr);
+}
+{
+    // --replace is for the plugin released: another plugin's listed version may be published.
+    const root = repository({ Alpha: { version: '1.1.0.0', listed: 'other' }, Beta: { version: '2.0.0.0', listed: 'other' } });
+    const r = run(root, ['--manifest', '--release', 'Alpha', '--replace']);
+    check('--release with --replace: the named plugin takes the new build', r.status === 0 && /Release to create: alpha-1\.1\.0\.0/.test(r.stdout), r.status + ' ' + r.stdout + r.stderr);
+    check('--release with --replace: another plugin keeps its listed checksum, only warned of',
+        listed(root, 'Beta')[0].checksum === '0'.repeat(32) && !/beta-2\.0\.0\.0/.test(r.stdout) && /^WARNING/m.test(r.stderr), r.stdout + r.stderr);
+}
+{
+    const root = repository({ Alpha: { version: '1.1.0.0' }, Beta: { version: '2.0.0.0', listed: 'other' } });
+    const r = run(root, ['--manifest']);
+    check('no --release: the warning points to it', /--release <Folder>/.test(r.stderr), r.stderr);
+}
+
+{
     // Two plugins released together, one bump forgotten: the guess would take Beta's change as another plugin's.
     const root = repository({ Alpha: { version: '1.1.0.0' }, Beta: { version: '2.0.0.0', listed: 'other' } });
     const before = fs.readFileSync(path.join(root, 'manifest.json'), 'utf8');
@@ -130,6 +150,10 @@ const versions = (root, name) => listed(root, name).map(v => v.version);
     const root = repository({ Alpha: { version: '1.1.0.0' } });
     const missing = run(root, ['--manifest', '--release', 'Nope']), bare = run(root, ['--release', 'Alpha']);
     check('--release of no plugin folder: refused', missing.status !== 0 && /no plugin folder/.test(missing.stderr), missing.stderr);
+    for (const name of ['alpha', 'Alpha/x', '../Alpha']) {
+        const r = run(root, ['--manifest', '--release', name]);
+        check(`--release ${name}: not a plugin folder's own name, refused`, r.status !== 0 && /no plugin folder/.test(r.stderr), r.status + ' ' + r.stderr);
+    }
     check('--release without --manifest: refused', bare.status !== 0 && /add --manifest/.test(bare.stderr), bare.stderr);
 }
 

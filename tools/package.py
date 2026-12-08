@@ -123,9 +123,14 @@ def main():
         raise SystemExit('--manifest packages every plugin together (the final check before a release): leave out --plugin')
     if args.release and not update:
         raise SystemExit('--release names a plugin that --manifest releases: add --manifest')
-    for folder in args.release:
-        if not (ROOT / folder / 'build.yaml').is_file():
+    # Each name as the folder itself (./DogEar is DogEar), since it is matched by name below: one that isn't a plugin
+    # folder's exact name would match nothing and skip its checks.
+    folders = {yaml.parent.name for yaml in ROOT.glob('*/build.yaml')}
+    for i, folder in enumerate(args.release):
+        parts = pathlib.PurePath(folder).parts
+        if len(parts) != 1 or parts[0] not in folders:
             raise SystemExit(f'--release {folder}: no plugin folder (one with a build.yaml)')
+        args.release[i] = parts[0]
     (ROOT / 'artifacts').mkdir(exist_ok=True)
     manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else []
     now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -146,7 +151,8 @@ def main():
             unchanged.append(folder)
         if not update or state == 'unchanged':
             continue
-        if state == 'CHANGED' and not args.replace:
+        # With --release, --replace is for the plugins it names: another plugin's listed version may be published.
+        if state == 'CHANGED' and not (args.replace and (not args.release or folder in args.release)):
             refused[folder] = f"{y['name']} {y['version']}: the build no longer matches the listed checksum {old['checksum']}"
             continue
         tag = f"{folder.lower()}-{y['version']}"
@@ -198,7 +204,9 @@ def main():
         # stderr, last.
         print('WARNING: not released, changed since its release (expected until its next version is set; if one of these '
               'was meant for this release, bump its version). Its zip in artifacts/ is not the published one:\n  '
-              + '\n  '.join(refused.values()), file=sys.stderr)
+              + '\n  '.join(refused.values())
+              + ('' if args.release else '\n(--release <Folder>, naming the plugins released, refuses a bump forgotten in one of them.)'),
+              file=sys.stderr)
 
 
 if __name__ == '__main__':

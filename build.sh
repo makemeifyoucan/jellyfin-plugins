@@ -31,6 +31,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# --release names a plugin --manifest releases: said before anything is built, not after the whole build.
+if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" --manifest "* && " ${PACKAGE_ARGS[*]} " != *" --repo "* ]]; then
+    echo "--release names a plugin that --manifest releases: add --manifest" >&2
+    exit 2
+fi
+
 PROPS=(-c Release -nologo)
 [ -n "$REFDIR" ] && PROPS+=("-p:JellyfinRefDir=$REFDIR")
 
