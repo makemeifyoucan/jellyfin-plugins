@@ -48,7 +48,12 @@ module.exports = {
         });
     },
     arg: function () {
-        const script = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
-        return [...script.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
-    }
+        return fixIds(fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8'));
+    },
+    fixIds
 };
+
+// Every fix with a section in the script's source, in order: the FIXES['<id>'] = that ends each (the tests use it too).
+function fixIds(source) {
+    return [...source.matchAll(/^ {4}FIXES\['([a-z0-9-]+)'\] = /gm)].map(m => m[1]);
+}

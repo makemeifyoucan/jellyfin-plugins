@@ -21,7 +21,7 @@ const { JSDOM } = require('jsdom');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
 const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
-const SCRIPT_FIXES = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]); // every fix with a section, in order
+const SCRIPT_FIXES = require('../../tools/live-start-init.js').fixIds(SCRIPT); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
 // blocks run at once a bare 20 ms wait could end before a 0 ms timer set ahead of it.
@@ -1044,7 +1044,8 @@ async function speedChanges(fixes, opts = {}) {
         // --init-module whose arg reads the fixes from fixes.js; moduleScript is how the tool turns it into the page's script.
         const initFile = path.join(__dirname, '../../tools/live-start-init.js');
         const initFixes = require(initFile).arg(), initScript = require('../../../tools/live-start.js').moduleScript(initFile);
-        check('start-up check: tools/live-start-init.js finds every fix in fixes.js', initFixes.length > 40 && initFixes.length === new Set(initFixes).size, initFixes.join());
+        const withSection = catalogue.filter(id => SCRIPT.includes("FIXES['" + id + "'] = ")); // another way to find them
+        check('start-up check: tools/live-start-init.js finds every fix in fixes.js', withSection.length > 40 && SCRIPT_FIXES.join() === withSection.join() && (process.env.WCF_SCRIPT || initFixes.join() === SCRIPT_FIXES.join()), initFixes.join());
         // A fix whose installer throws, or a hook on an object found at load that fails, is only logged by the script:
         // the run would time the script without it.
         const initErrors = logged => {
