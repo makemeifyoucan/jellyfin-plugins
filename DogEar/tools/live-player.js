@@ -695,10 +695,12 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 return Object.assign({}, window.__letGo, {
                     current: current ? current.id : null,
                     queue: (await pm.getPlaylist()).length,
-                    barHidden: document.querySelector('.nowPlayingBar').classList.contains('nowPlayingBar-hidden')
+                    barHidden: document.querySelector('.nowPlayingBar').classList.contains('nowPlayingBar-hidden'),
+                    page: location.hash
                 });
             });
-            await page.keyboard.press('Escape'); // jellyfin-web's message for the refused video
+            // jellyfin-web's message for the refused video, closed by its button as a person would
+            await page.evaluate(() => document.querySelectorAll('.dialog .btnOption').forEach(b => b.click()));
             await wait(500);
             const lines = playerLog.slice(logFrom), letGo = lines.some(l => /let go of the leftover player "stopped for another player"/.test(l));
             const announced = lines.filter(l => /player change announced after a cancelled play/.test(l)).length;
