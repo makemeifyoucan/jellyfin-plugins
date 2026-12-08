@@ -151,8 +151,22 @@ README): read those.
 - One concern per section. A script over 500 lines opens with a map of its sections, kept in step with the headers; a
   section over 300 lines gets sub-section headers the map lists. Not one concern per file: Web Client Fixes ships one
   script on purpose, so each device makes a single cached request.
-- A function over 80 lines (other than a closure that holds sections), and a test file whose order has drifted from its
-  code's sections, are put right by a simplify the next time that code changes: the tool can't prove either.
+- Headers are comment lines of their own: `// `, four or more `=` or `-`, then a title. They rank by their rule: `=`
+  above `-`, and a longer rule above a shorter one. A header's name, the one the map gives it, is its title up to the
+  first `: ` or ` (`. The map names, in their order, every top-level header and every header in a section of over 300
+  lines; headers of one name in a row share one mention (Web Client Fixes' `fix: <id>`, one section per fix), so what
+  follows the name isn't checked. A map keeps that list together, ahead of any other prose that uses the same words:
+  the check finds a name as words anywhere after the one before it, so later prose can stand in for a name left out.
+- A function over 80 lines (other than a closure that holds sections of its own, or the one a script runs in), and a
+  test file whose order has drifted from its code's sections, are put right by a simplify the next time that code
+  changes: `tools/check-moves.sh` can't prove either. `tools/check-organization.js` (below) keeps new long functions
+  out; a test file's order is checked only where a plugin's own suite does it.
+- `tools/check-organization.js <Folder>`, which `./build.sh` runs for each plugin (not with `--no-tests`), checks the
+  plugin's shipped `.js` files (a page's inline script isn't checked): the maps, no more than 300 lines without a header
+  (in a script over 500 lines), and no function over 80 lines. The plugin's `tests/organization.json` lists the long
+  stretches and functions it still carries, each with its length as a ceiling: anything else fails the build, and so
+  does a listed one past its ceiling or no longer there (the list only shrinks). Until a plugin has that file, the
+  findings are only printed. Raise a ceiling only on purpose, and say why in the commit.
 - A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
 - C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
   exception).

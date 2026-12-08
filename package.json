@@ -1,9 +1,10 @@
 {
   "name": "jellyfin-plugins-tests",
   "private": true,
-  "description": "jsdom and TanStack Query's query-core (jellyfin-web 12.4's, and master's as query-core-master) for the plugins' browser tests (node <Plugin>/tests/js/*.test.js)",
+  "description": "jsdom and TanStack Query's query-core (jellyfin-web 12.4's, and master's as query-core-master) for the plugins' browser tests (node <Plugin>/tests/js/*.test.js), and acorn for the repository's tools (tools/check-moves.js, tools/check-organization.js)",
   "devDependencies": {
     "@tanstack/query-core": "5.91.2",
+    "acorn": "^8.19.0",
     "jsdom": "^24.1.3",
     "query-core-master": "npm:@tanstack/query-core@5.104.5"
   }

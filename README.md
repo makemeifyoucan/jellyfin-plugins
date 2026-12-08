@@ -43,12 +43,16 @@ plugin's README has the details.
 
 It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
 (DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Rebuilding an
-unchanged version gives the same zip and checksum. Before the browser tests it runs the tests of the repository's own
-tools (`tools/tests/`), then installs the npm packages again if `node_modules` isn't what `package-lock.json` names
-(`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed). A compiler, analyzer or NuGet restore
-warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or a plain `dotnet build`
-(`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet build` of the plugin's
-project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
+unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at
+once: it installs the npm packages again if `node_modules` isn't what `package-lock.json` names
+(`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest
+already), runs the tests of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files
+against the organization rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A
+plugin's `tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A
+compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
+`build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
+a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
+such switch).
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
