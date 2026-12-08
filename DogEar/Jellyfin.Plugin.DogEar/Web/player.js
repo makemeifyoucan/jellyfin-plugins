@@ -2,12 +2,11 @@
  * DogEar's audio player, inside jellyfin-web. Injected by the server ahead of jellyfin-web's own scripts, with
  * audiobooks.js after it (see WebClientInjection).
  *
- * jellyfin-web loads every name in config.json's plugin list from window (the server adds "DogEarPlayer"; when it's left
- * out, the player adds itself), constructs it with its parts (playbackManager, appHost, appSettings, toast...) and
- * registers it. A plugin of type 'mediaplayer'
- * becomes one of playbackManager's players, the way the Android app adds its own. Players are tried by priority, lowest
- * first: Jellyfin's own audio player is 1, the desktop app's mpv player 0, so this one (-0.5) plays what it says it can
- * (canPlayItem): audiobook files.
+ * jellyfin-web loads every name in config.json's plugin list from window (the server adds "DogEarPlayer"; when it's
+ * left out, the player adds itself), constructs it with its parts (playbackManager, appHost, appSettings, toast...) and
+ * registers it. A plugin of type 'mediaplayer' becomes one of playbackManager's players, the way the Android app adds
+ * its own. Players are tried by priority, lowest first: Jellyfin's own audio player is 1, the desktop app's mpv player
+ * 0, so this one (-0.5) plays what it says it can (canPlayItem): audiobook files.
  *
  * jellyfin-web still keeps the queue (one item per file), asks the server how to stream each file, reports progress,
  * draws the now-playing bar, runs the lock screen and the Android notification, and handles remote control. What this
@@ -21,8 +20,23 @@
  * setCurrentPlaylistItem, stop and seek, Events.trigger), each hook goes on to the one it found, and acts only for its
  * own player.
  *
- * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar" at the end); audiobooks.js sets the hooks
- * marked there.
+ * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
+ * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
+ * hub.started, hub.seeked, hub.rateChosen and hub.ready), each called where it applies.
+ *
+ * One script, one closure: constants, what the device has and DogEar's answers until the player is made, then five
+ * parts (marked "// ===="), some in sections (marked "// ----"). The first three are the player's constructor
+ * (DogEarPlayer) and share its state; the other two are outside it.
+ *   the player          (its state first) where it is in the file · the element · smart rewind ·
+ *                       a file's end, a stop, an error · how a start went · speed and volume · where a seek lands ·
+ *                       what jellyfin-web asks of a player · the voice boost's sound path
+ *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
+ *                       a book started without a tap · a leftover player after a video · changes of item ·
+ *                       a stop between two items · a stop during a stream change · a failing 'playbackstop' listener ·
+ *                       the TV remote's Pause key · KDE Plasma's media controls · set up as the player is made
+ *   for DogEar          what audiobooks.js asks of the player, then hub.ready
+ *   registration        (the name jellyfin-web asks for, on window) when jellyfin-web leaves it out
+ *   the device profile  appHost's, for the files this player plays (getDeviceProfile)
  */
 (function () {
     'use strict';
@@ -39,6 +53,23 @@
     var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
     // Safari ignores an element's volume once it is routed into Web Audio: the volume goes on the sound path too.
     var SAFARI = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent);
+
+    function audioContextClass() {
+        return window.AudioContext || window.webkitAudioContext || null;
+    }
+
+    // Voice boost needs Web Audio, and is never offered on iOS (Web Audio breaks speed and pitch there).
+    function boostAvailable() {
+        return !!audioContextClass() && !IOS;
+    }
+
+    // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which has a
+    // NativeShell too, has none).
+    function androidApp() {
+        return !!window.NativeInterface;
+    }
+
+    function noop() {}
 
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
     hub.speeds = SPEEDS;
@@ -66,123 +97,7 @@
     };
     hub.boostAvailable = boostAvailable;
 
-    var PLUGIN_NAME = 'DogEarPlayer';
-    var unwatch = noop; // takes the watch on plugin registrations off again (see "when jellyfin-web leaves it out")
-    window[PLUGIN_NAME] = function () {
-        hub.asked = true; // jellyfin-web has asked for the player: it's on the list
-        unwatch();
-        return Promise.resolve(DogEarPlayer);
-    };
-
-    // ---- when jellyfin-web leaves it out
-
-    // jellyfin-web makes the player only when config.json's plugin list names it (the server adds it there). When it
-    // can't read the file it takes the list built into its own script instead, and keeps that list for the page's life,
-    // with nothing but a console warning (webSettings.getConfig, for any failure of the request or of its JSON). Seen in
-    // the Android app: books then played in Jellyfin's own audio player, with nothing of DogEar's on Now Playing. So the
-    // player adds itself when it's left out. jellyfin-web's pluginManager is the object its 'registered' events are
-    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins (index.ts
-    // init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this one) a turn later
-    // (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is registered isn't on
-    // the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts. hub.added says why,
-    // for DogEar's diagnostics.
-    var LOOK_FOR_MS = 60000; // how long window.Events is looked for
-    lookForEvents();
-
-    // window.Events looked for now and once each script has run (a script's load event comes after it has run), as the
-    // Android app adds jellyfin-web's script to the page itself, whenever it's ready.
-    function lookForEvents() {
-        var stop = function () {
-            document.removeEventListener('load', look, true);
-        };
-        var look = function () {
-            var ev = window.Events;
-            if (hub.asked || hub.player) {
-                stop(); // on the list after all
-            } else if (ev && typeof ev.trigger === 'function') {
-                stop();
-                watchRegistrations(ev);
-            }
-        };
-        document.addEventListener('load', look, true);
-        setTimeout(stop, LOOK_FOR_MS);
-        look();
-    }
-
-    // Until the player is asked for, or the first plugin is registered.
-    function watchRegistrations(ev) {
-        var trigger = ev.trigger, done = false;
-        var watching = function (obj, type) {
-            if (!done && type === 'registered' && obj && typeof obj.loadPlugin === 'function') {
-                unwatch();
-                setTimeout(addTo, 0, obj);
-            }
-            return trigger.apply(this, arguments);
-        };
-        unwatch = function () {
-            done = true;
-            if (ev.trigger === watching) {
-                ev.trigger = trigger; // out of the way again, unless something has wrapped it since
-            }
-        };
-        ev.trigger = watching;
-    }
-
-    function addTo(pluginManager) {
-        if (hub.asked || hub.player) {
-            return;
-        }
-        hub.added = 'jellyfin-web\'s plugin list didn\'t name it';
-        readConfig(function (seen) {
-            hub.added += '; config.json read again: ' + seen;
-        });
-        new Promise(function (resolve) {
-            resolve(pluginManager.loadPlugin(PLUGIN_NAME));
-        }).catch(function (e) {
-            hub.added += '; adding it failed: ' + ((e && e.message) || e);
-        });
-    }
-
-    // config.json as this page gets it now, asked for the way jellyfin-web asks (fetchLocal: XMLHttpRequest, no-store):
-    // whether the server's answer names the player.
-    function readConfig(done) {
-        try {
-            var xhr = new XMLHttpRequest();
-            xhr.onload = function () {
-                var text = xhr.responseText || '', said = ', not JSON (' + text.length + ' characters)';
-                try {
-                    var c = JSON.parse(text);
-                    said = c && Array.isArray(c.plugins) && c.plugins.indexOf(PLUGIN_NAME) >= 0 ? ', names it' : ', doesn\'t name it';
-                } catch (e) { /* not JSON */ }
-                done(xhr.status + said);
-            };
-            xhr.onerror = function () {
-                done('failed');
-            };
-            xhr.open('GET', 'config.json');
-            xhr.setRequestHeader('Cache-Control', 'no-store');
-            xhr.send(null);
-        } catch (e) {
-            done('failed (' + ((e && e.message) || e) + ')');
-        }
-    }
-
-    function audioContextClass() {
-        return window.AudioContext || window.webkitAudioContext || null;
-    }
-
-    // Voice boost needs Web Audio, and is never offered on iOS (Web Audio breaks speed and pitch there).
-    function boostAvailable() {
-        return !!audioContextClass() && !IOS;
-    }
-
-    // The Android app: its NativeInterface bridge is in place before the page loads (LG's webOS app, which has a
-    // NativeShell too, has none).
-    function androidApp() {
-        return !!window.NativeInterface;
-    }
-
-    function noop() {}
+    // ================================================================ the player
 
     function DogEarPlayer(deps) {
         if (hub.player) {
@@ -232,6 +147,8 @@
             events.trigger(self, name, args || []);
         }
 
+        // ---- where it is in the file
+
         function runtimeMs() {
             var s = opts && opts.mediaSource, i = opts && opts.item;
             var t = (s && s.RunTimeTicks) || (i && i.RunTimeTicks) || 0;
@@ -280,6 +197,8 @@
         function elementSeconds() {
             return el && el.duration > 0 && isFinite(el.duration) ? el.duration : 0;
         }
+
+        // ---- the element
 
         function element() {
             if (el) {
@@ -353,6 +272,8 @@
             }
         }
 
+        // ---- smart rewind
+
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). Here, at
         // the element's play, every way of resuming gets it (the player, the now-playing bar, the lock screen, a headset).
         function rewindAfterPause() {
@@ -364,6 +285,8 @@
                 seekFile(Math.max(0, fileMs() - secs * 1000) * 10000);
             }
         }
+
+        // ---- a file's end, a stop, an error
 
         function ended() {
             if (!opts || stopping) {
@@ -458,6 +381,8 @@
             fire('error', [{ type: code === 2 ? 'NETWORK_ERROR' : code === 3 ? 'MEDIA_DECODE_ERROR' : 'MEDIA_NOT_SUPPORTED' }]);
         }
 
+        // ---- how a start went
+
         // How a stream's start went, for DogEar (hub.started), once its play() has settled: 'started' (it plays),
         // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
         // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
@@ -475,6 +400,8 @@
                 }
             }
         }
+
+        // ---- speed and volume
 
         function setRate(r) {
             rate = r;
@@ -505,19 +432,6 @@
             }
         }
 
-        // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
-        function seekFile(ticks) {
-            if (!opts) {
-                return;
-            }
-            var ms = Math.max(0, ticks / 10000);
-            if (self.seekable()) {
-                self.currentTime(ms);
-            } else {
-                deps.playbackManager.seek(Math.floor(ms * 10000), self);
-            }
-        }
-
         // ---- where a seek lands
 
         // A seek is known from the moment it is asked until it lands, and meanwhile the player is where it goes
@@ -534,6 +448,19 @@
         // no end of the file, nor an error (waitsForSeek).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
+
+        // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
+        function seekFile(ticks) {
+            if (!opts) {
+                return;
+            }
+            var ms = Math.max(0, ticks / 10000);
+            if (self.seekable()) {
+                self.currentTime(ms);
+            } else {
+                deps.playbackManager.seek(Math.floor(ms * 10000), self);
+            }
+        }
 
         // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before
         // it goes, if one is on its way).
@@ -958,14 +885,6 @@
             };
         }
 
-        // A tap on a control (a button, link or field), or a key that goes back or types: the page's to handle.
-        function leftToPage(e) {
-            if (e.type === 'keydown') {
-                return /^(Escape|Backspace|GoBack|BrowserBack)$/.test(e.key || '') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '');
-            }
-            return !!(e.target && e.target.closest && e.target.closest('button, a[href], input, select, textarea, [role="button"]'));
-        }
-
         // ---- the sound path's sleep (Android)
 
         // Android suspends a Web Audio context whenever something else takes the audio (a call, a video in the app's own
@@ -1160,6 +1079,14 @@
                     });
                 }
             }, 0);
+        }
+
+        // A tap on a control (a button, link or field), or a key that goes back or types: the page's to handle.
+        function leftToPage(e) {
+            if (e.type === 'keydown') {
+                return /^(Escape|Backspace|GoBack|BrowserBack)$/.test(e.key || '') || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '');
+            }
+            return !!(e.target && e.target.closest && e.target.closest('button, a[href], input, select, textarea, [role="button"]'));
         }
 
         // ---- a leftover player after a video (the Android app, jellyfin-web #8900)
@@ -1571,6 +1498,11 @@
             log('Plasma told the actions again');
         }
 
+        // ---- set up as the player is made
+
+        // Once, as the player is made, for the sections above: the guard on 'playbackstop' events (see "a failing
+        // 'playbackstop' listener"), the TV remote's Pause key, a change of page's 'pagehide' (see "KDE Plasma's media
+        // controls"), and the sound path woken when the page is back in front (see "the sound path's sleep").
         guardStopEvents();
         window.addEventListener('keydown', onPauseKey, true);
         document.addEventListener('pagehide', function (e) {
@@ -1592,7 +1524,7 @@
             }
         });
 
-        // ---- for DogEar (audiobooks.js)
+        // ================================================================ for DogEar (audiobooks.js)
 
         hub.player = self;
         hub.deps = deps;
@@ -1698,7 +1630,110 @@
         }
     }
 
-    // ---- the device profile
+    // ================================================================ registration
+
+    var PLUGIN_NAME = 'DogEarPlayer';
+    var unwatch = noop; // takes the watch on plugin registrations off again (see "when jellyfin-web leaves it out")
+    window[PLUGIN_NAME] = function () {
+        hub.asked = true; // jellyfin-web has asked for the player: it's on the list
+        unwatch();
+        return Promise.resolve(DogEarPlayer);
+    };
+
+    // ---- when jellyfin-web leaves it out
+
+    // jellyfin-web makes the player only when config.json's plugin list names it (the server adds it there). When it
+    // can't read the file it takes the list built into its own script instead, and keeps that list for the page's life,
+    // with nothing but a console warning (webSettings.getConfig, for any failure of the request or of its JSON). Seen in
+    // the Android app: books then played in Jellyfin's own audio player, with nothing of DogEar's on Now Playing. So the
+    // player adds itself when it's left out. jellyfin-web's pluginManager is the object its 'registered' events are
+    // triggered on (Events.trigger), and window.Events is set as its script runs, before it loads its plugins (index.ts
+    // init, a few requests ahead). It asks for every name on its list at once, a plugin on window (this one) a turn later
+    // (pluginManager.loadPlugin), before any is registered: a player not asked for once a plugin is registered isn't on
+    // the list. It is then loaded the way jellyfin-web loads its own, by name, with the same parts. hub.added says why,
+    // for DogEar's diagnostics.
+    var LOOK_FOR_MS = 60000; // how long window.Events is looked for
+    lookForEvents();
+
+    // window.Events looked for now and once each script has run (a script's load event comes after it has run), as the
+    // Android app adds jellyfin-web's script to the page itself, whenever it's ready.
+    function lookForEvents() {
+        var stop = function () {
+            document.removeEventListener('load', look, true);
+        };
+        var look = function () {
+            var ev = window.Events;
+            if (hub.asked || hub.player) {
+                stop(); // on the list after all
+            } else if (ev && typeof ev.trigger === 'function') {
+                stop();
+                watchRegistrations(ev);
+            }
+        };
+        document.addEventListener('load', look, true);
+        setTimeout(stop, LOOK_FOR_MS);
+        look();
+    }
+
+    // Until the player is asked for, or the first plugin is registered.
+    function watchRegistrations(ev) {
+        var trigger = ev.trigger, done = false;
+        var watching = function (obj, type) {
+            if (!done && type === 'registered' && obj && typeof obj.loadPlugin === 'function') {
+                unwatch();
+                setTimeout(addTo, 0, obj);
+            }
+            return trigger.apply(this, arguments);
+        };
+        unwatch = function () {
+            done = true;
+            if (ev.trigger === watching) {
+                ev.trigger = trigger; // out of the way again, unless something has wrapped it since
+            }
+        };
+        ev.trigger = watching;
+    }
+
+    function addTo(pluginManager) {
+        if (hub.asked || hub.player) {
+            return;
+        }
+        hub.added = 'jellyfin-web\'s plugin list didn\'t name it';
+        readConfig(function (seen) {
+            hub.added += '; config.json read again: ' + seen;
+        });
+        new Promise(function (resolve) {
+            resolve(pluginManager.loadPlugin(PLUGIN_NAME));
+        }).catch(function (e) {
+            hub.added += '; adding it failed: ' + ((e && e.message) || e);
+        });
+    }
+
+    // config.json as this page gets it now, asked for the way jellyfin-web asks (fetchLocal: XMLHttpRequest, no-store):
+    // whether the server's answer names the player.
+    function readConfig(done) {
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.onload = function () {
+                var text = xhr.responseText || '', said = ', not JSON (' + text.length + ' characters)';
+                try {
+                    var c = JSON.parse(text);
+                    said = c && Array.isArray(c.plugins) && c.plugins.indexOf(PLUGIN_NAME) >= 0 ? ', names it' : ', doesn\'t name it';
+                } catch (e) { /* not JSON */ }
+                done(xhr.status + said);
+            };
+            xhr.onerror = function () {
+                done('failed');
+            };
+            xhr.open('GET', 'config.json');
+            xhr.setRequestHeader('Cache-Control', 'no-store');
+            xhr.send(null);
+        } catch (e) {
+            done('failed (' + ((e && e.message) || e) + ')');
+        }
+    }
+
+    // ================================================================ the device profile
 
     // The device's profile (appHost's) for the files this player plays, with three changes:
     // - Without HLS for audio: a progressive stream plays in a plain element, and a seek in a transcode asks for a new
