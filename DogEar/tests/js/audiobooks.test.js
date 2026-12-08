@@ -936,6 +936,23 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a page hidden from its start (the Android app opened in the background), its first ask for the
+    // settings refused: they are asked for again, and a book played there (Play from another device) is followed
+    {
+        let refused = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            Object.defineProperty(d, 'hidden', { get: () => true, configurable: true });
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) && !refused++ ? Promise.reject(Object.assign(new Error('503'), { status: 503 })) : getJSON(url));
+        } });
+        await wait(1500); // the next run of the 1 s timer asks again
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        const bar = doc.querySelector('.nowPlayingBarInfoContainer').title;
+        check('hidden from its start, settings refused once: asked again, and the book playing is followed', refused === 2 && bar === 'Open the audiobook player', refused + ' ' + bar);
+        w.close();
+    }
+
     // ---------------- book sheet actions
     {
         const { w, calls, doc } = await setup('#/home');
@@ -2386,6 +2403,19 @@ function jellyfinBar(w, pm, player) {
         await wait(300);
         check('cast, both ends, paused: then Play ends the book there, the credits no longer picked', finished(B.calls) === 1 && stopSent(B.calls, B.pm)
             && stoppedAt(B.pm) >= 28 * MIN && stoppedAt(B.pm) - 28 * MIN < TICKS / 4, { finished: finished(B.calls), stop: stopSent(B.calls, B.pm), at: stoppedAt(B.pm) / TICKS - 28 * 60, t: a.currentTime });
+        close();
+    }
+
+    // ---------------- ... the device that controls, its page hidden (a locked phone, a tab in the background): it goes on
+    // telling this browser's other pages each 2 s that it controls the playing device (so they don't say bye to it), and
+    // follows the book there
+    {
+        const { A, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        Object.defineProperty(A.doc, 'hidden', { get: () => true, configurable: true });
+        const hiddenAt = Date.now();
+        await wait(2500);
+        const told = Number(A.w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
+        check('cast, both ends: the device that controls, hidden, still tells its other pages and follows', told > 0 && !!A.q('.abp-remote'), told);
         close();
     }
 
