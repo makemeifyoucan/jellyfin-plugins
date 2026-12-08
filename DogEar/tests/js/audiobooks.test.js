@@ -3230,6 +3230,28 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... the device that controls, its book on the open player, the player's redraw throwing each
+    // second (another plugin's wrapper on Jellyfin's bar, which it hooks first): the redraws after it still run,
+    // Jellyfin's bar showing the chapter there (which only that timer writes while the bar isn't hooked)
+    {
+        const subs = [];
+        const { w, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const away = sessionPlayer();
+        pm.setActivePlayer(away, sessionTarget('sessB'));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 25 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const jf = jellyfinBar(w, pm, away);
+        Object.defineProperty(jf.slider, '__abpChapters', { get: () => false, set() { throw new Error('a wrapper failed'); } });
+        jf.update(25 * 60, 30 * 60); // Jellyfin writes the file's position
+        await wait(1100);
+        const v = parseFloat(jf.slider.value);
+        check('cast: the device that controls, the player\'s redraw throwing each second: Jellyfin\'s bar still shows the chapter',
+            v > 50 && v < 56 && /^5:\d\d \/ 10:00$/.test(jf.time.textContent), v + ' ' + jf.time.textContent);
+        w.close();
+    }
+
     // ---------------- ... Jellyfin's data on the device controlled, naming that session (as the server sends it): a book
     // playing there that DogEar hasn't reported gets a hello again, 8 s on
     {

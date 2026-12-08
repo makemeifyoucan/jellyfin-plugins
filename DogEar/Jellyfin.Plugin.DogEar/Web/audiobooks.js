@@ -2910,10 +2910,10 @@
             }
             var page = topScreen();
             if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
-                render(); // the time on the open player, the chapter playing on the book's page
+                safely('player', render); // the time on the open player, the chapter playing on the book's page
             }
-            paintBar(true);
-            updateShake();
+            safely('bar', function () { paintBar(true); }); // each redraw apart: one that throws leaves the next
+            safely('shake', updateShake);
         }
     }
 
