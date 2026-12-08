@@ -21,7 +21,9 @@ worktree at the parent commit, with only the test file brought over.
 ## The budgets
 
 `audiobooks.js` and `player.js` run on every page load of every device (the root `CLAUDE.md`'s *Scripts every device
-loads*). `tests/js/audiobooks.test.js` (*budgets*) holds their size and the shared functions they wrap; the shared
+loads*). `tests/Harness` holds their size as DogEar sends them (`ClientController` compresses them itself, with Brotli
+at its smallest; every build prints both); `tests/js/audiobooks.test.js` (*budgets*) holds the shared functions they
+wrap, and `player.js` under 2,000 lines (past them it needs a start-up budget of its own); the shared
 `tools/live-start.js` holds `audiobooks.js`'s start-up. README *Build from source* gives the budgets. Run the start-up
 check live with DogEar alone whenever `audiobooks.js` changes, and with `--together` in the final check before a
 release: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget 100,20 --android`.

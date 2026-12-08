@@ -5743,40 +5743,15 @@ function jellyfinBar(w, pm, player) {
 
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
-    // version and runs them on every page load, whether or not it ever plays a book. Raise a budget, or add a wrap to
-    // the list, only on purpose, and say why in the commit.
-    // [name, text, size budget in KB]. player.js first: a function is the first script's whose text holds its source.
-    const SCRIPTS = [['player.js', playerScript, 31], ['audiobooks.js', script, 112]];
+    // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
+    // (ClientController compresses them itself, with Brotli at its smallest) is held by the server tests
+    // (tests/Harness), which print it on every build. Here: player.js's length, and the shared functions the scripts
+    // wrap. Raise a budget, or add a wrap to the list, only on purpose, and say why in the commit.
+    // [name, text]. player.js first: a function is the first script's whose text holds its source.
+    const SCRIPTS = [['player.js', playerScript], ['audiobooks.js', script]];
 
-    // ---------------- the scripts' size with Brotli as Jellyfin compresses them, each held to a budget
+    // ---------------- player.js under 2,000 lines, so with no start-up budget of its own
     {
-        // DogEar sends each script as it is (ClientController.Resource), and Jellyfin's response compression compresses
-        // it with Brotli for a device that asks for it: at ASP.NET's default level (CompressionLevel.Fastest, quality
-        // 1), flushed at each 64 KB the file is written in (FileStreamResult's buffer). Jellyfin 12.4 sent this
-        // branch's scripts at 0.9.5.0 within 8 bytes of this (audiobooks.js 109,078 bytes, player.js 29,709). A measure
-        // of growth more than of every download: browsers ask for Brotli only over HTTPS, so over plain HTTP they get
-        // gzip (about a quarter larger), and over HTTPS that Jellyfin serves itself it compresses nothing
-        // (AddResponseCompression with ASP.NET's defaults). The sizes go to stderr, which build.sh shows (of the rest
-        // it shows only the last line).
-        const zlib = require('zlib');
-        const served = async text => {
-            const br = zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 1 } });
-            let size = 0;
-            br.on('data', d => { size += d.length; });
-            const file = Buffer.from(text, 'utf8');
-            for (let at = 0; at < file.length; at += 65536) {
-                br.write(file.subarray(at, at + 65536));
-                await new Promise(resolve => br.flush(zlib.constants.BROTLI_OPERATION_FLUSH, resolve));
-            }
-            br.end();
-            await require('events').once(br, 'end');
-            return size;
-        };
-        for (const [name, text, budgetKb] of SCRIPTS) {
-            const bytes = await served(text);
-            console.error(`${name}: ${Math.round(bytes / 1024)} KB with Brotli as Jellyfin compresses it (${Math.round(Buffer.byteLength(text) / 1024)} KB as it is); budget ${budgetKb} KB`);
-            check(`size budget: ${name} at most ${budgetKb} KB with Brotli as Jellyfin compresses it`, bytes <= budgetKb * 1024, bytes + ' bytes');
-        }
         // Past 2,000 lines a device script also needs a start-up budget, checked live (audiobooks.js has one: DogEar's
         // CLAUDE.md): give player.js one there, then take this check out.
         const playerLines = playerScript.replace(/\n$/, '').split('\n').length;
