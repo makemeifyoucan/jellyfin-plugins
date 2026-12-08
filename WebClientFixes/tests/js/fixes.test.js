@@ -7,8 +7,9 @@
 // Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once.
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
-// The shared helpers and fixtures, then set-up, the reports, and a section per fix in fixes.js's order (its header maps
-// them; a set-up check holds this file to it).
+// The shared helpers and fixtures, then set-up, the reports, and a section per fix in the catalogue's order (Fixes.cs,
+// which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds this file to
+// that order.
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -1020,13 +1021,13 @@ async function speedChanges(fixes, opts = {}) {
         check('scope: no function or variable declared twice in the script\'s scope', names.length > 100 && !twice.length, twice.join());
     });
     test('set-up', async check => {
-        // This file follows fixes.js, a section per fix in the same order (two fixes that landed the same day once put
-        // early-tracks' tests ahead of next-stop's): the order of the repository's fixes.js (its FIXES['<id>'] = lines),
-        // whichever copy WCF_SCRIPT tests.
-        const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
-        const order = [...code.matchAll(/\bFIXES\['([a-z-]+)'\] = /g)].map(m => m[1]);
+        // This file follows the catalogue (Fixes.cs), whose order the server tests hold fixes.js and the settings page to:
+        // set-up, the reports, then a section per fix in that order, playing-favorite's (on the server, no section in
+        // fixes.js) included. Two fixes that landed the same day once put early-tracks' tests ahead of next-stop's.
+        const catalogue = [...fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Fixes.cs'), 'utf8').matchAll(/new FixInfo\("([^"]+)"/g)].map(m => m[1]);
         const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
-        check('tests: each fix\'s blocks together, its section in fixes.js\'s order', order.length > 40 && new Set(groups).size === groups.length && groups.filter(g => order.includes(g)).join() === order.join(), groups.join());
+        const expected = ['set-up', 'reports'].concat(catalogue.filter(id => groups.includes(id)));
+        check('tests: set-up, the reports, then each fix\'s blocks together, in the catalogue\'s order', catalogue.length > 40 && groups.join() === expected.join(), groups.join());
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
@@ -6769,19 +6770,14 @@ async function speedChanges(fixes, opts = {}) {
         check('0.19 library-flash: Live TV\'s Channels, its settings saved under \'channels - livetv\': repaired', p.shows.join() === 'spinner,spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
     });
     test('library-flash', async check => {
-        // A query cache whose methods the script doesn't know: both fixes stand aside, the page works as Jellyfin's.
-        const p = await libraryPage(['library-flash', 'random-sort'], { renamed: true });
+        // A query cache whose methods the script doesn't know: the fix stands aside, the page works as Jellyfin's.
+        const p = await libraryPage(['library-flash'], { renamed: true });
         await backToSorted(p);
         check('0.19 library-flash: a query cache of another shape: nothing done, the page as Jellyfin shows it', p.w.__webClientFixes.found.queryClient === true && p.shows.join() === 'abcdef,fedcba' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
-        await p.sort({ SortBy: ['Random'] });
-        const first = p.last();
-        await p.step(() => p.userData(playedC));
-        check('0.19 random-sort: ...and a library sorted by Random fetched again as Jellyfin does', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*') && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
     });
 
     // ================================================================ random-sort (#8892)
-    // On the library page (libraryPage, in the shared helpers). A query cache of another shape: library-flash's last
-    // test, with both fixes on.
+    // On the library page (libraryPage, in the shared helpers).
     const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
     // Each page to library X's movies, sorted by Random there.
     const toRandom = (...pages) => Promise.all(pages.map(async p => {
@@ -6935,6 +6931,14 @@ async function speedChanges(fixes, opts = {}) {
         await p.step(() => { other.forEach(h => h(msg)); p.client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }); });
         const a = p.randomQueries('X')[0].state.data.Items.find(i => i.Id === 'a').UserData;
         check('0.19 random-sort: another server\'s ApiClient: subscribed to as the Random view shows again, its messages kept in the answer', other.length === 1 && a.Played === true && a.IsFavorite === true && !p.fetches.length, `${other.length} ${JSON.stringify(a)} ${p.fetches}`);
+    });
+    test('random-sort', async check => {
+        // A query cache whose methods the script doesn't know: the fix stands aside, the page works as Jellyfin's.
+        const p = await libraryPage(['random-sort'], { renamed: true });
+        await toRandom(p);
+        const first = p.last();
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: a query cache of another shape: a library sorted by Random fetched again as Jellyfin does', p.w.__webClientFixes.found.queryClient === true && p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*') && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
     });
 
     // ================================================================ stream-position (#8725)
