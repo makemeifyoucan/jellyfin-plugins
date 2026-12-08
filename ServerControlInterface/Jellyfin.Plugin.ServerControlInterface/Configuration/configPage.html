@@ -145,6 +145,7 @@
             var page = document.querySelector('#ServerControlInterfacePage');
             var status = null;
             var loaded = false; // the settings read: until then Save would write switches the page never showed
+            var reading = 0; // the latest settings read: shown again while one is out, an older answer fills nothing
             var refreshing = 0; // /Status requests out
             var asked = 0, drawn = 0; // refreshes numbered: an answer is drawn only if no later one has been
             var again = false; // a sci-status while a refresh was out: that refresh may answer with the state from before it
@@ -304,10 +305,12 @@
             }
 
             function loadSettings() {
+                var mine = ++reading;
                 var save = q('ServerControlInterfaceForm').querySelector('[type="submit"]');
                 loaded = false;
                 save.disabled = true;
                 return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    if (mine !== reading) { return; }
                     q('ReplaceRestartButton').checked = config.ReplaceRestartButton !== false;
                     q('ShowRestartCard').checked = config.ShowRestartCard !== false;
                     q('ReloadWhenBack').checked = config.ReloadWhenBack !== false;
@@ -316,6 +319,7 @@
                     loaded = true;
                     save.disabled = false;
                 }, function () {
+                    if (mine !== reading) { return; }
                     Dashboard.alert('The settings couldn\'t be loaded, so Save is off until they are. Reload the page to try again.');
                 });
             }

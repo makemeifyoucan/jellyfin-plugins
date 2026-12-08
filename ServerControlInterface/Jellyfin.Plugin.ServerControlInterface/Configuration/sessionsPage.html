@@ -338,15 +338,15 @@
                 var form = e.target.closest('[data-stopform]');
                 if (!form) { return; }
                 e.preventDefault();
-                // Once: the form goes when the request settles (the table is drawn again), unless the admin has opened
-                // another session's Stop form since.
+                // Once: the form goes when the request settles (the table is drawn again), unless the admin has opened a
+                // Stop form since (another session's, or this one's again: its row still offers Stop).
                 var send = form.querySelector('[type="submit"]');
                 if (send.disabled) { return; }
                 send.disabled = true;
                 var id = form.getAttribute('data-stopform');
                 var message = form.querySelector('[data-stopmessage]').value.trim();
                 var settled = function () {
-                    if (stopping === id) { stopping = null; }
+                    if (q('sciPlaying').contains(form)) { stopping = null; }
                     refresh();
                 };
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),

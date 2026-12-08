@@ -39,8 +39,9 @@ async function open(status, opts = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=Server%20Control%20Interface', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
     const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
-    // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)).
-    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [] };
+    // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)); state.holdConfig the
+    // same for each settings read (state.heldConfig[i](settings or Error)).
+    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [] };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -59,7 +60,9 @@ async function open(status, opts = {}) {
             const answer = () => s instanceof Error ? Promise.reject(s) : Promise.resolve(JSON.parse(JSON.stringify(s)));
             return opts.delay ? wait(opts.delay).then(answer) : answer();
         },
-        getPluginConfiguration: () => state.loadFails-- > 0 ? Promise.reject(new Error('500')) : Promise.resolve(Object.assign({}, config)),
+        getPluginConfiguration: () => state.holdConfig
+            ? new Promise((resolve, reject) => state.heldConfig.push(c => c instanceof Error ? reject(c) : resolve(Object.assign({}, config, c))))
+            : state.loadFails-- > 0 ? Promise.reject(new Error('500')) : Promise.resolve(Object.assign({}, config)),
         updatePluginConfiguration: (id, c) => { shown.updated = c; return opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}); },
         ajax: o => { shown.ajax.push(o); return opts.ajaxFails ? Promise.reject(new Error('500')) : Promise.resolve(); }
     };
@@ -221,6 +224,33 @@ async function open(status, opts = {}) {
         await wait(30);
         check('settings loaded the next time: Save on, saves what was read', !save.disabled && shown.saved === 1 && shown.updated.ShowRestartCard === false &&
             shown.updated.ReplaceRestartButton === true, JSON.stringify(shown.updated));
+    }
+    {
+        // Shown, left and shown again while the settings read is out: the first read, answering last, doesn't fill the form
+        // over the second's (and what was changed since), nor, failing last, say Save is off when it isn't.
+        const { w, doc, shown, state, errors } = await open({ History: [] }, { config: { ShowRestartCard: false } });
+        const pageEl = doc.querySelector('#ServerControlInterfacePage');
+        const save = doc.querySelector('#ServerControlInterfaceForm [type="submit"]');
+        const showAgain = () => { pageEl.dispatchEvent(new w.Event('pagehide')); pageEl.dispatchEvent(new w.Event('pageshow')); };
+        state.holdConfig = true;
+        showAgain();
+        showAgain();
+        state.heldConfig[1]({ ShowRestartCard: true });
+        await wait(10);
+        doc.querySelector('#ReplaceRestartButton').checked = false; // changed since
+        state.heldConfig[0]({ ShowRestartCard: false });
+        await wait(10);
+        check('shown again while the settings read is out, the first answering last: the form keeps the second\'s, and what was changed since', state.heldConfig.length === 2 &&
+            doc.querySelector('#ShowRestartCard').checked && !doc.querySelector('#ReplaceRestartButton').checked && !save.disabled,
+            doc.querySelector('#ShowRestartCard').checked + ' / ' + doc.querySelector('#ReplaceRestartButton').checked + ' / ' + save.disabled);
+        showAgain();
+        showAgain();
+        state.heldConfig[3]({});
+        await wait(10);
+        state.heldConfig[2](new Error('500'));
+        await wait(10);
+        check('shown again while the settings read is out, the first failing last: nothing said, Save stays on', shown.alerts.length === 0 && !save.disabled && errors.length === 0,
+            shown.alerts.join(' | ') + ' / ' + save.disabled);
     }
     {
         // Odd answers: missing lists, wrong types, names with markup.

@@ -95,6 +95,7 @@
             var timer = null;
             var searchTimer = null;
             var asking = 0; // the latest request: answers to older ones are dropped
+            var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var LEVELS = {
                 Fatal: '<span class="sciError">Fatal</span>',
@@ -284,13 +285,13 @@
                     // No list (its read failed): read it again, then go on from there.
                     if (followFrom == null) { load().then(follow, follow); return; }
                     if (began == null) { began = followFrom; }
-                    var mine = asking;
-                    ApiClient.getJSON(url(['after=' + followFrom])).then(function (r) {
-                        if (!visible || mine !== asking || !r) { return; }
+                    var mine = asking, from = followFrom;
+                    ApiClient.getJSON(url(['after=' + from])).then(function (r) {
+                        // Only onto the list it was asked from: two can be out (one slower than EVERY, a dropped answer scheduling the next).
+                        if (!visible || mine !== asking || from !== followFrom || !r) { return; }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
                         if (r.More) { return load(); }
-                        var from = followFrom;
                         var fresh = list(r.Entries);
                         var knew = {};
                         entries.forEach(function (e) { knew[e.Offset] = e; });
@@ -308,8 +309,10 @@
 
             // Dropped once a list was read since it was asked (back on the page, the files listed afresh): it may be older.
             function newDay(mine) {
+                var n = ++listing;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
-                    if (mine !== asking) { return; }
+                    if (mine !== asking || n < listed) { return; }
+                    listed = n;
                     var was = newestServerLog();
                     files = list(f);
                     if (newestServerLog() && newestServerLog() !== was && q('sciFile').value === was) {
@@ -320,12 +323,18 @@
                 }, function () { /* next time */ });
             }
 
+            // Shown, left and shown again while it is out: an answer older than a list read since is dropped (a new day's
+            // file may have begun between them), and so is its failure.
             function start(keep) {
+                var n = ++listing;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
+                    if (n < listed) { return; }
+                    listed = n;
                     files = list(f);
                     drawFiles(keep);
                     return load();
                 }, function () {
+                    if (n < listed) { return; }
                     nothing('<p class="sciError">Couldn\'t list the log files.</p>', '');
                 });
             }

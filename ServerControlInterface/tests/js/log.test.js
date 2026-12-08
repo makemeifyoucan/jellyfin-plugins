@@ -219,6 +219,47 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // Shown, left and shown again with the first files list slow and a new day's file begun between the two: the first's
+        // older list, answering last, isn't kept over the newer one.
+        const server = makeServer();
+        let held = 0;
+        server.hold = u => u.pathname.endsWith('/Log/Files') && !held++ ? 150 : 0;
+        const { w, doc, shown, errors, close } = await open(server);
+        const pageEl = doc.querySelector('#SciLogPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        server.files = [{ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' }].concat(server.files); // the held answer keeps the old list
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(200);
+        const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.value);
+        const newest = doc.querySelector('#sciFile').value;
+        doc.querySelector('#sciFile').value = today;
+        doc.querySelector('#sciFile').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('shown again while the first files list is out, answering last with the older list: the newer list kept (the earlier day\'s file not followable)', held > 0 &&
+            options[0] === tomorrow && newest === tomorrow && doc.querySelector('#sciFollow').disabled && shown.loading === 0 && errors.length === 0,
+            options.join(',') + ' / ' + newest + ' / ' + doc.querySelector('#sciFollow').disabled);
+        close();
+    }
+    {
+        // Two follow requests out at once (a filter changed while a slow one was out: its dropped answer schedules the next
+        // while the new list's is still out): the later answer isn't merged onto a list the other moved on, no entry twice.
+        const server = makeServer();
+        server.delay = u => u.searchParams.has('after') ? 150 : 0;
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await until(() => follows(server).length === 1);
+        doc.querySelector('#sciLevel').value = 'Warning';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(10);
+        server.log.push(entry(500, 'Error', 'New error'));
+        await wait(600);
+        const shownTexts = rows().map(r => r.querySelector('.sciMessage').textContent);
+        check('two follow requests out at once: the later one\'s answer not merged onto the list the other moved on (no entry twice)', follows(server).length >= 3 &&
+            shownTexts.join('|') === 'New error|Database is locked|Slow start' && errors.length === 0, follows(server).join(',') + ' / ' + shownTexts.join('|'));
+        close();
+    }
+    {
         // Following trims the list to the newest 2000: the dropped ones can still be reached.
         const server = makeServer();
         server.limit = 1999;

@@ -233,6 +233,23 @@ async function open(answers, opts = {}) {
         close();
     }
     {
+        // Stop sent for a session, then its Stop form opened again while that is out (its row still offers Stop), words
+        // typed in it: the first one's answer leaves the new form open.
+        const { w, doc, shown, errors, close } = await open(full, { ajaxDelay: 40 });
+        doc.querySelector('[data-stop="s1"]').click();
+        const first = doc.querySelector('[data-stopform="s1"]');
+        first.dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        doc.querySelector('[data-stop="s1"]').click();
+        const again = doc.querySelector('[data-stopform="s1"]');
+        check('stop: the same session\'s Stop form opened again while one is sent', !!again && again !== first && !again.querySelector('[type="submit"]').disabled);
+        again.querySelector('[data-stopmessage]').value = 'Bedtime';
+        await wait(70);
+        const form = doc.querySelector('[data-stopform="s1"]');
+        check('stop: the first one\'s answer leaves the same session\'s reopened form open, with its words', shown.ajax.length === 1 && shown.gets === 2 && form === again &&
+            form.querySelector('[data-stopmessage]').value === 'Bedtime' && errors.length === 0, shown.gets + ' / ' + (form && form.querySelector('[data-stopmessage]').value));
+        close();
+    }
+    {
         // A message sent, the next one typed while it is out: its answer leaves the new words in the box.
         const { w, doc, close } = await open(full, { ajaxAnswer: { Sent: 2 }, ajaxDelay: 40 });
         doc.querySelector('#sciMessageText').value = 'Restarting at 2';
