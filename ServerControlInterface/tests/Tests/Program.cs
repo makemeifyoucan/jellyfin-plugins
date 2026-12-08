@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Health;
@@ -292,6 +293,19 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "FFmpeg.Transcode-z.log", Kind = "ffmpeg", ModifiedUtc = t0.AddHours(2) },
     new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
+
+// ---------------- AtomicFile
+var atomicDir = Directory.CreateTempSubdirectory("sci-atomic-").FullName;
+var atomicPath = Path.Combine(atomicDir, "sub", "state.json");
+Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("one"));
+Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("two"));
+Directory.CreateDirectory(Path.Combine(atomicDir, "taken")); // a folder where the file would go: the move fails
+var atomicFailed = false;
+try { Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(Path.Combine(atomicDir, "taken"), Encoding.UTF8.GetBytes("x")); } catch (IOException) { atomicFailed = true; } catch (UnauthorizedAccessException) { atomicFailed = true; }
+Check("atomic file: written, its folder made, replaced; a failed move throws and leaves no temporary file",
+    File.ReadAllText(atomicPath) == "two" && atomicFailed && Directory.GetFiles(atomicDir, "*.tmp", SearchOption.AllDirectories).Length == 0,
+    string.Join(",", Directory.GetFiles(atomicDir, "*", SearchOption.AllDirectories)));
+Directory.Delete(atomicDir, true);
 
 await TwoCopies.Run(Check);
 

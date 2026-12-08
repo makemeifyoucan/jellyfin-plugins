@@ -51,7 +51,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
-    // Saves take turns, from serializing to the move, so the last one called is the one the file keeps.
+    // Saves in this copy take turns, from serializing to the move: none writes over another half-way. (Jellyfin sets
+    // Configuration before calling SaveConfiguration, outside this lock: two saves at the same moment can still end with
+    // the file holding one and memory the other, until the next save or start.)
     private readonly object _saveLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
@@ -206,12 +208,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 Serializer.Serialize(xml, config);
             }
 
-            // Written aside and moved over, as the plugin's other files are: a cut-off write leaves the old file whole.
-            // A name of its own, since another copy of the plugin (see the remarks) doesn't share this lock.
-            var temp = ConfigurationFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            File.WriteAllBytes(temp, buffer.ToArray());
-            File.Move(temp, ConfigurationFilePath, true);
+            AtomicFile.Write(ConfigurationFilePath, buffer.ToArray());
         }
     }
 

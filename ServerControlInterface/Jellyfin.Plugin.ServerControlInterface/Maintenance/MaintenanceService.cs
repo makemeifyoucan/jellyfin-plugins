@@ -110,6 +110,18 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     public void Dispose() => _timer?.Dispose();
 
+    // A tick queued as the server shuts down can find the timer disposed: it is stopped then anyway.
+    private void StopTimer()
+    {
+        try
+        {
+            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
     public bool IsFinishing(string? deviceId)
@@ -238,7 +250,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             if (Plugin.StandsAside)
             {
                 // Started before the copies could be told apart (see the remarks on Plugin): stop for good.
-                _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+                StopTimer();
                 return;
             }
 
@@ -319,10 +331,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     {
         try
         {
-            var temp = _path + ".tmp";
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.WriteAllText(temp, JsonSerializer.Serialize(_state, Json));
-            File.Move(temp, _path, true);
+            AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_state, Json));
         }
         catch (Exception ex)
         {

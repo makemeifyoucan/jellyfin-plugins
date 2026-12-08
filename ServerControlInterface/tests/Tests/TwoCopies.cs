@@ -64,6 +64,7 @@ static class TwoCopies
             }
 
             Temp.Clear();
+            Listed.Clear();
         }
     }
 
@@ -163,13 +164,16 @@ static class TwoCopies
         var copyD = new PluginCopy("SCI D").LoadPlugin(pluginDll);
         IPlugin? runningD = null;
         var managerD = Manager(() => runningD);
-        NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, new List<string>());
+        var linesD = new List<string>();
+        var pluginD = NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, linesD);
         var (late, _) = await Host(PathsIn(lateDir), managerD, copyD);
         runningD = pluginA; // another copy, known from now on
         await Task.Delay(1300); // past the restart service's first tick
         await late.StopAsync();
         await late.DisposeAsync();
         check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir).Length == 0, Files(lateDir));
+        check("copies: a copy missing from Jellyfin's plugin list names its assembly's version", linesD.Count == 1
+            && linesD[0].StartsWith("Warning: Server Control Interface " + pluginD.Version + " stands aside", StringComparison.Ordinal), string.Join(" | ", linesD));
 
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
         // new settings with its own serializer, which the file then has.

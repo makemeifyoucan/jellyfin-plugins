@@ -176,10 +176,7 @@ public sealed class RestartHistory
         {
             try
             {
-                var tmp = path + ".tmp";
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(tmp, JsonSerializer.Serialize(value, Json));
-                File.Move(tmp, path, true);
+                AtomicFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(value, Json));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
