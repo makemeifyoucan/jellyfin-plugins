@@ -580,6 +580,9 @@ server restart, an app's start counts from its next start (the app signs in just
     node tests/js/fixes.test.js
     node tools/live-start.js                    # with the live server running (README at the repository root)
 
+A warning fails the plugin's build, as it does every plugin's (the repository's `Directory.Build.targets`, top README);
+`-p:TreatWarningsAsErrors=false` on a plain `dotnet build` builds past one while you fix it.
+
 Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes
 60 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are
 on and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step
