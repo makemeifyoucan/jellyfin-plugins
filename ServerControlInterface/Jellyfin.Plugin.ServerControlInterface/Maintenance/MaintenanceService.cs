@@ -124,11 +124,12 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
-    public bool IsFinishing(string? deviceId)
+    /// <summary>Whether a request passes while maintenance mode is on: <see cref="MaintenanceRules.Passes"/>, with the devices finishing now.</summary>
+    public bool Passes(bool signedIn, bool privileged, string? deviceId)
     {
         lock (_lock)
         {
-            return MaintenanceRules.Passes(true, false, deviceId, _state.Finishing);
+            return MaintenanceRules.Passes(signedIn, privileged, deviceId, _state.Finishing);
         }
     }
 

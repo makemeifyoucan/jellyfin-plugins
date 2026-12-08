@@ -35,6 +35,10 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     private readonly ILogger<MaintenanceStartupFilter> _logger;
     private readonly ConcurrentDictionary<string, (DateTime At, Who? Who)> _who = new();
 
+    // Set once a sign-in is remembered, cleared with the cache: while maintenance is off, a request reads this flag
+    // rather than ask the cache whether it is empty (ConcurrentDictionary.IsEmpty takes every lock when it is).
+    private volatile bool _remembers;
+
     public MaintenanceStartupFilter(MaintenanceService maintenance, IServerConfigurationManager config, ILogger<MaintenanceStartupFilter> logger)
     {
         _maintenance = maintenance;
@@ -46,7 +50,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
     {
         return app =>
         {
-            app.UseWhen(_ => !Plugin.StandsAside, gate => gate.Use(CheckAsync)); // see the remarks on Plugin
+            app.Use((context, rest) => Plugin.StandsAside || !_maintenance.IsOn ? Off(context, rest) : CheckAsync(context, rest)); // see the remarks on Plugin
             next(app);
         };
     }
@@ -59,26 +63,27 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         return key.Replace("|", string.Empty, StringComparison.Ordinal).Length == 0 ? null : key;
     }
 
-    private async Task CheckAsync(HttpContext context, Func<Task> next)
+    // Off, the sign-ins remembered are forgotten: on again, each is looked up afresh.
+    private Task Off(HttpContext context, RequestDelegate rest)
     {
-        if (!_maintenance.IsOn)
+        if (_remembers)
         {
-            if (!_who.IsEmpty)
-            {
-                _who.Clear();
-            }
-
-            await next().ConfigureAwait(false);
-            return;
+            _remembers = false;
+            _who.Clear();
         }
 
+        return rest(context);
+    }
+
+    private async Task CheckAsync(HttpContext context, RequestDelegate rest)
+    {
         try
         {
             var request = context.Request;
             var path = MaintenanceRules.Relative((request.PathBase + request.Path).Value ?? "/", _config.GetNetworkConfiguration().BaseUrl);
             if (MaintenanceRules.AlwaysOpen(request.Method, path))
             {
-                await next().ConfigureAwait(false);
+                await rest(context).ConfigureAwait(false);
                 return;
             }
 
@@ -92,15 +97,15 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
                     return;
                 }
 
-                await next().ConfigureAwait(false);
+                await rest(context).ConfigureAwait(false);
                 return;
             }
 
             var key = TokenKey(request.Headers, request.Query);
             var who = key is null ? null : await WhoAsync(context, key).ConfigureAwait(false);
-            if (MaintenanceRules.Passes(who is not null, who?.Privileged == true, who?.DeviceId, Array.Empty<FinishingDevice>()) || _maintenance.IsFinishing(who?.DeviceId))
+            if (_maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId))
             {
-                await next().ConfigureAwait(false);
+                await rest(context).ConfigureAwait(false);
                 return;
             }
 
@@ -110,7 +115,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         {
             // Our own check failed: Jellyfin answers as it would without the plugin.
             _logger.LogError(ex, "Server Control Interface: maintenance check failed for {Path}", context.Request.Path);
-            await next().ConfigureAwait(false);
+            await rest(context).ConfigureAwait(false);
         }
     }
 
@@ -143,6 +148,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
         }
 
         _who[key] = (now, who);
+        _remembers = true;
         return who;
     }
 
