@@ -6774,9 +6774,13 @@
         // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms. Rows waiting for the page
         // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with Jellyfin's
         // own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second after on a
-        // phone). At most once per 50 ms too, in case something keeps taking them off again.
+        // phone). At most once per 50 ms too, in case something keeps taking them off again. A hidden page is checked
+        // as it shows (onShown), not at each change (Jellyfin's bar redraws each 700 ms while a book plays).
         var moQueued = false, placedAt = 0;
         var mo = new MutationObserver(function (records) {
+            if (document.hidden) {
+                return;
+            }
             var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
             if (waiting) {
                 placedAt = Date.now();
@@ -6788,18 +6792,7 @@
             moQueued = true;
             setTimeout(function () {
                 moQueued = false;
-                if (onLocation()) {
-                    onRoute();
-                }
-                if (shelfMisplaced()) {
-                    placeShelf();
-                }
-                if (cfg) {
-                    watchFavorites();
-                    detailButtons();
-                }
-                mobileStopButton();
-                updateBar();
+                pageChecks();
             }, 50);
         });
         mo.observe(document.body, { childList: true, subtree: true });
@@ -6813,6 +6806,23 @@
         if (!document.hidden) {
             secondTimer = setInterval(eachSecond, 1000);
         }
+    }
+
+    // What the page watcher checks after DOM changes, and as the page shows again: the plugin's pages for the route, the
+    // home rows' place, the Favorites tab and a book's buttons, the stop button and the now-playing bar.
+    function pageChecks() {
+        if (onLocation()) {
+            onRoute();
+        }
+        if (shelfMisplaced()) {
+            placeShelf();
+        }
+        if (cfg) {
+            watchFavorites();
+            detailButtons();
+        }
+        mobileStopButton();
+        updateBar();
     }
 
     // The 1 s timer runs only while the page shows (root CLAUDE.md, "Scripts every device loads"). As the page shows
@@ -6830,6 +6840,7 @@
         }
         secondTimer = setInterval(eachSecond, 1000);
         eachSecond();
+        pageChecks();
         if (cfg) {
             tickSoon();
             if (remote) {

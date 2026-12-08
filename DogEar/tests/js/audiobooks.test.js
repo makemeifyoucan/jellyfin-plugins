@@ -5,7 +5,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
+const { JSDOM, VirtualConsole } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
 
 const TICKS = 10000000;
@@ -151,11 +151,18 @@ const PROFILE = {
 };
 
 async function setup(hash, overrides) {
+    // jsdom's close() lets the document go before the page watcher (a MutationObserver) hears that close() emptied the
+    // body, so its check of document.hidden throws as each test closes its window: what a closed window reports isn't
+    // printed (closed, set by the close below). A browser never runs a page's observer without its document.
+    let closed = false;
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.sendTo(console, { omitJSDOMErrors: true });
+    virtualConsole.on('jsdomError', e => { if (!closed) { console.error(e.stack, e.detail); } });
     const dom = new JSDOM(`<!DOCTYPE html><html><head></head><body>
         <div class="page"><div class="homeSectionsContainer">${HOME_SLOTS}</div></div>
         <div class="page itemDetailPage"><div class="mainDetailButtons"><button class="btnPlay">Play</button></div></div>
         <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
-        </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
+        </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole });
     const w = dom.window;
     // The layout reads the plugin makes, counted in w.__layoutReads (root CLAUDE.md, "Scripts every device loads": none
     // on a page that isn't its own). jsdom lays nothing out: an element's offsetParent is its parent.
@@ -326,7 +333,7 @@ async function setup(hash, overrides) {
     // A test's last action can leave the page watcher's turn (a microtask) still to come: close after it, while the
     // window still has its globals, as a browser would have run it.
     const close = w.close.bind(w);
-    w.close = () => { Promise.resolve().then(close); };
+    w.close = () => { Promise.resolve().then(() => { closed = true; close(); }); };
     const t = { w, calls, handlers, doc: w.document, routes, media, pm, player, deps, hub: w.__dogearPlayer, pmOptions, itemFor, queueOf };
     w.__t = t;
     await wait(300);
@@ -1322,6 +1329,31 @@ function jellyfinBar(w, pm, player) {
         w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
         await waitFor(() => favorites > 0, 1500);
         check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites > 0, favorites);
+        w.close();
+    }
+
+    // ---------------- ... nor do DOM changes on a hidden page (Jellyfin's bar redrawn each 700 ms while a book plays, its
+    // home rebuilt): the page's checks wait until it shows, then run at once (the home rows back in place)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(600);
+        setHidden(doc, true);
+        let favorites = 0; // watchFavorites' lookup, one of the page's checks
+        const qsa = doc.querySelectorAll;
+        doc.querySelectorAll = function (sel) {
+            if (/favoritesTab/.test(sel)) {
+                favorites++;
+            }
+            return qsa.apply(this, arguments);
+        };
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = HOME_SLOTS; // Jellyfin rebuilds its home
+        await wait(300);
+        const hidden = { favorites, row: !!container.querySelector('.abp-shelf-cl') };
+        setHidden(doc, false);
+        await wait(20);
+        check('hidden page: DOM changes run none of the page\'s checks, which run as it shows (the home rows back)', hidden.favorites === 0 && !hidden.row && !!container.querySelector('.abp-shelf-cl'),
+            { hidden, shown: !!container.querySelector('.abp-shelf-cl') });
         w.close();
     }
 
