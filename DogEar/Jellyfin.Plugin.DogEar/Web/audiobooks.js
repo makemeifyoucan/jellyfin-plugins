@@ -18,7 +18,7 @@
  *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
  *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
- *              edit metadata · identify · combine or convert · Jellyfin's own detail pages
+ *              edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
  *   start-up   routing · sizes, styles and the stop button from the settings · live updates · start-up and boot
  */
 (function () {
