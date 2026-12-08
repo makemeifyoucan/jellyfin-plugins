@@ -3,9 +3,9 @@
        reported by the build, and any compiler or analyzer warning fails the compile itself, so no build, build.sh's
        or a plain dotnet build, leaves a compiled DLL with warnings for a later up-to-date build to pass over. The
        analyzer reports IDE0005 in a build only with the documentation file on; CS1591 (no XML comment on a public
-       member) stays off, and the file isn't copied beside the DLL. NuGet's audit warnings (NU1900-NU1904, a new
-       advisory on a package Jellyfin pulls in) and NU1905 stay warnings: they'd fail every build with nothing changed
-       here. Whether warnings are errors is part of the compile's inputs, so a build past them
+       member) stays off, and the file isn't copied beside the DLL. NuGet's restore warnings fail it too (NU1510, say),
+       but its audit warnings (NU1900-NU1904, a new advisory on a package Jellyfin pulls in) and NU1905 stay warnings:
+       they'd fail every build with nothing changed here. Whether warnings are errors is part of the compile's inputs, so a build past them
        (-p:TreatWarningsAsErrors=false) doesn't leave a compile a later build takes as up to date. A newer compiler can
        still add a warning (the SDK derives AnalysisLevel and WarningLevel from net10.0, but not every new warning
        waits for a level): build past it with -p:TreatWarningsAsErrors=false until it is fixed.
