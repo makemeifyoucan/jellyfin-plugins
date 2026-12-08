@@ -4162,13 +4162,9 @@
         };
         var wrapped = function (sliderValue) {
             var asked = sliderValue === undefined ? 0 : parseFloat(sliderValue); // as Jellyfin's: none is 0
-            var result, widen = false;
+            var result;
             if (fixing('subtitle-offset') || widened) {
-                try {
-                    widen = widenOffset(slider, asked);
-                } catch (e) {
-                    hookFailed('the subtitle offset', e); // Jellyfin's, as it is
-                }
+                var widen = attempt('the subtitle offset', widenOffset, [slider, asked]); // failing, Jellyfin's as it is
                 result = update.apply(this, arguments);
                 if (widen) {
                     stretched(asked);
@@ -5706,11 +5702,7 @@
         if (kept && result && typeof result.then === 'function') {
             result.then(function () {
                 setTimeout(function () {
-                    try {
-                        judgeSpeed(kept);
-                    } catch (e) {
-                        hookFailed('the playback speed', e); // as Jellyfin left it
-                    }
+                    attempt('the playback speed', judgeSpeed, [kept]); // failing, as Jellyfin left it
                 }, fixing('stream-speed') ? 0 : SPEED_LOOK);
             }, function () { /* failed: playbackManager retries it (a reload, which takes the kept speed) or stops */ });
         }
@@ -5778,11 +5770,9 @@
         }
         var changing = player.isChangingStream === true, before = stopsHeard;
         var result = dispatch();
-        try {
-            userStopped(player, changing, before, dispatch);
-        } catch (e) { // its own, not handOver's: userStopped dispatches again, and Jellyfin has had its 'stopped'
-            hookFailed('the event stopped', e); // stopped as Jellyfin left it
-        }
+        // Not handOver's: userStopped dispatches again, and Jellyfin has had its 'stopped'. Failing, stopped as Jellyfin
+        // left it.
+        attempt('the event stopped', userStopped, [player, changing, before, dispatch]);
         return result;
     }
 
@@ -6229,11 +6219,7 @@
             }
         }, NEXT_HOLD);
         return afterSettling(run, function () {
-            try {
-                stoppedInGap(g);
-            } catch (e) {
-                hookFailed('playbackManager\'s stop', e); // stopped as Jellyfin left it
-            }
+            attempt('playbackManager\'s stop', stoppedInGap, [g]); // failing, stopped as Jellyfin left it
         });
     }
 
