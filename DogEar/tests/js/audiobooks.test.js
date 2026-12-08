@@ -1322,7 +1322,7 @@ function jellyfinBar(w, pm, player) {
     {
         const config = refusingConfig(2);
         const { w, deps } = await setup('#/home', { __before: config.before });
-        await waitFor(() => config.asks === 2, 2500); // refused twice: the next wait is 4 s
+        await waitFor(() => config.asks === 2, 2500); // refused twice: the next wait is 2 s
         await wait(100);
         const before = config.asks;
         deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
@@ -1804,6 +1804,22 @@ function jellyfinBar(w, pm, player) {
         check('skip off: played to the end, book marked finished', finished(calls) === 1);
         check('skip off: played to the end, next book started', nextStarted(calls) === 1);
         check('skip off: banner closed', !upNextShown(doc));
+        w.close();
+    }
+
+    // ---------------- up next counting down on a hidden page (a locked phone): no look each second for its label, one as
+    // it shows
+    {
+        const { w, doc } = await credBook(28 * 60 - 6, null, null, null, t => !!upNextShown(t.doc)); // 6 s before the end credits
+        setHidden(doc, true);
+        await wait(1200); // a wake set while the page showed (at most a second away) runs
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        await wait(3000);
+        const hidden = looks;
+        setHidden(doc, false);
+        await wait(300);
+        check('up next counting down, the page hidden: no look in 3 s, one as it shows', hidden === 0 && looks > 0, hidden + ' ' + looks);
         w.close();
     }
     {
@@ -2925,6 +2941,50 @@ function jellyfinBar(w, pm, player) {
         pm.getPlayerInfo = function () { looks++; return getPlayerInfo.apply(this, arguments); };
         await wait(4100);
         check('cast: the device that controls, hidden: the device controlled looked at each 2 s (2 or 3 looks in 4 s)', looks >= 2 && looks <= 3, looks);
+        w.close();
+    }
+
+    // ---------------- ... a look at the device controlled that throws (another plugin's wrapper of jellyfin-web's
+    // playbackManager, say): looked at again a second later, shown or hidden, and the page shown again still catches up
+    {
+        const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        let looks = 0, fails = 1;
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () {
+            looks++;
+            if (fails-- > 0) {
+                throw new Error('a wrapper failed');
+            }
+            return getPlayerInfo.apply(this, arguments);
+        };
+        await wait(3100);
+        check('cast: the device that controls, a look at it that throws: looked at again each second after it', looks >= 3, looks);
+        setHidden(doc, true);
+        await wait(1100);
+        let playerLooks = 0; // each look at the player asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { playerLooks++; return undefined; }, configurable: true });
+        fails = 1;
+        setHidden(doc, false); // its look at the device throws
+        await wait(100);
+        check('cast: the device that controls, shown again, its look at the device throwing: the player still looked at', playerLooks > 0, playerLooks);
+        w.close();
+    }
+
+    // ---------------- ... the user signs out (Jellyfin keeps its choice of device): the device let go, not followed on
+    {
+        let signedIn = true;
+        const { w, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        w.ApiClient.accessToken = () => (signedIn ? 'token' : null);
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        signedIn = false;
+        await wait(1200);
+        const told = w.localStorage.getItem('abp.remote.sessB');
+        await wait(2500);
+        check('cast: the device that controls, signed out: it lets the device go, and no longer tells its other pages it controls it',
+            told === null && w.localStorage.getItem('abp.remote.sessB') === null, told + ' ' + w.localStorage.getItem('abp.remote.sessB'));
         w.close();
     }
 
@@ -5108,6 +5168,26 @@ function jellyfinBar(w, pm, player) {
         await wait(200);
         const next = timers.dueIn(at + 5 * 60000 - 1000, at + 5 * 60000 + 1000); // chapter 3, at 20:00
         check('a look that fails part way: the next chapter is still woken for', !!next);
+        w.close();
+    }
+    // ---------------- ... and with another device controlling this one: the pause it comes with still reaches that device
+    {
+        const subs = [];
+        const refusing = { updateMediaSession: info => { if (/#/.test(info.itemId)) { throw new Error('refused'); } }, hideMediaSession: () => {} };
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __before: d => { d.defaultView.NativeShell = refusing; } });
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        try {
+            w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+                artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, canSeek: true, isPaused: false });
+        } catch (e) { /* DogEar's write of the chapter, refused */ }
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        a.pause(); // the notification written again (paused): refused
+        await wait(300);
+        const r = castSent(calls, 'sessA').slice(n);
+        check('a look that fails part way, another device controlling this one: the pause still reported to it', r.length > 0 && r[r.length - 1].paused === true, JSON.stringify(r));
         w.close();
     }
 

@@ -203,6 +203,12 @@
         return window.ApiClient;
     }
 
+    // Jellyfin's sign out keeps its ApiClient, with no user and no token.
+    function signedIn() {
+        var c = client();
+        return !!(c && c.getCurrentUserId && c.getCurrentUserId() && c.accessToken && c.accessToken());
+    }
+
     function imageUrl(book, height) {
         return book && book.ImageItemId ? itemImageUrl(book.ImageItemId, book.ImageTag, height || 300, height || 300) : null;
     }
@@ -487,16 +493,14 @@
 
     // ---- looking at the player
 
-    // Reads the live player state (see "when to look at the player" below), then sets when to look again: whatever
-    // fails on the way (its error still reported), the next moment that matters is woken for.
+    // Reads the live player state (see "when to look at the player" below), then sets when to look again. Each step runs
+    // whatever the one before it threw (its error still reported): a write to the lock screen the Android app refuses
+    // still lets remotes watching hear of the change, and the next moment that matters is still woken for.
     function tick() {
-        try {
-            look();
-            syncMediaControls();
-            reportToWatchers();
-        } finally {
-            scheduleWake();
-        }
+        safely('look', look);
+        safely('lock screen', syncMediaControls);
+        safely('remotes watching', reportToWatchers);
+        scheduleWake();
     }
 
     // Reads the live player state; loads the book when a new file shows up.
@@ -818,8 +822,8 @@
             marks.push(m.finish);
             if (autoNext(d)) {
                 marks.push(m.upNext, m.reset);
-                if (upNextShown()) {
-                    at.push(now + 1000);
+                if (!document.hidden && upNextShown()) {
+                    at.push(now + 1000); // its countdown's next second
                 }
             }
             marks.forEach(function (m) {
@@ -2860,18 +2864,27 @@
     // Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there, keeps its position by
     // Jellyfin's session data, moves the shown position on, and keeps a credits pick by it. While it controls a device it
     // runs on a timer of its own: each second on a shown page (the time shown moves on), each 2 s on a hidden one, which
-    // still tells this browser's other pages each time that it controls that device (fromRemote there allows 5 s).
+    // still tells this browser's other pages each time that it controls that device (fromRemote there allows 5 s); a run
+    // that throws doesn't end it. Signed out (Jellyfin keeps its choice of device then), it lets the device go.
     function watchRemote() {
         clearTimeout(remoteTimer);
         remoteTimer = null;
-        var p = remotePlayer(), now = Date.now();
+        try {
+            followRemote();
+        } finally {
+            clearTimeout(remoteTimer); // set by a run within this one
+            remoteTimer = remote ? setTimeout(watchRemote, document.hidden ? 2000 : 1000) : null;
+        }
+    }
+
+    function followRemote() {
+        var p = signedIn() ? remotePlayer() : null, now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
             leaveRemote();
         }
         if (!p) {
             return;
         }
-        remoteTimer = setTimeout(watchRemote, document.hidden ? 2000 : 1000);
         if (!remote) {
             remote = { id: p.id, name: p.name, tab: null, last: null, got: 0, sleepAt: 0, helloDue: now, helloFor: null, asked: null,
                 session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0, storedAt: 0 };
@@ -6621,11 +6634,10 @@
     }
 
     function start() {
-        var c = client();
-        if (!c || !c.getCurrentUserId || !c.getCurrentUserId() || !c.accessToken || !c.accessToken()) {
+        if (!signedIn()) {
             return false;
         }
-        var uid = normId(c.getCurrentUserId());
+        var uid = normId(client().getCurrentUserId());
         if (knownUser && knownUser !== uid) {
             forgetUser();
         }
@@ -6848,9 +6860,9 @@
         secondTimer = setInterval(eachSecond, 1000);
         pageWatcher.observe(document.body, { childList: true, subtree: true });
         if (cfg && remote) {
-            watchRemote(); // eachSecond looks for a device only while none is controlled from here
+            safely('remote', watchRemote); // eachSecond looks for a device only while none is controlled from here
         }
-        eachSecond();
+        safely('each second', eachSecond);
         pageChecks();
         if (cfg) {
             tickSoon();
