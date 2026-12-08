@@ -543,8 +543,9 @@
 
     // Steps into obj[name], a method (usually a prototype's): the method runs as asked, then after(self, args, result),
     // whose failure the caller never sees; an answer from after other than undefined is returned in place of the
-    // method's. mark: as chainMethod's. Whether obj has that method.
-    function afterMethod(obj, name, mark, after) {
+    // method's. mark: as chainMethod's; what: how a failure of after is listed (name if not given). Whether obj has that
+    // method.
+    function afterMethod(obj, name, mark, after, what) {
         return chainMethod(obj, name, function (method) {
             return function () {
                 var result = method.apply(this, arguments);
@@ -554,7 +555,7 @@
                         return answer;
                     }
                 } catch (e) {
-                    hookFailed(name, e); // as the method answered
+                    hookFailed(what || name, e); // as the method answered
                 }
                 return result;
             };
@@ -562,14 +563,14 @@
     }
 
     // Steps into obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the method
-    // as asked, whose answer is the call's. Whether obj has that method.
-    function beforeMethod(obj, name, before) {
+    // as asked, whose answer is the call's. what: as afterMethod's. Whether obj has that method.
+    function beforeMethod(obj, name, before, what) {
         return chainMethod(obj, name, function (method) {
             return function () {
                 try { // as afterMethod's
                     before(this, arguments);
                 } catch (e) {
-                    hookFailed(name, e); // the method runs all the same
+                    hookFailed(what || name, e); // the method runs all the same
                 }
                 return method.apply(this, arguments);
             };
@@ -2209,7 +2210,7 @@
             if (storage === window.localStorage) {
                 bitrateSaved(args[0], args[1]);
             }
-        });
+        }, 'Storage.setItem');
     }
 
     FIXES['bitrate-cap'] = function () {
@@ -2530,7 +2531,7 @@
     function hookMediaPlay() {
         afterMethod(window.HTMLMediaElement && window.HTMLMediaElement.prototype, 'play', null, function (media, args, result) {
             watchPlay(media, result);
-        });
+        }, 'HTMLMediaElement.play');
     }
 
     FIXES['app-autoplay'] = function () {
@@ -2593,7 +2594,9 @@
                     if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
                         try {
                             return appPlayerBitrate(settings, !!inNetwork, answer);
-                        } catch (e) { /* as Jellyfin answered */ }
+                        } catch (e) {
+                            hookFailed('the app player\'s bitrate', e); // as Jellyfin answered
+                        }
                     }
                     return answer;
                 };
@@ -2963,7 +2966,9 @@
             } else if (situation) {
                 evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
-        } catch (e) { /* stay */ }
+        } catch (e) {
+            hookFailed('the event playbackstop', e); // stay
+        }
     }
 
     FIXES['nowplaying-stop'] = function () {
@@ -3580,7 +3585,7 @@
             if (isSubtitleKey(args[0]) && storage === window.localStorage) {
                 return subtitleStylingRead(value);
             }
-        });
+        }, 'Storage.getItem');
     }
 
     FIXES['native-subtitles'] = function () {
@@ -4161,7 +4166,9 @@
             if (fixing('subtitle-offset') || widened) {
                 try {
                     widen = widenOffset(slider, asked);
-                } catch (e) { /* Jellyfin's, as it is */ }
+                } catch (e) {
+                    hookFailed('the subtitle offset', e); // Jellyfin's, as it is
+                }
                 result = update.apply(this, arguments);
                 if (widen) {
                     stretched(asked);
@@ -4180,7 +4187,9 @@
                     result = update.apply(this, arguments);
                     stretched(asked);
                 }
-            } catch (e) { /* as Jellyfin left it */ }
+            } catch (e) {
+                hookFailed('the subtitle offset', e); // as Jellyfin left it
+            }
             return result;
         };
         wrapped.__wcfOffset = true;
@@ -5689,7 +5698,9 @@
         var kept = null;
         try {
             kept = isReload(streamInfo) ? speedToKeep(player) : null;
-        } catch (e) { /* kept nothing */ }
+        } catch (e) {
+            hookFailed('the playback speed', e); // kept nothing
+        }
         speedKept = kept;
         var result = play();
         if (kept && result && typeof result.then === 'function') {
@@ -5697,7 +5708,9 @@
                 setTimeout(function () {
                     try {
                         judgeSpeed(kept);
-                    } catch (e) { /* as Jellyfin left it */ }
+                    } catch (e) {
+                        hookFailed('the playback speed', e); // as Jellyfin left it
+                    }
                 }, fixing('stream-speed') ? 0 : SPEED_LOOK);
             }, function () { /* failed: playbackManager retries it (a reload, which takes the kept speed) or stops */ });
         }
@@ -5767,7 +5780,9 @@
         var result = dispatch();
         try {
             userStopped(player, changing, before, dispatch);
-        } catch (e) { /* stopped as Jellyfin left it */ }
+        } catch (e) { // its own, not handOver's: userStopped dispatches again, and Jellyfin has had its 'stopped'
+            hookFailed('the event stopped', e); // stopped as Jellyfin left it
+        }
         return result;
     }
 
@@ -6216,7 +6231,9 @@
         return afterSettling(run, function () {
             try {
                 stoppedInGap(g);
-            } catch (e) { /* stopped as Jellyfin left it */ }
+            } catch (e) {
+                hookFailed('playbackManager\'s stop', e); // stopped as Jellyfin left it
+            }
         });
     }
 
@@ -6488,7 +6505,7 @@
                 held.picked = true;
             }
             beginMove(pm);
-        });
+        }, 'playbackManager.play');
         // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
         // gap that end opened: part of it.
         ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
@@ -6703,7 +6720,9 @@
                         }
                     }).catch(noop);
                 }
-            } catch (e) { /* as Jellyfin left it */ }
+            } catch (e) {
+                hookFailed('the audio player\'s stop', e); // as Jellyfin left it
+            }
             return result;
         }, stop);
     }
@@ -6799,7 +6818,9 @@
                 if (chosen) {
                     applied('still-watching', 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin));
                 }
-            } catch (e) { /* as Jellyfin has it */ }
+            } catch (e) {
+                hookFailed('Still Watching', e); // as Jellyfin has it
+            }
             return chosen ? intercept.call(this, copyOf(options, { isFirstItem: true })) : intercept.apply(this, arguments);
         };
         wrapped.__wcfStillWatching = true;
@@ -7036,12 +7057,14 @@
         }
         window.WebSocket = new Proxy(WS, {
             construct: function (target, args, newTarget) {
+                var asked = null;
                 try {
-                    var url = args.length ? languageSocket(String(args[0])) : null;
-                    if (url) {
-                        args = [url].concat(Array.prototype.slice.call(args, 1));
-                    }
-                } catch (e) { /* opened as asked */ }
+                    asked = args.length ? String(args[0]) : null; // as WebSocket itself reads it
+                } catch (e) { /* the caller's: WebSocket fails on it the same way */ }
+                var url = asked === null ? null : attempt('a socket opening', languageSocket, [asked]); // failing, opened as asked
+                if (url) {
+                    args = [url].concat(Array.prototype.slice.call(args, 1));
+                }
                 return Reflect.construct(target, args, newTarget);
             }
         });

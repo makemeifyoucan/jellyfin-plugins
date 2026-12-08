@@ -2853,6 +2853,17 @@ async function speedChanges(fixes, opts = {}) {
         await ok.start(ok.video);
         check('0.15 app-autoplay watch: a start that plays sends nothing', ok.posts.length === 0);
     });
+    test('app-autoplay', async check => {
+        // The fix's step after play() failing (here the app's userActivation unreadable): play() answers as the element
+        // did, nothing thrown, the failure listed under the method it steps into, not a bare 'play'.
+        const a = await autoplay(['app-autoplay']);
+        Object.defineProperty(a.w.navigator, 'userActivation', { get: () => { throw new Error('no activation'); }, configurable: true });
+        let threw = null, answer = null;
+        try { answer = a.video.play(); } catch (e) { threw = e; }
+        const outcome = answer && typeof answer.then === 'function' ? await answer.then(() => 'played', e => e.name) : String(answer);
+        const failed = a.w.__webClientFixes.failed;
+        check('app-autoplay: the fix failing after play(): the element\'s own answer (refused), nothing thrown, listed as HTMLMediaElement.play\'s', !threw && outcome === 'NotAllowedError' && failed.includes('could not hook HTMLMediaElement.play: no activation'), threw + ' ' + outcome + ' ' + failed.join(' | '));
+    });
 
     // ================================================================ app-bitrate (jellyfin-android #2227)
     // jellyfin-web's appSettings (appSettings.js), and the app's ExoPlayerPlugin.js play(), which reads both bitrates and
@@ -2919,6 +2930,16 @@ async function speedChanges(fixes, opts = {}) {
     test('app-bitrate', async check => {
         const browser = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' }, { app: false });
         check('0.15 app-bitrate: not the Android app: nothing hooked', browser.exo.play === browser.play);
+    });
+    test('app-bitrate', async check => {
+        // The fix failing as it judges a bitrate (here appSettings' enableAutomaticBitrateDetection failing): the app's
+        // player handed Jellyfin's answers, nothing thrown into its play, the failure listed.
+        const b = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' });
+        b.settings.enableAutomaticBitrateDetection = () => { throw new Error('no setting'); };
+        let threw = null, h = null;
+        try { h = await b.run(); } catch (e) { threw = e; }
+        const failed = b.w.__webClientFixes.failed;
+        check('app-bitrate: the fix failing on a bitrate: the player handed Jellyfin\'s answers (1.5 Mbps away, 80 at home), nothing thrown, the failure listed', !threw && h && h.remote === 1500000 && h.local === 80000000 && b.count() === 0 && failed.includes('could not hook the app player\'s bitrate: no setting'), threw + ' ' + JSON.stringify(h) + ' ' + failed.join(' | '));
     });
 
     // ================================================================ cast-rejoin (jellyfin-android #459)
@@ -3325,6 +3346,19 @@ async function speedChanges(fixes, opts = {}) {
         w.Events.on(pm, 'playbackstop', () => { throw new Error('a listener failed'); });
         w.Events.trigger(pm, 'playbackstop', [{ player: {}, state: {}, nextItem: { Id: 'song2' }, nextMediaType: 'Audio' }]);
         check('bug hunt: nowplaying-stop stays on Now Playing when something plays next (stop info nextMediaType)', backs === 0);
+    });
+    test('nowplaying-stop', async check => {
+        // The fix failing once the listeners have run (here the router's back, as it closes Now Playing): every listener
+        // ran once, nothing thrown into the code that fired the stop, the failure listed.
+        const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
+        s.w.Emby.Page.back = () => { throw new Error('no history'); };
+        const player = {}, ran = [];
+        s.events.on(player, 'playbackstop', () => ran.push('bar'));
+        s.events.on(player, 'playbackstop', () => { ran.push('nowplaying'); throw new Error('x'); });
+        s.events.on(player, 'playbackstop', () => ran.push('after'));
+        const threw = throws(() => s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stop: the fix failing after the listeners ran (closing Now Playing): each listener ran once, nothing thrown, the failure listed', !threw && ran.join() === 'bar,nowplaying,after' && failed.includes('could not hook the event playbackstop: no history'), threw + ' ' + ran.join() + ' ' + failed.join(' | '));
     });
 
     // Checking and watching
@@ -5618,6 +5652,19 @@ async function speedChanges(fixes, opts = {}) {
         s.type('45');
         check('offset watch: Jellyfin\'s slider keeping 45: nothing told, still watching', s.posts.length === 0 && modeOf(s.w, 'subtitle-offset') === 'watch' && s.offsets.join() === '45' && !appliedCount(s.w, 'subtitle-offset'));
     });
+    test('subtitle-offset', async check => {
+        // The fix failing on the slider (here its min, or its step, unreadable once Jellyfin has given it its
+        // updateOffset): before Jellyfin's updateOffset (fixing) or after it (checking), the offset as Jellyfin sets it
+        // (30), nothing thrown, the failure listed.
+        const [fix, look] = await Promise.all([offsetSetup(['subtitle-offset']), offsetSetup('f=&c=subtitle-offset')]);
+        Object.defineProperty(fix.ui.slider, 'min', { get: () => { throw new Error('no min'); }, configurable: true });
+        Object.defineProperty(look.ui.slider, 'step', { get: () => { throw new Error('no step'); }, configurable: true });
+        const run = s => { try { s.ui.slider.updateOffset(45); return null; } catch (e) { return e; } };
+        const threw = [run(fix), run(look)];
+        const failedOf = s => s.w.__webClientFixes.failed;
+        check('offset: the fix failing before Jellyfin\'s updateOffset: Jellyfin\'s 30, nothing thrown, the failure listed', !threw[0] && fix.offsets.join() === '30' && failedOf(fix).includes('could not hook the subtitle offset: no min'), threw[0] + ' ' + fix.offsets.join() + ' ' + failedOf(fix).join(' | '));
+        check('offset check: the fix failing after Jellyfin\'s updateOffset: Jellyfin\'s 30, nothing thrown or reported, the failure listed', !threw[1] && look.offsets.join() === '30' && !checks(look.posts).length && failedOf(look).includes('could not hook the subtitle offset: no step'), threw[1] + ' ' + look.offsets.join() + ' ' + failedOf(look).join(' | '));
+    });
 
     // ================================================================ dashboard-pages (#8190)
     // A browser XMLHttpRequest (responseText a getter on the prototype), read the way axios reads it
@@ -7399,6 +7446,21 @@ async function speedChanges(fixes, opts = {}) {
         await wait(20);
         check('stream-speed: jellyfin-web\'s internals differing: Jellyfin\'s play and listeners run as they are, nothing set', none.player.play === none.ownPlay && heard === 1 && failing.player.play !== failing.ownPlay && answer === undefined && noPromise.player.loads.length === 1 && runs.every(t => !t.player.sets.length));
     });
+    test('stream-speed', async check => {
+        // The fix failing on the player's speed: before the reload (getPlaybackRate failing), or once it plays (failing
+        // only then): the reload plays as Jellyfin leaves it (1x), Jellyfin's play answering its own promise, nothing
+        // thrown, the failure listed.
+        const rate = function () { if (this.broken) { throw new Error('no element'); } return this.elem ? this.elem.playbackRate : null; };
+        const [before, after] = await Promise.all([speedChanges(['stream-speed'], { player: { getPlaybackRate: rate, broken: true } }), speedChanges(['stream-speed'], { player: { getPlaybackRate: rate } })]);
+        const reload = t => { try { return { answer: t.reload() }; } catch (e) { return { threw: e }; } };
+        const r = [reload(before), reload(after)];
+        after.player.broken = true; // the speed kept, unreadable by the time the reload plays
+        await before.plays();
+        await after.plays();
+        const failedOf = t => t.w.__webClientFixes.failed;
+        check('stream-speed: the fix failing on the speed before the reload or once it plays: 1x as Jellyfin leaves it, Jellyfin\'s promise answered, nothing thrown, the failure listed', [before, after].every((t, i) => !r[i].threw && r[i].answer === t.player.all[0].promise && t.video.playbackRate === 1 && !t.player.sets.length && failedOf(t).includes('could not hook the playback speed: no element')),
+            [before, after].map((t, i) => r[i].threw + ' ' + t.video.playbackRate + ' ' + t.player.sets.join() + ' ' + failedOf(t).join(' | ')).join(' || '));
+    });
 
     // ================================================================ stream-stop (not reported)
     // playbackManager 12.4 as far as a stop during a stream change goes, keeping its data for a player on the player itself
@@ -7560,6 +7622,19 @@ async function speedChanges(fixes, opts = {}) {
         await wait(20);
         const failed = t.w.__webClientFixes.failed;
         check('stream-stop: the player failing to be torn down after the stop: no error for Jellyfin, the failure listed', t.pm.errors === 0 && failed.includes('could not hook a player\'s play: no destroy'), t.pm.errors + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // The fix failing as it judges the user's 'stopped' (here the player's mark for a reload unreadable), Jellyfin
+        // having had it: the stop as Jellyfin left it (set aside: no playbackstop, the flag still set, the queue kept),
+        // nothing thrown into the stop, the failure listed.
+        const t = await streamStops(['stream-stop']);
+        await t.change();
+        await t.info();
+        Object.defineProperty(t.player, '__wcfReload', { get: () => { throw new Error('no reload'); }, set: () => {}, configurable: true });
+        let threw = null;
+        try { await t.stop(); } catch (e) { threw = e; }
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: the fix failing on the user\'s \'stopped\': set aside as Jellyfin left it, nothing thrown, the failure listed', !threw && t.pm.stops === 0 && t.player.isChangingStream === true && t.pm.queue.length === 1 && !appliedCount(t.w, 'stream-stop') && failed.includes('could not hook the event stopped: no reload'), threw + ' ' + t.pm.stops + ' ' + t.player.isChangingStream + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
         // Stop while the change's play loads its new stream: the load the stop empties resolves (a plain source), or
@@ -8253,6 +8328,20 @@ async function speedChanges(fixes, opts = {}) {
         check('next-stop: off: the Stop lost, the next song plays and the queue stays (the bug the fix is for)', off.pm.starts.join() === 'song1,song2' && off.pm._currentPlayer === off.audio && off.pm.queue.length === 2 && !off.pm.stops, nextStopDetail(off));
     });
     test('next-stop', async check => {
+        // The fix failing as it carries out a Stop Jellyfin set aside (here the audio player refusing, once, to have its
+        // stream let go): the stop as Jellyfin left it (no playbackstop, the queue kept), playbackManager.stop's answer
+        // Jellyfin's, nothing thrown, the failure listed.
+        const t = await nextStops('f=next-stop', 'audio');
+        await t.ends();
+        let stream = t.audio.streamInfo, refuse = true;
+        Object.defineProperty(t.audio, 'streamInfo', { get: () => stream, set: v => { if (v === null && refuse) { refuse = false; throw new Error('stream held'); } stream = v; }, configurable: true });
+        let threw = null;
+        try { await t.stop(); await t.stopAnswer; } catch (e) { threw = e; }
+        await wait(10);
+        const failed = t.w.__webClientFixes.failed;
+        check('next-stop: the fix failing as it carries out the Stop: as Jellyfin left it, its answer passed on, nothing thrown, the failure listed', !threw && typeof (t.stopAnswer && t.stopAnswer.then) === 'function' && !t.pm.stops && t.pm.queue.length === 2 && !appliedCount(t.w, 'next-stop') && failed.includes('could not hook playbackManager\'s stop: stream held'), threw + ' ' + nextStopDetail(t) + ' ' + failed.join(' | '));
+    });
+    test('next-stop', async check => {
         // Stop once the next item is being fetched (onPlaybackChanging done): two songs, a film then a song (the video player
         // torn down, holding nothing), and two episodes (the video player fires 'stopped' empty, so Jellyfin stops, but the
         // episode's play comes after). The fix carries out the stop where Jellyfin didn't, and the next item's play isn't
@@ -8751,6 +8840,24 @@ async function speedChanges(fixes, opts = {}) {
         check('audio-fade: the player\'s stop wrapped (its own runs inside), its play left as Jellyfin\'s', t.player.stop !== t.ownStop && t.player.play === t.ownPlay);
     });
     test('audio-fade', async check => {
+        // The fix failing after Jellyfin's stop (here the player refusing to have its flag cleared as the fix ends the
+        // cut fade): the stop as Jellyfin left it (reported at 30 s, the flag still set, the volume where the fade was
+        // cut), its answer Jellyfin's, nothing thrown, the failure listed.
+        const t = await audioFades(['audio-fade']);
+        let fading = false, held = false;
+        Object.defineProperty(t.player, '_isFadingOut', { get: () => fading, set: v => { if (held && !v) { throw new Error('flag held'); } fading = v; }, configurable: true });
+        await t.plays('song1');
+        t.ticks(30);
+        t.player.stop(true, true);
+        await wait(t.STEP * 2 + t.STEP / 2);
+        held = true;
+        let threw = null, answer = null;
+        try { answer = t.player.stop(false); } catch (e) { threw = e; }
+        held = false;
+        const elem = t.player._mediaElement, failed = t.w.__webClientFixes.failed;
+        check('audio-fade: the fix failing after Jellyfin\'s stop: as Jellyfin left it, its answer passed on, nothing thrown, the failure listed', !threw && typeof (answer && answer.then) === 'function' && t.player.reports.join() === '30' && t.player._isFadingOut === true && elem.volume < 1 && !appliedCount(t.w, 'audio-fade') && failed.includes('could not hook the audio player\'s stop: flag held'), threw + ' ' + t.player.reports.join() + ' ' + t.player._isFadingOut + ' ' + elem.volume + ' ' + failed.join(' | '));
+    });
+    test('audio-fade', async check => {
         const t = await audioFades([]);
         await t.plays('song1');
         t.ticks(30);
@@ -9094,6 +9201,19 @@ async function speedChanges(fixes, opts = {}) {
         await noUser.playOn();
         check('0.18.2 still-watching: playbackManager not found: the user\'s Next left to Jellyfin (asked), nothing counted', unseen.asked.join() === 'e4' && unseen.count() === 0, unseen.heard.join());
         check('0.18.2 still-watching: no user at a stop: the episode playing on still plays and is still asked about', noUser.played.join() === 'e1,e2,e3,e4' && noUser.asked.join() === 'e4' && noUser.count() === 0, noUser.heard.join());
+    });
+    test('still-watching', async check => {
+        // The fix failing as it judges a play (here the episode's Type failing the first time it is read, the fix's
+        // read): the plugin hears the play as Jellyfin sends it (no first item) and asks, as Jellyfin has it, nothing
+        // thrown, the failure listed.
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        let reads = 0;
+        const item = { Id: 'e9', MediaType: 'Video', get Type() { if (!reads++) { throw new Error('no type'); } return 'Episode'; } };
+        let threw = null;
+        try { await sw.plugin.intercept({ isFirstItem: false, item }); } catch (e) { threw = e; }
+        const failed = sw.w.__webClientFixes.failed;
+        check('still-watching: the fix failing on a play: the plugin hears it as Jellyfin sends it and asks, nothing thrown, the failure listed', !threw && sw.heard.slice(-1)[0] === 'e9' && sw.asked.join() === 'e9' && sw.count() === 0 && failed.includes('could not hook Still Watching: no type'), threw + ' ' + sw.heard.join() + ' ' + failed.join(' | '));
     });
     test('still-watching', async check => {
         // Off: the bug, left as Jellyfin has it. Checking and watching (modes the server never sends it in: not checked):
@@ -9516,6 +9636,21 @@ async function speedChanges(fixes, opts = {}) {
         await wait(20);
         const failed = p.w.__webClientFixes.failed;
         check('ui-language: a fix failing on a fetch or on its answer: the requests still sent and answered, each failure listed and nothing else', sent === 'answered' && p.requests.length === 3 && failed.join(' | ') === 'could not hook a fetch: no href | could not hook a request\'s answer: no client', sent + ' ' + p.requests.length + ' ' + failed.join(' | '));
+    });
+    test('ui-language', async check => {
+        // A socket opened with an address that can't be read as text: the caller's error, not the fix's (the browser's
+        // WebSocket gets it as given, and fails on it the same way): nothing listed. Then the fix failing on a socket
+        // (here the browser's languages unreadable): the socket opened as asked, nothing thrown, the failure listed.
+        const p = await uiPage(['ui-language']);
+        const odd = { toString() { throw new Error('no address'); } };
+        let oddThrew = null;
+        try { new p.w.WebSocket(odd); } catch (e) { oddThrew = e; }
+        const failed = p.w.__webClientFixes.failed;
+        check('ui-language: a socket address that can\'t be read: handed to the browser\'s WebSocket as given, nothing listed', !oddThrew && p.sockets.length === 1 && p.sockets[0].url === odd && !failed.length, oddThrew + ' ' + p.sockets.length + ' ' + failed.join(' | '));
+        Object.defineProperty(p.w.navigator, 'languages', { get: () => { throw new Error('no languages'); }, configurable: true });
+        let threw = null;
+        try { p.sdkSocket(); } catch (e) { threw = e; }
+        check('ui-language: the fix failing on a socket: opened as asked, nothing thrown, the failure listed', !threw && p.sockets.length === 2 && p.sockets[1].url === 'ws://srv/socket?ApiKey=token' && failed.join(' | ') === 'could not hook a socket opening: no languages', threw + ' ' + p.sockets.map(x => String(x.url === odd ? 'odd' : x.url)).join() + ' ' + failed.join(' | '));
     });
 
     // ================================================================ movie-posters (jellyfin-web #8485)
