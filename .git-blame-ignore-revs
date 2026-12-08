@@ -1,8 +1,8 @@
 # Commits that only moved code, rewrapped comments or removed unused usings: `git blame` and GitHub skip them and show
 # who wrote each line before it moved. Locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
 # That follows lines moved within a file; for a file split off from another, add -C -C (git blame -C -C <file>).
-# Add only commits proven to change nothing else (DogEar: DogEar/tools/check-moves.sh <commit>^ <commit>), each with
-# its plugin and subject above it.
+# Add only commits proven to change nothing else (tools/check-moves.sh --plugin <Folder> <commit>^ <commit>, with
+# nothing left not checked, or the files read named), each with its plugin and subject above it.
 
 # DogEar: reorganize the server code by concern
 47325ad63988a87dc0d857b050e002abafe76a2b

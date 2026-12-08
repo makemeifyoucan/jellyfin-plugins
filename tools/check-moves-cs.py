@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Checks that DogEar's C# changed only in where code sits, comments, usings and layout between two versions:
+"""Checks that a plugin's C# changed only in where code sits, comments, usings and layout between two versions:
 
-    python3 DogEar/tools/check-moves-cs.py <base> [<head>]      (no <head>: the working tree)
+    python3 tools/check-moves-cs.py --plugin <Folder> <base> [<head>]      (no <head>: the working tree)
+
+The plugin's C# is the folder of <Folder>/Jellyfin.Plugin.*/*.csproj (its tests' C# isn't checked).
 
 1. The same members, each compared whole: a member's attributes, signature and body are one block of lines, so a member
    can move (within its type, or to another file of a partial type) but nothing inside it can, not even the order of
@@ -22,8 +24,8 @@ check.
 """
 import collections, pathlib, re, subprocess, sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-SRC = 'DogEar/Jellyfin.Plugin.DogEar'
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SRC = ''   # the plugin's source folder, from --plugin
 
 TYPE = re.compile(r'^(?:\[.*\]\s*)?(?:(?:public|internal|private|protected|file|sealed|static|abstract|readonly|partial'
                   r'|unsafe|new|ref)\s+)*(class|record\s+struct|record|struct|interface|enum)\s+(\w+)')
@@ -183,11 +185,26 @@ def names_in(init, name, type_name):
     return False
 
 
+def source_folder(plugin):
+    """The folder of the plugin's project, relative to the repository, or None when there isn't exactly one."""
+    projects = list((ROOT / plugin.rstrip('/')).glob('Jellyfin.Plugin.*/*.csproj'))
+    return str(projects[0].parent.relative_to(ROOT)) if len(projects) == 1 else None
+
+
 def main():
-    if len(sys.argv) not in (2, 3):
+    global SRC
+    args = sys.argv[1:]
+    if args[:1] == ['--plugin'] and len(args) >= 2:
+        args = [f'--plugin={args[1]}'] + args[2:]
+    if not args or not args[0].startswith('--plugin=') or len(args) not in (2, 3):
         print(__doc__, file=sys.stderr)
         return 2
-    base, head = sys.argv[1], (sys.argv[2] if len(sys.argv) == 3 else None)
+    plugin = args[0][len('--plugin='):]
+    SRC = source_folder(plugin)
+    if SRC is None:
+        print(f'check-moves-cs.py: no single plugin project in {plugin}/Jellyfin.Plugin.*/', file=sys.stderr)
+        return 2
+    base, head = args[1], (args[2] if len(args) == 3 else None)
     try:
         a, b = scan(sources(base)), scan(sources(head))
     except subprocess.CalledProcessError as e:
@@ -263,7 +280,7 @@ def main():
                               'static not set yet)')
 
     count = lambda s: sum(len(v) for t in s.values() for v in t.values())
-    print(('DIFFERENT' if problems else 'OK') + f': C# ({sum(sum(c.values()) for c in b[0].values())} members, '
+    print(('DIFFERENT' if problems else 'OK') + f': C# of {SRC} ({sum(sum(c.values()) for c in b[0].values())} members, '
           f'{len(b[1])} type declarations, {count(b[2])} serialized members, {count(b[3])} static initializers)')
     return 1 if problems else 0
 

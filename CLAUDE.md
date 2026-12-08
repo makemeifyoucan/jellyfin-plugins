@@ -102,14 +102,27 @@ own: its tools and their commands, its files' layout.
 7. **Search for the same mistake elsewhere** in your plugin (the same call, pattern or assumption), and fix those too or
    say why they are fine. Do the same after a review finding.
 
-**Proving a reorganization:**
-- Proven by a tool, not by reading the diff (DogEar's move checker: `DogEar/CLAUDE.md`).
-- The C#: build both versions from `git archive` copies without a PDB (`-p:DebugType=none`); the DLL comes out
-  byte-identical when only usings, comments or layout changed (moving members changes it). The shipped DLL can't show
-  this: it carries its PDB's id, which changes with any edit, so after any edit `build.sh` reports the released version
-  `CHANGED`.
-- The root `.git-blame-ignore-revs` lists a commit only when every file it touches was checked by a tool or read,
-  under a `# <Plugin>: <subject>` comment. It hides the whole commit from `git blame`.
+**Proving a reorganization:** by a tool, not by reading the diff. `tools/check-moves.sh --plugin <Folder> <base>
+[<head>]` (no `<head>`: the working tree) checks every changed file it can, and lists every other changed file in the
+repository as not checked (CSS, HTML, project files, tests' C#, README): read those.
+- Any script (`tools/check-moves.js`), tests included: in every scope (the program, an immediately-called function or
+  arrow function, a function's body) the same statements, token for token, in the same order; a renamed script is
+  checked against its old name. Function declarations may move within their scope (they hoist); `var` initializers,
+  top-level calls, `test(…)` registrations and listener registrations may not.
+- The plugin's C# (`tools/check-moves-cs.py`; the folder of `<Folder>/Jellyfin.Plugin.*/*.csproj`): the same members,
+  each compared whole (attributes, signature, body), so a member can move but nothing inside it can; an enum's body and
+  a record's parameters keep their order; a type declared in one file keeps its serialized member order (JSON and XML
+  follow it); static initializers keep their order, and none names a static field, property or method from another file
+  of a partial type. It relies on four spaces a level and stops on a string literal that spans lines.
+- `--dll`, when only usings, comments or layout changed: both versions built from `git archive` copies without a PDB
+  (`-p:DebugType=none`) must give a byte-identical DLL (moving members changes it). The builds load the CPU: run it
+  through the lock. The shipped DLL can't show this: it carries its PDB's id, which changes with any edit, so after any
+  edit `build.sh` reports the released version `CHANGED`.
+- The root `.git-blame-ignore-revs` lists a commit only when `tools/check-moves.sh --plugin <Folder> <commit>^ <commit>`
+  says OK with nothing not checked, or its comment there names the files that were read, under a `# <Plugin>:
+  <subject>` comment. It hides the whole commit from `git blame`; for a file split off from another, `git blame -C -C`
+  follows the lines.
+- Then build, run the suites and the live check alone once, on the finished stack.
 
 **Organization and readability:**
 - One concern per section, and a long file opens with a map of its sections, kept in step with the headers. Not one

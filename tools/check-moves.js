@@ -1,5 +1,5 @@
 // Checks that two versions of a script differ only in where function declarations sit, and in comments and layout:
-// node DogEar/tools/check-moves.js <old.js> <new.js>
+// node tools/check-moves.js <old.js> <new.js>
 //
 // Function declarations hoist, so one can move anywhere within its scope without changing what runs. Everything else
 // (var initializers, top-level calls, listener registrations) runs in order, so in every scope (the program, an
@@ -167,7 +167,7 @@ function compareScope(a, b, bodyA, bodyB, where) {
 }
 
 if (process.argv.length !== 4) {
-    console.error('usage: node DogEar/tools/check-moves.js <old.js> <new.js>');
+    console.error('usage: node tools/check-moves.js <old.js> <new.js>');
     process.exit(2);
 }
 let a, b;
