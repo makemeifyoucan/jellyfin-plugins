@@ -6691,8 +6691,8 @@
         // playing here (the safety net) or on the device controlled from here (watchRemote tells this browser's other
         // pages each 2 s that this one controls it). Its own page waits until it shows.
         setInterval(function () {
-            var hidden = document.hidden, pm = playbackManager();
-            if (hidden && cfg && pm && pm.__abpHooked && !state.playing && !state.itemId && !remote) {
+            var hidden = document.hidden;
+            if (hidden && cfg && !state.playing && !state.itemId && !remote && (playbackManager() || {}).__abpHooked) {
                 return;
             }
             if (!start()) {
