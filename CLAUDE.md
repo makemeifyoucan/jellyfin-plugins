@@ -158,7 +158,8 @@ README): read those.
 - Comments say why (often a Jellyfin bug, with its file and line or its issue in a code span); names say what.
 - The build stays at 0 warnings, with unused usings as warnings (IDE0005), for every plugin from the repository's root:
   `Directory.Build.targets` turns the check on in each plugin's own project (`Jellyfin.Plugin.*`, not its tests) and
-  makes every compiler or analyzer warning there an error, and the root `.editorconfig` makes IDE0005 a warning. A
+  makes every compiler or analyzer warning there an error (NuGet's audit warnings stay warnings: an advisory on a
+  package Jellyfin pulls in is no plugin's to fix), and the root `.editorconfig` makes IDE0005 a warning. A
   plugin needs nothing of its own for it. Removing some usings can make others unneeded: build again until none is
   left.
 - After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.

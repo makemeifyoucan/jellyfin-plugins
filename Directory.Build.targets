@@ -4,7 +4,9 @@
        or a plain dotnet build, leaves a compiled DLL with warnings for a later up-to-date build to pass over. The
        analyzer reports IDE0005 in a build only with the documentation file on; CS1591 (no XML comment on a public
        member) stays off, and the file isn't copied beside the DLL. NuGet's audit warnings (NU1900-NU1904, a new
-       advisory on a package Jellyfin pulls in) stay warnings: they'd fail every build with nothing changed here.
+       advisory on a package Jellyfin pulls in) and NU1905 stay warnings: they'd fail every build with nothing changed
+       here. The analyzers and the compiler's warnings are held to .NET 10's (AnalysisLevel and WarningLevel otherwise
+       follow the SDK installed), so a newer SDK doesn't fail an unchanged build with its new rules.
        Set here, after the project file, so a plugin's own settings (GenerateDocumentationFile or
        TreatWarningsAsErrors false) don't turn these off. -->
   <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Jellyfin.Plugin.'))">
@@ -16,6 +18,8 @@
     <CopyDocumentationFileToOutputDirectory>false</CopyDocumentationFileToOutputDirectory>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsNotAsErrors>
+    <AnalysisLevel>10.0</AnalysisLevel>
+    <WarningLevel>10</WarningLevel>
   </PropertyGroup>
 </Project>

@@ -95,7 +95,8 @@ if [ $DLL = 1 ]; then
         fi
     }
     build() {
-        dotnet build "$TMP/$1/$PROJ" -c Release -nologo -v quiet -p:DebugType=none \
+        # Warnings don't fail it: a base with an unused using must build to be compared with the commit that removes it.
+        dotnet build "$TMP/$1/$PROJ" -c Release -nologo -v quiet -p:DebugType=none -p:TreatWarningsAsErrors=false \
             -o "$TMP/$1/out" > "$TMP/$1.log" 2>&1 || { echo "build of $1 failed:"; tail -20 "$TMP/$1.log"; return 1; }
     }
     if tree base "$BASE" && tree head "$HEAD" && build base && build head; then
