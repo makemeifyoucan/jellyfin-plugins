@@ -93,12 +93,15 @@ plugin's zip as its asset. A release goes through a pull request, and the GitHub
 request is merged, so `main`'s `manifest.json` never lists a version Jellyfin can't download yet:
 
 1. On a branch, bump the version: `build.yaml` (with a changelog line) and the csproj.
-2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest` builds them all,
-   runs every test (the side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its
-   release notes to `artifacts/`. A release that changes a settings page or a device script is also checked live with
-   every plugin installed (`./tools/live-server.sh`). Versions already listed are left alone; if a listed version's
-   build has changed, it stops and asks for a new version number. Run it once per version (packaging a new version
-   stamps the time, so a second run gives a new checksum), and commit `manifest.json` on the branch.
+2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest --release <Folder>`
+   (one `--release` for each plugin released) builds them all, runs every test (the side-by-side ones included), adds
+   the new version to `manifest.json`, and writes the zip and its release notes to `artifacts/`. A release that changes
+   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`).
+   Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
+   didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
+   as not released (a plugin changes after its release until its next version is set). Run it once per version
+   (packaging a new version stamps the time, so a second run gives a new checksum), and commit `manifest.json` on the
+   branch.
 3. If `main` has moved, merge it into the branch and run `./build.sh` again: the new version must report `unchanged`,
    the same zip `manifest.json` lists.
 4. Open a pull request.
