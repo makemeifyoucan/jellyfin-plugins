@@ -30,7 +30,8 @@ Check("inject: before jellyfin-web's first script, so its holds are in place fir
 Check("inject: deferred", injected.Contains("<script defer src=\"../ServerControlInterface/sci.js", StringComparison.Ordinal));
 Check("inject: once", ScriptInjectionStartupFilter.Inject(injected, "0.1.0.0", config) == injected);
 var off = new PluginConfiguration { ReplaceRestartButton = false, ReloadWhenBack = false };
-Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0", StringComparison.Ordinal));
+Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0&alerts=1", StringComparison.Ordinal)
+    && ScriptInjectionStartupFilter.Inject(Page, "1", new PluginConfiguration { HealthAlerts = false }).Contains("reload=1&alerts=0\"", StringComparison.Ordinal));
 Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(config) && ScriptInjectionStartupFilter.Wanted(off));
 Check("inject: not wanted with every part off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }));
 Check("inject: wanted for the health alerts alone", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
@@ -393,6 +394,19 @@ string PluginKey(string version) => HealthService.Findings(fine, new[] { ("Broke
 Check("alerts: another failure of a task, another unclean start or another version failing to load is told again",
     TaskKey(t0) != TaskKey(t0.AddDays(1)) && TaskKey(t0) == TaskKey(t0) && UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
     && PluginKey("1.0") != PluginKey("1.1"), $"{TaskKey(t0)} {UncleanKey(2, t0)} {PluginKey("1.0")}");
+// A device forgets a dismissed key the list doesn't hold: a part a check couldn't check keeps the last check's alerts.
+var lastAlerts = new List<AlertLine>
+{
+    new() { Key = "disk:d1:Warning", Text = "disk" }, new() { Key = "missing:Shows:/media/shows", Problem = true, Text = "missing" },
+    new() { Key = "plugin:Broken:1.0:Malfunctioned", Problem = true, Text = "plugin" }, new() { Key = "task:Scan:1", Text = "task" },
+};
+var nowFound = new List<Finding> { new() { Level = Level.Warning, Key = "task:Scan:2", Text = "task again" }, new() { Level = Level.Warning, Area = "Log", Text = "no key" } };
+string Published(bool storage, bool plugins, List<AlertLine>? last = null) => string.Join(",", HealthService.Publish(nowFound, last ?? lastAlerts, storage, plugins).Select(a => a.Key));
+Check("alerts: a whole check tells what it found, nothing kept from the last", Published(false, false) == "task:Scan:2", Published(false, false));
+Check("alerts: a storage check that didn't answer keeps the last disks and folders, problems first",
+    Published(true, false) == "missing:Shows:/media/shows,task:Scan:2,disk:d1:Warning", Published(true, false));
+Check("alerts: a plugin list that couldn't be read keeps the last plugins", Published(false, true) == "plugin:Broken:1.0:Malfunctioned,task:Scan:2", Published(false, true));
+Check("alerts: nothing to keep before the first check", HealthService.Publish(nowFound, null, true, true).Select(a => a.Key).SequenceEqual(new[] { "task:Scan:2" }));
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 
@@ -442,7 +456,7 @@ var noToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new Quer
 var headerToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary { ["Authorization"] = "MediaBrowser Token=\"abc\"" }, new QueryCollection());
 var queryToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection(new Dictionary<string, StringValues> { ["ApiKey"] = "abc" }));
 Check("maint: the token from a header or the query, none without", noToken is null && headerToken is not null && queryToken is not null && headerToken != queryToken);
-Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("reload=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
+Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("alerts=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
 Check("maint: the script is wanted while on, even with every part off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }, true));
 var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
 var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();

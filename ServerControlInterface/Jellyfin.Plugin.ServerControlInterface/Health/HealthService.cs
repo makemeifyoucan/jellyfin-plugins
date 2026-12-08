@@ -36,6 +36,11 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>How often the alerts' check runs; the first is a minute after Jellyfin starts.</summary>
     public static readonly TimeSpan AlertsEvery = TimeSpan.FromMinutes(5);
 
+    // The start of the keys of the findings a check can leave out (Publish).
+    private const string DiskKey = "disk:";
+    private const string MissingKey = "missing:";
+    private const string PluginKey = "plugin:";
+
     private readonly ISystemManager _system;
     private readonly IServerApplicationHost _host;
     private readonly IPluginManager _plugins;
@@ -48,7 +53,7 @@ public sealed class HealthService : IHostedService, IDisposable
     private readonly ILogger<HealthService> _logger;
     private readonly object _storageLock = new();
     private Task<List<FolderLine>>? _storage;
-    private volatile List<AlertLine> _alerts = new();
+    private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
     private int _watching; // 1 while the alerts' check runs
     private Timer? _timer;
 
@@ -77,10 +82,11 @@ public sealed class HealthService : IHostedService, IDisposable
     }
 
     /// <summary>
-    /// Gets what the last check found to tell administrators about: its findings with a key, worst first. The alerts'
-    /// check and a look at the health page both set it, so the page and the dashboard's card agree.
+    /// Gets what the last check found to tell administrators about: its findings with a key, worst first; null until the
+    /// first check. The alerts' check and a look at the health page both set it, so the page and the dashboard's card
+    /// agree. A device forgets a dismissed key the list doesn't hold, so the list is always whole (<see cref="Publish"/>).
     /// </summary>
-    public List<AlertLine> Alerts => _alerts;
+    public List<AlertLine>? Alerts => _alerts;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -166,7 +172,7 @@ public sealed class HealthService : IHostedService, IDisposable
             {
                 Level = d.Level,
                 Area = "Storage",
-                Key = $"disk:{d.Id}:{d.Level}", // not its free space, which changes all the time
+                Key = $"{DiskKey}{d.Id}:{d.Level}", // not its free space, which changes all the time
                 Text = $"The disk with {names} has {Size(d.FreeBytes)} free" + (d.TotalBytes > 0 ? $" of {Size(d.TotalBytes)}." : ".") +
                     (d.Folders.Any(x => x.Label == "Transcodes") ? " Converting needs room there, or playback stops." : string.Empty)
             };
@@ -178,7 +184,7 @@ public sealed class HealthService : IHostedService, IDisposable
             {
                 Level = Level.Error,
                 Area = m.Server ? "Storage" : "Libraries",
-                Key = $"missing:{m.Label}:{m.Path}",
+                Key = $"{MissingKey}{m.Label}:{m.Path}",
                 Text = $"{m.Label}: {m.Path} isn't there." + (m.Server ? string.Empty : " Is the drive or share mounted (in Docker, the volume)? Until it is, the library looks empty.")
             };
         }
@@ -199,7 +205,7 @@ public sealed class HealthService : IHostedService, IDisposable
                 {
                     Level = Level.Error,
                     Area = "Plugins",
-                    Key = $"plugin:{p.Name}:{p.Version}:{p.Status}",
+                    Key = $"{PluginKey}{p.Name}:{p.Version}:{p.Status}",
                     Text = $"{p.Name} {p.Version} " + (p.Status == PluginStatus.NotSupported ? "isn't made for this Jellyfin version." : "failed to load.") + " Dashboard › Plugins shows it."
                 };
             }
@@ -258,6 +264,21 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// The alerts to tell: the findings with a key, worst first, and from the last check's alerts those of a part this one
+    /// couldn't check (the storage, when a drive or share didn't answer; the plugins, when their list couldn't be read). A
+    /// device forgets a dismissed key the list doesn't hold, and would tell those again once the part is checked. Pure, for
+    /// tests.
+    /// </summary>
+    public static List<AlertLine> Publish(IEnumerable<Finding> findings, List<AlertLine>? last, bool storageUnchecked, bool pluginsUnchecked)
+    {
+        bool Unchecked(AlertLine a) => (storageUnchecked && (a.Key.StartsWith(DiskKey, StringComparison.Ordinal) || a.Key.StartsWith(MissingKey, StringComparison.Ordinal)))
+            || (pluginsUnchecked && a.Key.StartsWith(PluginKey, StringComparison.Ordinal));
+        return findings.Where(f => f.Key is not null).Select(f => new AlertLine { Key = f.Key!, Problem = f.Level == Level.Error, Text = f.Text })
+            .Concat((last ?? new List<AlertLine>()).Where(Unchecked))
+            .OrderByDescending(a => a.Problem).ToList();
+    }
+
     /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to a few tens of MB).</summary>
     public async Task<HealthReport> CheckAsync(bool readLog = true)
     {
@@ -309,11 +330,12 @@ public sealed class HealthService : IHostedService, IDisposable
         }
 
         // A list that can't be read for now (an install changing it) shows no plugins until the next look.
-        var plugins = (Plugin.Installed(_plugins) ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
+        var installed = Plugin.Installed(_plugins);
+        var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
-        _alerts = report.Findings.Where(f => f.Key is not null).Select(f => new AlertLine { Key = f.Key!, Problem = f.Level == Level.Error, Text = f.Text }).ToList();
+        _alerts = Publish(report.Findings, _alerts, report.StorageTimedOut, installed is null);
         return report;
     }
 

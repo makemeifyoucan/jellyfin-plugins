@@ -88,7 +88,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
+        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}&alerts={Flag(config.HealthAlerts)}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;

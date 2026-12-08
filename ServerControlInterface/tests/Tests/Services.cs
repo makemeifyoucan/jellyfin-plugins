@@ -224,28 +224,30 @@ static class Services
         var broken = new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned });
         var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { broken } : null);
         var watcher = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
-        var quick = await watcher.CheckAsync(false);
-        await watcher.WatchAsync();
-        var watched = string.Join(" | ", watcher.Alerts.Select(a => $"{a.Key} {a.Problem} {a.Text}"));
-        check("alerts: the check every few minutes leaves the log alone, and keeps what it found, worst first, to tell",
-            quick.LogErrors.Count == 0 && watcher.Alerts.Count == 2 && watcher.Alerts.All(a => a.Problem)
-            && watcher.Alerts.Any(a => a.Key == "plugin:Broken:1.0.0.0:Malfunctioned" && a.Text.StartsWith("Broken 1.0.0.0 failed to load", StringComparison.Ordinal))
-            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), watched);
-        var full = await watcher.CheckAsync();
-        check("alerts: a look at the health page reads the log too, and sets the same alerts",
-            full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", watcher.Alerts.Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
         var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
-        check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts), null);
+        check("alerts: none in /Status before the first check (a device would take an empty list as whole, and forget what it dismissed)",
+            watcher.Alerts is null && statusApi.Status().Value is { Alerts: null }, null);
+        var quick = await watcher.CheckAsync(false);
+        await watcher.WatchAsync();
+        var watched = string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}"));
+        check("alerts: the check every few minutes leaves the log alone, and keeps what it found, worst first, to tell",
+            quick.LogErrors.Count == 0 && watcher.Alerts?.Count == 2 && watcher.Alerts.All(a => a.Problem)
+            && watcher.Alerts.Any(a => a.Key == "plugin:Broken:1.0.0.0:Malfunctioned" && a.Text.StartsWith("Broken 1.0.0.0 failed to load", StringComparison.Ordinal))
+            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), watched);
+        var full = await watcher.CheckAsync();
+        check("alerts: a look at the health page reads the log too, and sets the same alerts",
+            full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
+        check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts!), null);
         var unwatched = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
         Plugin.Config.HealthAlerts = false;
         try
         {
             await unwatched.WatchAsync();
             check("alerts: switched off: no check every few minutes, and none in /Status",
-                unwatched.Alerts.Count == 0 && statusApi.Status().Value is { Alerts: null }, string.Join(" | ", unwatched.Alerts.Select(a => a.Key)));
+                unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null }, string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
         }
         finally
         {

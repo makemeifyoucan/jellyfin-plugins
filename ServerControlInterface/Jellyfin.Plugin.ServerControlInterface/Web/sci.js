@@ -50,6 +50,7 @@
         replace: params.get('replace') !== '0',
         card: params.get('card') !== '0',
         reload: params.get('reload') !== '0',
+        alerts: params.get('alerts') === '1',
         maint: params.get('m') === '1'
     };
     // Timings, in milliseconds; tests shorten them.
@@ -224,6 +225,7 @@
         return api('ServerControlInterface/Status').then(json).then(function (s) {
             status = s;
             statusAt = Date.now();
+            forgetAlerts(s && s.Alerts);
             sawBoot(s && s.BootId);
             renderPlan();
             return s;
@@ -1272,27 +1274,35 @@
         }
     }
 
-    // The health alerts not dismissed on this device, but not on the health page, which shows them. A dismissed key the
-    // server no longer sends is forgotten, so the same finding coming back shows again: only against a list it sent, not
-    // before the first /Status of a page load or with the alerts off.
+    // The health alerts not dismissed on this device, but not on the health page, which shows them.
     function alertsToShow() {
         var all = status && status.Alerts;
         if (!all || /[?&]name=ServerControlHealth(&|$)/.test(location.hash)) {
             return [];
         }
+        var seen = prefs().alertsSeen || [];
+        return all.filter(function (a) {
+            return seen.indexOf(a.Key) < 0;
+        });
+    }
+
+    // A dismissed key the server no longer sends is forgotten, so the same finding coming back shows again. The server's
+    // list is whole, or null (with the alerts off, or before its first check): only a list is gone through.
+    function forgetAlerts(all) {
+        if (!all) {
+            return;
+        }
         var p = prefs();
-        var seen = (p.alertsSeen || []).filter(function (k) {
+        var seen = p.alertsSeen || [];
+        var kept = seen.filter(function (k) {
             return all.some(function (a) {
                 return a.Key === k;
             });
         });
-        if (seen.length !== (p.alertsSeen || []).length) {
-            p.alertsSeen = seen;
+        if (kept.length !== seen.length) {
+            p.alertsSeen = kept;
             savePrefs(p);
         }
-        return all.filter(function (a) {
-            return seen.indexOf(a.Key) < 0;
-        });
     }
 
     function alertsHtml(alerts, second) {
@@ -1858,7 +1868,7 @@
     // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes.
     setInterval(function () {
         if (!document.hidden && admin === true && onAdminPage() && !mon && status
-            && (status.Plan || maintenanceOn() || (status.Alerts && Date.now() - statusAt >= T.alertsEvery))) {
+            && (status.Plan || maintenanceOn() || (OPT.alerts && Date.now() - statusAt >= T.alertsEvery))) {
             loadStatus().catch(function () { /* next time */ });
         }
     }, T.statusEvery);

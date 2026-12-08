@@ -1407,6 +1407,9 @@ async function restartThrough(t, opts = {}) {
         server.alerts = [disk, task, folder];
         await t.w.ServerControlInterface.refresh();
         check('alerts: a new one shows alone', !!t.card() && texts().join('|') === folder.Text, t.card() && t.card().textContent);
+        server.alerts = null;
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: none from the server (restarted, before its first check): what was dismissed is kept', seen() === 'disk:media:Error,task:Scan:1' && !t.card(), seen());
         server.alerts = [task, folder];
         await t.w.ServerControlInterface.refresh();
         check('alerts: one the server no longer sends is forgotten', seen() === 'task:Scan:1', seen());
@@ -1452,20 +1455,20 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // The server's switch off: no alerts, and no look every few minutes for them.
+        // Switched off (not in the script's address, as the server adds it): no look every few minutes for them.
         const server = makeServer();
         const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 60 } });
         await until(() => server.requests.some(r => /\/Status/.test(r.url)));
         await wait(200);
         const looks = server.requests.filter(r => /\/Status/.test(r.url)).length;
-        check('alerts: switched off on the server: no card, and no look for them', !t.card() && looks === 1, looks);
+        check('alerts: switched off: no card, and no look for them', !t.card() && looks === 1, looks);
         await shut(t);
     }
     {
-        // On: looked for again every few minutes (alertsEvery), on the dashboard's pages, not more often.
+        // On (alerts=1 in the script's address): looked for again every few minutes (alertsEvery), on the dashboard's pages,
+        // not more often; also while the server has none to send yet (before its first check).
         const server = makeServer();
-        server.alerts = [];
-        const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 150 } });
+        const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&alerts=1', timing: { statusEvery: 20, alertsEvery: 150 } });
         await until(() => server.requests.some(r => /\/Status/.test(r.url)));
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         const from = Date.now();
