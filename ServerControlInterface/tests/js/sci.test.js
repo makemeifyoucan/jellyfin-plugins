@@ -588,6 +588,19 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // Before the settings arrive, the dialog starts from 5 minutes and 04:00; the settings' minutes once they do.
+        const server = makeServer();
+        const t = await open({ server });
+        server.statusDelay = 200;
+        t.w.ServerControlInterface.openRestartDialog();
+        const part = name => t.dialog().querySelector('[data-part="' + name + '"]');
+        check('dialog: before the settings arrive, 5 minutes and 04:00', part('minutes').value === '5' && part('time').value === '04:00', part('minutes').value + ' ' + part('time').value);
+        await until(() => part('minutes').value === '7');
+        check('dialog: ...the settings\' minutes once they do, the time as it was', part('time').value === '04:00', part('time').value);
+        server.statusDelay = 0;
+        await shut(t);
+    }
+    {
         // The dialog failing to open, from the settings page's opener and from the card's Restart now…: no error, and
         // the settings page hears it didn't open (it then asks as Jellyfin does).
         const server = makeServer();
