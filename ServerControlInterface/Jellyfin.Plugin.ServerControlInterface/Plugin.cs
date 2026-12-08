@@ -51,9 +51,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
-    // Saves in this copy take turns, from serializing to the write: none writes over another half-way. (Jellyfin sets
-    // Configuration before calling SaveConfiguration, outside this lock: two saves at the same moment can still end with
-    // the file holding one and memory the other, until the next save or start.)
+    // Saves in this copy take turns, from serializing to the write: none writes over another half-way. A save from the
+    // settings page sets the settings and writes them in one turn (UpdateConfiguration).
     private readonly object _saveLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
@@ -199,6 +198,18 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             Page("ServerControlHealth", "Server health", "healthPage.html", "monitor_heart"),
             Page("ServerControlLog", "Server log", "logPage.html", "receipt_long")
         };
+    }
+
+    /// <summary>Takes new settings (the settings page's save): set and saved in one turn, so the file holds what runs.</summary>
+    /// <param name="configuration">The new settings.</param>
+    public override void UpdateConfiguration(BasePluginConfiguration configuration)
+    {
+        // Jellyfin's sets Configuration outside its save lock (MediaBrowser.Common/Plugins/BasePluginOfT.cs:163-169): two
+        // saves at once could leave the server on one and the file on the other.
+        lock (_saveLock)
+        {
+            base.UpdateConfiguration(configuration);
+        }
     }
 
     /// <summary>Saves the settings with this copy's own serializer, never Jellyfin's (see the remarks).</summary>

@@ -207,6 +207,28 @@ static class TwoCopies
             new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<CountdownMinutes>13</CountdownMinutes>", StringComparison.Ordinal)
             && beside.Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", beside));
 
+        // What runs is what the file holds: each save sets the settings and writes them in one turn, so saves at the same
+        // moment can't leave the server on one and the file on the other (Jellyfin's UpdateConfiguration sets them outside
+        // its save lock: BasePluginOfT.cs:163-169).
+        var savesDir = NewDir();
+        var savesFile = SettingsIn(savesDir);
+        IPlugin? runningS = null;
+        runningS = NewPlugin(copyE, PathsIn(savesDir), new JellyfinXmlSerializer(), Manager(() => runningS), new List<string>());
+        var saves = (IHasPluginConfiguration)runningS;
+        int inFile = 0, inMemory = 0;
+        for (var round = 0; round < 40 && inFile == inMemory; round++)
+        {
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => saves.UpdateConfiguration(SettingsWith(copyE, 20 + i)))));
+            using (var file = File.OpenRead(savesFile))
+            {
+                inFile = ((PluginConfiguration)new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Deserialize(file)!).CountdownMinutes;
+            }
+
+            inMemory = (int)saves.Configuration.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.GetValue(saves.Configuration)!;
+        }
+
+        check("copies: after saves at the same moment, the settings running are the ones in the file", inFile == inMemory, inFile + " in the file, " + inMemory + " running");
+
         // A settings file that can't be read: the defaults, logged once, the file left as it is. No file yet: the
         // defaults, nothing written.
         var copyC = new PluginCopy("SCI C").LoadPlugin(pluginDll);
