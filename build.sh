@@ -75,6 +75,10 @@ if [ "$TESTS" = 1 ]; then
     done
     tools/npm-install.sh "$REFDIR"
     for plugin in "${PLUGINS[@]}"; do
+        # CLAUDE.md's organization rules (maps, long sections, long functions): what the plugin's
+        # tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
+        echo "== organization: $plugin"
+        node tools/check-organization.js "$plugin"
         for suite in "$plugin"/tests/js/*.test.js; do
             echo "== $suite"
             node "$suite" | tail -n 1
