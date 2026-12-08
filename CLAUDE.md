@@ -195,21 +195,19 @@ Server code that runs on every request returns after one switch or path check wh
   that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
   lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines, and when
-  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, also
-  reorganize what is due and simplify the whole plugin, in this order, so the review comes after every change it covers:
-  the batch's last review round, the reorganize, the whole plugin's simplify, the whole plugin's `xhigh` review, then
-  the version commit. A whole-plugin review that a 1,000-line batch made due also comes before the next version
-  commit.
+  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, in
+  this order, so the review comes after every change it covers: the batch's last review round, a reorganize of what is
+  due, a simplify of the whole plugin, the whole plugin's review, then the version commit. A whole-plugin review that a
+  1,000-line batch made due also comes before the next version commit.
 - **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
   300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
   plugin's first release, a batch of more than 1,000 lines (above). A reorganize that is due comes before the next
-  version commit: a release waits for it. It is a batch of its own, right after the last review round of the batch
-  before it, so the next batch's diff starts after it. Only once every lane's work is stacked on your branch and no
+  version commit. It is a batch of its own, right after a batch's last review round, so the next batch's diff starts
+  after it. Only once every lane's work is stacked on your branch and no
   other open branch changes the same files (`git fetch`, then `git diff --stat origin/main...<branch> -- <files>` for
   each branch in `git branch -r --no-merged origin/main`): a reorganization conflicts with every parallel edit to them.
-  Never between a version commit and its manifest. A reorganization the tool passes with nothing not checked needs no
-  `/code-review`; one with files the tool can't check (CSS, HTML, a moved shell script, proven by reading) takes a
-  `medium` review of those files.
+  Never between a version commit and its manifest. A reorganization the tool checks in full needs no `/code-review`;
+  files it can't check (CSS, HTML, a moved shell script) take a `medium` review.
 
 ## The cloud environment
 

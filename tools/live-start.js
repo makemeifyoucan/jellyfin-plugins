@@ -29,16 +29,18 @@ const AUTH = 'MediaBrowser Client="live-start", Device="container", DeviceId="je
 const ROOT = path.join(__dirname, '..');
 const SLOWDOWN = 4;
 // After the page's load event and the script's response: how long the network stays quiet before a load counts as
-// done, and the most a load may take. Scripts that other scripts add (DogEar's player, say) start after the load event.
+// done, and the most a load may take. The quiet window catches a script that another script adds after the load event.
 const QUIET_MS = 500;
 const LOAD_TIMEOUT_MS = 30000;
 const DEVICES = {
-    computer: {},
+    computer: { label: 'As a computer\'s browser' },
     android: {
+        label: 'As the Android app',
         userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36',
         init: () => { window.NativeInterface = {}; }
     }
 };
+const LABEL = { first: 'first visits', later: 'reloads' };
 const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android] [--first <n>] [--later <n>]';
 
 // ---- Pure helpers (tools/tests/live-start.test.js) ----
@@ -60,9 +62,9 @@ function parseArgs(argv) {
     for (const name of ['plugin', 'script', 'budget']) {
         if (!options[name]) throw new Error('--' + name + ' is required');
     }
-    const budget = options.budget.split(',').map(Number);
-    if (budget.length !== 2 || !budget.every(n => n > 0)) throw new Error('--budget is two numbers of ms, first visits and reloads: 80,25');
-    options.budget = { first: budget[0], later: budget[1] };
+    const [first, later, ...extra] = options.budget.split(',').map(Number);
+    if (extra.length || !(first > 0 && later > 0)) throw new Error('--budget is two numbers of ms, first visits and reloads: 80,25');
+    options.budget = { first, later };
     for (const name of ['first', 'later']) {
         options[name] = Number(options[name]);
         if (!Number.isInteger(options[name]) || options[name] < 1) throw new Error('--' + name + ' is a whole number of loads, 1 or more');
@@ -73,8 +75,8 @@ function parseArgs(argv) {
 // The script's evaluation in a Chromium trace (devtools.timeline): its EvaluateScript event's length in ms, or null.
 function evaluationMs(trace, scriptPart) {
     const events = JSON.parse(trace.toString('utf8')).traceEvents || [];
-    const event = events.find(e => e.name === 'EvaluateScript' && e.args && e.args.data &&
-        String(e.args.data.url || '').includes(scriptPart) && typeof e.dur === 'number');
+    const event = events.find(e => e.name === 'EvaluateScript' && String(e.args?.data?.url ?? '').includes(scriptPart) &&
+        typeof e.dur === 'number');
     return event ? event.dur / 1000 : null;
 }
 
@@ -89,15 +91,16 @@ function verdict(times, budget) {
     let ok = true;
     for (const set of ['first', 'later']) {
         const list = times[set];
-        if (list.some(v => v === null)) {
+        const missing = list.filter(v => v === null).length;
+        if (missing) {
             ok = false;
-            lines.push(`${set === 'first' ? 'first visits' : 'reloads'}: the script never ran in ${list.filter(v => v === null).length} of ${list.length} loads`);
+            lines.push(`${LABEL[set]}: the script never ran in ${missing} of ${list.length} loads`);
             continue;
         }
         const m = median(list);
         const pass = m <= budget[set];
         ok = ok && pass;
-        lines.push(`${set === 'first' ? 'first visits' : 'reloads'}: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)}), budget ${budget[set]} ms: ${pass ? 'ok' : 'OVER'}`);
+        lines.push(`${LABEL[set]}: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)}), budget ${budget[set]} ms: ${pass ? 'ok' : 'OVER'}`);
     }
     return { ok, lines };
 }
@@ -200,11 +203,11 @@ async function main() {
     const browser = await chromium.launch();
     let ok = true;
     try {
-        for (const device of options.android ? ['computer', 'android'] : ['computer']) {
-            const { times, errors } = await measure(browser, DEVICES[device], options);
+        for (const device of options.android ? Object.values(DEVICES) : [DEVICES.computer]) {
+            const { times, errors } = await measure(browser, device, options);
             const result = verdict(times, options.budget);
             ok = ok && result.ok;
-            console.log(`\n${device === 'android' ? 'As the Android app' : 'As a computer\'s browser'}:`);
+            console.log(`\n${device.label}:`);
             for (const line of result.lines) console.log('  ' + line);
             for (const error of errors) console.log('  page error: ' + error);
         }
