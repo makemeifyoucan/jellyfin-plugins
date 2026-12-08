@@ -866,6 +866,29 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // A shutdown followed, the server starting again: the card says it is starting, no longer that it may start.
+        const server = makeServer();
+        server.state = 'down';
+        const t = await open({ server, session: { kind: 'shutdown', startedAt: Date.now() - 10000, phase: 'offline', oldBoot: 'boot-1', wentDown: true } });
+        await until(() => t.card() && /Watching/.test(t.card().textContent));
+        server.state = 'starting';
+        await until(() => /starting/.test(t.card().querySelector('b').textContent), 1000);
+        check('shutdown: starting again: no "Watching in case it starts again" under "Jellyfin is starting"', !/Watching|may start it again/.test(t.card().textContent),
+            t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A restart offline for over 5 minutes (Jellyfin failed to start, say): leaving isn't held, as for a shutdown.
+        const server = makeServer();
+        server.state = 'down';
+        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 6 * 60000, phase: 'offline', oldBoot: 'boot-1', wentDown: true } });
+        await until(() => t.card());
+        const early = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(early);
+        check('restart: offline over 5 minutes: leaving isn\'t held', !early.defaultPrevented);
+        await shut(t);
+    }
+    {
         // A shutdown said as one: the tab says shutting down while it is, and one that never happens isn't a restart.
         const t = await open();
         announce(t, 'ServerShuttingDown');
@@ -893,7 +916,8 @@ async function restartThrough(t, opts = {}) {
     }
     {
         // Back while the tab is in the background, with the sound chosen: its audio context is closed once the tones
-        // end, not one more running for the page's life each restart.
+        // are over, not one more for the page's life each restart; even one left suspended (made outside a click, as
+        // here: its clock never moves, so its tones never end).
         const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
         const { w } = t;
         w.localStorage.setItem('sci-prefs', JSON.stringify({ notify: true }));
@@ -901,8 +925,7 @@ async function restartThrough(t, opts = {}) {
         w.AudioContext = class {
             constructor() { made++; this.currentTime = 0; this.destination = {}; }
             createOscillator() {
-                const o = { frequency: {}, connect() {}, start() {}, stop() { setTimeout(() => o.onended && o.onended(), 10); } };
-                return o;
+                return { frequency: {}, connect() {}, start() {}, stop() {} };
             }
             createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
             close() { closed++; return Promise.resolve(); }
@@ -915,10 +938,10 @@ async function restartThrough(t, opts = {}) {
         t.server.boot = 'boot-2';
         t.server.state = 'up';
         await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
-        await wait(100);
+        await wait(1100);
         delete t.doc.hidden;
         delete w.AudioContext;
-        check('notify: back in the background: the two tones, then their audio context closed', made === 1 && closed === 1, made + ' ' + closed);
+        check('notify: back in the background: the two tones, then their audio context closed, even one left suspended', made === 1 && closed === 1, made + ' ' + closed);
         await shut(t);
     }
 
@@ -1183,15 +1206,16 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // Maintenance mode on since another day, and turning off on another: the card names each day.
+        // Maintenance mode on since another day, and turning off on another: the card names each day, with its date (it
+        // can run for over a week, and end 7 days ahead: MaintenanceRules.LongestUntil).
         const server = makeServer();
-        const from = new Date(Date.now() - 2 * 86400000);
-        const to = new Date(Date.now() + 2 * 86400000);
+        const from = new Date(Date.now() - 10 * 86400000);
+        const to = new Date(Date.now() + 7 * 86400000 - 3600000);
         server.maint = Object.assign({}, maintOn, { SinceUtc: from.toISOString(), UntilUtc: to.toISOString() });
         const t = await open({ server });
         await until(() => t.card() && /Maintenance mode is on/.test(t.card().textContent));
-        const day = d => d.toLocaleDateString([], { weekday: 'long' });
-        check('card: maintenance on since another day, turning off on another: the card names each day',
+        const day = d => d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+        check('card: maintenance on since 10 days ago, turning off in 7: the card names each day and date',
             new RegExp('Since [^,]+ on ' + day(from) + ', by admin\\. Turns off by itself at .+ on ' + day(to) + '\\.').test(t.card().textContent), t.card().textContent);
         await shut(t);
     }

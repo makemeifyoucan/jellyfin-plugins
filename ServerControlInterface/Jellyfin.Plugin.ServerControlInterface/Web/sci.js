@@ -102,9 +102,9 @@
         return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     }
 
-    // With the weekday unless it is today.
+    // With the day and date unless it is today.
     function dayTime(date) {
-        return timeOfDay(date) + (date.toDateString() !== new Date().toDateString() ? ' on ' + date.toLocaleDateString([], { weekday: 'long' }) : '');
+        return timeOfDay(date) + (date.toDateString() !== new Date().toDateString() ? ' on ' + date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' }) : '');
     }
 
     function plural(n, one, many) {
@@ -633,10 +633,14 @@
             save();
             render();
             if (ACTIVE[mon.phase]) {
-                // Offline for over 5 minutes (stopped for good, say): every 10 s.
-                timer = setTimeout(tick, mon.phase === 'offline' && Date.now() - mon.startedAt > 3e5 ? 10 * T.poll : T.poll);
+                timer = setTimeout(tick, longGone() ? 10 * T.poll : T.poll);
             }
         });
+    }
+
+    // Offline over 5 minutes: gone for good, say.
+    function longGone() {
+        return mon.phase === 'offline' && Date.now() - mon.startedAt > 3e5;
     }
 
     function answered(ping) {
@@ -772,20 +776,19 @@
                     g.connect(ctx.destination);
                     o.start(ctx.currentTime + i * 0.18);
                     o.stop(ctx.currentTime + i * 0.18 + 0.17);
-                    if (i) {
-                        o.onended = function () {
-                            ctx.close(); // not one more running context for the page's life
-                        };
-                    }
                 });
+                // Closed even if it never started (suspended outside a click): not one more for the page's life.
+                setTimeout(function () {
+                    ctx.close();
+                }, 1000);
             }
         } catch (e) { /* no sound */ }
     }
 
     // A reload or a closed tab during a restart: the browser asks first. Jellyfin can't show the page until it's back.
-    // Not for a dropped connection or a server stopped: it may never be back.
+    // Not for a dropped connection, a server stopped or one gone for long: it may never be back.
     window.addEventListener('beforeunload', function (e) {
-        if (mon && ACTIVE[mon.phase] && mon.kind !== 'lost' && !(mon.kind === 'shutdown' && mon.phase === 'offline') && !reloading) {
+        if (mon && ACTIVE[mon.phase] && mon.kind !== 'lost' && !(mon.kind === 'shutdown' && mon.phase === 'offline') && !longGone() && !reloading) {
             e.preventDefault();
             e.returnValue = '';
             return '';
@@ -1037,7 +1040,7 @@
         var html = '';
         if (ACTIVE[mon.phase]) {
             // How long a restart takes: not for a dropped connection, which may be no restart.
-            if (mon.kind === 'shutdown' && mon.phase !== 'stopping') {
+            if (mon.kind === 'shutdown' && mon.phase === 'offline') {
                 html += '<p class="sciMuted">' + (status && status.InContainer
                     ? 'Docker or Podman may start it again, depending on its restart policy. Watching for it.'
                     : 'Watching in case it starts again.') + '</p>';
