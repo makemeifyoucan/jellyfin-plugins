@@ -556,7 +556,9 @@ server restart, an app's start counts from its next start (the app signs in just
 4. **Test it:**
    - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
      there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
-     and watching (`w=`) leaves Jellyfin's code alone until the bug shows
+     and watching (`w=`) leaves Jellyfin's code alone until the bug shows. Where jellyfin-web's own library can run
+     there, the tests use it rather than a fake: its query cache is TanStack Query's query-core, the version 12.4 ships
+     and master's (`jellyfinQueries`)
    - in `tests/Tests/Program.cs`, the new id in `AllIds`, in catalogue order; its tests then check that the switch,
      `fixes.js` and the settings page each have it, in the same order, and that its row's `data-fix` sits beside its own
      switch (a fix that works on the server alone goes in
@@ -573,7 +575,7 @@ server restart, an app's start counts from its next start (the app signs in just
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
-    npm ci                                      # once, at the repository root (jsdom for the browser tests)
+    npm ci                                      # once, at the repository root (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
     node tools/live-start.js                    # with the live server running (README at the repository root)
 

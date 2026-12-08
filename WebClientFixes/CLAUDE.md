@@ -64,6 +64,10 @@ why in the commit.
 - jsdom's `isTrusted` can't tell the fix's own copy of an event from the user's: keep a list of what the fix sent.
 - A test's window closes when its block ends, and a timer or request the script left can still run after that: code
   that runs then must not reach for `document`.
+- The query cache in the browser tests is TanStack Query's own (`jellyfinQueries`), a copy per page running on the
+  page's clock and timers: a test that sets the page's `Date.now` sets the cache's too, and a failed fetch is retried
+  twice, a second and then two apart, as jellyfin-web's client does. Where the retries aren't the point, give the
+  query `retry: false`.
 - DogEar's live check (`DogEar/tools/live-player.js`) needs Long Book (two 165 s files), Live Book (one file with
   chapters) and Multi Book (three files) in the live server's library; a new container may lack the last two. Make them
   with `ffmpeg` (Live Book's chapters from an ffmetadata file, a plain chapter title for the last one) and scan the
