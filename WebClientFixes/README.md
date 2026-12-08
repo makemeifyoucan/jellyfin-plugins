@@ -407,14 +407,16 @@ after one (the stale player 3 s after playback stops, say). The one exception is
 checking, it looks four times a second for at most 10 s after a video reads the subtitle setting, three times a page at
 most.
 
-Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
-times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
+Each device reports the fixes that stepped in to `POST /WebClientFixes/AppliedAll`, at most once a minute, every fix in
+one request with how many times it stepped in since the last report and its latest detail (pages loaded before 0.24
+send each fix on its own to `POST /WebClientFixes/Applied`, which stays) (so *Stepped in* counts every time; the counts are kept in
 `plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
 page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
 fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
-a count with the next report and a check's result up to ten times; an answer of 4xx is final. The server takes no report
+a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
+the fixes it knows in a report it refuses for one it doesn't). The server takes no report
 for a fix switched off (a page loaded before the switch still runs it). The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins

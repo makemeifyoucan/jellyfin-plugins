@@ -48,6 +48,8 @@ const stopGuarded = (events, jellyfinTrigger) => {
 };
 // The check results a page sent, as "<fix>:<result>".
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
+// The fix reports a page sent, every request's in order: { Fix, Detail, Count } (one request a minute holds every fix's).
+const reported = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/AppliedAll').flatMap(p => p.body);
 // The same, joined, for a page or harness r (its posts): what most checks compare.
 const checksOf = r => checks(r.posts).join();
 // The mode a page runs a fix in: 'fix', 'watch', or undefined (off).
@@ -446,14 +448,14 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const later = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { later.push(JSON.parse(r.data)); return Promise.resolve(); } };
         await wait(2200);
-        check('report: sent once signed in', later.length === 1 && later[0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0].Detail));
+        check('report: sent once signed in', later.length === 1 && later[0].length === 1 && later[0][0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0][0].Detail));
     });
     test('reports', async check => {
         // A clock of our own, and the minute-long report timers held so the test can run them.
         const pm = buggyPm();
         const held = [];
         let offset = 0;
-        const { w, posts } = await setup(['stale-player'], {
+        const { w, posts } = await setup(['stale-player', 'wake-audio'], {
             before: win => {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
@@ -466,13 +468,21 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             pm._loaded = false; // the leftover again
             await pm.play({ ids: ['x' + i] }); // each play settled before the next (one under way holds the clearing back)
         }
+        // Another fix stepping in that minute: in the same report.
+        const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
+        a.className = 'mediaPlayerAudio hide';
+        ctx.createMediaElementSource(a);
+        ctx.state = 'suspended';
+        a.dispatchEvent(new w.Event('play'));
         await wait(50);
-        check('count: the first step is reported at once, as 1', posts.length === 1 && posts[0].body.Count === 1, JSON.stringify(posts.map(p => p.body)));
-        check('count: the next steps that minute wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
+        const counts = () => posts.map(p => p.body.map(r => r.Fix + ':' + r.Count).join('+')).join();
+        check('count: the first step is reported at once, as 1', posts.length === 1 && counts() === 'stale-player:1', counts());
+        check('count: the next steps that minute, of every fix, wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
         offset = 61000;
         held[0].fn();
         await wait(50);
-        check('count: ...which carries both, with the latest detail', posts.length === 2 && posts[1].body.Count === 2 && /before play/.test(posts[1].body.Detail) && appliedCount(w, 'stale-player') === 3, JSON.stringify(posts.map(p => p.body)));
+        check('count: ...one request, which carries both fixes, each with its count and latest detail', counts() === 'stale-player:1,stale-player:2+wake-audio:1' && /before play/.test(posts[1].body[0].Detail) &&
+            /play \(was suspended\)/.test(posts[1].body[1].Detail) && appliedCount(w, 'stale-player') === 3, counts());
         check('count: nothing left to report: no further timer', held.length === 1);
     });
     test('reports', async check => {
@@ -496,7 +506,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const sent = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
         looks.splice(0).forEach(f => f());
-        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].Fix === 'wake-audio' && sent[0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
+        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
     });
     function failingServer(fixes) {
         const pm = buggyPm(), held = [], sent = [];
@@ -512,7 +522,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             }
         });
         t.step = async id => { pm._loaded = false; await pm.play({ ids: [id] }); await wait(50); };
-        t.applied = () => sent.filter(x => /Applied$/.test(x.url)).map(x => x.body.Count);
+        t.applied = () => sent.filter(x => /AppliedAll$/.test(x.url)).flatMap(x => x.body.map(r => r.Count));
         return t;
     }
     test('reports', async check => {
@@ -562,7 +572,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('stale: leftover cleared before play, so it plays', pm.plays.length === 1 && pm.swallowed === 0);
         check('stale: counted', appliedCount(w, 'stale-player') === 1 && /before play \(Html Audio Player\)/.test(logDetail(w, 0)));
         await wait(50);
-        check('stale: reported to the server', posts.length === 1 && posts[0].url === 'http://srv/WebClientFixes/Applied' && posts[0].body.Fix === 'stale-player');
+        check('stale: reported to the server', posts.length === 1 && reported(posts).length === 1 && reported(posts)[0].Fix === 'stale-player');
         pm._loaded = false; // leftover again
         pm.play({ ids: ['b'] });
         await wait(50);
@@ -944,7 +954,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         a.dispatchEvent(new w.Event('play')); // media events don't bubble: caught in the capture phase
         await wait(20);
         check('wake: woken when media plays', ctx.state === 'running' && ctx.resumes === 1);
-        check('wake: counted and reported', appliedCount(w, 'wake-audio') === 1 && /play \(was suspended\)/.test(logDetail(w, 0)) && posts.some(p => p.body.Fix === 'wake-audio'));
+        check('wake: counted and reported', appliedCount(w, 'wake-audio') === 1 && /play \(was suspended\)/.test(logDetail(w, 0)) && reported(posts).some(p => p.Fix === 'wake-audio'));
         ctx.sleep(); // Android takes it again while playing
         await wait(20);
         check('0.13 wake: put to sleep while playing: woken at once (its statechange, no polling)', ctx.state === 'running' && ctx.resumes === 2);
@@ -1431,7 +1441,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const s = await bitrateSetup(['bitrate-cap']);
         check('bitrate: 5G (100 Mbps), 40 Mbps measured: 28 Mbps, not Jellyfin\'s 8.75', s.detect(40e6) === 28e6 && appliedCount(s.w, 'bitrate-cap') === 1);
         await wait(30);
-        check('bitrate: reported, with the link speed', s.posts.length === 1 && s.posts[0].body.Fix === 'bitrate-cap' && /100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8\.75/.test(s.posts[0].body.Detail), JSON.stringify(s.posts.map(p => p.body)));
+        check('bitrate: reported, with the link speed', s.posts.length === 1 && reported(s.posts)[0].Fix === 'bitrate-cap' && /100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8\.75/.test(reported(s.posts)[0].Detail), JSON.stringify(s.posts.map(p => p.body)));
         s.link(2);
         check('bitrate: the link reported as 2 Mbps: capped at 1.4, not 0.175', s.detect(40e6) === 1400000 && appliedCount(s.w, 'bitrate-cap') === 2);
         s.link(100);
@@ -2688,7 +2698,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('stop: Now Playing closed as it meant to', s.backs() === 1);
         check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /closed Now Playing/.test(logDetail(s.w, 0)));
         await wait(50);
-        check('stop: reported', s.posts.some(p => p.body.Fix === 'nowplaying-stop'));
+        check('stop: reported', reported(s.posts).some(p => p.Fix === 'nowplaying-stop'));
     });
     test('nowplaying-stop', async check => {
         const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
@@ -3340,7 +3350,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(20);
         check('pause: the bare Pause key Jellyfin ignored is passed on, and pauses', s.pauses === 1 && appliedCount(s.w, 'pause-key') === 1);
         await wait(30);
-        check('pause: reported to the server', s.posts.length === 1 && s.posts[0].body.Fix === 'pause-key' && /keyCode 19/.test(s.posts[0].body.Detail));
+        check('pause: reported to the server', s.posts.length === 1 && reported(s.posts)[0].Fix === 'pause-key' && /keyCode 19/.test(reported(s.posts)[0].Detail));
         s.press(19, '');
         await wait(20);
         check('pause: every press, not only the first', s.pauses === 2 && appliedCount(s.w, 'pause-key') === 2);
@@ -3466,7 +3476,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await t.save();
         check('0.16 tv-header: Save on Auto: the TV layout stays legacy, so the header stays', t.lm.tv && t.lm.modern === false && t.count() === 1, JSON.stringify(t.lm));
         check('0.16 tv-header: ...put right before any listener saw the outer announcement', t.seen.join() === 'false,false', t.seen.join());
-        check('0.16 tv-header: ...Auto still saved, and reported to the server', t.w.localStorage.getItem('layout') === '' && t.posts.some(p => p.body.Fix === 'tv-header' && /Settings › Display/.test(p.body.Detail)), JSON.stringify(t.posts));
+        check('0.16 tv-header: ...Auto still saved, and reported to the server', t.w.localStorage.getItem('layout') === '' && reported(t.posts).some(p => p.Fix === 'tv-header' && /Settings › Display/.test(p.Detail)), JSON.stringify(t.posts));
         await t.save();
         check('0.16 tv-header: every Save, not only the first', t.lm.modern === false && t.count() === 2);
     });
@@ -3709,8 +3719,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             guideHooked(t.el) && Object.prototype.hasOwnProperty.call(t.el.scroller, 'getPos') && !Object.prototype.hasOwnProperty.call(t.el, 'toCenter') && t.proto.toCenter === t.jellyfinToCenter &&
             Object.keys(scrollerMethods).every(k => scrollerPrototype[k] === scrollerMethods[k] && !Object.prototype.hasOwnProperty.call(t.el.scroller, k)));
         await wait(20);
-        check('tv-guide-scroll: ...reported to the server (the first at once), with where it scrolled', t.posts.length === 1 && t.posts[0].body.Fix === 'tv-guide-scroll' &&
-            t.posts[0].body.Detail === 'centred the focused row (236-295 px) in the guide at 42 px, where Jellyfin would have scrolled to 0 px', JSON.stringify(t.posts.map(p => p.body)));
+        check('tv-guide-scroll: ...reported to the server (the first at once), with where it scrolled', t.posts.length === 1 && reported(t.posts)[0].Fix === 'tv-guide-scroll' &&
+            reported(t.posts)[0].Detail === 'centred the focused row (236-295 px) in the guide at 42 px, where Jellyfin would have scrolled to 0 px', JSON.stringify(t.posts.map(p => p.body)));
         const up = await t.press('up', 10);
         check('tv-guide-scroll: Up: centred too', up.length === 10 && up.every(v => v.inView && v.centred), t.list(up));
         t.focus(0, '.guide-channelHeaderCell');
@@ -3882,7 +3892,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         s.read(); s.read();
         check('subs: counted once per video', appliedCount(s.w, 'native-subtitles') === 1 && /Auto: Jellyfin's subtitle element \(Chrome 157\)/.test(logDetail(s.w, 0)));
         await wait(50);
-        check('subs: reported', s.posts.some(p => p.body.Fix === 'native-subtitles'));
+        check('subs: reported', reported(s.posts).some(p => p.Fix === 'native-subtitles'));
         check('subs: the stored setting is never changed', JSON.parse(s.w.localStorage[KEY]).subtitleStyling === 'Auto');
         player.remove();
         check('subs: player closed: Auto again', s.styling() === 'Auto');
@@ -4764,7 +4774,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const held = s.key('#txtNewPlaylistName', { repeat: true });
         check('queue-space: every press counted once (a held key\'s repeats typed too, not counted again)', s.toggles === 0 && !held.defaultPrevented && s.count() === 2, `${s.toggles} ${s.count()}`);
         await wait(30);
-        check('queue-space: reported to the server', s.posts.length === 1 && s.posts[0].body.Fix === 'queue-space' && s.posts[0].body.Count === 1, JSON.stringify(s.posts));
+        check('queue-space: reported to the server', s.posts.length === 1 && reported(s.posts)[0].Fix === 'queue-space' && reported(s.posts)[0].Count === 1, JSON.stringify(s.posts));
         check('queue-space: switched on, no copy sent and playbackManager not looked for', s.copies() === 0 && !s.w.__webClientFixes.found.playbackManager);
     });
     test('queue-space', async check => {

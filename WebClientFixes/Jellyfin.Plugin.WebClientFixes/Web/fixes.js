@@ -17,7 +17,7 @@
  * can't stop the others. playing-favorite and app-script-cache have no section:
  * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
- * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
+ * When a fix steps in it says so in the console and, at most once a minute (every fix in one report), to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
  * checking on a device (in its developer tools); startMs is how long the script took to start, which
  * WebClientFixes/tools/live-start.js holds to a budget.
@@ -122,10 +122,11 @@
     // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
     var CLEAN_EVERY = 3600000; // the server counts one clean pass an hour per device and fix (CleanSpacing)
-    var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {}, sending = {};
+    var lastEvidence = {}, unreported = {}, lastDetail = {}, lastReport = 0, reportTimer = null, sending = false;
 
-    // A fix stepped in. The server hears of it at most once a minute per fix, with how many times it stepped in since
-    // the last report (the latest detail), so its count is every time without a request each time.
+    // A fix stepped in. The server hears of it at most once a minute per device, every fix in one report, with how many
+    // times each stepped in since the last report (the latest detail), so its count is every time without a request each
+    // time.
     function applied(fix, detail) {
         W.applied[fix] = (W.applied[fix] || 0) + 1;
         W.log.push({ at: new Date().toISOString(), fix: fix, detail: detail || '' });
@@ -135,34 +136,40 @@
         say(fix + (detail ? ': ' + detail : ''));
         unreported[fix] = (unreported[fix] || 0) + 1;
         lastDetail[fix] = detail || null;
-        report(fix);
+        report();
     }
 
-    // One report on its way per fix: what steps in meanwhile, or a count the server didn't take, goes in the next.
-    function report(fix) {
-        if (!unreported[fix] || sending[fix]) {
+    // One report on its way: what steps in meanwhile, or counts the server didn't take, go in the next.
+    function report() {
+        var fixes = Object.keys(unreported);
+        if (!fixes.length || sending) {
             return;
         }
-        var wait = lastReport[fix] ? lastReport[fix] + REPORT_EVERY - Date.now() : 0;
+        var wait = lastReport ? lastReport + REPORT_EVERY - Date.now() : 0;
         if (wait > 0) {
-            if (!reportTimer[fix]) {
-                reportTimer[fix] = setTimeout(function () {
-                    reportTimer[fix] = null;
-                    report(fix);
+            if (!reportTimer) {
+                reportTimer = setTimeout(function () {
+                    reportTimer = null;
+                    report();
                 }, wait);
             }
             return;
         }
-        var count = unreported[fix];
-        lastReport[fix] = Date.now();
-        unreported[fix] = 0;
-        sending[fix] = true;
-        post('WebClientFixes/Applied', { Fix: fix, Detail: lastDetail[fix], Count: count }, function (again) {
-            sending[fix] = false;
+        var reports = fixes.map(function (fix) {
+            var r = { Fix: fix, Detail: lastDetail[fix], Count: unreported[fix] };
+            delete unreported[fix];
+            return r;
+        });
+        lastReport = Date.now();
+        sending = true;
+        post('WebClientFixes/AppliedAll', reports, function (again) {
+            sending = false;
             if (again) {
-                unreported[fix] += count;
+                reports.forEach(function (r) {
+                    unreported[r.Fix] = (unreported[r.Fix] || 0) + r.Count;
+                });
             }
-            report(fix);
+            report();
         });
     }
 
