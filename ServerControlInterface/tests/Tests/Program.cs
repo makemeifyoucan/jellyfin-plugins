@@ -71,7 +71,7 @@ byte[] Compressed(Func<Stream, Stream> compressor)
 string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
 var scriptBrotli = Compressed(s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
 var scriptGzip = Compressed(s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
-var scriptSize = $"sci.js {Kb(scriptBrotli)} as devices get it (Brotli; gzip {Kb(scriptGzip)}, plain {Kb(script.Length)}), budget {ScriptBudgetKb:0.0} KB";
+var scriptSize = $"sci.js {Kb(scriptBrotli)} as devices get it (Brotli; gzip {Kb(scriptGzip)}, plain {Kb(script.Length)}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
 Check("budget: " + scriptSize, scriptBrotli <= ScriptBudgetKb * 1024);
 
 // ---------------- RestartPlan: idle

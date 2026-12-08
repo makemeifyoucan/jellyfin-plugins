@@ -48,19 +48,20 @@ const WRAPS = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send',
 const EXPECTED_CHANGES = WRAPS.concat(['window.ServerControlInterface']);
 const unexpectedChanges = [];
 
-// Every property of window, document, history and navigator, of the prototypes the page's scripts share, and of
-// jellyfin-web's ApiClient, as its descriptor (a value, a getter, a setter or a flag changed, a property added or
-// removed: each shows). window's properties named
-// after the page's elements (jsdom's named properties) are left out.
+// Every property of window, document, history, navigator, console and JSON, of the prototypes the page's scripts share,
+// and of jellyfin-web's ApiClient, as its descriptor (a value, a getter, a setter or a flag changed, a property added or
+// removed: each shows). window's properties named after the page's elements (jsdom's named properties) are left out.
 const surfacesBefore = new WeakMap();
 function surfacesOf(w) {
     const surfaces = {
-        window: w, document: w.document, history: w.history, navigator: w.navigator,
+        window: w, document: w.document, history: w.history, navigator: w.navigator, console: w.console, JSON: w.JSON,
         'XMLHttpRequest.prototype': w.XMLHttpRequest.prototype, 'WebSocket.prototype': w.WebSocket.prototype,
         'EventTarget.prototype': w.EventTarget.prototype, 'Node.prototype': w.Node.prototype, 'Element.prototype': w.Element.prototype,
         'HTMLElement.prototype': w.HTMLElement.prototype, 'Document.prototype': w.Document.prototype, 'History.prototype': w.History.prototype,
         'Storage.prototype': w.Storage.prototype, 'Event.prototype': w.Event.prototype, 'Promise.prototype': w.Promise.prototype,
         'Object.prototype': w.Object.prototype, 'Array.prototype': w.Array.prototype, 'Function.prototype': w.Function.prototype,
+        'Navigator.prototype': w.Navigator.prototype, 'HTMLMediaElement.prototype': w.HTMLMediaElement.prototype,
+        'MutationObserver.prototype': w.MutationObserver.prototype,
         ApiClient: w.ApiClient
     };
     const all = new Map();
@@ -136,7 +137,7 @@ async function open(opts = {}) {
                 getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
             };
             // jellyfin-web's own fetch, as jsdom has none: the fake server.
-            w.fetch = (input, init) => {
+            const serverFetch = (input, init) => {
                 const url = String(input);
                 const method = (init && init.method) || 'GET';
                 server.requests.push({ method, url, body: init && init.body, auth: init && init.headers && init.headers.Authorization });
@@ -179,7 +180,7 @@ async function open(opts = {}) {
                     if (server.restartDelay) {
                         const delay = server.restartDelay;
                         server.restartDelay = 0;
-                        return new Promise(r => setTimeout(r, delay)).then(() => w.fetch(input, init));
+                        return new Promise(r => setTimeout(r, delay)).then(() => serverFetch(input, init));
                     }
                     if (body.Mode === 'now') {
                         server.restartRequests++;
@@ -194,10 +195,11 @@ async function open(opts = {}) {
                 }
                 if (/\/System\/Restart/.test(url) && method === 'POST') {
                     server.restartRequests++;
-                    return respond(204, null);
+                    return 'restartAnswer' in server ? Promise.resolve(server.restartAnswer) : respond(204, null);
                 }
                 return respond(404, {});
             };
+            w.fetch = serverFetch;
             // XMLHttpRequest's send, recorded (the script keeps the one it finds).
             w.XMLHttpRequest.prototype.send = function () { xhrSent.push(this); };
             // A WebSocket that never connects; tests deliver its messages.
@@ -472,6 +474,67 @@ async function restartThrough(t, opts = {}) {
         next.abort = () => { next.aborted = true; };
         next.send();
         check('dialog: ...and the next restart request opens it', !!t.dialog() && !next.aborted);
+
+        // A second request while the dialog is open is cancelled; its own abort failing doesn't send it after all.
+        const second = new t.w.XMLHttpRequest();
+        second.open('POST', 'http://srv/System/Restart');
+        second.abort = () => { throw new Error('broken'); };
+        second.send();
+        check('wraps: a request the holder cancelled isn\'t sent when the cancel fails', !t.xhrSent.includes(second) && !!t.dialog());
+        await shut(t);
+    }
+    {
+        // A fetch restart whose dialog fails to open goes, as if never held, and its caller has its answer.
+        const t = await open();
+        t.doc.addEventListener = function () { throw new Error('broken'); };
+        const r = await Promise.race([t.w.fetch('http://srv/System/Restart', { method: 'POST' }), wait(500).then(() => 'pending')]);
+        delete t.doc.addEventListener;
+        check('dialog: one that fails to open lets a fetch go too, answered', r && r.status === 204 && t.server.restartRequests === 1 && !t.dialog(), r);
+        await shut(t);
+    }
+    {
+        // The dashboard's Restart button when the dialog fails to open: Jellyfin's own confirm takes the click.
+        const t = await open();
+        t.doc.addEventListener = function () { throw new Error('broken'); };
+        t.click(t.doc.querySelector('#restart svg'));
+        delete t.doc.addEventListener;
+        check('button: a dialog that fails to open leaves the click to Jellyfin\'s own handler, with no error',
+            t.reactClicks.length === 1 && !t.dialog() && t.errors.length === 0, t.reactClicks.join() + ' ' + t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // A dialog failing as it is built leaves nothing on the page; one failing once open puts focus back.
+        const t = await open();
+        const E = t.w.Element.prototype;
+        const qsa = Object.getOwnPropertyDescriptor(E, 'querySelectorAll');
+        Object.defineProperty(E, 'querySelectorAll', { ...qsa, value: function (sel) {
+            if (this.className === 'sciBackdrop') { throw new Error('broken'); }
+            return qsa.value.call(this, sel);
+        } });
+        const built = new t.w.XMLHttpRequest();
+        built.open('POST', 'http://srv/System/Restart');
+        built.send();
+        Object.defineProperty(E, 'querySelectorAll', qsa);
+        check('dialog: one that fails as it is built leaves no backdrop over the page', !t.doc.querySelector('.sciBackdrop') && t.xhrSent.includes(built));
+        const scan = t.doc.getElementById('scan');
+        scan.focus();
+        t.server.requests.push = () => { throw new Error('broken'); };
+        const filled = new t.w.XMLHttpRequest();
+        filled.open('POST', 'http://srv/System/Restart');
+        filled.send();
+        delete t.server.requests.push;
+        check('dialog: one that fails once open puts focus back where it was', !t.dialog() && t.doc.activeElement === scan && t.xhrSent.includes(filled),
+            t.doc.activeElement && t.doc.activeElement.outerHTML.slice(0, 60));
+        await shut(t);
+    }
+    {
+        // A restart answered with no status (another script's fetch wrapper) isn't a success, and isn't followed.
+        const server = makeServer();
+        server.restartAnswer = undefined;
+        const t = await open({ server, query: 'v=1&replace=0&card=1&reload=1' });
+        await t.w.fetch('http://srv/System/Restart', { method: 'POST' });
+        await wait(50);
+        check('wraps: a restart answered with no status isn\'t followed', server.restartRequests === 1 && !t.card(), t.card() && t.card().textContent);
         await shut(t);
     }
     {

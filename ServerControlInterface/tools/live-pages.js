@@ -122,6 +122,8 @@ function getPage(headers, where = '/web/') {
     // The page script as devices get it: Brotli, within its budget (ScriptBudgetKb, which the build checks too).
     const budgetKb = +fs.readFileSync(path.join(__dirname, '../tests/Tests/Program.cs'), 'utf8').match(/ScriptBudgetKb = ([\d.]+)/)[1];
     const version = (br.page.match(/ServerControlInterface\/sci\.js\?v=([^&"]+)/) || [])[1];
+    // Any v gets the year-long cache: without the page's own, the check below would pass on the wrong address.
+    check('script: the page names it with its version', !!version, br.page.match(/<script[^>]*sci\.js[^>]*>/));
     const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
     check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
         && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || ''),

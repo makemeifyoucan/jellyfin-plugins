@@ -261,8 +261,8 @@
     //
     // REQUEST_HANDLERS, for every request sent with XMLHttpRequest or fetch, each with either or both of:
     //   hold(request): to take it over, returns function (held), which later calls held.proceed() to let it go or
-    //     held.cancel() to cancel it. The first handler that takes it has it; if that function fails, the request goes
-    //     as if never held.
+    //     held.cancel() to cancel it. The first handler that takes it has it; if that function fails before either, the
+    //     request goes as if never held.
     //   answered(request, status, header): its answer; header(name) gives a header of it.
     // request: { method, url }.
     var REQUEST_HANDLERS = [];
@@ -282,13 +282,21 @@
         return null;
     }
 
-    // Takes a request over, or says it couldn't (the request then goes as asked).
+    // Takes a request over, or says it couldn't (the request then goes as asked). Once the holder has let it go or
+    // cancelled it, the request is the holder's, even if the holder then fails: it is never sent twice, or after a cancel.
     function heldBy(hold, held) {
+        var acted = false;
+        function acting(f) {
+            return function () {
+                acted = true;
+                return f();
+            };
+        }
         try {
-            hold(held);
+            hold({ proceed: acting(held.proceed), cancel: acting(held.cancel) });
             return true;
         } catch (e) {
-            return false;
+            return acted;
         }
     }
 
@@ -430,8 +438,8 @@
             return OPT.replace && admin !== false && requestKind(request.method, request.url) === 'restart' ? openDialog : null;
         },
         answered: function (request, status) {
-            if (!OPT.card || admin === false || status < 200 || status >= 300) {
-                return; // follow() would do nothing
+            if (!OPT.card || admin === false || !(status >= 200 && status < 300)) {
+                return; // follow() would do nothing, or no success (another script's fetch can answer with no status)
             }
             var kind = requestKind(request.method, request.url);
             if (kind) {
@@ -450,10 +458,14 @@
         if (!button || !button.querySelector('svg[data-testid="RestartAltIcon"]')) {
             return;
         }
+        try {
+            openDialog(null);
+        } catch (err) {
+            return; // the dialog couldn't open: Jellyfin's own confirm takes the click
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        openDialog(null);
     }, true);
 
     // jellyfin-web's live connection: the server says when it restarts or shuts down, whoever asked.
@@ -1285,7 +1297,6 @@
         var root = document.createElement('div');
         root.className = 'sciBackdrop';
         root.innerHTML = dialogHtml(p.notify);
-        document.body.appendChild(root);
 
         var d = {
             root: root,
@@ -1299,6 +1310,7 @@
         };
         dialog = d;
         try {
+            document.body.appendChild(root);
             document.addEventListener('keydown', d.onKey, true);
             d.part.minutes.value = 5;
             d.part.time.value = '04:00';
@@ -1319,10 +1331,9 @@
             }
             fillDialog(d);
         } catch (e) {
-            // Half open, it would turn away every later request: gone, and the caller lets the request go.
-            dialog = null;
-            root.remove();
-            document.removeEventListener('keydown', d.onKey, true);
+            // Half open, it would turn away every later request: closed (focus back where it was), and the caller lets
+            // the request go.
+            closeDialog(false);
             throw e;
         }
     }
