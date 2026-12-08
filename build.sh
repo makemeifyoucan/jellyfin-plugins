@@ -54,8 +54,8 @@ fi
 # All plugins first: some tests load the other plugins' DLLs to check that they work side by side.
 for plugin in "${PLUGINS[@]}"; do
     for csproj in "$plugin"/Jellyfin.Plugin.*/*.csproj; do
-        # Any warning fails the build (unused usings included: Directory.Build.targets and the root .editorconfig).
-        dotnet build "$csproj" "${PROPS[@]}" -v quiet -warnaserror
+        # A compiler or analyzer warning fails it, unused usings included (Directory.Build.targets, the root .editorconfig).
+        dotnet build "$csproj" "${PROPS[@]}" -v quiet
     done
 done
 

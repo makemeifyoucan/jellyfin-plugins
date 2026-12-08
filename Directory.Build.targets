@@ -1,14 +1,21 @@
 <Project>
   <!-- Every plugin's own project (not its tests): unused usings (IDE0005, made a warning in the root .editorconfig) are
-       reported by the build, which build.sh fails on any warning. The analyzer reports IDE0005 in a build only with
-       the documentation file on; CS1591 (no XML comment on a public member) stays off. Set here, after the project
-       file, so a plugin's own GenerateDocumentationFile false doesn't turn it off. -->
+       reported by the build, and any compiler or analyzer warning fails the compile itself, so no build, build.sh's
+       or a plain dotnet build, leaves a compiled DLL with warnings for a later up-to-date build to pass over. The
+       analyzer reports IDE0005 in a build only with the documentation file on; CS1591 (no XML comment on a public
+       member) stays off, and the file isn't copied beside the DLL. NuGet's audit warnings (NU1900-NU1904, a new
+       advisory on a package Jellyfin pulls in) stay warnings: they'd fail every build with nothing changed here.
+       Set here, after the project file, so a plugin's own settings (GenerateDocumentationFile or
+       TreatWarningsAsErrors false) don't turn these off. -->
   <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Jellyfin.Plugin.'))">
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- The SDK has already turned GenerateDocumentationFile into this path by now, so a project that set it false
          needs the path itself. -->
     <DocumentationFile Condition="'$(DocumentationFile)' == ''">$(IntermediateOutputPath)$(AssemblyName).xml</DocumentationFile>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <CopyDocumentationFileToOutputDirectory>false</CopyDocumentationFileToOutputDirectory>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
 </Project>

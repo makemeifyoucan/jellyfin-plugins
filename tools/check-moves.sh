@@ -82,12 +82,16 @@ if [ $CS = 1 ]; then
 fi
 
 if [ $DLL = 1 ]; then
-    tree() {   # the sources of one version, laid out as in the repository, so Directory.Build.props applies
+    # The repository's root build files, those a version has (Directory.Build.targets and .editorconfig came later).
+    ROOTFILES="Directory.Build.props Directory.Build.targets .editorconfig"
+    tree() {   # the sources of one version, laid out as in the repository, so the root build files apply
         mkdir -p "$TMP/$1"
         if [ -n "$2" ]; then
-            git archive "$2" Directory.Build.props "$SRC" | tar -x -C "$TMP/$1"
+            # shellcheck disable=SC2086
+            git archive "$2" $(git ls-tree --name-only "$2" $ROOTFILES) "$SRC" | tar -x -C "$TMP/$1"
         else
-            cp Directory.Build.props "$TMP/$1/" && tar -c --exclude=bin --exclude=obj "$SRC" | tar -x -C "$TMP/$1"
+            for f in $ROOTFILES; do [ -f "$f" ] && cp "$f" "$TMP/$1/"; done
+            tar -c --exclude=bin --exclude=obj "$SRC" | tar -x -C "$TMP/$1"
         fi
     }
     build() {
