@@ -1,13 +1,23 @@
 using System.Net;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json.Nodes;
+using System.Xml;
+using System.Xml.Serialization;
 using Jellyfin.Plugin.HomeLoadProbe;
 using Jellyfin.Plugin.HomeLoadProbe.Api;
+using Jellyfin.Plugin.HomeLoadProbe.Configuration;
 using Jellyfin.Plugin.HomeLoadProbe.Storage;
 using Jellyfin.Plugin.HomeLoadProbe.Web;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Serialization;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -16,6 +26,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 #if WITH_DOGEAR
 const bool WithDogEar = true; // the live test also checks that both plugins' page injections stack
@@ -26,6 +37,16 @@ int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
 {
     if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
+}
+
+// A body as the device reads it: Brotli, gzip or plain, by its Content-Encoding.
+string Decode(byte[] raw, string coding)
+{
+    using var input = new MemoryStream(raw);
+    using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
+        : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
+    using var reader = new StreamReader(decoded);
+    return reader.ReadToEnd();
 }
 
 // ---------------- Inject (pure)
@@ -132,6 +153,288 @@ var plainCtl = Controller(cs, null);
 plainCtl.GetScript();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
 
+// ---------------- Two copies of the plugin in one server
+// Jellyfin 12.4 loads plugins only as it starts. After an older version is installed over a newer one it loads both at
+// the next start, each in a PluginLoadContext of its own: the newer one is marked superseded, its folder kept for that,
+// then marked active again since nothing newer is enabled. Both copies' middleware and controllers are then in the one
+// server. The copy Jellyfin's plugin manager gives for the id (the first loaded, which the settings API uses too) acts;
+// the other stands aside. Here each copy is loaded in a context of its own the same way, sharing Jellyfin's and ASP.NET
+// Core's assemblies, with Jellyfin's settings serializer as it is (which neither copy uses: the plugin keeps its
+// settings file itself). Before the copy that stands aside did, every request the server answered was a 500 (seen live
+// in 12.4) and the settings file was emptied.
+var notRunning = Fake<IPlugin>.Of((_, _) => null);
+var anotherRunning = Fake<IPlugin>.Of((_, _) => null);
+IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Of((m, _) => m.Name == nameof(IPluginManager.GetPlugin)
+    ? new LocalPlugin("/plugins/Home Load Probe_1.0.3.0", true, new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "1.0.3.0" }) { Instance = running() }
+    : null);
+var changing = Fake<IPluginManager>.Of((_, _) => throw new InvalidOperationException("Collection was modified"));
+bool? IsCurrentIn(IPluginManager manager, IPlugin self) => Plugin.IsCurrentCopy(Plugin.RunningCopy(manager), self);
+Check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't tell with no plugin, no instance yet, or its list changing",
+    IsCurrentIn(Manager(() => notRunning), notRunning) == true && IsCurrentIn(Manager(() => anotherRunning), notRunning) == false
+    && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null && IsCurrentIn(Manager(() => null), notRunning) is null
+    && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, notRunning) is null);
+
+// Every controller answers only in the copy Jellyfin runs: one without [CurrentCopy] would have its routes twice with two
+// copies loaded (an ambiguous match, a 500) and the API docs fail.
+var unguarded = typeof(Plugin).Assembly.GetTypes().Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract && t.GetCustomAttributes(typeof(CurrentCopyAttribute), true).Length == 0).Select(t => t.Name).ToList();
+Check("copies: every controller of the plugin carries [CurrentCopy]", typeof(Plugin).Assembly.GetTypes().Any(t => typeof(ControllerBase).IsAssignableFrom(t)) && unguarded.Count == 0, string.Join(",", unguarded));
+
+IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
+{
+    "get_PluginsPath" => Path.Combine(root, "plugins"),
+    "get_PluginConfigurationsPath" => Path.Combine(root, "plugins", "configurations"),
+    _ => null
+});
+// The settings file as Jellyfin keeps it, with the probe on (the defaults have it off).
+string SettingsIn(string root)
+{
+    var file = Path.Combine(root, "plugins", "configurations", "Jellyfin.Plugin.HomeLoadProbe.xml");
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    new JellyfinXmlSerializer().SerializeToFile(new PluginConfiguration { Enabled = true, MaxSamples = 50 }, file);
+    return file;
+}
+
+var copiesDir = Directory.CreateTempSubdirectory().FullName;
+var copyPaths = PathsIn(copiesDir);
+var settingsFile = SettingsIn(copiesDir);
+var settingsSaved = File.ReadAllText(settingsFile);
+var samplesFile = Path.Combine(copiesDir, "plugins", "configurations", "HomeLoadProbe", "samples.json");
+Directory.CreateDirectory(Path.GetDirectoryName(samplesFile)!);
+File.WriteAllText(samplesFile, "[{\"t\":{\"homeDone\":1234},\"user\":\"earlier\"}]");
+var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
+Type In(Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
+object LoggerFor(Type category, List<string> lines) => Activator.CreateInstance(typeof(Lines<>).MakeGenericType(category), lines)!;
+IPlugin NewPlugin(Assembly copy, IApplicationPaths paths, IXmlSerializer serializer, IPluginManager manager, List<string> lines) =>
+    (IPlugin)Activator.CreateInstance(In(copy, typeof(Plugin)), paths, serializer, manager, LoggerFor(In(copy, typeof(Plugin)), lines))!;
+bool StandsAsideIn(Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
+// A copy's Plugin.Config, as "Enabled,MaxSamples".
+string ConfigIn(Assembly copy)
+{
+    var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
+    return config.GetType().GetProperty(nameof(PluginConfiguration.Enabled))!.GetValue(config) + "," + config.GetType().GetProperty(nameof(PluginConfiguration.MaxSamples))!.GetValue(config);
+}
+
+var pluginDll = typeof(Plugin).Assembly.Location;
+var copyA = new PluginCopy("Home Load Probe A").LoadPlugin(pluginDll);
+var copyB = new PluginCopy("Home Load Probe B").LoadPlugin(pluginDll);
+var linesA = new List<string>();
+var linesB = new List<string>();
+IPlugin? runningCopy = null;
+var copiesManager = Manager(() => runningCopy);
+var pluginA = NewPlugin(copyA, copyPaths, jellyfinSerializer, copiesManager, linesA);
+var pluginB = NewPlugin(copyB, copyPaths, jellyfinSerializer, copiesManager, linesB);
+Check("copies: two copies loaded apart, as Jellyfin loads them", pluginA.GetType() != pluginB.GetType() && pluginA.GetType() != typeof(Plugin));
+Check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later", !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0);
+runningCopy = pluginA;
+var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
+Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and its own folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
+    && linesB[0].StartsWith("Warning: Home Load Probe " + pluginB.Version + " stands aside: Jellyfin runs Home Load Probe 1.0.3.0 as well", StringComparison.Ordinal)
+    && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal), string.Join(" | ", linesB));
+Check("copies: the copy that acts reads the settings (the probe on)", ConfigIn(copyA) == "True,50", ConfigIn(copyA));
+Check("copies: the copy that stands aside has the probe off", ConfigIn(copyB) == "False,1000", ConfigIn(copyB));
+Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);
+Check("copies: only the copy that acts offers its settings page (the dashboard lists every copy's)",
+    ((IHasWebPages)pluginA).GetPages().Count() == 1 && !((IHasWebPages)pluginB).GetPages().Any());
+
+// In one server, each copy's PluginServiceRegistrator run in turn. Jellyfin runs them in the order the plugins load,
+// oldest first (PluginManager.cs:208 and :810), so the acting copy A registers first and its page edit is outermost;
+// the other order too, with the copy standing aside outermost. Only the plugins' own controllers, not the tests' copy's.
+// Every request is signed in as an administrator.
+var copiesWeb = Directory.CreateTempSubdirectory().FullName;
+File.WriteAllText(Path.Combine(copiesWeb, "index.html"), Page);
+async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, params Assembly[] copies)
+{
+    var hostBuilder = WebApplication.CreateBuilder();
+    hostBuilder.Logging.ClearProviders();
+    hostBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+    var services = hostBuilder.Services;
+    services.AddSingleton(paths);
+    services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+    services.AddAuthentication(TestSignIn.Scheme).AddScheme<AuthenticationSchemeOptions, TestSignIn>(TestSignIn.Scheme, null);
+    services.AddAuthorization(o => o.AddPolicy(MediaBrowser.Common.Api.Policies.RequiresElevation, p => p.RequireAuthenticatedUser()));
+    foreach (var copy in copies)
+    {
+        ((MediaBrowser.Controller.Plugins.IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, null!);
+    }
+
+    services.AddControllers().ConfigureApplicationPartManager(parts =>
+    {
+        parts.ApplicationParts.Clear();
+        foreach (var copy in copies)
+        {
+            parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(copy));
+        }
+    });
+    var host = hostBuilder.Build();
+    host.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(copiesWeb), RequestPath = "/web" });
+    host.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(copiesWeb), RequestPath = "/web" });
+    host.UseAuthentication();
+    host.UseAuthorization();
+    host.MapControllers();
+    await host.StartAsync();
+    return (host, host.Urls.First());
+}
+
+using (var copiesHttp = new HttpClient())
+{
+    foreach (var (name, order) in new[] { ("(A outermost, as Jellyfin registers them)", new[] { copyA, copyB }), ("(B outermost)", new[] { copyB, copyA }) })
+    {
+        var homeDone = order[0] == copyA ? 5678 : 5679;
+        var (bothApp, bothBase) = await CopiesHost(copyPaths, order);
+        var bothPage = await copiesHttp.GetStringAsync(bothBase + "/web/index.html");
+        // One tag either way (Inject adds none to a page that has one): which copy added it shows below, with B alone.
+        Check("copies: the page has one probe script tag " + name, System.Text.RegularExpressions.Regex.Matches(bothPage, "HomeLoadProbe/probe\\.js").Count == 1, bothPage);
+        var bothScript = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/probe.js?v=1");
+        Check("copies: probe.js answers (both copies' routes, the one standing aside left out: not ambiguous) " + name, bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__homeLoadProbe", StringComparison.Ordinal), bothScript.StatusCode.ToString());
+        var report = await copiesHttp.PostAsync(bothBase + "/HomeLoadProbe/Samples", new StringContent("{\"t\":{\"homeDone\":" + homeDone + "}}", Encoding.UTF8, "application/json"));
+        var bothSamples = await copiesHttp.GetAsync(bothBase + "/HomeLoadProbe/Samples");
+        var bothSamplesText = await bothSamples.Content.ReadAsStringAsync();
+        Check("copies: a report is kept beside the earlier samples, and the results list both " + name,
+            report.StatusCode == HttpStatusCode.NoContent && bothSamples.StatusCode == HttpStatusCode.OK
+            && bothSamplesText.Contains("\"earlier\"", StringComparison.Ordinal) && bothSamplesText.Contains("\"homeDone\":" + homeDone + "}", StringComparison.Ordinal), report.StatusCode + " " + bothSamples.StatusCode + " " + bothSamplesText);
+        // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
+        var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
+            .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("HomeLoadProbe/", StringComparison.Ordinal)).ToList();
+        Check("copies: the API description has each of the plugin's routes once (the copy standing aside left out) " + name,
+            described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET HomeLoadProbe/probe.js"), string.Join(" | ", described));
+        await bothApp.StopAsync();
+        await bothApp.DisposeAsync();
+        var keptSamples = File.ReadAllText(samplesFile);
+        Check("copies: samples.json has both samples after the server ran with both (no copy wrote over the other's) " + name,
+            keptSamples.Contains("\"earlier\"", StringComparison.Ordinal) && keptSamples.Contains("\"homeDone\":" + homeDone + "}", StringComparison.Ordinal), keptSamples);
+        Check("copies: the settings file as it was after the server ran with both " + name, File.ReadAllText(settingsFile) == settingsSaved && ConfigIn(copyA) == "True,50" && jellyfinSerializer.Uses == 0);
+    }
+
+    // The copy that stands aside alone in a server (its own folders): nothing it does shows.
+    var asideDir = Directory.CreateTempSubdirectory().FullName;
+    var (asideApp, asideBase) = await CopiesHost(PathsIn(asideDir), copyB);
+    var asidePage = await copiesHttp.GetStringAsync(asideBase + "/web/index.html");
+    Check("copies: standing aside, the page goes out as Jellyfin's", asidePage == Page, asidePage);
+    var asideScript = await copiesHttp.GetAsync(asideBase + "/HomeLoadProbe/probe.js?v=1");
+    var asideReport = await copiesHttp.PostAsync(asideBase + "/HomeLoadProbe/Samples", new StringContent("{\"t\":{}}", Encoding.UTF8, "application/json"));
+    Check("copies: standing aside, its controller is left out", asideScript.StatusCode == HttpStatusCode.NotFound && asideReport.StatusCode == HttpStatusCode.NotFound, asideScript.StatusCode + " " + asideReport.StatusCode);
+    await asideApp.StopAsync();
+    await asideApp.DisposeAsync();
+    Check("copies: standing aside, it writes nothing", Directory.GetFileSystemEntries(asideDir, "*", SearchOption.AllDirectories).Length == 0);
+}
+
+// What keeping the file itself avoids: Jellyfin's serializer keeps one XmlSerializer per type name, so with the acting copy's
+// made first the other copy's read would fail, and the defaults it then saved would empty the file. Once the acting copy is
+// uninstalled while the server runs, the other answers Jellyfin's settings API: it has the file's settings, and saves new
+// ones with its own serializer.
+var asideSettings = In(copyB, typeof(Plugin)).GetProperty(nameof(Plugin.Configuration))!.GetValue(pluginB)!;
+var asideChanged = Activator.CreateInstance(asideSettings.GetType())!;
+asideChanged.GetType().GetProperty(nameof(PluginConfiguration.ShowResultOnDevice))!.SetValue(asideChanged, false);
+((IHasPluginConfiguration)pluginB).UpdateConfiguration((BasePluginConfiguration)asideChanged);
+PluginConfiguration? asideSaved;
+using (var saved = File.OpenRead(settingsFile))
+{
+    asideSaved = new XmlSerializer(typeof(PluginConfiguration)).Deserialize(saved) as PluginConfiguration;
+}
+
+Check("copies: the copy that stood aside has the file's settings, and saves new ones the file then has, without Jellyfin's serializer",
+    (bool)asideSettings.GetType().GetProperty(nameof(PluginConfiguration.Enabled))!.GetValue(asideSettings)!
+    && asideSaved is { Enabled: false, ShowResultOnDevice: false, MaxSamples: 1000 } && jellyfinSerializer.Uses == 0);
+
+// A copy that acts, with a settings file it can't read (broken, or another program holding it): the defaults (the probe
+// off), logged once, the file left as it is; no file yet: the defaults, nothing written. Neither uses Jellyfin's
+// serializer.
+var copyC = new PluginCopy("Home Load Probe C").LoadPlugin(pluginDll);
+var linesC = new List<string>();
+IPlugin? runningC = null;
+var serializerC = new JellyfinXmlSerializer();
+IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), serializerC, Manager(() => runningC), linesC);
+var readableDir = Directory.CreateTempSubdirectory().FullName;
+SettingsIn(readableDir);
+NewC(readableDir);
+Check("copies: a copy alone acts; the file read with its own serializer, nothing logged",
+    !StandsAsideIn(copyC) && ConfigIn(copyC) == "True,50" && linesC.Count == 0 && serializerC.Uses == 0, string.Join(" | ", linesC));
+
+var unreadableDir = Directory.CreateTempSubdirectory().FullName;
+var unreadableFile = SettingsIn(unreadableDir);
+File.WriteAllText(unreadableFile, "<PluginConfiguration><Enabled>");
+NewC(unreadableDir);
+var configC = new[] { ConfigIn(copyC), ConfigIn(copyC) };
+Check("copies: a settings file that can't be read: the defaults (the probe off), logged once, the file as it was",
+    configC.All(c => c == "False,1000") && linesC.Count == 1 && linesC[0].StartsWith("Error: Home Load Probe couldn't read its settings file", StringComparison.Ordinal)
+    && File.ReadAllText(unreadableFile) == "<PluginConfiguration><Enabled>", string.Join(",", configC) + " " + string.Join(" | ", linesC));
+
+// Saves at the same moment (two admin tabs) take turns, as Jellyfin's own SaveConfiguration does
+// (MediaBrowser.Common/Plugins/BasePluginOfT.cs:143-150, under _configurationSaveLock): the file ends as one of them,
+// never one written over the other's longer tail.
+var savesDir = Directory.CreateTempSubdirectory().FullName;
+var savesFile = SettingsIn(savesDir);
+var pluginSaves = (IHasPluginConfiguration)NewC(savesDir);
+var savesType = In(copyC, typeof(PluginConfiguration));
+BasePluginConfiguration SettingsWith(int max)
+{
+    var settings = (BasePluginConfiguration)Activator.CreateInstance(savesType)!;
+    savesType.GetProperty(nameof(PluginConfiguration.MaxSamples))!.SetValue(settings, max);
+    return settings;
+}
+
+var saveErrors = 0;
+var savesReadable = true;
+for (var round = 0; round < 20 && savesReadable; round++)
+{
+    var savers = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+    {
+        try
+        {
+            pluginSaves.UpdateConfiguration(SettingsWith(i % 2 == 0 ? 1000000000 : 5));
+        }
+        catch (IOException)
+        {
+            Interlocked.Increment(ref saveErrors);
+        }
+    })).ToArray();
+    await Task.WhenAll(savers);
+    try
+    {
+        using var read = File.OpenRead(savesFile);
+        savesReadable = new XmlSerializer(typeof(PluginConfiguration)).Deserialize(read) is PluginConfiguration;
+    }
+    catch (InvalidOperationException)
+    {
+        savesReadable = false;
+    }
+}
+
+Check("copies: saves at the same moment take turns: the settings file stays readable, no save fails", savesReadable && saveErrors == 0, File.ReadAllText(savesFile) + " errors " + saveErrors);
+
+// What runs is what the file holds: each save sets the settings and writes them in one turn, so two saves at the same moment
+// can't leave the server on one and the file on the other.
+var matched = true;
+for (var round = 0; round < 40 && matched; round++)
+{
+    await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => pluginSaves.UpdateConfiguration(SettingsWith(100 + i)))));
+    using var read = File.OpenRead(savesFile);
+    var inFile = (new XmlSerializer(typeof(PluginConfiguration)).Deserialize(read) as PluginConfiguration)?.MaxSamples;
+    var running = savesType.GetProperty(nameof(PluginConfiguration.MaxSamples))!.GetValue(((IHasPluginConfiguration)pluginSaves).Configuration);
+    matched = inFile is { } n && n.Equals(running);
+}
+
+Check("copies: after saves at the same moment, the settings running are the ones in the file", matched);
+
+// The settings file is written in place, as Jellyfin writes it: a file kept elsewhere through a link (or mounted on its own
+// into a container, where a rename over it fails) stays where it is, and nothing is left beside it.
+var linkedDir = Directory.CreateTempSubdirectory().FullName;
+var linkedFile = SettingsIn(linkedDir);
+var linkTarget = Path.Combine(Directory.CreateTempSubdirectory().FullName, "settings.xml");
+File.Move(linkedFile, linkTarget);
+File.CreateSymbolicLink(linkedFile, linkTarget);
+var pluginLinked = (IHasPluginConfiguration)NewC(linkedDir);
+pluginLinked.UpdateConfiguration(SettingsWith(42));
+Check("copies: a save writes through a linked settings file, and leaves nothing beside it",
+    new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<MaxSamples>42</MaxSamples>", StringComparison.Ordinal)
+    && Directory.GetFiles(Path.GetDirectoryName(linkedFile)!).Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", Directory.GetFiles(Path.GetDirectoryName(linkedFile)!)));
+
+var noFileDir = Directory.CreateTempSubdirectory().FullName;
+linesC.Clear();
+NewC(noFileDir);
+Check("copies: no settings file yet: the defaults, nothing logged or written",
+    ConfigIn(copyC) == "False,1000" && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0 && serializerC.Uses == 0);
+
 // ---------------- The DLL
 var dllPath = typeof(Plugin).Assembly.Location;
 using (var pe = new PEReader(File.OpenRead(dllPath)))
@@ -179,14 +482,9 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         req.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
         req.Headers.TryAddWithoutValidation("If-None-Match", "\"abc\"");
         var resp = await http.SendAsync(req);
-        // Compressed when DogEar is the outermost plugin (it answers the device's Accept-Encoding); plain otherwise.
+        // Compressed as the device asks by whichever plugin is outermost (each answers the device's Accept-Encoding).
         var raw = await resp.Content.ReadAsByteArrayAsync();
-        var coding = string.Join(",", resp.Content.Headers.ContentEncoding);
-        using var input = new MemoryStream(raw);
-        using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
-            : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
-        using var reader = new StreamReader(decoded);
-        return (resp, reader.ReadToEnd(), raw);
+        return (resp, Decode(raw, string.Join(",", resp.Content.Headers.ContentEncoding)), raw);
     }
 
     Plugin.Config.Enabled = false;
@@ -198,7 +496,9 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         var on = await Get(path);
         Check("live: both scripts on " + path, on.Body.Contains("../HomeLoadProbe/probe.js", StringComparison.Ordinal) && (!WithDogEar || on.Body.Contains("../Audiobooks/Client/audiobooks.js", StringComparison.Ordinal)), on.Body);
         Check("live: probe ahead of jellyfin-web " + path, on.Body.IndexOf("probe.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-        Check("live: length right where one is given (a compressed page goes out chunked) " + path, on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
+        var sentLength = on.Resp.Content.Headers.NonValidated.TryGetValues("Content-Length", out var sent) ? sent.ToString() : null;
+        Check("live: length right where one is given (a compressed page goes out chunked) " + path,
+            sentLength == on.Raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) || (sentLength is null && on.Resp.Content.Headers.ContentEncoding.Count > 0), sentLength + " for " + on.Raw.Length);
         Check("live: rest of the page intact " + path, on.Body.Contains("<div id=\"reactRoot\"></div><script src=\"late.js\"></script>", StringComparison.Ordinal));
     }
 
@@ -208,5 +508,340 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
 
 await app.StopAsync();
 
+// ---------------- Live: the edited page compressed as the device asks, with an ETag, and 304s
+// Home Load Probe alone, outermost, with Jellyfin's response compression inside it and Jellyfin's Cache-Control on
+// index.html (no-cache, so devices ask on every load). A request marked X-Outer goes through StripsLikeAnOuterPlugin
+// first, standing for another plugin wrapping this one the same way: it takes Accept-Encoding and If-None-Match off
+// before this one sees them, and then decides what the device gets.
+var someTag = ProbeInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
+var someStrong = someTag.Substring(2); // the same tag without W/, as a device or proxy may send it back
+Check("page: the ETag is weak, \"hlp-\" and 16 hex digits of the page's SHA-256, and another page has another",
+    System.Text.RegularExpressions.Regex.IsMatch(someTag, "^W/\"hlp-[0-9a-f]{16}\"$") && someTag == ProbeInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != ProbeInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
+Check("page: If-None-Match parsed with care: tabs, a comma inside a tag, a leading space, weak or strong; junk, an unclosed quote, a bare tag or nothing match nothing",
+    ProbeInjectionStartupFilter.NoneMatchHas("\t\"a,b\" ,\t" + someTag, someTag) && !ProbeInjectionStartupFilter.NoneMatchHas("\"a," + someStrong.Trim('"') + "\"", someTag)
+    && !ProbeInjectionStartupFilter.NoneMatchHas("junk, " + someTag, someTag) && !ProbeInjectionStartupFilter.NoneMatchHas("\"open", someTag) && !ProbeInjectionStartupFilter.NoneMatchHas(someStrong.Trim('"'), someTag)
+    && !ProbeInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(" " + someTag, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(someStrong, someTag)
+    && ProbeInjectionStartupFilter.NoneMatchHas("*", someTag));
+var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
+var pageRoot = Directory.CreateTempSubdirectory().FullName;
+File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
+var pageBuilder = WebApplication.CreateBuilder();
+pageBuilder.Logging.ClearProviders();
+pageBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+pageBuilder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults (over HTTPS only static files, index.html included)
+pageBuilder.Services.AddTransient<IStartupFilter, MarksHttps>();
+pageBuilder.Services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
+pageBuilder.Services.AddTransient<IStartupFilter, ProbeInjectionStartupFilter>();
+pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+var pageApp = pageBuilder.Build();
+pageApp.UseResponseCompression();
+// The page from an inner part that compressed it already (Brotli, whatever the request said): not the probe's to edit.
+var preEncoded = new MemoryStream();
+using (var brotli = new System.IO.Compression.BrotliStream(preEncoded, System.IO.Compression.CompressionLevel.Fastest, true))
+{
+    brotli.Write(Encoding.UTF8.GetBytes(bigPage));
+}
+
+pageApp.Map("/encoded/web/index.html", b => b.Run(async c =>
+{
+    c.Response.ContentType = "text/html";
+    c.Response.Headers.ContentEncoding = "br";
+    await c.Response.Body.WriteAsync(preEncoded.ToArray());
+}));
+// The page with a Vary of another header whose name holds "Accept-Encoding".
+pageApp.Map("/varied/web/index.html", b => b.Run(async c =>
+{
+    c.Response.ContentType = "text/html";
+    c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+    await c.Response.WriteAsync(bigPage);
+}));
+pageApp.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
+pageApp.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
+await pageApp.StartAsync();
+var pageBase = pageApp.Urls.First();
+using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
+{
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null, bool https = false, (string Name, string Value)? extra = null)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + path);
+        if (extra is { } header)
+        {
+            req.Headers.TryAddWithoutValidation(header.Name, header.Value);
+        }
+
+        if (https)
+        {
+            req.Headers.Add("X-Https", "1");
+        }
+
+        if (range is not null)
+        {
+            req.Headers.TryAddWithoutValidation("Range", range);
+        }
+
+        if (acceptEncoding.Length > 0)
+        {
+            req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
+        }
+
+        if (ifNoneMatch is not null)
+        {
+            req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+        }
+
+        if (outer)
+        {
+            req.Headers.Add("X-Outer", "1");
+        }
+
+        var resp = await pageHttp.SendAsync(req);
+        return (resp, await resp.Content.ReadAsByteArrayAsync());
+    }
+
+    string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
+    string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
+    bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
+    // The Content-Length the server sent: ContentLength alone falls back to the buffered body's length.
+    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.NonValidated.TryGetValues("Content-Length", out var sent) && sent.ToString() == raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    Plugin.Config.Enabled = true;
+    var edited = ProbeInjectionStartupFilter.Inject(bigPage, typeof(Plugin).Assembly.GetName().Version!.ToString(), Plugin.Config.ShowResultOnDevice);
+    var brPage = await Load("gzip, deflate, br, zstd");
+    var etag = TagOf(brPage.Resp);
+    var hasTag = System.Text.RegularExpressions.Regex.IsMatch(etag, "^W/\"hlp-[0-9a-f]{16}\"$");
+    Check("page: Brotli where the device takes br, compressed once, the edited page inside, a weak \"hlp-\" ETag, Vary",
+        brPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(brPage.Resp) == "br" && Decode(brPage.Raw, "br") == edited && edited.Contains(ProbeInjectionStartupFilter.ScriptPath, StringComparison.Ordinal)
+        && hasTag && Varies(brPage.Resp) && brPage.Raw.Length * 3 < Encoding.UTF8.GetByteCount(edited), $"{CodingOf(brPage.Resp)} {etag} {brPage.Raw.Length} of {Encoding.UTF8.GetByteCount(edited)} B");
+    var gzPage = await Load("gzip, deflate");
+    Check("page: gzipped where the device takes gzip and not br, the same page and ETag", gzPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(gzPage.Resp) == "gzip" && Decode(gzPage.Raw, "gzip") == edited && hasTag && TagOf(gzPage.Resp) == etag && Varies(gzPage.Resp), $"{CodingOf(gzPage.Resp)} {TagOf(gzPage.Resp)}");
+    var plainPage = await Load("deflate");
+    var nonePage = await Load(string.Empty);
+    Check("page: plain where the device takes neither (or says nothing), the same page and ETag, its length, Vary",
+        new[] { plainPage, nonePage }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == string.Empty && Encoding.UTF8.GetString(p.Raw) == edited && Sized(p.Resp, p.Raw) && Varies(p.Resp) && TagOf(p.Resp) == etag) && hasTag,
+        $"{CodingOf(plainPage.Resp)} {TagOf(plainPage.Resp)} {TagOf(nonePage.Resp)}");
+    var qCases = new[] { ("br;q=0, gzip", "gzip"), ("gzip;q=1.0, br;q=0.5", "gzip"), ("identity;q=1, gzip;q=0.5", string.Empty) };
+    var qGot = new List<string>();
+    foreach (var (accept, _) in qCases)
+    {
+        qGot.Add(CodingOf((await Load(accept)).Resp));
+    }
+
+    Check("page: the device's whole Accept-Encoding reaches Jellyfin's compression, q-values and all", qGot.SequenceEqual(qCases.Select(c => c.Item2)), string.Join(" | ", qGot));
+    Check("page: the ETag stays while the page does", TagOf((await Load("br")).Resp) == etag && hasTag);
+    Plugin.Config.ShowResultOnDevice = false;
+    var changed = await Load("br");
+    var stale = await Load("br", TagOf(changed.Resp));
+    Plugin.Config.ShowResultOnDevice = true;
+    var restored = await Load("br", TagOf(changed.Resp));
+    Check("page: a setting changing the page changes its ETag, and back again the other no longer answers 304",
+        hasTag && changed.Resp.Headers.ETag is not null && TagOf(changed.Resp) != etag && CodingOf(changed.Resp) == "br" && Decode(changed.Raw, "br").Contains("&show=0", StringComparison.Ordinal)
+        && stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && CodingOf(restored.Resp) == "br" && Decode(restored.Raw, "br") == edited,
+        $"{TagOf(changed.Resp)} {stale.Resp.StatusCode} {restored.Resp.StatusCode}");
+    var reload = await Load("gzip, deflate, br, zstd", etag);
+    Check("page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control",
+        reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp) && reload.Resp.Headers.CacheControl?.NoCache == true && hasTag,
+        $"{reload.Resp.StatusCode} {reload.Raw.Length} B {reload.Resp.Headers.CacheControl}");
+    var listed = await Load("br", "\t\"a,b\" ,\t" + etag);
+    var strong = await Load("br", etag.Substring(2));
+    var any = await Load(string.Empty, "*");
+    Check("page: If-None-Match read as a list (tabs, a comma inside a tag), weakly (the tag without W/ matches too), and \"*\"",
+        new[] { listed, strong, any }.All(p => p.Resp.StatusCode == HttpStatusCode.NotModified && p.Raw.Length == 0) && hasTag, $"{listed.Resp.StatusCode} {strong.Resp.StatusCode} {any.Resp.StatusCode}");
+    var junk = await Load("br", "junk, " + etag);
+    var other = await Load("br", "\"hlp-0000000000000000\", W/\"x\"");
+    Check("page: another ETag, or an If-None-Match that isn't a valid list: the page in full",
+        new[] { junk, other }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && CodingOf(p.Resp) == "br" && Decode(p.Raw, "br") == edited && TagOf(p.Resp) == etag) && hasTag, $"{junk.Resp.StatusCode} {other.Resp.StatusCode}");
+    var wrapped = await Load("gzip, deflate, br", etag, outer: true);
+    Check("page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides)",
+        wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag,
+        $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
+    var overHttps = await Load("gzip, deflate, br", https: true);
+    Check("page: over HTTPS too, Brotli with the ETag, as Jellyfin compresses its static files there",
+        overHttps.Resp.StatusCode == HttpStatusCode.OK && CodingOf(overHttps.Resp) == "br" && Decode(overHttps.Raw, "br") == edited && TagOf(overHttps.Resp) == etag && hasTag,
+        $"{CodingOf(overHttps.Resp)} {TagOf(overHttps.Resp)}");
+    var encoded = await Load("br", path: "/encoded/web/index.html");
+    Check("page: one an inner part compressed already passes through untouched (no edit of compressed bytes, no ETag of the probe's)",
+        encoded.Resp.StatusCode == HttpStatusCode.OK && CodingOf(encoded.Resp) == "br" && encoded.Raw.SequenceEqual(preEncoded.ToArray()) && !TagOf(encoded.Resp).Contains("hlp-", StringComparison.Ordinal),
+        $"{CodingOf(encoded.Resp)} {encoded.Raw.Length} of {preEncoded.Length} B {TagOf(encoded.Resp)}");
+    var varied = await Load(string.Empty, path: "/varied/web/index.html");
+    Check("page: Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it",
+        varied.Resp.StatusCode == HttpStatusCode.OK && varied.Resp.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"),
+        string.Join(",", varied.Resp.Headers.Vary));
+    var rangedBr = await Load("br", range: "bytes=0-99");
+    Check("page: a Range request that takes br gets the whole edited page compressed",
+        rangedBr.Resp.StatusCode == HttpStatusCode.OK && CodingOf(rangedBr.Resp) == "br" && Decode(rangedBr.Raw, "br") == edited && TagOf(rangedBr.Resp) == etag,
+        $"{rangedBr.Resp.StatusCode} {CodingOf(rangedBr.Resp)} {rangedBr.Raw.Length} B");
+    var unmodified = await Load(string.Empty, extra: ("If-Unmodified-Since", "Mon, 01 Jan 1990 00:00:00 GMT"));
+    var matching = await Load(string.Empty, extra: ("If-Match", "\"jellyfins-own-tag\""));
+    Check("page: If-Unmodified-Since and If-Match aren't judged against the unedited file: the edited page (it has no Last-Modified, and its tag is its own)",
+        new[] { unmodified, matching }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(p.Raw) == edited && TagOf(p.Resp) == etag),
+        $"{unmodified.Resp.StatusCode} {matching.Resp.StatusCode}");
+    var ranged = await Load(string.Empty, range: "bytes=0-99");
+    Check("page: a Range request gets the whole edited page (200), not part of the unedited file, and no Accept-Ranges",
+        ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && TagOf(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any(),
+        $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {string.Join(",", ranged.Resp.Headers.AcceptRanges)}");
+    Plugin.Config.Enabled = false;
+    var offPage = await Load("br", etag);
+    Check("page: probe off, the page as Jellyfin serves it (compressed by Jellyfin, no ETag of the probe's)",
+        offPage.Resp.StatusCode == HttpStatusCode.OK && CodingOf(offPage.Resp) == "br" && Decode(offPage.Raw, "br") == bigPage && !TagOf(offPage.Resp).Contains("hlp-", StringComparison.Ordinal),
+        $"{offPage.Resp.StatusCode} {CodingOf(offPage.Resp)} {TagOf(offPage.Resp)}");
+}
+
+await pageApp.StopAsync();
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
+
+// A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
+class Fake<T> : DispatchProxy
+    where T : class
+{
+    private Func<MethodInfo, object?[]?, object?> _answer = (_, _) => null;
+
+    public static T Of(Func<MethodInfo, object?[]?, object?> answer)
+    {
+        var proxy = Create<T, Fake<T>>();
+        ((Fake<T>)(object)proxy)._answer = answer;
+        return proxy;
+    }
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => _answer(targetMethod!, args);
+}
+
+// Two copies: every request signed in, as an administrator on one device, with the claims Jellyfin's sign-in gives.
+sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
+{
+    public const string Scheme = "Test";
+
+    public TestSignIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : base(options, logger, encoder)
+    {
+    }
+
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "admin"), new Claim("Jellyfin-Device", "Test Browser") }, Scheme);
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme)));
+    }
+}
+
+// Two copies: a copy of the plugin loaded in a context of its own, as Jellyfin's PluginLoadContext loads each plugin folder:
+// the plugin's assembly its own, Jellyfin's and ASP.NET Core's shared with the server.
+sealed class PluginCopy : System.Runtime.Loader.AssemblyLoadContext
+{
+    private Assembly? _own;
+
+    public PluginCopy(string name)
+        : base(name)
+    {
+    }
+
+    public Assembly LoadPlugin(string path) => _own = LoadFromAssemblyPath(path);
+
+    protected override Assembly? Load(AssemblyName name) => name.Name == _own?.GetName().Name ? _own : null;
+}
+
+// Two copies: Jellyfin's settings serializer as 12.4 has it (MyXmlSerializer): one for the server, an XmlSerializer per type
+// name, made at its first use; a file opened with FileMode.Create, so emptied, before it is written. Uses: the reads and
+// writes it was asked for.
+sealed class JellyfinXmlSerializer : IXmlSerializer
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, XmlSerializer> _serializers = new();
+    private int _uses;
+
+    public int Uses => _uses;
+
+    public object? DeserializeFromStream(Type type, Stream stream)
+    {
+        using var reader = XmlReader.Create(stream);
+        return For(type).Deserialize(reader);
+    }
+
+    public void SerializeToStream(object obj, Stream stream)
+    {
+        using var writer = new StreamWriter(stream, null, -1, true);
+        using var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented };
+        For(obj.GetType()).Serialize(xml, obj);
+    }
+
+    public void SerializeToFile(object obj, string file)
+    {
+        using var stream = new FileStream(file, FileMode.Create, FileAccess.Write);
+        SerializeToStream(obj, stream);
+    }
+
+    public object? DeserializeFromFile(Type type, string file)
+    {
+        using var stream = File.OpenRead(file);
+        return DeserializeFromStream(type, stream);
+    }
+
+    public object? DeserializeFromBytes(Type type, byte[] buffer)
+    {
+        using var stream = new MemoryStream(buffer, false);
+        return DeserializeFromStream(type, stream);
+    }
+
+    private XmlSerializer For(Type type)
+    {
+        Interlocked.Increment(ref _uses);
+        return _serializers.GetOrAdd(type.FullName!, _ => new XmlSerializer(type));
+    }
+}
+
+// Two copies: a logger for any category, another copy's types too: each line as "Level: message", into a list it shares.
+sealed class Lines<T> : ILogger<T>
+{
+    private readonly List<string> _lines;
+
+    public Lines(List<string> lines) => _lines = lines;
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        lock (_lines)
+        {
+            _lines.Add(logLevel + ": " + formatter(state, exception));
+        }
+    }
+}
+
+// The page: another plugin wrapping this one the same way, for requests marked X-Outer: it takes the device's
+// Accept-Encoding and If-None-Match off before this one sees them.
+sealed class StripsLikeAnOuterPlugin : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, inner) =>
+        {
+            if (context.Request.Headers.ContainsKey("X-Outer"))
+            {
+                context.Request.Headers.Remove("Accept-Encoding");
+                context.Request.Headers.Remove("If-None-Match");
+                context.Request.Headers.Remove("If-Modified-Since");
+            }
+
+            await inner();
+        });
+        next(app);
+    };
+}
+
+// The page: requests marked X-Https as if they came over HTTPS (Jellyfin behind TLS, or a proxy it trusts).
+sealed class MarksHttps : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, inner) =>
+        {
+            if (context.Request.Headers.ContainsKey("X-Https"))
+            {
+                context.Request.Scheme = "https";
+            }
+
+            await inner();
+        });
+        next(app);
+    };
+}

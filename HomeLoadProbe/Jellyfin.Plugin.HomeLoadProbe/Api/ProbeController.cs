@@ -13,8 +13,13 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.HomeLoadProbe.Api;
 
-/// <summary>The probe's script, the devices' reports, and the results for the settings page. All under /HomeLoadProbe.</summary>
+/// <summary>
+/// The probe's script, the devices' reports, and the results for the settings page. All under /HomeLoadProbe. Only in
+/// the copy of the plugin Jellyfin runs (<see cref="CurrentCopyAttribute"/>), so a copy that stands aside never makes
+/// its <see cref="SampleStore"/>, which would load and replace the same samples.json.
+/// </summary>
 [ApiController]
+[CurrentCopy]
 [Route("HomeLoadProbe")]
 public sealed class ProbeController : ControllerBase
 {

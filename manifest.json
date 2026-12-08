@@ -182,6 +182,14 @@
     "guid": "32e8a48d-49a8-4202-bf80-2a6b94545b6a",
     "versions": [
       {
+        "version": "1.0.5.0",
+        "changelog": "installing an older version over this one is safe. Jellyfin then loads both copies for one start: this one stands aside, so the server keeps answering and the settings and measurements are kept (before, every request failed and the settings file was emptied), and the server log says how to keep the older version, since Jellyfin deletes it at the next restart. While measuring, the web client's page still goes out compressed (about 1.5 KB with Brotli instead of 5.5 KB) and a reload of an unchanged page gets a 304. Settings saved at the same moment no longer leave the server and the settings file disagreeing. Measuring is unchanged.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/homeloadprobe-1.0.5.0/homeloadprobe_1.0.5.0.zip",
+        "checksum": "0ac019cdabde01edb2fa1aab47e0af44",
+        "timestamp": "2026-12-08T13:34:59Z"
+      },
+      {
         "version": "1.0.4.0",
         "changelog": "a tidier settings page, in the design the other plugins share. Settings and results sit in sections under headings; each results table has a heading, and on phones every row becomes a block with the column names beside the values, instead of up to 11 columns scrolling sideways. Refresh, Download and Clear sit beside the Results heading, and the page follows every Jellyfin theme. The plugin now shows under Administration in Jellyfin's plugin catalogue (it was General). Measuring is unchanged.",
         "targetAbi": "12.0.0.0",
