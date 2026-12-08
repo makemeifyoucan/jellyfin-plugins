@@ -482,7 +482,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
         req.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
         req.Headers.TryAddWithoutValidation("If-None-Match", "\"abc\"");
         var resp = await http.SendAsync(req);
-        // Compressed when DogEar is the outermost plugin (it answers the device's Accept-Encoding); plain otherwise.
+        // Compressed as the device asks by whichever plugin is outermost (each answers the device's Accept-Encoding).
         var raw = await resp.Content.ReadAsByteArrayAsync();
         return (resp, Decode(raw, string.Join(",", resp.Content.Headers.ContentEncoding)), raw);
     }
