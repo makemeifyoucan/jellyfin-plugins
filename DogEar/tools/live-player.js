@@ -643,7 +643,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         // video): DogEar lets its player go at the stop jellyfin-web makes for it, and no player is current until the
         // video starts. The server refuses the video here (its PlaybackInfo answered 500): playbackManager gives up on it
         // (cancelPlayback), finding no player current, and DogEar announces the player change it would have; the
-        // now-playing bar goes. Or a Stop comes while the video's PlaybackInfo is on its way (held, then refused), naming
+        // now-playing bar goes, and comes back with the next book. Or a Stop comes while the video's PlaybackInfo is on its way (held, then refused), naming
         // no player or DogEar's (the bar's Stop): it reaches DogEar's player, Jellyfin resets its queue and says nothing
         // comes next, and the bar goes.
         const viewId = await page.evaluate(async () => {
@@ -667,6 +667,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             await playingItem(f1);
             await wait(1000);
             const barShown = await page.evaluate(() => !document.querySelector('.nowPlayingBar').classList.contains('nowPlayingBar-hidden'));
+            // after the refused video, the bar comes back only if playbackManager announces the book's player again
+            check(`the book before the ${how} case plays with the bar shown`, barShown);
             await page.evaluate(async viewId => {
                 const hub = window.__dogearPlayer, pm = hub.deps.playbackManager, events = hub.deps.events, c = window.ApiClient;
                 const lg = window.__letGo = { changes: [], stops: [] };
@@ -706,13 +708,13 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             const announced = lines.filter(l => /player change announced after a cancelled play/.test(l)).length;
             if (how === 'refused') {
                 check('a video the server refuses, picked while a book plays: DogEar lets go, then announces the player change Jellyfin\'s cancel would have, and the bar goes',
-                    barShown && letGo && !between.player && announced === 1 && r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][1] === 'dogearplayer'
-                    && !r.current && r.barHidden, { barShown, between, r, lines });
+                    letGo && !between.player && announced === 1 && r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][1] === 'dogearplayer'
+                    && !r.current && r.barHidden, { between, r, lines });
             } else {
                 const stopsAfter = r.stops.slice(r.stops.indexOf(viewId) + 1);
                 check(`a ${how} while that video loads (after the let go): it reaches DogEar's player, Jellyfin's queue is reset, a stop with nothing next, the bar goes`,
-                    barShown && letGo && !between.player && r.stops.indexOf(viewId) >= 0 && stopsAfter.length === 1 && stopsAfter[0] === null
-                    && lines.some(l => /^player stop between two items/.test(l)) && announced === 0 && !r.current && r.queue === 0 && r.barHidden, { barShown, between, r, lines });
+                    letGo && !between.player && r.stops.indexOf(viewId) >= 0 && stopsAfter.length === 1 && stopsAfter[0] === null
+                    && lines.some(l => /^player stop between two items/.test(l)) && announced === 0 && !r.current && r.queue === 0 && r.barHidden, { between, r, lines });
             }
         }
 

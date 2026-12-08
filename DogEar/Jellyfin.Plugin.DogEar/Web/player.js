@@ -1118,7 +1118,11 @@
         // current, so it neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
         // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
         // notification), which follow playerchange, stay on the book. The change it would have announced, had this player
-        // not been let go, is announced here.
+        // not been let go, is announced here. The target it would have cleared with it is cleared first: playbackManager
+        // keeps the current player's target apart from _currentPlayer, and announces no change to a player whose target
+        // is the one it still holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 944
+        // and 72), so the next book in this player would bring the bar back to nothing. setActivePlayer('localplayer')
+        // with no player current clears it and announces nothing (line 796).
         function leftover(pm) {
             try {
                 return !opts && pm._currentPlayer === self && !pm.currentItem(self);
@@ -1156,6 +1160,9 @@
         function cancelledAfterLetGo(pm) {
             if (letGoUnderWay(pm)) {
                 log('player change announced after a cancelled play');
+                if (typeof pm.setActivePlayer === 'function') {
+                    pm.setActivePlayer('localplayer');
+                }
                 events.trigger(pm, 'playerchange', [null, null, self]);
             }
         }

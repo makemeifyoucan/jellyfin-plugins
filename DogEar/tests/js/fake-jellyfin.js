@@ -57,7 +57,8 @@
  * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. An item marked
  * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback). A
  * change of current player is announced (playerchange: [new player, target, previous player]) as
- * setCurrentPlayerInternal announces it, but never for DogEar's own setting of _currentPlayer.
+ * setCurrentPlayerInternal announces it: never for DogEar's own setting of _currentPlayer, which leaves the target
+ * held, nor to a player whose target is the one held; setActivePlayer('localplayer') with none current clears it.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
@@ -585,6 +586,7 @@ function makePlaybackManager(window, player, options) {
     const later = v => new window.Promise(resolve => window.setTimeout(() => resolve(v), options.delay || 0));
     const errorDelay = options.errorDelay != null ? options.errorDelay : 100;
     let current = null;          // _currentPlayer
+    let target = null;           // currentTargetInfo's id, kept apart from _currentPlayer
     let playNextAfterEnded = true;
     let sessions = 0;
     const pm = {
@@ -599,13 +601,25 @@ function makePlaybackManager(window, player, options) {
         if (!('_currentPlayer' in pm)) {
             Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: v => { current = v; } });
         }
-        const previous = current;
+        const previous = current, previousTarget = target;
         current = p;
-        // setCurrentPlayerInternal's triggerPlayerChange: [new player, target, previous player], none when neither is one
-        if (p !== previous && (p || previous)) {
+        target = p ? p.id : null;
+        // setCurrentPlayerInternal's triggerPlayerChange: [new player, target, previous player], none when neither is one,
+        // nor to the target it held already
+        if ((p || previous) && !(target && target === previousTarget)) {
             Events.trigger(pm, 'playerchange', [p, null, previous]);
         }
     }
+    // jellyfin-web's: 'localplayer' with a local player current does nothing; with none, no player is current (and no
+    // target is held)
+    pm.setActivePlayer = function (player) {
+        if (player !== 'localplayer') {
+            throw new Error('the fake sets only the local player active');
+        }
+        if (!(current && current.isLocalPlayer)) {
+            setCurrent(null);
+        }
+    };
 
     // ---- the server's PlaybackInfo, and createStreamInfo
     const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);

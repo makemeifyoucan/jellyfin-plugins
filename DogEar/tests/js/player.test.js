@@ -1847,8 +1847,8 @@ function done(t, name) {
         check('leftover: ...once: another refused play, with nothing current, announces nothing', cancelled === 2 && changes.length === 1, changes);
         await t.pm.play({ items: [B] });
         await turns();
-        check('leftover: ...and the next book plays', t.hub.item() === B && t.el().paused === false && t.pm.getCurrentPlayer() === t.player
-            && changes.length === 2 && changes[1][0] === 'dogear', changes);
+        check('leftover: ...and the next book plays, its player change announced (the bar comes back)', t.hub.item() === B
+            && t.el().paused === false && t.pm.getCurrentPlayer() === t.player && changes.length === 2 && JSON.stringify(changes[1]) === JSON.stringify(['dogear', null, null]), changes);
         done(t, 'leftover refused video');
     }
 
