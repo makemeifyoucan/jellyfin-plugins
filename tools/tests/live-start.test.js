@@ -69,12 +69,32 @@ check('--init and --init-module together: refused',
     check('--init-module: no arg, page called with nothing', runInPage(moduleScript(none)).got === 0);
     check('--init-module without a page function: refused',
         throws(() => moduleScript(file('module.exports = { arg: 1 };')), /exports no page function/));
-    check('--init-module whose page is async as a method: refused, as it can\'t be sent',
-        throws(() => moduleScript(file('module.exports = { async page() {} };')), /page can't be sent to the page/));
-    for (const [what, arg] of [['a function\'s result that is a function', '() => () => 1'], ['a BigInt', '10n']]) {
-        check(`--init-module whose arg is ${what}: refused`,
-            throws(() => moduleScript(file(`module.exports = { page() {}, arg: ${arg} };`)), /arg isn't JSON/));
+    for (const [what, page] of [['an async method', 'async page() {}'], ['an async function', 'page: async () => {}'],
+        ['a generator method', '*page() {}'], ['a class', 'page: class { constructor() { window.got = 1; } }']]) {
+        check(`--init-module whose page is ${what}: refused, as it can't do the set-up`,
+            throws(() => moduleScript(file(`module.exports = { ${page} };`)), /page is a plain function, arrow function or method/));
     }
+    check('--init-module whose page can\'t be sent as source (a method with a computed name): refused',
+        throws(() => moduleScript(file('module.exports = { ["pa" + "ge"](a) {} };')), /page can't be sent to the page/));
+    for (const [what, arg] of [['a function\'s result that is a function', '() => () => 1'], ['a BigInt', '10n'],
+        ['a Set (JSON would make it {})', 'new Set(["a"])'], ['an object with an undefined field', '{ ids: ["a"], off: undefined }'],
+        ['a Map in an array', '[new Map()]']]) {
+        check(`--init-module whose arg is ${what}: refused`,
+            throws(() => moduleScript(file(`module.exports = { page() {}, arg: ${arg} };`)), /arg isn't JSON as it is/));
+    }
+    check('--init-module whose arg function is async: refused, naming the promise',
+        throws(() => moduleScript(file('module.exports = { page() {}, arg: async () => ["a"] };')), /arg gave a promise/));
+    const self = file('module.exports = { ids: ["a"], page(ids) { window.ids = ids; }, arg() { return this.ids; } };');
+    check('--init-module: an arg method can use this (the module)', JSON.stringify(runInPage(moduleScript(self)).ids) === '["a"]');
+    check('--init-module: a path without .js, as require takes it', runInPage(moduleScript(value.replace(/\.js$/, ''))).ids.length === 2);
+    check('--init-module that is missing: refused, named', throws(() => moduleScript(path.join(dir, 'none.js')), /no --init-module file .*none\.js/));
+    const broken = file('module.exports = {\n    page() {} oops\n};');
+    check('--init-module with a syntax error: refused, naming the module and the line',
+        throws(() => moduleScript(broken), new RegExp(`--init-module .* can't be loaded: .*${path.basename(broken)}:2: `)));
+    check('--init-module exporting null: refused as having no page',
+        throws(() => moduleScript(file('module.exports = null;')), /exports no page function/));
+    check('--init-module whose arg function throws: refused, naming the module',
+        throws(() => moduleScript(file('module.exports = { page() {}, arg() { throw new Error("boom"); } };')), /--init-module .*: its arg function threw: boom/));
 }
 
 // The trace

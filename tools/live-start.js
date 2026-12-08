@@ -22,7 +22,8 @@
 //   --init-module   in place of --init, a Node module that works the set-up out first: it exports page, the function
 //              to run in the page before anything else, and arg, what page is called with, or a function that returns
 //              it (run once, in Node: the fix ids read from the plugin's script, say). page is sent to the page as its
-//              source, so it can use nothing of the module's; arg must be JSON. Errors in page count as --init's
+//              source, so it can use nothing of the module's, and is a plain function, arrow function or method (not
+//              async, a generator or a class); arg is JSON as it is, there at once. Errors in page count as --init's
 //   --android  also as the Android app, where a script may start more: its user agent, a window.NativeInterface
 //              stub before the page, and the app's own scripts as the app loads them (its nativeshell.js, which sets
 //              window.NativeShell, in place of jellyfin-web's main bundle, then the bundle), taken from the
@@ -40,6 +41,7 @@
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
+const util = require('util');
 const vm = require('vm');
 
 const BASE = 'http://127.0.0.1:8096';
@@ -116,21 +118,51 @@ function parseArgs(argv) {
 // builds the same call: its script has no name (pageError tells --init's errors by INIT_URL), it can't send a method,
 // and it would find a bad module only in the page.
 function moduleScript(file) {
-    const { page, arg } = require(file);
-    const usage = 'module.exports = { page: function (arg) { … }, arg }';
-    if (typeof page !== 'function') throw new Error(`--init-module ${file} exports no page function: ${usage}`);
+    const where = '--init-module ' + file, usage = 'module.exports = { page: function (arg) { … }, arg }';
+    let resolved, mod;
+    try {
+        resolved = require.resolve(file); // as require finds it: without .js, say
+    } catch {
+        throw new Error('no --init-module file ' + file);
+    }
+    try {
+        mod = require(resolved);
+    } catch (e) {
+        throw new Error(`${where} can't be loaded: ${located(e)}`);
+    }
+    const page = mod?.page;
+    if (typeof page !== 'function') throw new Error(`${where} exports no page function: ${usage}`);
+    // An async function or a generator would leave its work undone as the page goes on, and a class can't be called.
+    if (Object.getPrototypeOf(page) !== Function.prototype || /^class\b/.test(page.toString())) {
+        throw new Error(`${where}: page is a plain function, arrow function or method, not async, a generator or a class`);
+    }
     // A method (page(arg) { … }) is no expression until it is a function's.
     const source = [page.toString(), 'function ' + page.toString()].find(isExpression);
-    if (!source) throw new Error(`--init-module ${file}: page can't be sent to the page as its source (a plain function or arrow function: ${usage})`);
-    const value = typeof arg === 'function' ? arg() : arg;
+    if (!source) throw new Error(`${where}: page can't be sent to the page as its source (${usage})`);
+    let value;
+    try {
+        value = typeof mod.arg === 'function' ? mod.arg() : mod.arg; // on the module, for an arg() that uses this
+    } catch (e) {
+        throw new Error(`${where}: its arg function threw: ${located(e)}`);
+    }
+    if (typeof value?.then === 'function') throw new Error(`${where}: arg gave a promise: it gives its value at once (not async)`);
     let json;
     try {
         json = JSON.stringify(value);
     } catch {
         // a BigInt or a cycle: not JSON, as below
     }
-    if (value !== undefined && json === undefined) throw new Error(`--init-module ${file}: arg isn't JSON, so it can't be sent to the page`);
+    // JSON drops what it can't hold (a Set becomes {}, an undefined field goes), so the page would get another set-up.
+    if (value !== undefined && (json === undefined || !util.isDeepStrictEqual(JSON.parse(json), value))) {
+        throw new Error(`${where}: arg isn't JSON as it is, so it can't be sent to the page unchanged`);
+    }
     return `(${source})(${json ?? ''});`;
+}
+
+// An error's message, with where in its file for a syntax error (Node gives that as its stack's first line).
+function located(e) {
+    const first = e instanceof SyntaxError && String(e.stack).split('\n')[0];
+    return first && !first.startsWith('SyntaxError') ? `${first}: ${e.message}` : e.message;
 }
 
 function isExpression(source) {
@@ -365,11 +397,8 @@ async function main() {
     const initFile = options.init || options.initModule;
     if (initFile) {
         const file = path.resolve(initFile);
-        if (!fs.existsSync(file)) {
-            console.error(`no ${options.init ? '--init' : '--init-module'} file ${file}`);
-            process.exit(2);
-        }
         try {
+            if (options.init && !fs.existsSync(file)) throw new Error('no --init file ' + file);
             options.setUp = options.init ? fs.readFileSync(file, 'utf8') : moduleScript(file);
         } catch (e) {
             console.error(e.message);
