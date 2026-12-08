@@ -3762,6 +3762,26 @@ function jellyfinBar(w, pm, player) {
         t.w.close();
     }
     {
+        // ...that start held past the wait (8 s), with no Stop: the book ends only then, with nothing put back: it is
+        // finished, and the next book of the series starts.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(4000);
+        const early = finished(t.calls) === 0 && !nextStarted(t.calls);
+        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 6000);
+        await wait(300);
+        check('...then that start held past the wait (8 s), no Stop: only then the book finished (once), and the next book of the series starts',
+            early && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !songPlays(t), Object.assign({ early }, queueNow(t)));
+        release();
+        await wait(300);
+        t.w.close();
+    }
+    {
         // ...another chapter picked (in Part 1) while the server hasn't yet answered for it, and the first start lands
         // meanwhile: the newer start goes on, the book doesn't end, and the song doesn't take over.
         const ids = SPLIT_IDS;
@@ -3782,8 +3802,8 @@ function jellyfinBar(w, pm, player) {
         answerHeld();
         await waitFor(() => playingItem(t) === ids[0] || finished(t.calls) !== 0 || songPlays(t));
         await wait(300);
-        check('...then another chapter picked before that start lands: chapter 0 plays, the book not finished, no song, no next book',
-            playingItem(t) === ids[0] && finished(t.calls) === 0 && !songPlays(t) && !nextStarted(t.calls), queueNow(t));
+        check('...then another chapter picked before that start lands: chapter 0 plays, the book not finished, no song, no next book, the song still queued after the book',
+            playingItem(t) === ids[0] && finished(t.calls) === 0 && !songPlays(t) && !nextStarted(t.calls) && queueIds(t) === [...ids, SONG].join(), queueNow(t));
         t.w.close();
     }
     {
