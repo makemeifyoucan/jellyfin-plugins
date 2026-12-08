@@ -388,6 +388,43 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('wrappers: ...and still calls it', names.slice(0, 6).every(n => calls.indexOf(n) >= 0), calls.join()); // (not an AudioContext's: no element)
     });
     test('set-up', async check => {
+        // The wrapper guard. Each call of a wrapped function runs every wrapper on it, so a function jellyfin-web calls
+        // often is wrapped by the script once, however many fixes hook it (through the shared hooks: onTrigger,
+        // wrapFetch, onXhrOpen, afterMethod), and the script's other wraps are listed here: a new one changes the list,
+        // and either goes through a shared hook or is added to it on purpose. Every fix on, in the Android app and in
+        // Chrome on a computer, playbackManager found (not listed: what a fix wraps on a player or the query cache as it
+        // comes, each for itself).
+        const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
+        const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
+            const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
+            return [label + '.' + name, (typeof f === 'function' && f.__wcfWraps) || 0];
+        }).filter(([, n]) => n);
+        const page = async (ua, app) => {
+            const events = jellyfinEvents(), pm = fakePm({ stop() {}, seek() {}, seekMs() {} }), shell = { updateMediaSession() {}, hideMediaSession() {} };
+            const { w } = await setup(all, { events, ua, before: win => {
+                win.fetch = () => Promise.resolve({ ok: true, status: 200 });
+                if (app) {
+                    win.NativeInterface = {};
+                    win.NavigationHelper = { playbackManager: pm };
+                    win.NativeShell = shell;
+                }
+            } });
+            events.on(pm, 'playbackstart', () => {}); // in a browser, how the script finds playbackManager
+            await wait(50);
+            return [['Events', events], ['window', w], ['XMLHttpRequest', w.XMLHttpRequest.prototype], ['Storage', w.Storage.prototype],
+                ['HTMLMediaElement', w.HTMLMediaElement.prototype], ['AudioContext', w.AudioContext.prototype], ['playbackManager', pm], ['NativeShell', shell]]
+                .flatMap(([label, obj]) => wrapsOf(label, obj)).map(([name, n]) => name + ':' + n).join();
+        };
+        const [android, chrome] = await Promise.all([page(UA.webview, true), page(UA.chrome, false)]);
+        const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
+        const twice = (android + ',' + chrome).split(',').filter(w => hot.indexOf(w.split(':')[0]) >= 0 && !/:1$/.test(w));
+        check('wrapper guard: what jellyfin-web calls often is wrapped once', !twice.length, twice.join());
+        check('wrapper guard: the Android app: what the script wraps', android === 'Events.trigger:1,window.fetch:1,XMLHttpRequest.open:1,XMLHttpRequest.responseText:1,HTMLMediaElement.play:1,' +
+            'AudioContext.createMediaElementSource:1,playbackManager.play:2,playbackManager.stop:1,playbackManager.seek:1,playbackManager.seekMs:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', android);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === 'Events.trigger:1,window.fetch:1,XMLHttpRequest.open:1,XMLHttpRequest.responseText:1,Storage.getItem:1,' +
+            'AudioContext.createMediaElementSource:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seek:1', chrome);
+    });
+    test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
         // first, the earlier fix then calling the later one's (audio-route's first draft did that to stale-player's).
         const names = [...SCRIPT.matchAll(/^ {4}(?:function (\w+)|var (\w+)\b)/gm)].map(m => m[1] || m[2]);

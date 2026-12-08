@@ -395,7 +395,8 @@
     // a plain value: a flag, a name): the marks another script left on its wrapper of a shared method (to find it on
     // top, or not to wrap twice) stay where it looks, whichever of the two wrapped first. Not an object or function it
     // keeps there (the function it wrapped, say, for taking its wrapper off again): on WCF's wrapper that would take
-    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment.
+    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment, and is counted
+    // (countWrap).
     function keepMarks(wrapper, original) {
         if (typeof original === 'function') {
             try {
@@ -409,7 +410,16 @@
                 });
             } catch (e) { /* the wrapper works without them */ }
         }
+        countWrap(wrapper, original);
         return wrapper;
+    }
+
+    // How many of WCF's wrappers are stacked at a function, on the wrapper: every call runs each one, so the tests'
+    // wrapper guard holds the functions jellyfin-web calls often to one. Not enumerable, so no wrapper keeps it as a mark.
+    function countWrap(wrapper, original) {
+        try {
+            Object.defineProperty(wrapper, '__wcfWraps', { value: ((original && original.__wcfWraps) || 0) + 1, configurable: true });
+        } catch (e) { /* only the tests read it */ }
     }
 
     // fn's result, with obj[name] answered by make(the method it had) while fn runs, put back as it was (obj's own, or
@@ -476,12 +486,9 @@
         if (!desc || typeof desc.get !== 'function') {
             return false;
         }
-        var get = desc.get;
-        Object.defineProperty(proto, name, {
-            get: function () { return answer(this, get.call(this)); },
-            configurable: true,
-            enumerable: desc.enumerable
-        });
+        var get = desc.get, wrapped = function () { return answer(this, get.call(this)); };
+        countWrap(wrapped, get);
+        Object.defineProperty(proto, name, { get: wrapped, configurable: true, enumerable: desc.enumerable });
         return true;
     }
 
