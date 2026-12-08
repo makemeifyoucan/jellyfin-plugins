@@ -4,7 +4,8 @@
 //
 //   JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh
 //   node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android]
-//                            [--total <first>,<later>] [--init <file>] [--first <n>] [--later <n>] [--together]
+//                            [--total <first>,<later>] [--init <file> | --init-module <file>]
+//                            [--first <n>] [--later <n>] [--together]
 //
 //   --plugin   the plugin folder whose script it is; it must be installed and active on the live server, and alone:
 //              the run stops when another of this repository's plugins is installed beside it
@@ -18,6 +19,10 @@
 //              Always printed; held to a budget only when given.
 //   --init     a script the plugin keeps, run in the page before anything else: to set the plugin up as its budgets
 //              assume (every feature on, say), whatever the live server has saved
+//   --init-module   in place of --init, a Node module that works the set-up out first: it exports page, the function
+//              to run in the page before anything else, and arg, what page is called with, or a function that returns
+//              it (run once, in Node: the fix ids read from the plugin's script, say). page is sent to the page as its
+//              source, so it can use nothing of the module's; arg must be JSON. Errors in page count as --init's
 //   --android  also as the Android app, where a script may start more: its user agent, a window.NativeInterface
 //              stub before the page, and the app's own scripts as the app loads them (its nativeshell.js, which sets
 //              window.NativeShell, in place of jellyfin-web's main bundle, then the bundle), taken from the
@@ -35,6 +40,7 @@
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const BASE = 'http://127.0.0.1:8096';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
@@ -70,7 +76,7 @@ const DEVICES = {
     }
 };
 const LABEL = { first: 'first visits', later: 'reloads' };
-const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--total <first>,<later>] [--init <file>] [--android] [--first <n>] [--later <n>] [--together]';
+const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--total <first>,<later>] [--init <file> | --init-module <file>] [--android] [--first <n>] [--later <n>] [--together]';
 
 // ---- Pure helpers (tools/tests/live-start.test.js) ----
 
@@ -83,14 +89,15 @@ function parseArgs(argv) {
             options[name.slice(2)] = true;
             continue;
         }
-        if (!['--plugin', '--script', '--budget', '--total', '--init', '--first', '--later'].includes(name)) throw new Error('unknown option: ' + name);
+        if (!['--plugin', '--script', '--budget', '--total', '--init', '--init-module', '--first', '--later'].includes(name)) throw new Error('unknown option: ' + name);
         const value = argv[++i];
         if (value === undefined || value.startsWith('--')) throw new Error(name + ' needs a value');
-        options[name.slice(2)] = value;
+        options[name === '--init-module' ? 'initModule' : name.slice(2)] = value;
     }
     for (const name of ['plugin', 'script', 'budget']) {
         if (!options[name]) throw new Error('--' + name + ' is required');
     }
+    if (options.init && options.initModule) throw new Error('--init and --init-module: one or the other');
     for (const name of ['budget', 'total']) {
         if (options[name] === undefined) continue;
         const [first, later, ...extra] = options[name].split(',').map(Number);
@@ -102,6 +109,36 @@ function parseArgs(argv) {
         if (!Number.isInteger(options[name]) || options[name] < 1) throw new Error('--' + name + ' is a whole number of loads, 1 or more');
     }
     return options;
+}
+
+// The set-up to run in each page before anything else, as a script: an --init file as it is, or an --init-module's
+// page function called with its arg (worked out here, once). Throws with what is wrong with a module.
+function initScript(file, asModule) {
+    if (!asModule) return fs.readFileSync(file, 'utf8');
+    const { page, arg } = require(file);
+    const usage = 'module.exports = { page: function (arg) { … }, arg }';
+    if (typeof page !== 'function') throw new Error(`--init-module ${file} exports no page function: ${usage}`);
+    // A method (page(arg) { … }) is no expression until it is a function's.
+    const source = [page.toString(), 'function ' + page.toString()].find(isExpression);
+    if (!source) throw new Error(`--init-module ${file}: page can't be sent to the page as its source (a plain function or arrow function: ${usage})`);
+    const value = typeof arg === 'function' ? arg() : arg;
+    let json;
+    try {
+        json = JSON.stringify(value);
+    } catch (e) {
+        json = undefined;
+    }
+    if (value !== undefined && json === undefined) throw new Error(`--init-module ${file}: arg isn't JSON, so it can't be sent to the page`);
+    return `(${source})(${json === undefined ? '' : json});`;
+}
+
+function isExpression(source) {
+    try {
+        new vm.Script('(' + source + ')');
+        return true;
+    } catch (e) {
+        return false;
+    }
 }
 
 // The trace's events that ran the script's code (EvaluateScript, FunctionCall) and have a length.
@@ -252,10 +289,11 @@ function appFile(name) {
     return appFiles.get(name);
 }
 
+// A new context and page for the device, slowed, with the --init set-up (initScript's) before anything else.
 async function slowPage(browser, device, errors, init) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
     if (device.init) await context.addInitScript(device.init);
-    if (init) await context.addInitScript({ content: fs.readFileSync(init, 'utf8') + '\n//# sourceURL=' + INIT_URL });
+    if (init) await context.addInitScript({ content: init + '\n//# sourceURL=' + INIT_URL });
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
@@ -301,11 +339,11 @@ async function measure(browser, device, options) {
     const times = { first: [], later: [] }, totals = { first: [], later: [] };
     const note = (set, t) => { times[set].push(t.evaluation); totals[set].push(t.total); };
     for (let i = 0; i < options.first; i++) {
-        const { context, page } = await slowPage(browser, device, errors, options.init);
+        const { context, page } = await slowPage(browser, device, errors, options.setUp);
         note('first', await tracedLoad(browser, page, () => page.goto(url, QUIET), options.script));
         await context.close();
     }
-    const { context, page } = await slowPage(browser, device, errors, options.init);
+    const { context, page } = await slowPage(browser, device, errors, options.setUp);
     await page.goto(url, { waitUntil: 'load' });
     for (let i = 0; i < options.later; i++) {
         note('later', await tracedLoad(browser, page, () => page.reload(QUIET), options.script));
@@ -322,10 +360,18 @@ async function main() {
         console.error(e.message + '\n' + USAGE);
         process.exit(2);
     }
-    if (options.init) {
-        options.init = path.resolve(options.init);
-        if (!fs.existsSync(options.init)) {
-            console.error('no --init file ' + options.init);
+    // The set-up is read, or worked out, once: every page gets the same.
+    const initFile = options.init || options.initModule;
+    if (initFile) {
+        const file = path.resolve(initFile);
+        if (!fs.existsSync(file)) {
+            console.error(`no ${options.init ? '--init' : '--init-module'} file ${file}`);
+            process.exit(2);
+        }
+        try {
+            options.setUp = initScript(file, !options.init);
+        } catch (e) {
+            console.error(e.message);
             process.exit(2);
         }
     }
@@ -350,7 +396,7 @@ async function main() {
         console.error(`--together needs every plugin installed and active; not running: ${missing.join(', ')}. Start the live server with every plugin (./tools/live-server.sh with no setting).`);
         process.exit(2);
     }
-    console.log(`${name} ${own.Version}, ${options.script}${options.init ? ', set up by ' + path.relative(process.cwd(), options.init) : ''}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
+    console.log(`${name} ${own.Version}, ${options.script}${initFile ? ', set up by ' + initFile : ''}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
         (others.length ? `; also installed: ${others.join(', ')}` : ', alone'));
 
     const { chromium } = require('playwright');
@@ -374,4 +420,4 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, initScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };

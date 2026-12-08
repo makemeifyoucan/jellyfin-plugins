@@ -2,8 +2,8 @@
 // its verdict against the budgets. Needs nothing installed (Playwright is only loaded for a live run).
 // Run: node tools/tests/live-start.test.js
 'use strict';
-const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
-const fs = require('fs'), path = require('path'), vm = require('vm');
+const { parseArgs, initScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
+const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
 
 let pass = 0, fail = 0, skipped = 0;
 function check(name, ok, detail) {
@@ -38,6 +38,46 @@ for (const budget of ['80', '80,25,10', '80,x', '0,25', '-1,25']) {
 }
 check('--first 0: refused', throws(() => parseArgs([...ARGS, '--first', '0']), /--first is a whole number/));
 check('--later 2.5: refused', throws(() => parseArgs([...ARGS, '--later', '2.5']), /--later is a whole number/));
+check('--init-module', parseArgs([...ARGS, '--init-module', 'x/set-up.js']).initModule === 'x/set-up.js');
+check('--init and --init-module together: refused',
+    throws(() => parseArgs([...ARGS, '--init', 'a.js', '--init-module', 'b.js']), /--init and --init-module: one or the other/));
+
+// The --init set-up, as each page gets it
+{
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-start-init-'));
+    let n = 0;
+    const file = text => {
+        const f = path.join(dir, `set-up-${n++}.js`);
+        fs.writeFileSync(f, text);
+        return f;
+    };
+    // The set-up run in a page of its own: what it left on window.
+    const run = code => {
+        const page = {};
+        page.window = page;
+        vm.runInNewContext(code, page);
+        return page;
+    };
+    const plain = 'window.ran = true;\n';
+    check('--init: the file as it is', initScript(file(plain), false) === plain);
+    const value = file('module.exports = { page: function (ids) { window.ids = ids; }, arg: ["a", "b"] };');
+    check('--init-module: page called with arg, in the page', JSON.stringify(run(initScript(value, true)).ids) === '["a","b"]');
+    const worked = file('let calls = 0;\nmodule.exports = { page: ids => { window.ids = ids; }, arg: () => { calls++; return "a,b," + calls; } };');
+    check('--init-module: an arg function is run in Node, and page gets what it returns', run(initScript(worked, true)).ids === 'a,b,1');
+    const method = file('module.exports = { page(arg) { window.got = arg; }, arg: 3 };');
+    check('--init-module: page written as a method', run(initScript(method, true)).got === 3);
+    const none = file('module.exports = { page(arg) { window.got = arguments.length; } };');
+    check('--init-module: no arg, page called with nothing', run(initScript(none, true)).got === 0);
+    check('--init-module without a page function: refused',
+        throws(() => initScript(file('module.exports = { arg: 1 };'), true), /exports no page function/));
+    check('--init-module whose page is async as a method: refused, as it can\'t be sent',
+        throws(() => initScript(file('module.exports = { async page() {} };'), true), /page can't be sent to the page/));
+    for (const [what, arg] of [['a function\'s result that is a function', '() => () => 1'], ['a BigInt', '10n']]) {
+        check(`--init-module whose arg is ${what}: refused`,
+            throws(() => initScript(file(`module.exports = { page() {}, arg: ${arg} };`), true), /arg isn't JSON/));
+    }
+    fs.rmSync(dir, { recursive: true });
+}
 
 // The trace
 const trace = events => Buffer.from(JSON.stringify({ traceEvents: events }));

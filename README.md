@@ -80,8 +80,10 @@ fails when a median passes its budget in ms or the script throws: the start-up c
 lines (`CLAUDE.md`, *Scripts every device loads*). It also prints the script's time with its later work during the load
 (the browser's calls into its listeners and timers; not its promise callbacks, or jellyfin-web's calls into its
 wrappers), held to a budget with `--total`; `--init <file>` runs a plugin's own set-up in the page first (every feature
-on, say). It runs with the plugin alone, or with `--together` and every plugin installed in the final check before a
-release.
+on, say), and `--init-module <file>` does the same from a Node module that works the set-up out first: it exports
+`page`, the function the page runs, and `arg`, what `page` is called with or a function that returns it (the fix ids
+read from the plugin's script, say). It runs with the plugin alone, or with `--together` and every plugin installed in
+the final check before a release.
 Device behaviour (the Android app, TVs) still needs real devices.
 
 ## Releasing
