@@ -194,7 +194,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
             headers.Remove("Last-Modified");
             headers.Remove("Accept-Ranges"); // the unedited file's, from static files
             headers.ETag = etag;
-            if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
+            if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
             {
                 headers.Append("Vary", "Accept-Encoding");
             }

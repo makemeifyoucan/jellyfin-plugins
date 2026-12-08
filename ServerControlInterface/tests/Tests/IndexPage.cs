@@ -122,6 +122,13 @@ static class IndexPage
             ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && ranged.Resp.Content.Headers.ContentRange is null
             && Tag(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && !plain.Resp.Headers.AcceptRanges.Any(),
             $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {ranged.Resp.Content.Headers.ContentRange}, Accept-Ranges: {string.Join(",", plain.Resp.Headers.AcceptRanges)}");
+        // Vary read as tokens: a header from outside the edit whose name only holds the text isn't Accept-Encoding. A plain
+        // request, which Jellyfin's compression leaves alone (it adds Vary only where the device takes a coding).
+        var hintRequest = new HttpRequestMessage(HttpMethod.Get, url);
+        hintRequest.Headers.Add("X-Vary-Hint", "1");
+        var hinted = await http.SendAsync(hintRequest);
+        check("page: Vary gets Accept-Encoding as a token of its own, beside a header whose name only holds the text",
+            hinted.StatusCode == HttpStatusCode.OK && Varies(hinted) && hinted.Headers.Vary.Contains("X-Accept-Encoding-Hint"), string.Join(",", hinted.Headers.Vary));
         var reload = await Load("gzip, deflate, br, zstd", etag);
         check("page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control",
             reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && Tag(reload.Resp) == etag && Varies(reload.Resp)
@@ -158,7 +165,8 @@ static class IndexPage
 }
 
 // Stands for a plugin wrapping index.html the same way outside this one (DogEar, Home Load Probe): on a request marked
-// X-Outer it takes off what the device asked for, so this plugin sees none of it.
+// X-Outer it takes off what the device asked for, so this plugin sees none of it. On one marked X-Vary-Hint it answers
+// with a Vary of a header whose name holds "Accept-Encoding".
 sealed class StripsLikeAnOuterPlugin : IStartupFilter
 {
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
@@ -170,6 +178,11 @@ sealed class StripsLikeAnOuterPlugin : IStartupFilter
                 context.Request.Headers.Remove("Accept-Encoding");
                 context.Request.Headers.Remove("If-None-Match");
                 context.Request.Headers.Remove("If-Modified-Since");
+            }
+
+            if (context.Request.Headers.ContainsKey("X-Vary-Hint"))
+            {
+                context.Response.Headers.Vary = "X-Accept-Encoding-Hint";
             }
 
             await inner();
