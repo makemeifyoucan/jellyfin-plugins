@@ -120,7 +120,10 @@ public sealed class PlayingLine
 
     public float? Framerate { get; set; }
 
-    /// <summary>Gets or sets the hardware doing the conversion (Jellyfin's HardwareAccelerationType: none, vaapi, qsv, nvenc…).</summary>
+    /// <summary>
+    /// Gets or sets the server's hardware acceleration setting (Jellyfin's HardwareAccelerationType: none, vaapi, qsv,
+    /// nvenc…). Jellyfin fills it in for every conversion; it doesn't say whether this one uses it.
+    /// </summary>
     public string? Hardware { get; set; }
 
     /// <summary>Gets or sets Jellyfin's reasons for converting (TranscodeReason names).</summary>
