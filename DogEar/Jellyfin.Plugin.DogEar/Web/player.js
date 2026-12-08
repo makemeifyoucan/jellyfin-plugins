@@ -44,7 +44,9 @@
         return;
     }
 
+    // Jellyfin's positions and lengths are in ticks: TICKS to the second, TICKS_PER_MS to the millisecond.
     var TICKS = 10000000;
+    var TICKS_PER_MS = TICKS / 1000;
     // The speeds offered: DogEar's speed menu and Jellyfin's own (its menu and the keyboard's speed keys).
     var SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3];
     // A natural end this far short of the file's length is a stream cut short (a transcode stopped, the server
@@ -147,12 +149,24 @@
             events.trigger(self, name, args || []);
         }
 
+        // DogEar's hook hub[name], where audiobooks.js has set it: a failure in it is thrown on its own (for the
+        // console), so the player goes on with what it was doing.
+        function tellDogEar(name, data) {
+            if (typeof hub[name] === 'function') {
+                try {
+                    hub[name](data);
+                } catch (e) {
+                    setTimeout(function () { throw e; }, 0);
+                }
+            }
+        }
+
         // ---- where it is in the file
 
         function runtimeMs() {
             var s = opts && opts.mediaSource, i = opts && opts.item;
             var t = (s && s.RunTimeTicks) || (i && i.RunTimeTicks) || 0;
-            return t / 10000;
+            return t / TICKS_PER_MS;
         }
 
         function direct() {
@@ -232,9 +246,7 @@
                 fire('pause');
             });
             el.addEventListener('play', function () {
-                wake('play');
-                sleepWakes = 0; // played again: a fresh round of wakes, should its sound path stay asleep
-                fellAsleep();
+                elementPlayed();
                 announceToPlasma();
                 rewindAfterPause();
                 fire('unpause');
@@ -282,7 +294,7 @@
             var secs = away && opts && typeof hub.rewindSeconds === 'function' ? hub.rewindSeconds(away) : 0;
             if (secs > 0) {
                 log('rewind', { s: secs, awayS: Math.round(away / 1000) });
-                seekFile(Math.max(0, fileMs() - secs * 1000) * 10000);
+                seekFile(Math.max(0, fileMs() - secs * 1000) * TICKS_PER_MS);
             }
         }
 
@@ -318,13 +330,7 @@
             cutShort = null;
             // Played to its end: reported as the whole file, wherever the stream's last reading was.
             var endMs = full && rt > 0 ? rt : at;
-            if (typeof hub.ended === 'function') {
-                try {
-                    hub.ended({ itemId: item.Id, full: full, ticks: endMs * 10000 });
-                } catch (e) {
-                    setTimeout(function () { throw e; }, 0);
-                }
-            }
+            tellDogEar('ended', { itemId: item.Id, full: full, ticks: endMs * TICKS_PER_MS });
             stopped(endMs);
         }
 
@@ -392,13 +398,7 @@
         var playAskedAt = 0; // the latest play()'s
 
         function tellStart(streamInfo, outcome, asked) {
-            if (typeof hub.started === 'function') {
-                try {
-                    hub.started({ itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
-                } catch (e) {
-                    setTimeout(function () { throw e; }, 0);
-                }
-            }
+            tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
         }
 
         // ---- speed and volume
@@ -454,11 +454,11 @@
             if (!opts) {
                 return;
             }
-            var ms = Math.max(0, ticks / 10000);
+            var ms = Math.max(0, ticks / TICKS_PER_MS);
             if (self.seekable()) {
                 self.currentTime(ms);
             } else {
-                deps.playbackManager.seek(Math.floor(ms * 10000), self);
+                deps.playbackManager.seek(Math.floor(ms * TICKS_PER_MS), self);
             }
         }
 
@@ -480,13 +480,7 @@
 
         function landed(s, atMs) {
             log('seeked', { fromS: Math.round(s.from / 100) / 10, toS: Math.round(atMs / 100) / 10 });
-            if (typeof hub.seeked === 'function') {
-                try {
-                    hub.seeked({ from: Math.floor(s.from * 10000), to: Math.floor(atMs * 10000) });
-                } catch (e) {
-                    setTimeout(function () { throw e; }, 0);
-                }
-            }
+            tellDogEar('seeked', { from: Math.floor(s.from * TICKS_PER_MS), to: Math.floor(atMs * TICKS_PER_MS) });
         }
 
         // Whether the old stream's end or error (what) waits for a seek's new stream. jellyfin-web sets isChangingStream
@@ -523,7 +517,7 @@
             pm.seek = function (ticks, player) {
                 var t = Number(ticks);
                 if (opts && isFinite(t) && (player || pm._currentPlayer) === self) {
-                    seeking(t / 10000);
+                    seeking(t / TICKS_PER_MS);
                 }
                 return seek.apply(this, arguments);
             };
@@ -545,7 +539,7 @@
         };
 
         self.play = function (streamInfo) {
-            if (streamInfo.resetSubtitleOffset === false && staleChange(streamInfo)) {
+            if (streamChange(streamInfo) && staleChange(streamInfo)) {
                 // jellyfin-web made it the player's stream before play(): given back, so it reports nothing for it
                 log('stream change after a stop: not played', { item: streamInfo.item && streamInfo.item.Id });
                 self.streamInfo = opts;
@@ -557,20 +551,20 @@
             var a = element();
             watchPlaybackManager();
             watchSeeks();
-            if (streamInfo.resetSubtitleOffset !== false) {
+            if (!streamChange(streamInfo)) {
                 seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
             var startTicks = streamInfo.playerStartPositionTicks || 0;
-            startMs = transcode ? startTicks / 10000 : 0;
+            startMs = transcode ? startTicks / TICKS_PER_MS : 0;
             absolute = null;
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = false;
             finalAt = null;
             pausedAt = 0;
             errorsLive = false;
-            startAsleep = streamInfo; // DogEar is told should it start into a sound path that stays asleep
+            streamStarting(streamInfo);
             var asked = playAskedAt = Date.now();
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
                 cutShort = null;
@@ -611,9 +605,9 @@
             // A seek on its way, or a late one, lands with jellyfin-web's new stream from there, once that is set up
             // (DogEar reads the place); another change of the file's stream (an older seek's, a retry) leaves it be.
             var seek = seekTo;
-            if (seek && Math.abs(startTicks / 10000 - seek.ms) < 1000) {
+            if (seek && Math.abs(startTicks / TICKS_PER_MS - seek.ms) < 1000) {
                 seekTo = null;
-                landed(seek, startTicks / 10000);
+                landed(seek, startTicks / TICKS_PER_MS);
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
@@ -691,7 +685,7 @@
         // start handler runs when that play() settles, replaced), and its offset would put every report off.
         function addedMs() {
             var held = self.streamInfo;
-            return held ? (held.transcodingOffsetTicks || 0) / 10000 : 0;
+            return held ? (held.transcodingOffsetTicks || 0) / TICKS_PER_MS : 0;
         }
 
         self.duration = function () {
@@ -896,6 +890,19 @@
         var WAKES_WHILE_PLAYING = 2;
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
         var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see fellAsleep)
+
+        // The element's 'play' (see "the element"): the sound path woken should it be asleep, and watched while the
+        // element plays into it asleep (fellAsleep).
+        function elementPlayed() {
+            wake('play');
+            sleepWakes = 0; // played again: a fresh round of wakes, should its sound path stay asleep
+            fellAsleep();
+        }
+
+        // A stream starting (play): DogEar is told should it start into a sound path that stays asleep.
+        function streamStarting(streamInfo) {
+            startAsleep = streamInfo;
+        }
 
         function asleep() {
             return !!graph && graph.ctx.state !== 'running' && graph.ctx.state !== 'closed';
@@ -1291,7 +1298,7 @@
             if (stopEnded && Date.now() - stopEnded.at >= PLAY_SETTLES) {
                 stopEnded = null;
             }
-            return (!!m && m.stopped && streamInfo.resetSubtitleOffset !== false)
+            return (!!m && m.stopped && !streamChange(streamInfo))
                 || (!!stopEnded && streamInfo.item === stopEnded.item);
         }
 
@@ -1358,6 +1365,12 @@
         function staleChange(streamInfo) {
             var item = streamInfo.item;
             return !opts || !!(item && opts.item && item.Id !== opts.item.Id);
+        }
+
+        // Whether a play() is jellyfin-web's change of the stream playing (changeStream): the one play whose streamInfo
+        // has resetSubtitleOffset set to false (playbackmanager.js:1757).
+        function streamChange(streamInfo) {
+            return streamInfo.resetSubtitleOffset === false;
         }
 
         // ---- a failing 'playbackstop' listener (Now Playing on phones)
@@ -1543,7 +1556,7 @@
         // seek lands").
         hub.position = function () {
             var s = seekOnItsWay(), ms = s ? s.ms : fileMs();
-            return ms == null ? null : Math.floor(ms * 10000);
+            return ms == null ? null : Math.floor(ms * TICKS_PER_MS);
         };
 
         // Whether a seek is on its way (DogEar hears of its landing: hub.seeked).
