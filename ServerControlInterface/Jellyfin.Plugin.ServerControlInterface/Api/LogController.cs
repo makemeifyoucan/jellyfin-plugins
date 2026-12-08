@@ -41,7 +41,7 @@ public sealed class LogController : ControllerBase
 
         return dir.EnumerateFiles().Where(f => LogReader.SafeName(f.Name))
             .Select(f => new LogFileLine { Name = f.Name, Size = f.Length, ModifiedUtc = f.LastWriteTimeUtc, Kind = LogReader.KindOf(f.Name) })
-            .OrderByDescending(f => f.ModifiedUtc).ToArray();
+            .OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal).ToArray(); // as LogReader.Newest
     }
 
     /// <summary>

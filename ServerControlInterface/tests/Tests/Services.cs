@@ -7,6 +7,7 @@ using System.Security.Claims;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
@@ -171,6 +172,24 @@ static class Services
         check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"), rolledErrors);
         check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
             rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
+
+        // The Server log page takes the first file of the list as the newest, and the server picks its own newest by the
+        // write time, then the name: files with one write time (a copy, a restore) listed in that order too. Made in an
+        // order that is neither the names' nor its reverse, so a folder that lists files as made doesn't pass by luck.
+        var sameTime = Path.Combine(root, "same");
+        Directory.CreateDirectory(Path.Combine(sameTime, "log"));
+        foreach (var name in new[] { $"log_{day}_001.log", $"log_{day}.log", $"log_{day}_002.log" })
+        {
+            var file = Path.Combine(sameTime, "log", name);
+            File.WriteAllText(file, Error(now, "INF", "Copied"));
+            File.SetLastWriteTimeUtc(file, now);
+        }
+
+        var logApi = new LogController(TwoCopies.PathsIn(sameTime), NullLogger<LogController>.Instance) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var listed = logApi.Files().Value ?? Array.Empty<LogFileLine>();
+        var listedNames = string.Join(",", listed.Select(f => f.Name));
+        check("log: files with one write time listed by name, newest part first: the page's newest is the server's",
+            listedNames == $"log_{day}_002.log,log_{day}_001.log,log_{day}.log" && listed[0].Name == LogReader.Newest(listed), listedNames);
     }
 
     // The controllers as an API key calls them (Jellyfin names it ""), from a page that went away at once (the request's

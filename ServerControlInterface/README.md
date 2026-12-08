@@ -129,7 +129,8 @@ Dashboard › Server log: Jellyfin's log, newest first, an entry with its detail
 kept together under **Details** rather than spread over many lines.
 
 - **File:** today's log is open; the earlier days are listed by day ("Yesterday", then the date) with their sizes, and
-  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)*.
+  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)*. A day whose log grew past Jellyfin's 100 MB limit
+  comes in parts, each listed ("Today, part 2"), newest first. Today is the server's day, from its newest log.
 - **Show** everything, or information and above (no debug), or warnings and errors, or errors only. **Search** looks in
   the message, the source and the details, case aside; it starts when you pause typing, or at Enter. Both run on the
   server over the whole file, so a search finds an entry from the morning without paging back to it.
