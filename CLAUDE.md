@@ -61,6 +61,92 @@ A conversation that runs several agents at the same time (one fix each, say) giv
   after the run ends. A live check stops its server however it ends (`trap "./tools/live-server.sh stop" EXIT`).
 - Run those in the background with a long `timeout`: a background Bash run is stopped after 30 minutes by default, and
   a full build with its suites, plus the wait for the lock, can take longer.
+- Lanes only where the files don't overlap (a plugin's own `CLAUDE.md` says how its code splits). Steps that depend on
+  each other, or a check a few commands can do: no agent.
+- A writing agent gets its worktree with `isolation: worktree`, and links the main checkout's packages for the JS tests
+  (`ln -s <main checkout>/node_modules node_modules`). The conversation stacks its commits with cherry-pick.
+- Review angles run in parallel, read only, without building.
+- The brief: the goal, the diff saved to a file, what is ruled out, whether it may write, and what to return (file,
+  line, the failure or the cost, whether behaviour stays exactly the same). For an independent read, leave your own
+  conclusion out.
+- An agent's "all pass" isn't the check: the conversation builds, tests and runs the live checks on the stacked result
+  itself.
+- Three or four agents at a time; under ten. Once their commits are in (`git cherry HEAD <branch>` shows each as `-`),
+  remove the worktrees and their branches.
+
+## Changing a plugin's code
+
+Every plugin's conversation changes its code this way. A plugin's own `CLAUDE.md`, in its folder, adds only what is its
+own: its tools and their commands, its files' layout.
+
+**One kind of change per commit:**
+- **Reorganize:** where code sits, comments, unused usings, layout. Nothing else, and proven (below) rather than read.
+- **Simplify:** the same behaviour from different code: the test that pins the path down goes first (below), and still
+  passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite.
+- **Fix:** the steps below. **Feature:** a plan first, then as a fix.
+- **Review fixes:** one commit for a review's findings. A new behaviour the review leads to gets a commit of its own.
+- **Release:** version and changelog, then the manifest, as README *Releasing* says.
+- **Tests ahead of the change:** a test that passes on the old code (pinning a path before a simplify, a guard, a check
+  of behaviour a change must keep) goes first, in a commit of its own; a fix's test, which fails on the old code, goes
+  in the fix's commit.
+- The commit message says why, what was checked live (alone; with every plugin before a release) and what still needs
+  a device.
+
+**A fix:**
+1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
+   symptom. Skip a `rejected` bug unless something changed, and say what.
+2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
+   comment) and live, in Jellyfin 12.4 with your plugin alone.
+3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
+   version). A test that passes there doesn't pin the fix down: change it until it fails.
+4. **Touch only your own players and elements** (*One plugin per conversation*, above).
+5. **Run the live check alone,** and say in the commit what it covered.
+6. **Record it:** the ledger entry, a `release` item in Plugin TODOs, a `device` item for what only a device can show,
+   and the other plugin's copy when the bug hits both (above).
+7. **Search for the same mistake elsewhere** in your plugin (the same call, pattern or assumption), and fix those too or
+   say why they are fine. Do the same after a review finding.
+
+**Proving a reorganization:** by a tool, not by reading the diff. `tools/check-moves.sh --plugin <Folder> <base>
+[<head>]` (no `<head>`: the working tree) checks every changed file it can, and lists every other changed file in the
+repository as not checked (CSS, HTML, project files, tests' C#, README): read those.
+- Any script (`tools/check-moves.js`), tests included: in every scope (the program, an immediately-called function or
+  arrow function, a function's body) the same statements, token for token, in the same order; a renamed script is
+  checked against its old name. Function declarations may move within their scope (they hoist); `var` initializers,
+  top-level calls, `test(…)` registrations and listener registrations may not.
+- The plugin's C# (`tools/check-moves-cs.py`; the folder of `<Folder>/Jellyfin.Plugin.*/*.csproj`): the same members,
+  each compared whole (attributes, signature, body), so a member can move but nothing inside it can; an enum's body and
+  a record's parameters keep their order; a type declared in one file keeps its serialized member order (JSON and XML
+  follow it); static initializers keep their order, and none names a static field, property or method from another file
+  of a partial type. It relies on four spaces a level and stops on a string literal that spans lines.
+- `--dll`, when only usings, comments or layout changed: both versions built from `git archive` copies without a PDB
+  (`-p:DebugType=none`) must give a byte-identical DLL (moving members changes it). The builds load the CPU: run it
+  through the lock. The shipped DLL can't show this: it carries its PDB's id, which changes with any edit, so after any
+  edit `build.sh` reports the released version `CHANGED`.
+- The root `.git-blame-ignore-revs` lists a commit only when `tools/check-moves.sh --plugin <Folder> <commit>^ <commit>`
+  says OK with nothing not checked, or its comment there names the files that were read, under a `# <Plugin>:
+  <subject>` comment. It hides the whole commit from `git blame`; for a file split off from another, `git blame -C -C`
+  follows the lines.
+- Then build, run the suites and the live check alone once, on the finished stack.
+
+**Organization and readability:**
+- One concern per section, and a long file opens with a map of its sections, kept in step with the headers. Not one
+  concern per file: Web Client Fixes ships one script on purpose, so each device makes a single cached request.
+- A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
+- C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
+  exception).
+- Comments say why (often a Jellyfin bug, with its file and line or its issue in a code span); names say what.
+- The build stays at 0 warnings, with unused usings as warnings (IDE0005: `GenerateDocumentationFile` and
+  `EnforceCodeStyleInBuild` in the project, the severity in an `.editorconfig` beside it). Removing some can make others
+  unneeded: build again until none is left.
+- After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.
+
+**When to do what:**
+- **Every change:** build your plugin alone (`./build.sh --plugin <Folder>`); the live check alone when a page or a
+  device script changed.
+- **Every batch of fixes:** `/simplify`, then `/code-review`, on the batch's diff (simplify first, so the review sees
+  the final code). Another round only when the last one found more than nits.
+- **Reorganize** only while no other agent is working on the plugin's code: a reorganization conflicts with every
+  parallel edit to the same file. After a large rewrite, reorganize, simplify and review the whole plugin.
 
 ## The cloud environment
 
@@ -164,7 +250,31 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   the version moved, read the item again and redo the change on what is there now, never over it.
 - **A fix committed but not yet released** keeps its item `open`, with `kind` `release` and a note in `details`: "Done
   in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after the merge set
-  `status` to `done`, `closedIn` to the release tag, and `updated` to today. An item waiting on a device closes once it
-  has been checked on one.
+  `status` to `done`, `closedIn` to the release tag, and `updated` to today. A device checklist closes once every
+  step on it has been checked (below).
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
+- **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
+  release (to collect its `release` items and the steps for the device checklists). After reading at the start and
+  after a task, list the two or three open items you would do next, with their `effort`, and wait for the user to pick.
+- **Write when you find it, not at the end:** work outside your plugin goes in an item at once, since a context summary
+  or a crash loses it otherwise. Writes made at the same moment go in one `batch`. No progress notes in the middle of a
+  task: the commits and the conversation hold those.
+- **Hand it over with a ping.** After adding an item for another plugin, tell that plugin's conversation. Each one is
+  titled with its plugin's name: `send_message` with `session_name` set to it and no `session_id` returns its session
+  id; then send it the item's id and one line, with `priority` `later`. A conversation pinged this way notes the item
+  and tells its user, and starts the work only when the user picks it. When no conversation has that title (and for an
+  `all-` item), tell your user the item is waiting. The item is the record: a ping never replaces it.
+- **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
+  commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
+  characters.
+- **Device checklists:** one open `device` item per plugin and device, with the id `<prefix>-device-<device>`
+  (`wcf-device-android-app`, `-tv`, `-desktop`, `-browsers`, `-ios`, …). Each step says what to do and what the user
+  should see, and names the version it shipped in; a checklist may run past 2,000 characters, a short paragraph a
+  step. A release adds its steps to the right checklist instead of opening an item of its own. The user checks rarely,
+  one sitting per device, and marks the item done on the page once every step passed. After a partial sitting the user
+  tells your conversation which steps passed: trim the list, and turn a step that failed into a fix.
+- **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit
+  items. Don't reopen an item the user closed; ask only when something was still pending on it.
+- **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
+  `details`. It becomes `release`, or closes, once that work is in.

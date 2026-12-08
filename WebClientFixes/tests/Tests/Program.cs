@@ -11,11 +11,14 @@ using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Configuration;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using Jellyfin.Plugin.WebClientFixes.Web;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Serialization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -47,7 +50,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,subtitle-offset,dashboard-pages,user-policy,dashboard-live,home-rows,shuffle-order,library-flash,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,user-policy,dashboard-live,home-rows,shuffle-order,library-flash,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -67,11 +70,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (eleven were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (fourteen were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
 // app-notification, dashboard-pages, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
 // which its Waiting says it waits for.
-var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
 CheckEqual("catalogue: evidence-checked but app-links, app-notification, dashboard-pages, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-notification:none,dashboard-pages:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
@@ -426,6 +429,7 @@ Check("0.15 retire: an upgrade checks home-rows, shuffle-order and stream-positi
 Check("0.15 retire: an upgrade checks the six newer fixes too", new[] { "app-autoplay", "app-bitrate", "mouse-cursor", "letter-bar", "card-overlay", "playing-favorite" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.16 retire: an upgrade checks the four new fixes too", new[] { "tv-header", "kde-media-keys", "user-policy", "server-name" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
 Check("0.17 retire: an upgrade checks the six new fixes too", new[] { "cast-rejoin", "tv-guide-scroll", "episode-end", "ui-language", "cast-repair", "parental-refusal" }.All(id => S(pr, id).Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains(id)));
+Check("retire: an upgrade checks queue-space too (a copy of the space shows what Jellyfin does with it)", S(pr, "queue-space").Mode == FixMode.Checking && pr.Modes(pconf).Check.Contains("queue-space"));
 Check("0.15 retire: ...but not app-links (checking would mean trapping the app): it simply stays on", S(pr, "app-links").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("app-links") && !pr.Modes(pconf).Check.Contains("app-links"));
 Check("0.13 retire: ...but not dashboard-pages: it simply stays on", S(pr, "dashboard-pages").Mode == FixMode.Active && pr.Modes(pconf).Fix.Contains("dashboard-pages") && !pr.Modes(pconf).Check.Contains("dashboard-pages"));
 var knownPages = CatalogWith("dashboard-pages", f => f with { FixedIn = new Version(12, 9) });
@@ -1664,6 +1668,228 @@ Check("0.17.1 favorite: retired: left alone", S(favRetired, "playing-favorite").
 play13.Stop();
 await favService.StopAsync(CancellationToken.None);
 
+// ---------------- Two copies of the plugin in one server
+// Jellyfin 12.4 loads plugins only as it starts (its Restart starts it again in the same process). After an older version
+// is installed over a newer one it loads both at the next start, each in a PluginLoadContext of its own: the newer one is
+// marked superseded, its folder kept for that, then marked active again since nothing newer is enabled. Both copies'
+// services, middleware and controllers are then in the one server. The copy Jellyfin's plugin manager gives for the id
+// (the first loaded, which the settings API uses too) acts; the other stands aside. Here each copy is loaded in a context
+// of its own the same way, sharing Jellyfin's and ASP.NET Core's assemblies, with Jellyfin's settings serializer as it is
+// (which neither copy uses: the plugin keeps its settings file itself).
+var notRunning = Fake<IPlugin>.Of((_, _) => null);
+var anotherRunning = Fake<IPlugin>.Of((_, _) => null);
+IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Of((m, _) => m.Name == nameof(IPluginManager.GetPlugin)
+    ? new LocalPlugin("/plugins/Web Client Fixes_0.22.2.1", true, new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.22.2.1" }) { Instance = running() }
+    : null);
+var changing = Fake<IPluginManager>.Of((_, _) => throw new InvalidOperationException("Collection was modified"));
+bool? IsCurrentIn(IPluginManager manager, IPlugin self) => Plugin.IsCurrentCopy(Plugin.RunningCopy(manager), self);
+Check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't tell with no plugin, no instance yet, or its list changing",
+    IsCurrentIn(Manager(() => notRunning), notRunning) == true && IsCurrentIn(Manager(() => anotherRunning), notRunning) == false
+    && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null && IsCurrentIn(Manager(() => null), notRunning) is null
+    && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, notRunning) is null);
+Check("copies: a plugin alone (no instance: these tests) never stands aside", !Plugin.StandsAside);
+
+var copiesDir = Directory.CreateTempSubdirectory().FullName;
+IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
+{
+    "get_PluginsPath" => Path.Combine(root, "plugins"),
+    "get_PluginConfigurationsPath" => Path.Combine(root, "plugins", "configurations"),
+    _ => null
+});
+// The settings file as Jellyfin keeps it, with one switch off (the defaults have every switch on).
+string SettingsIn(string root)
+{
+    var file = Path.Combine(root, "plugins", "configurations", "Jellyfin.Plugin.WebClientFixes.xml");
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    new JellyfinXmlSerializer().SerializeToFile(new PluginConfiguration { FixPauseKey = false }, file);
+    return file;
+}
+
+var copyPaths = PathsIn(copiesDir);
+var settingsFile = SettingsIn(copiesDir);
+var settingsSaved = File.ReadAllText(settingsFile);
+var copyServer = Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 4, 0) : null);
+var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
+Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
+object LoggerFor(Type category, List<string> lines) => Activator.CreateInstance(typeof(Lines<>).MakeGenericType(category), lines)!;
+IPlugin NewPlugin(System.Reflection.Assembly copy, IApplicationPaths paths, IXmlSerializer serializer, IPluginManager manager, List<string> lines) =>
+    (IPlugin)Activator.CreateInstance(In(copy, typeof(Plugin)), paths, serializer, manager, LoggerFor(In(copy, typeof(Plugin)), lines))!;
+bool StandsAsideIn(System.Reflection.Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
+// The switches a copy's Plugin.Config has off, by name.
+string OffIn(System.Reflection.Assembly copy)
+{
+    var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
+    return string.Join(",", config.GetType().GetProperties().Where(p => p.PropertyType == typeof(bool) && !(bool)p.GetValue(config)!).Select(p => p.Name));
+}
+
+var allSwitches = string.Join(",", typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool)).Select(p => p.Name));
+var pluginDll = typeof(Plugin).Assembly.Location;
+var copyA = new PluginCopy("Web Client Fixes A").LoadPlugin(pluginDll);
+var copyB = new PluginCopy("Web Client Fixes B").LoadPlugin(pluginDll);
+var linesA = new List<string>();
+var linesB = new List<string>();
+IPlugin? runningCopy = null;
+var copiesManager = Manager(() => runningCopy);
+var pluginA = NewPlugin(copyA, copyPaths, jellyfinSerializer, copiesManager, linesA);
+var pluginB = NewPlugin(copyB, copyPaths, jellyfinSerializer, copiesManager, linesB);
+Check("copies: two copies loaded apart, as Jellyfin loads them", pluginA.GetType() != pluginB.GetType() && pluginA.GetType() != typeof(Plugin));
+Check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later", !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0);
+runningCopy = pluginA;
+var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
+Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions", asideOnce && linesA.Count == 0 && linesB.Count == 1
+    && linesB[0].StartsWith("Warning: Web Client Fixes " + pluginB.Version + " stands aside: Jellyfin runs Web Client Fixes 0.22.2.1 as well", StringComparison.Ordinal), string.Join(" | ", linesB));
+CheckEqual("copies: the copy that acts reads the settings", OffIn(copyA), "FixPauseKey");
+CheckEqual("copies: the copy that stands aside has every switch off, AutoRetire too", OffIn(copyB), allSwitches);
+Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);
+Check("copies: only the copy that acts offers its settings page (the dashboard lists every copy's)",
+    ((MediaBrowser.Model.Plugins.IHasWebPages)pluginA).GetPages().Count() == 1 && !((MediaBrowser.Model.Plugins.IHasWebPages)pluginB).GetPages().Any());
+
+// In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator): B first, so its middleware is
+// outermost and sees every request first. Only the plugins' own controllers, not the tests' copy's.
+var copiesWeb = Directory.CreateTempSubdirectory().FullName;
+File.WriteAllText(Path.Combine(copiesWeb, "index.html"), Page);
+Func<System.Reflection.MethodInfo, object?[]?, object?> Subscriptions(Dictionary<string, int> heard) => (m, _) =>
+{
+    if (m.Name.StartsWith("add_", StringComparison.Ordinal))
+    {
+        lock (heard)
+        {
+            heard[m.Name[4..]] = heard.GetValueOrDefault(m.Name[4..]) + 1;
+        }
+    }
+
+    return null;
+};
+string Heard(Dictionary<string, int> heard) => string.Join(",", heard.OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => h.Key + ":" + h.Value));
+Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, Dictionary<string, int> heard, params System.Reflection.Assembly[] copies) => TestHost(
+    services =>
+    {
+        services.AddResponseCompression();
+        services.AddSingleton(paths);
+        services.AddSingleton(copyServer);
+        services.AddSingleton(Fake<ISessionManager>.Of(Subscriptions(heard)));
+        services.AddSingleton(Fake<IUserDataManager>.Of(Subscriptions(heard)));
+        services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
+        foreach (var copy in copies)
+        {
+            ((MediaBrowser.Controller.Plugins.IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, copyServer);
+        }
+
+        services.AddControllers().ConfigureApplicationPartManager(parts =>
+        {
+            parts.ApplicationParts.Clear();
+            foreach (var copy in copies)
+            {
+                parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(copy));
+            }
+        });
+    },
+    host =>
+    {
+        host.UseResponseCompression();
+        host.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(copiesWeb), RequestPath = "/web" });
+        host.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(copiesWeb), RequestPath = "/web" });
+        host.MapControllers();
+    });
+using (var copiesHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All }))
+{
+    var heardBoth = new Dictionary<string, int>();
+    var (bothApp, bothBase) = await CopiesHost(copyPaths, heardBoth, copyB, copyA);
+    var bothPage = await copiesHttp.GetAsync(bothBase + "/web/index.html");
+    var bothBody = await bothPage.Content.ReadAsStringAsync();
+    Check("copies: the page has one script tag, the acting copy's, with its switches (pause-key off)",
+        System.Text.RegularExpressions.Regex.Matches(bothBody, "WebClientFixes/fixes\\.js").Count == 1 && bothBody.Contains(" data-f=\"" + string.Join(",", AllIds.Split(',').Where(id => id != "pause-key")) + "\"></script>", StringComparison.Ordinal)
+        && bothPage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) == true, bothBody);
+    var bothScript = await copiesHttp.GetAsync(bothBase + "/WebClientFixes/fixes.js?v=1");
+    Check("copies: fixes.js answers (both copies' routes, the one standing aside left out: not ambiguous)", bothScript.StatusCode == HttpStatusCode.OK && (await bothScript.Content.ReadAsStringAsync()).Contains("__webClientFixes", StringComparison.Ordinal), bothScript.StatusCode.ToString());
+    CheckEqual("copies: only the acting copy's services listen (Android sign-ins, playing-favorite)", Heard(heardBoth), "SessionActivity:1,SessionStarted:1,UserDataSaved:1");
+    // Jellyfin's API docs (Swashbuckle) refuse a method and path described twice: only the acting copy's are described.
+    var described = bothApp.Services.GetRequiredService<Microsoft.AspNetCore.Mvc.ApiExplorer.IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups.Items
+        .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("WebClientFixes/", StringComparison.Ordinal)).ToList();
+    Check("copies: the API description has each of the plugin's routes once (the copy standing aside left out)",
+        described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET WebClientFixes/fixes.js"), string.Join(" | ", described));
+    Check("copies: the acting copy's retirement started (retirement.json written)", File.Exists(Path.Combine(copiesDir, "plugins", "configurations", "WebClientFixes", "retirement.json")));
+    await bothApp.StopAsync();
+    Check("copies: the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && OffIn(copyA) == "FixPauseKey" && jellyfinSerializer.Uses == 0);
+
+    // The copy that stands aside alone in a server (its own folders): nothing it does shows.
+    var asideDir = Directory.CreateTempSubdirectory().FullName;
+    var heardAside = new Dictionary<string, int>();
+    var (asideApp, asideBase) = await CopiesHost(PathsIn(asideDir), heardAside, copyB);
+    var asidePage = await copiesHttp.GetAsync(asideBase + "/web/index.html");
+    Check("copies: standing aside, the page goes out as Jellyfin's", await asidePage.Content.ReadAsStringAsync() == Page && asidePage.Headers.ETag?.Tag.StartsWith("\"wcf-", StringComparison.Ordinal) != true);
+    var asideScript = await copiesHttp.GetAsync(asideBase + "/WebClientFixes/fixes.js?v=1");
+    Check("copies: standing aside, its controller is left out", asideScript.StatusCode == HttpStatusCode.NotFound, asideScript.StatusCode.ToString());
+    await asideApp.StopAsync();
+    Check("copies: standing aside, its services listen to nothing and write nothing", heardAside.Count == 0 && Directory.GetFileSystemEntries(asideDir, "*", SearchOption.AllDirectories).Length == 0, Heard(heardAside));
+}
+
+// What keeping the file itself avoids: Jellyfin's serializer keeps one XmlSerializer per type name, so with the acting copy's
+// made first the other copy's read would fail, and the defaults it then saved would empty the file. Once the acting copy is
+// uninstalled while the server runs, the other answers Jellyfin's settings API: it has the file's settings, and saves new
+// ones with its own serializer.
+var asideSettings = In(copyB, typeof(Plugin)).GetProperty(nameof(Plugin.Configuration))!.GetValue(pluginB)!;
+var asideChanged = Activator.CreateInstance(asideSettings.GetType())!;
+foreach (var name in new[] { nameof(PluginConfiguration.FixPauseKey), nameof(PluginConfiguration.FixStalePlayer) })
+{
+    asideChanged.GetType().GetProperty(name)!.SetValue(asideChanged, false);
+}
+
+((IHasPluginConfiguration)pluginB).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)asideChanged);
+var asideSaved = (PluginConfiguration?)null;
+using (var saved = File.OpenRead(settingsFile))
+{
+    asideSaved = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Deserialize(saved) as PluginConfiguration;
+}
+
+Check("copies: the copy that stood aside has the file's settings, and saves new ones the file then has, without Jellyfin's serializer",
+    !(bool)asideSettings.GetType().GetProperty(nameof(PluginConfiguration.FixPauseKey))!.GetValue(asideSettings)!
+    && asideSaved is { FixPauseKey: false, FixStalePlayer: false, FixNowPlayingStop: true } && jellyfinSerializer.Uses == 0);
+
+// A copy that acts, with a settings file it can't read (another program holding it, or broken): the defaults, logged once,
+// the file left as it is and read again a minute later; no file yet: the defaults, nothing written. Jellyfin's serializer
+// failing changes nothing.
+var copyC = new PluginCopy("Web Client Fixes C").LoadPlugin(pluginDll);
+var linesC = new List<string>();
+IPlugin? runningC = null;
+var brokenSerializer = new JellyfinXmlSerializer { Broken = true };
+IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), brokenSerializer, Manager(() => runningC), linesC);
+var readableDir = Directory.CreateTempSubdirectory().FullName;
+var readableFile = SettingsIn(readableDir);
+NewC(readableDir);
+Check("copies: Jellyfin's serializer failing: the file read all the same, nothing logged", OffIn(copyC) == "FixPauseKey" && linesC.Count == 0, string.Join(" | ", linesC));
+
+var unreadableDir = Directory.CreateTempSubdirectory().FullName;
+var unreadableFile = SettingsIn(unreadableDir);
+File.WriteAllText(unreadableFile, "<PluginConfiguration><FixPauseKey>");
+var pluginC = NewC(unreadableDir);
+var offC = new[] { OffIn(copyC), OffIn(copyC), OffIn(copyC) };
+Check("copies: a settings file that can't be read: the defaults, logged once, the file as it was",
+    offC.All(o => o.Length == 0) && linesC.Count == 1 && linesC[0].StartsWith("Error: Web Client Fixes couldn't read its settings file", StringComparison.Ordinal)
+    && File.ReadAllText(unreadableFile) == "<PluginConfiguration><FixPauseKey>", string.Join(",", offC) + " " + string.Join(" | ", linesC));
+File.Copy(readableFile, unreadableFile, true);
+var beforeMinute = OffIn(copyC);
+var unreadAt = In(copyC, typeof(Plugin)).GetField("_unreadAt", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+unreadAt.SetValue(pluginC, (long)unreadAt.GetValue(pluginC)! - 61_000); // a minute later
+Check("copies: ...read again a minute later, once it can be: its settings, and said so",
+    beforeMinute.Length == 0 && OffIn(copyC) == "FixPauseKey" && linesC.Count == 2 && linesC[1].StartsWith("Information: Web Client Fixes read its settings file at last", StringComparison.Ordinal),
+    beforeMinute + " " + string.Join(" | ", linesC));
+
+File.WriteAllText(unreadableFile, "garbage");
+linesC.Clear();
+pluginC = NewC(unreadableDir);
+var savedC = Activator.CreateInstance(In(copyC, typeof(PluginConfiguration)))!;
+savedC.GetType().GetProperty(nameof(PluginConfiguration.FixStalePlayer))!.SetValue(savedC, false);
+((IHasPluginConfiguration)pluginC).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)savedC);
+Check("copies: ...settings saved meanwhile replace the file and are kept (the file not read again)", (long)unreadAt.GetValue(pluginC)! == 0 && OffIn(copyC) == "FixStalePlayer" && File.ReadAllText(unreadableFile).Contains("<FixStalePlayer>false</FixStalePlayer>", StringComparison.Ordinal) && linesC.Count == 1,
+    OffIn(copyC) + " " + string.Join(" | ", linesC));
+
+var noFileDir = Directory.CreateTempSubdirectory().FullName;
+linesC.Clear();
+NewC(noFileDir);
+Check("copies: no settings file yet: the defaults, nothing logged or written", OffIn(copyC).Length == 0 && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0,
+    OffIn(copyC) + " " + string.Join(" | ", linesC));
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
@@ -1945,5 +2171,101 @@ sealed class Playback
         var data = _world.GetUserData(_user, Fresh ? _world.Load(Copy.Id) : Copy)!;
         change(data);
         _world.SaveUserData(_user, Copy, data, reason, CancellationToken.None);
+    }
+}
+
+// Two copies: a copy of the plugin loaded in a context of its own, as Jellyfin's PluginLoadContext loads each plugin folder:
+// the plugin's assembly its own, Jellyfin's and ASP.NET Core's shared with the server.
+sealed class PluginCopy : System.Runtime.Loader.AssemblyLoadContext
+{
+    private System.Reflection.Assembly? _own;
+
+    public PluginCopy(string name)
+        : base(name)
+    {
+    }
+
+    public System.Reflection.Assembly LoadPlugin(string path) => _own = LoadFromAssemblyPath(path);
+
+    protected override System.Reflection.Assembly? Load(System.Reflection.AssemblyName name) => name.Name == _own?.GetName().Name ? _own : null;
+}
+
+// Two copies: Jellyfin's settings serializer as 12.4 has it (MyXmlSerializer): one for the server, an XmlSerializer per type
+// name, made at its first use; a file opened with FileMode.Create, so emptied, before it is written. Broken: every read
+// and write fails before it opens the file (a file Jellyfin can't open). Uses: the files it was asked to read or write.
+sealed class JellyfinXmlSerializer : IXmlSerializer
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Xml.Serialization.XmlSerializer> _serializers = new();
+    private int _uses;
+
+    public bool Broken { get; init; }
+
+    public int Uses => _uses;
+
+    public object? DeserializeFromStream(Type type, Stream stream)
+    {
+        ThrowIfBroken();
+        using var reader = System.Xml.XmlReader.Create(stream);
+        return For(type).Deserialize(reader);
+    }
+
+    public void SerializeToStream(object obj, Stream stream)
+    {
+        ThrowIfBroken();
+        using var writer = new StreamWriter(stream, null, -1, true);
+        using var xml = new System.Xml.XmlTextWriter(writer) { Formatting = System.Xml.Formatting.Indented };
+        For(obj.GetType()).Serialize(xml, obj);
+    }
+
+    public void SerializeToFile(object obj, string file)
+    {
+        Interlocked.Increment(ref _uses);
+        ThrowIfBroken();
+        using var stream = new FileStream(file, FileMode.Create, FileAccess.Write);
+        SerializeToStream(obj, stream);
+    }
+
+    public object? DeserializeFromFile(Type type, string file)
+    {
+        Interlocked.Increment(ref _uses);
+        ThrowIfBroken();
+        using var stream = File.OpenRead(file);
+        return DeserializeFromStream(type, stream);
+    }
+
+    public object? DeserializeFromBytes(Type type, byte[] buffer)
+    {
+        using var stream = new MemoryStream(buffer, false);
+        return DeserializeFromStream(type, stream);
+    }
+
+    private System.Xml.Serialization.XmlSerializer For(Type type) => _serializers.GetOrAdd(type.FullName!, _ => new System.Xml.Serialization.XmlSerializer(type));
+
+    private void ThrowIfBroken()
+    {
+        if (Broken)
+        {
+            throw new IOException("The process cannot access the file because it is being used by another process.");
+        }
+    }
+}
+
+// Two copies: a logger for any category, another copy's types too: each line as "Level: message", into a list it shares.
+sealed class Lines<T> : ILogger<T>
+{
+    private readonly List<string> _lines;
+
+    public Lines(List<string> lines) => _lines = lines;
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        lock (_lines)
+        {
+            _lines.Add(logLevel + ": " + formatter(state, exception));
+        }
     }
 }

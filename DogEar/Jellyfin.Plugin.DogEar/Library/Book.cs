@@ -11,6 +11,9 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// </summary>
 public sealed class Book
 {
+    // Files never change for a Book (a library change builds new Book objects), so the sum is taken once.
+    private long _duration = -1;
+
     public required string Key { get; init; }
 
     /// <summary>Gets the id clients use for this book: the AudioBook item for single-file books, otherwise the book folder.</summary>
@@ -42,9 +45,6 @@ public sealed class Book
 
     /// <summary>Gets the title as derived from the folder, before any edit.</summary>
     public string FolderTitle { get; init; } = string.Empty;
-
-    // Files never change for a Book (a library change builds new Book objects), so the sum is taken once.
-    private long _duration = -1;
 
     public long DurationTicks => _duration >= 0 ? _duration : _duration = Files.Sum(f => f.RunTimeTicks ?? 0);
 

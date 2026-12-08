@@ -10,7 +10,8 @@ const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('.
 
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
-const WEB = path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web/');
+// DOGEAR_WEB=<folder>: the scripts of another version, to see a new test fail on the code before its fix.
+const WEB = path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web'), '/');
 const script = fs.readFileSync(WEB + 'audiobooks.js', 'utf8');
 const playerScript = fs.readFileSync(WEB + 'player.js', 'utf8');
 

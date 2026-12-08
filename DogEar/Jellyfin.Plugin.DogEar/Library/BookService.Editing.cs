@@ -1,38 +1,33 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
-using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Api;
-using Jellyfin.Plugin.DogEar.Playback;
-using MediaBrowser.Controller.Chapters;
-using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Controller.Providers;
-using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
-using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Library;
 
 /// <summary>
-/// Metadata edits and covers (admins). Edits are kept with the plugin so they survive a rename of the book.
+/// Metadata and chapter edits, and covers (admins). Edits are kept with the plugin so they survive a rename of the book.
 /// </summary>
 public sealed partial class BookService
 {
-    // ------------------------------------------------------------------ editing (admins)
+    /// <summary>The most chapters a book's edit may have.</summary>
+    public const int MaxChapters = 2000;
+
+    /// <summary>The shortest chapter an edit can make: a chapter it adds or moves is at least this far from its neighbours.</summary>
+    public static readonly long MinChapterTicks = TimeSpan.FromSeconds(2).Ticks;
 
     public EditInfoDto GetEditInfo(Book book)
     {
         var rep = book.Representative;
-        var people = SafePeople(rep);
+        var people = TryPeople(rep) ?? Array.Empty<PersonInfo>();
         var o = _overrides.Get(book.Key);
         return new EditInfoDto
         {
@@ -61,28 +56,110 @@ public sealed partial class BookService
         // The fields an edit doesn't touch (cover, chapters) stay as they are.
         var o = _overrides.Get(book.Key) ?? new BookOverride();
         o.Title = Changed(req.Title, book.FolderTitle);
-        o.Author = string.IsNullOrWhiteSpace(req.Author) ? null : req.Author.Trim();
+        o.Author = Trimmed(req.Author);
         o.Series = req.Series is null ? null : req.Series.Trim();
         o.SeriesIndex = req.SeriesIndex;
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
-        o.Overview = string.IsNullOrWhiteSpace(req.Overview) ? null : req.Overview.Trim();
+        o.Overview = Trimmed(req.Overview);
         o.Genres = (req.Genres ?? Array.Empty<string>()).Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         o.Narrators = SplitNames(string.Join(',', req.Narrators ?? Array.Empty<string>())).ToArray();
-        o.Publisher = string.IsNullOrWhiteSpace(req.Publisher) ? null : req.Publisher.Trim();
-        o.Asin = string.IsNullOrWhiteSpace(req.Asin) ? null : req.Asin.Trim().ToUpperInvariant();
+        o.Publisher = Trimmed(req.Publisher);
+        o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);
         _overrides.Set(book.Key, o);
         await ApplyItemEditsAsync(book.Representative, req.Title, o, ct).ConfigureAwait(false);
         _index.Invalidate();
     }
 
-    /// <summary>The most chapters a book's edit may have.</summary>
-    public const int MaxChapters = 2000;
+    /// <summary>
+    /// Puts a stored edit (and cover) back onto a book whose Jellyfin item was re-created, e.g. after a rename.
+    /// </summary>
+    public async Task ReapplyAsync(Book book, BookOverride o, CancellationToken ct)
+    {
+        if (o.HasItemEdits)
+        {
+            await ApplyItemEditsAsync(book.Representative, o.Title ?? book.Title, o, ct).ConfigureAwait(false);
+        }
 
-    /// <summary>The shortest chapter an edit can make: a chapter it adds or moves is at least this far from its neighbours.</summary>
-    public static readonly long MinChapterTicks = TimeSpan.FromSeconds(2).Ticks;
+        if (o.CoverFile is not null && System.IO.File.Exists(o.CoverFile))
+        {
+            await SetCoverAsync(book, o.CoverFile, MimeFor(o.CoverFile), ct).ConfigureAwait(false);
+        }
+        else if (!string.IsNullOrEmpty(o.CoverUrl))
+        {
+            await SetCoverFromUrlAsync(book, o.CoverUrl, ct).ConfigureAwait(false);
+        }
+
+        _index.Invalidate();
+    }
+
+    private async Task ApplyItemEditsAsync(BaseItem item, string? title, BookOverride o, CancellationToken ct)
+    {
+        var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            item.Name = title.Trim();
+            locked.Add(MetadataField.Name);
+        }
+
+        item.Overview = o.Overview;
+        locked.Add(MetadataField.Overview);
+        item.Genres = o.Genres ?? Array.Empty<string>();
+        locked.Add(MetadataField.Genres);
+        item.Studios = o.Publisher is null ? Array.Empty<string>() : new[] { o.Publisher };
+        locked.Add(MetadataField.Studios);
+        item.ProductionYear = o.Year == 0 ? null : o.Year ?? item.ProductionYear;
+        if (item is AudioBook ab)
+        {
+            ab.SeriesName = string.IsNullOrWhiteSpace(o.Series) ? null : o.Series;
+        }
+
+        Metadata.BookMetadataService.SetOrRemove(item, Metadata.ProviderKeys.Audible, o.Asin, remove: true);
+
+        var people = new List<PersonInfo>();
+        if (!string.IsNullOrWhiteSpace(o.Author))
+        {
+            people.AddRange(SplitNames(o.Author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
+        }
+
+        people.AddRange((o.Narrators ?? Array.Empty<string>()).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
+        await _library.UpdatePeopleAsync(item, people, ct).ConfigureAwait(false);
+        locked.Add(MetadataField.Cast);
+        item.LockedFields = locked.ToArray();
+        await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// After an explicit match, the stored description/genres/people no longer apply (layout fields stay). The kept cover
+    /// goes too when the match brought a cover of its own; otherwise it is still the book's cover and stays restorable.
+    /// </summary>
+    public void ForgetItemEdits(Book book, bool coverReplaced)
+    {
+        // A cover set on its own (upload or URL) is no item edit, and is replaced all the same.
+        if (_overrides.Get(book.Key) is { } o && (o.HasItemEdits || (coverReplaced && o.HasOwnCover)))
+        {
+            o.HasItemEdits = false;
+            o.Overview = null;
+            o.Genres = null;
+            o.Narrators = null;
+            o.Publisher = null;
+            o.Asin = null;
+            if (coverReplaced)
+            {
+                if (o.CoverFile is not null)
+                {
+                    DeleteCoverCopy(o.CoverFile); // the match's cover replaced it: the copy would only take up space
+                }
+
+                o.CoverFile = null;
+                o.CoverUrl = null;
+            }
+
+            _overrides.Set(book.Key, o);
+        }
+    }
 
     /// <summary>
     /// Saves an admin's chapters for the book: the whole list, as the book page shows it. Each changed file's markers go
@@ -216,64 +293,6 @@ public sealed partial class BookService
         return null;
     }
 
-    /// <summary>
-    /// Puts a stored edit (and cover) back onto a book whose Jellyfin item was re-created, e.g. after a rename.
-    /// </summary>
-    public async Task ReapplyAsync(Book book, BookOverride o, CancellationToken ct)
-    {
-        if (o.HasItemEdits)
-        {
-            await ApplyItemEditsAsync(book.Representative, o.Title ?? book.Title, o, ct).ConfigureAwait(false);
-        }
-
-        if (o.CoverFile is not null && System.IO.File.Exists(o.CoverFile))
-        {
-            await SetCoverAsync(book, o.CoverFile, MimeFor(o.CoverFile), ct).ConfigureAwait(false);
-        }
-        else if (!string.IsNullOrEmpty(o.CoverUrl))
-        {
-            await SetCoverFromUrlAsync(book, o.CoverUrl, ct).ConfigureAwait(false);
-        }
-
-        _index.Invalidate();
-    }
-
-    private async Task ApplyItemEditsAsync(BaseItem item, string? title, BookOverride o, CancellationToken ct)
-    {
-        var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            item.Name = title.Trim();
-            locked.Add(MetadataField.Name);
-        }
-
-        item.Overview = o.Overview;
-        locked.Add(MetadataField.Overview);
-        item.Genres = o.Genres ?? Array.Empty<string>();
-        locked.Add(MetadataField.Genres);
-        item.Studios = o.Publisher is null ? Array.Empty<string>() : new[] { o.Publisher };
-        locked.Add(MetadataField.Studios);
-        item.ProductionYear = o.Year == 0 ? null : o.Year ?? item.ProductionYear;
-        if (item is AudioBook ab)
-        {
-            ab.SeriesName = string.IsNullOrWhiteSpace(o.Series) ? null : o.Series;
-        }
-
-        Metadata.BookMetadataService.SetOrRemove(item, Metadata.ProviderKeys.Audible, o.Asin, remove: true);
-
-        var people = new List<PersonInfo>();
-        if (!string.IsNullOrWhiteSpace(o.Author))
-        {
-            people.AddRange(SplitNames(o.Author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
-        }
-
-        people.AddRange((o.Narrators ?? Array.Empty<string>()).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
-        await _library.UpdatePeopleAsync(item, people, ct).ConfigureAwait(false);
-        locked.Add(MetadataField.Cast);
-        item.LockedFields = locked.ToArray();
-        await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
-    }
-
     /// <summary>Sets an uploaded cover; false (and nothing changed) when the upload was empty.</summary>
     public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, string mimeType, CancellationToken ct)
     {
@@ -333,36 +352,6 @@ public sealed partial class BookService
         await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, ct).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// After an explicit match, the stored description/genres/people no longer apply (layout fields stay). The kept cover
-    /// goes too when the match brought a cover of its own; otherwise it is still the book's cover and stays restorable.
-    /// </summary>
-    public void ForgetItemEdits(Book book, bool coverReplaced)
-    {
-        // A cover set on its own (upload or URL) is no item edit, and is replaced all the same.
-        if (_overrides.Get(book.Key) is { } o && (o.HasItemEdits || (coverReplaced && o.HasOwnCover)))
-        {
-            o.HasItemEdits = false;
-            o.Overview = null;
-            o.Genres = null;
-            o.Narrators = null;
-            o.Publisher = null;
-            o.Asin = null;
-            if (coverReplaced)
-            {
-                if (o.CoverFile is not null)
-                {
-                    DeleteCoverCopy(o.CoverFile); // the match's cover replaced it: the copy would only take up space
-                }
-
-                o.CoverFile = null;
-                o.CoverUrl = null;
-            }
-
-            _overrides.Set(book.Key, o);
-        }
-    }
-
     private void RememberCover(Book book, string? file, string? url)
     {
         var o = _overrides.Get(book.Key) ?? new BookOverride();
@@ -407,33 +396,14 @@ public sealed partial class BookService
 
     private static string? Changed(string? value, string original)
     {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-
-        value = value.Trim();
+        value = Trimmed(value);
         return string.Equals(value, original, StringComparison.Ordinal) ? null : value;
     }
 
+    // An edited field as it is kept: trimmed, and null when left empty.
+    private static string? Trimmed(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
     private static IEnumerable<string> SplitNames(string s) =>
         s.Split(new[] { ',', ';', '&' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase);
-
-    private IReadOnlyList<PersonInfo> SafePeople(BaseItem item) => TryPeople(item) ?? Array.Empty<PersonInfo>();
-
-    // The item's people, or null when Jellyfin couldn't be asked.
-    private IReadOnlyList<PersonInfo>? TryPeople(BaseItem item)
-    {
-        try
-        {
-            return _library.GetPeople(item);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "No people for {Id}", item.Id);
-            return null;
-        }
-    }
 }

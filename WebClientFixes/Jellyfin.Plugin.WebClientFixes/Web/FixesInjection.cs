@@ -43,9 +43,10 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
             // Only for the page, worked out once a request. Jellyfin's own response compression (its providers and options)
             // goes around the edit: the edit takes the device's Accept-Encoding off to get the plain page, and puts it back
             // before writing the edited one. Inside a plugin that took it off already (DogEar, Home Load Probe), it has
-            // nothing to put back: that plugin decides.
+            // nothing to put back: that plugin decides. A copy of this plugin that stands aside for another Jellyfin runs
+            // leaves the page to that one, untouched.
             var compress = app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null;
-            app.UseWhen(context => IsIndex(context.Request), page =>
+            app.UseWhen(context => IsIndex(context.Request) && !Plugin.StandsAside, page =>
             {
                 if (compress)
                 {

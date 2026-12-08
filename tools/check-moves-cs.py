@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Checks that a plugin's C# changed only in where code sits, comments, usings and layout between two versions:
+
+    python3 tools/check-moves-cs.py --plugin <Folder> <base> [<head>]      (no <head>: the working tree)
+
+The plugin's C# is the folder of <Folder>/Jellyfin.Plugin.*/*.csproj (its tests' C# isn't checked).
+
+1. The same members, each compared whole: a member's attributes, signature and body are one block of lines, so a member
+   can move (within its type, or to another file of a partial type) but nothing inside it can, not even the order of
+   two statements. Comments, blank lines, usings outside types, namespace lines and a type's own braces aren't code; a
+   comment at the end of a code line is part of it. An enum's body is one block (its order sets the values).
+2. The same type headers: the words of all of a type's headers together (a split into partial files repeats the
+   header, often without the base list), and a positional record's or primary constructor's parameters in order.
+3. The same order of serialized members in each type declared in one file: System.Text.Json and XmlSerializer follow
+   declaration order (public properties, expression-bodied ones included, and public fields). A type split over several
+   files has no order the code can rely on, so only its set of members is compared; a stored shape must stay in one file.
+4. The same order of static field initializers in each file of a type (they run in that order), and no initializer
+   naming a static field, property or method of the same type declared in another of its files (across files the
+   compiler picks the order, and a method can read a static that hasn't been set yet).
+
+It relies on the code's layout (four spaces a level, as the build's formatting keeps it), and it can't check a string
+literal that spans lines (exit 2). Exit 0: nothing changed but layout. Exit 1: each difference is printed. Exit 2: can't
+check.
+"""
+import collections, pathlib, re, subprocess, sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SRC = ''   # the plugin's source folder, from --plugin
+
+TYPE = re.compile(r'^(?:\[.*\]\s*)?(?:(?:public|internal|private|protected|file|sealed|static|abstract|readonly|partial'
+                  r'|unsafe|new|ref)\s+)*(class|record\s+struct|record|struct|interface|enum)\s+(\w+)')
+# A type as a member declaration names it: words, generics, arrays, nullables, and tuples (parentheses only in pairs, so
+# a method's parameter list never reads as part of a type).
+TYPE_EXPR = r'(?:\((?:[^()]|\([^()]*\))*\)|[\w<>\[\],?.\s])+?'
+MEMBER = re.compile(r'^(?:\[.*?\]\s*)*public\s+(?!(?:static|const|class|record|struct|interface|enum|delegate|event)\b)'
+                    + TYPE_EXPR + r'\s(\w+)\s*(\{|=>|=(?!>)|;)')
+STATIC_INIT = re.compile(r'^(?:(?:public|internal|private|protected)\s+)?(?:static\s+readonly|readonly\s+static|static)\s+'
+                         r'(?!class|record|struct)' + TYPE_EXPR + r'\s(\w+)\s*=(?!>)(.*)$')
+STATIC_NAME = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
+STATIC_METHOD = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
+SETTABLE = re.compile(r'\b(?:set|init)\s*;')
+
+
+class CantCheck(Exception):
+    pass
+
+
+def git(*args):
+    return subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+
+
+def sources(rev):
+    if rev is None:
+        return {str(p.relative_to(ROOT)): p.read_text(encoding='utf-8') for p in (ROOT / SRC).rglob('*.cs')
+                if not {'bin', 'obj'} & set(p.relative_to(ROOT / SRC).parts)}
+    names = [n for n in git('ls-tree', '-r', '--name-only', rev, '--', SRC).split('\n') if n.endswith('.cs')]
+    return {n: git('show', f'{rev}:{n}') for n in names}
+
+
+def spans_lines(line):
+    """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines)."""
+    if '"""' in line:
+        return True
+    s = re.sub(r"'(?:\\.|[^'\\])'", '', line).replace('\\\\', '').replace('\\"', '').replace('""', '')
+    return s.count('"') % 2 == 1
+
+
+def header(lines, i):
+    """A type header and the lines it continues on while its parentheses are open: (text, index of its last line)."""
+    text, j = lines[i].strip(), i
+    while text.count('(') > text.count(')') and j + 1 < len(lines):
+        j += 1
+        text += ' ' + lines[j].strip()
+    return text, j
+
+
+def header_words(text):
+    """What a header declares: its words as a set (partial aside), and its parameter list, if any, in order."""
+    words, params = text, None
+    m = re.match(r'([^(]*\b(?:class|record|struct)\s+\w+(?:<[^>]*>)?\s*)\(', text)
+    if m:
+        depth, k = 0, m.end() - 1
+        for k in range(m.end() - 1, len(text)):
+            depth += {'(': 1, ')': -1}.get(text[k], 0)
+            if depth == 0:
+                break
+        params = re.sub(r'\(\s+', '(', re.sub(r'\s+\)', ')', re.sub(r'\s+', ' ', text[m.end() - 1:k + 1])))
+        words = text[:m.end() - 1] + ' ' + text[k + 1:]
+    found = set(re.findall(r'[\w<>.?\[\]]+|:', words)) - {'partial'}
+    return found | ({('parameters', params)} if params else set())
+
+
+def scan(files):
+    """Member blocks, type headers, serialized members in order and statics, from one version's files."""
+    blocks = collections.defaultdict(collections.Counter)                      # type ('' outside types) -> blocks
+    decls = collections.defaultdict(set)
+    members = collections.defaultdict(lambda: collections.defaultdict(list))   # type -> file -> member lines
+    statics = collections.defaultdict(lambda: collections.defaultdict(list))   # type -> file -> (name, initializer)
+    names = collections.defaultdict(dict)                                       # type -> static name -> file
+    for path, src in files.items():
+        namespace, stack, lines, block = '', [], src.split('\n'), None   # stack: (indent, name, key, kind)
+
+        def flush():
+            nonlocal block
+            if block and block[1]:
+                blocks[block[0]][tuple(block[1])] += 1
+            block = None
+
+        skip_to = -1
+        for i, raw in enumerate(lines):
+            if i <= skip_to:
+                continue
+            line = raw.strip()
+            if not line or line.startswith('//'):
+                continue
+            if spans_lines(line):
+                raise CantCheck(f'{path}:{i + 1}: a string literal spans lines')
+            indent = len(raw) - len(raw.lstrip(' '))
+            if line in ('{', '}', '};') and (not stack or indent <= stack[-1][0]):
+                # A namespace's or a type's own brace: its closing one ends the type.
+                if line != '{':
+                    while stack and indent <= stack[-1][0]:
+                        flush()
+                        stack.pop()
+                continue
+            while stack and indent <= stack[-1][0]:
+                flush()
+                stack.pop()
+            if not stack and line.startswith('namespace '):
+                namespace = line[len('namespace '):].rstrip(';').strip()
+                continue
+            if not stack and line.startswith('using '):
+                continue
+            m = TYPE.match(line)
+            if m and (not stack or (indent == stack[-1][0] + 4 and stack[-1][3] != 'enum')):
+                flush()
+                text, skip_to = header(lines, i)
+                key = '.'.join([namespace] + [s[1] for s in stack] + [m.group(2)])
+                decls[key] |= header_words(text)
+                stack.append((indent, m.group(2), key, m.group(1).split()[-1]))
+                continue
+            if not stack:
+                blocks[''][(line,)] += 1   # outside any type: a #pragma, an assembly attribute
+                continue
+            top = stack[-1]
+            at_member = indent == top[0] + 4
+            if top[3] == 'enum':
+                starts = block is None
+            else:
+                # A member starts at its type's member indent; its body, a brace at that indent and lines going on
+                # deeper belong to it, and so does the line after attributes on lines of their own.
+                attributes_only = block is not None and all(l.startswith('[') and l.endswith(']') for l in block[1])
+                starts = block is None or (at_member and line not in ('{', '}', '};') and not attributes_only)
+            if starts:
+                flush()
+                block = [top[2], []]
+            block[1].append(line)
+            if not at_member:
+                continue
+            key = top[2]
+            if MEMBER.match(line):
+                members[key][path].append(re.sub(r'\s+', ' ', line))
+            s = STATIC_NAME.search(line) or STATIC_METHOD.search(line)
+            if s and 'const ' not in line:
+                names[key][s.group(1)] = path
+            s = STATIC_INIT.match(line)
+            if s:
+                init, j = s.group(2), i
+                while ';' not in init and j + 1 < len(lines):   # an initializer over several lines
+                    j += 1
+                    init += ' ' + lines[j].strip()
+                statics[key][path].append((s.group(1), init))
+        flush()
+    return blocks, decls, members, statics, names
+
+
+def names_in(init, name, type_name):
+    """Whether an initializer names a static of its own type: alone, or after the type's name (not after another
+    object's dot, and not inside a string)."""
+    text = re.sub(r'"(?:\\.|[^"\\])*"', '""', init)
+    for m in re.finditer(rf'\b{re.escape(name)}\b', text):
+        before = text[:m.start()].rstrip()
+        if not before.endswith('.') or re.search(rf'(?<![\w.]){re.escape(type_name)}\s*\.$', before):
+            return True
+    return False
+
+
+def source_folder(plugin):
+    """The folder of the plugin's project, relative to the repository, or None when there isn't exactly one."""
+    projects = list((ROOT / plugin.rstrip('/')).glob('Jellyfin.Plugin.*/*.csproj'))
+    return str(projects[0].parent.relative_to(ROOT)) if len(projects) == 1 else None
+
+
+def main():
+    global SRC
+    args = sys.argv[1:]
+    if args[:1] == ['--plugin'] and len(args) >= 2:
+        args = [f'--plugin={args[1]}'] + args[2:]
+    if not args or not args[0].startswith('--plugin=') or len(args) not in (2, 3):
+        print(__doc__, file=sys.stderr)
+        return 2
+    plugin = args[0][len('--plugin='):]
+    SRC = source_folder(plugin)
+    if SRC is None:
+        print(f'check-moves-cs.py: no single plugin project in {plugin}/Jellyfin.Plugin.*/', file=sys.stderr)
+        return 2
+    base, head = args[1], (args[2] if len(args) == 3 else None)
+    try:
+        a, b = scan(sources(base)), scan(sources(head))
+    except subprocess.CalledProcessError as e:
+        print('check-moves-cs.py: ' + (e.stderr or str(e)).strip(), file=sys.stderr)
+        return 2
+    except CantCheck as e:
+        print(f"check-moves-cs.py: can't check {e}", file=sys.stderr)
+        return 2
+    problems = 0
+
+    for key in sorted(set(a[0]) | set(b[0])):
+        gone, new = a[0][key] - b[0][key], b[0][key] - a[0][key]
+        if not gone and not new:
+            continue
+        problems += 1
+        print(f'DIFFERENT members of {key or "(outside any type)"} (- only in base, + only in head):')
+        matched = set()
+        for block in sorted(gone):
+            # The same member changed: show the first line that differs.
+            twin = next((x for x in sorted(new) if x[0] == block[0] and x not in matched), None)
+            if twin:
+                matched.add(twin)
+                k = next(k for k in range(max(len(block), len(twin)))
+                         if k >= len(block) or k >= len(twin) or block[k] != twin[k])
+                print(f'  ~ {block[0]}\n      line {k + 1}: - {block[k] if k < len(block) else "(none)"}'
+                      f'\n               + {twin[k] if k < len(twin) else "(none)"}')
+            else:
+                print(f'  - {block[0]}' + (f'  ({len(block)} lines)' if len(block) > 1 else ''))
+        for block in sorted(set(new) - matched):
+            print(f'  + {block[0]}' + (f'  ({len(block)} lines)' if len(block) > 1 else ''))
+    for key in sorted(set(a[1]) | set(b[1])):
+        if a[1].get(key) != b[1].get(key):
+            problems += 1
+            show = lambda d: sorted(map(str, d.get(key, [])))
+            print(f'DIFFERENT type header of {key}: base {show(a[1])} head {show(b[1])}')
+
+    for key in sorted(set(a[2]) | set(b[2])):
+        ma, mb = a[2].get(key, {}), b[2].get(key, {})
+        if len(ma) <= 1 and len(mb) <= 1:
+            la, lb = (next(iter(m.values()), []) for m in (ma, mb))
+            if la != lb:
+                problems += 1
+                i = next(i for i in range(max(len(la), len(lb))) if i >= len(la) or i >= len(lb) or la[i] != lb[i])
+                print(f'DIFFERENT member order in {key}, from member {i + 1}:\n  base: {la[i:i + 3]}\n  head: {lb[i:i + 3]}')
+        else:
+            sa, sb = (collections.Counter(x for v in m.values() for x in v) for m in (ma, mb))
+            if sa != sb:
+                problems += 1
+                print(f'DIFFERENT members of {key} (declared in several files): {sorted((sa - sb) | (sb - sa))}')
+            stored = [f for f, v in mb.items() if v and any(SETTABLE.search(x) for x in v)]
+            if len(mb) > 1 and stored and len(ma) <= 1:
+                problems += 1
+                print(f'DIFFERENT {key} now spreads settable properties over {len(mb)} files: its serialized order is '
+                      'no longer fixed')
+
+    for key in sorted(set(a[3]) | set(b[3])):
+        # Two initializers that shared a file in base and share one in head keep their order; ones now in different
+        # files have none (the cross-file check below covers what that can break).
+        where = {n: (f, i) for f, v in a[3].get(key, {}).items() for i, (n, _) in enumerate(v)}
+        for path, inits in b[3].get(key, {}).items():
+            for i, (x, _) in enumerate(inits):
+                for y, _ in inits[i + 1:]:
+                    if x in where and y in where and where[x][0] == where[y][0] and where[x][1] > where[y][1]:
+                        problems += 1
+                        print(f'DIFFERENT static initializer order in {key}: {x} now runs before {y} ({path})')
+        for path, inits in b[3].get(key, {}).items():
+            for name, init in inits:
+                for other, file in b[4].get(key, {}).items():
+                    if file != path and other != name and names_in(init, other, key.rsplit('.', 1)[-1]):
+                        problems += 1
+                        print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in {file}: across '
+                              'partial files the compiler picks which initializer runs first (and a method can read a '
+                              'static not set yet)')
+
+    count = lambda s: sum(len(v) for t in s.values() for v in t.values())
+    print(('DIFFERENT' if problems else 'OK') + f': C# of {SRC} ({sum(sum(c.values()) for c in b[0].values())} members, '
+          f'{len(b[1])} type declarations, {count(b[2])} serialized members, {count(b[3])} static initializers)')
+    return 1 if problems else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

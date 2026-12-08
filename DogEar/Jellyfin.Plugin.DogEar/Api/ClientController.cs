@@ -1,22 +1,11 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
-using Jellyfin.Plugin.DogEar.Metadata;
 using Jellyfin.Plugin.DogEar.Playback;
-using MediaBrowser.Common.Api;
-using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
-using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
 namespace Jellyfin.Plugin.DogEar.Api;
 

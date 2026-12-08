@@ -3,18 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
-using Jellyfin.Plugin.DogEar.Metadata;
-using MediaBrowser.Common.Api;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Session;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
@@ -27,6 +19,10 @@ namespace Jellyfin.Plugin.DogEar.Api;
 /// </summary>
 public sealed class BooksController : DogEarControllerBase
 {
+    // Browsers play from about 0.25x to 4x (Chrome's limits are wider, Firefox's similar); the player offers 0.75x to 3x.
+    private const double MinSpeed = 0.25;
+    private const double MaxSpeed = 4;
+
     private readonly ILibraryManager _library;
     private readonly IDisplayPreferencesManager _displayPreferences;
     private readonly Metadata.NewInSeries _newInSeries;
@@ -113,8 +109,8 @@ public sealed class BooksController : DogEarControllerBase
     [HttpGet("Books/{id}")]
     public ActionResult<BookDetailDto> GetBook([FromRoute] Guid id)
     {
-        var (user, book, error) = Resolve(id);
-        return error ?? Ok(Books.ToDetail(book!, user!));
+        var (user, book, error) = Resolve(id, out var libraries);
+        return error ?? Ok(Books.ToDetail(book!, user!, libraries));
     }
 
     /// <summary>Maps any item id (chapter file, book folder, disc folder) to its book id. 404 when it isn't part of an audiobook.</summary>
@@ -139,13 +135,13 @@ public sealed class BooksController : DogEarControllerBase
             return Unauthorized();
         }
 
-        var rows = Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100);
+        var perRow = Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100);
         // Only the rows that are on; the user's books and progress once, for all of them.
         var config = Plugin.Config;
-        var shelves = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
-        var mine = shelves.ContinueListening || shelves.RecentlyAdded || shelves.ListenAgain ? Books.BooksWithProgress(user) : null;
-        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, rows, shelves);
-        home.NewInSeries = _newInSeries.For(user, rows, mine);
+        var rows = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
+        var mine = rows.ContinueListening || rows.RecentlyAdded || rows.ListenAgain ? Books.BooksWithProgress(user) : null;
+        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, perRow, rows);
+        home.NewInSeries = _newInSeries.For(user, perRow, mine);
         try
         {
             home.Sections = HomeLayout.Read(_displayPreferences, user.Id);
@@ -341,10 +337,6 @@ public sealed class BooksController : DogEarControllerBase
 
         return NoContent();
     }
-
-    // Browsers play from about 0.25x to 4x (Chrome's limits are wider, Firefox's similar); the player offers 0.75x to 3x.
-    private const double MinSpeed = 0.25;
-    private const double MaxSpeed = 4;
 
     [HttpPost("Books/{id}/Bookmarks")]
     public ActionResult<BookmarkDto> AddBookmark([FromRoute] Guid id, [FromBody] BookmarkRequest request)
