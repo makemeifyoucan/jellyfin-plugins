@@ -3,6 +3,7 @@
 // Run: node tools/tests/live-start.test.js
 'use strict';
 const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
+const fs = require('fs'), path = require('path'), vm = require('vm');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -164,11 +165,11 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
     check('and its own scripts', appAsset('http://srv/native/nativeshell.js') === 'nativeshell.js' && appAsset('http://srv/web/native/EventEmitter.js') === 'EventEmitter.js');
     check('not other scripts', appAsset('http://srv/web/WebClientFixes/fixes.js?v=1') === null && appAsset('http://srv/web/runtime.bundle.js') === null);
     // The app's nativeshell.js runs against the stub and sets window.NativeShell (where the jellyfin-android checkout is)
-    const shell = require('path').join(APP_ASSETS, 'nativeshell.js');
-    if (require('fs').existsSync(shell)) {
-        const vm = require('vm'), page = { NativeInterface: ni };
+    const shell = path.join(APP_ASSETS, 'nativeshell.js');
+    if (fs.existsSync(shell)) {
+        const page = { NativeInterface: ni };
         page.window = page;
-        vm.runInNewContext(require('fs').readFileSync(shell, 'utf8'), page);
+        vm.runInNewContext(fs.readFileSync(shell, 'utf8'), page);
         check("the app's nativeshell.js starts against the stub, and sets NativeShell", typeof page.NativeShell?.AppHost?.deviceName === 'function' && page.NativeShell.AppHost.deviceName() === 'live-start');
     } else {
         console.log('skipped: no ' + shell);

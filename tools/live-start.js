@@ -240,6 +240,16 @@ async function installedPlugins() {
 
 // ---- Loading the page ----
 
+// An app file's body in base64, read once (the page waits on the request while it's read), or null when missing.
+const appFiles = new Map(), JS = [{ name: 'Content-Type', value: 'application/javascript' }];
+function appFile(name) {
+    if (!appFiles.has(name)) {
+        const file = path.join(APP_ASSETS, name);
+        appFiles.set(name, fs.existsSync(file) ? fs.readFileSync(file).toString('base64') : null);
+    }
+    return appFiles.get(name);
+}
+
 async function slowPage(browser, device, errors, init) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
     if (device.init) await context.addInitScript(device.init);
@@ -255,13 +265,12 @@ async function slowPage(browser, device, errors, init) {
         // Only these requests are paused, so every other one keeps the browser's cache (Playwright's page.route
         // turns the cache off for all of them).
         cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
-            const name = appAsset(request.url), file = name && path.join(APP_ASSETS, name);
+            const name = appAsset(request.url), body = name && appFile(name);
             const reply = !name ? cdp.send('Fetch.continueRequest', { requestId })
-                : fs.existsSync(file) ? cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200,
-                    responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }], body: fs.readFileSync(file).toString('base64') })
-                    : cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 404 });
+                : cdp.send('Fetch.fulfillRequest', { requestId, ...(body ? { responseCode: 200, responseHeaders: JS, body } : { responseCode: 404 }) });
             reply.catch(() => {}); // the page may be gone
         });
+        // The requests appAsset can serve; it decides which it does (the deferred bundle it lets through).
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/main.*.bundle.js*' }, { urlPattern: '*/native/*' }] });
     }
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
@@ -309,8 +318,9 @@ async function main() {
             process.exit(2);
         }
     }
-    if (options.android && !fs.existsSync(path.join(APP_ASSETS, 'nativeshell.js'))) {
-        console.error(`--android needs the app's scripts: no ${path.join(APP_ASSETS, 'nativeshell.js')} (clone jellyfin-android there, or set JELLYFIN_ANDROID to a checkout)`);
+    const shell = path.join(APP_ASSETS, 'nativeshell.js');
+    if (options.android && !fs.existsSync(shell)) {
+        console.error(`--android needs the app's scripts: no ${shell} (clone jellyfin-android there, or set JELLYFIN_ANDROID to a checkout)`);
         process.exit(2);
     }
     const name = pluginName(options.plugin);
