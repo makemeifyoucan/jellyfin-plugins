@@ -3742,6 +3742,51 @@ function jellyfinBar(w, pm, player) {
         t.w.close();
     }
     {
+        // ...a Stop before that start lands (the play it overtook is never answered): once the wait is over (8 s), the
+        // book is finished, as Next into its end credits asked, and nothing else starts.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        t.pm.stop();
+        await wait(100);
+        release();
+        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 9500);
+        await wait(300);
+        check('...then a Stop before that start lands: the book finished (once), no next book, no song, nothing playing',
+            finished(t.calls) === 1 && !nextStarted(t.calls) && !t.pm.jellyfinPlays.length && !t.hub.item(), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...another chapter picked (in Part 1) while the server hasn't yet answered for it, and the first start lands
+        // meanwhile: the newer start goes on, the book doesn't end, and the song doesn't take over.
+        const ids = SPLIT_IDS;
+        let held = null, answerHeld; // the server's answer to the start of chapter 0, held until answerHeld()
+        const answer = atChapter(SPLIT);
+        const t = await queuedDuring({ routes: Object.assign({ __play: (plan, q) => (q.chapterIndex === '0' && held ? held.then(() => answer(plan, q)) : answer(plan, q)) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        held = new Promise(r => { answerHeld = r; });
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await wait(300);
+        release();
+        await waitFor(() => finished(t.calls) !== 0 || songPlays(t), 3000);
+        answerHeld();
+        await waitFor(() => playingItem(t) === ids[0] || finished(t.calls) !== 0 || songPlays(t));
+        await wait(300);
+        check('...then another chapter picked before that start lands: chapter 0 plays, the book not finished, no song, no next book',
+            playingItem(t) === ids[0] && finished(t.calls) === 0 && !songPlays(t) && !nextStarted(t.calls), queueNow(t));
+        t.w.close();
+    }
+    {
         // Kept: with nothing queued beside the book, a start within it plays as before: its files alone in the queue,
         // nothing queued or moved.
         const ids = MULTI_IDS;

@@ -1211,7 +1211,9 @@
     // device's). A start DogEar asked for that is on its way (planPending) replaces Jellyfin's queue with its book's
     // files: the queue is read once that start has put back what was queued with the book (queueBack, startLocally,
     // which checks that the queue holds the book: meanwhile no file plays), 8 s at most (a start that hasn't played by
-    // then is sent again: watchStart); with nothing to put back, the book ends at once.
+    // then is sent again: watchStart); with nothing to put back, the book ends at once. A newer start asked for
+    // meanwhile goes on instead (the book doesn't end), and after a Stop meanwhile (a play it overtook is never
+    // answered) the book is only marked finished.
     function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
@@ -1221,13 +1223,17 @@
             bookEnded();
             return;
         }
-        var pm = localPlayer();
+        var pm = localPlayer(), planned = state.planned, asked = Date.now();
         var putBack = back ? Promise.race([back, new Promise(function (resolve) { setTimeout(resolve, START_MS, false); })]) : Promise.resolve(true);
         putBack.then(function (inQueue) {
             return inQueue ? queuedAfterBook() : null;
         }).then(function (entry) {
-            if (state.detail !== d || state.endHandledFor === d.Book.Id) {
-                return; // ended meanwhile, or another book is loaded
+            if (state.detail !== d || state.endHandledFor === d.Book.Id || state.planned !== planned) {
+                return; // ended meanwhile, another book is loaded, or another start was asked for
+            }
+            if (hub.lastStop() > asked) {
+                bookEnded(true); // no next book after the Stop, and nothing to hand over to
+                return;
             }
             bookEnded(!!entry);
             if (entry) {
