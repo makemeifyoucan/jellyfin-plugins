@@ -3,8 +3,8 @@
 // gzip or plain), with a weak ETag from the edited page's bytes, and as a 304 to a device that has it already. A request
 // marked X-Outer goes through StripsLikeAnOuterPlugin first, standing for a plugin wrapping index.html the same way
 // outside this one (DogEar, Home Load Probe): it takes off Accept-Encoding and If-None-Match before this one sees them.
-// One marked X-Vary-Hint gets a Vary from outside the edit (VariesOnAHint). After Web Client Fixes' tests of its own page
-// edit.
+// One marked X-Vary-Hint gets a Vary from outside the edit (VariesOnAHint), and one marked X-Answer gets an answer from
+// inside it that isn't the plain page (AnswersInside). After Web Client Fixes' tests of its own page edit.
 using System.IO.Compression;
 using System.Net;
 using System.Text;
@@ -14,6 +14,7 @@ using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Plugins;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 static class IndexPage
@@ -52,7 +53,8 @@ static class IndexPage
         Directory.CreateDirectory(web);
         File.WriteAllText(Path.Combine(web, "index.html"), Page);
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
-            services => services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>().AddSingleton<IStartupFilter>(VariesOnAHint()));
+            services => services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>().AddSingleton<IStartupFilter>(VariesOnAHint()),
+            services => services.AddSingleton<IStartupFilter>(AnswersInside()));
         try
         {
             await PageChecks(check, app, baseUrl);
@@ -72,6 +74,7 @@ static class IndexPage
         var etag = await CodingChecks(check, http, edited);
         await NoneMatchChecks(check, http, edited, etag);
         await MaintenanceOuterAndNameChecks(check, http, maintenance, edited, etag);
+        await PassThroughChecks(check, http);
     }
 
     // Brotli, gzip or plain as the device asks, each with the edited page, one ETag and Vary; no ranges, and Vary read as
@@ -143,6 +146,16 @@ static class IndexPage
         check("page: index.html by name is the same page", Encoding.UTF8.GetString(await asset.Content.ReadAsByteArrayAsync()) == edited, null);
     }
 
+    // Jellyfin answering the page with something else than its plain HTML: it goes out as it was, unedited.
+    private static async Task PassThroughChecks(Action<string, bool, string?> check, HttpClient http)
+    {
+        var missing = await Load(http, string.Empty, null, ("X-Answer", "404"));
+        var words = await Load(http, string.Empty, null, ("X-Answer", "text"));
+        string Body((HttpResponseMessage Resp, byte[] Raw) r) => $"{r.Resp.StatusCode} {Tag(r.Resp)} {Encoding.UTF8.GetString(r.Raw)}";
+        check("page: an answer that isn't the plain page passes through as it was: a 404 with its body, a text page, neither with the page's ETag",
+            Body(missing) == "NotFound  missing" && Body(words) == "OK  plain words", Body(missing) + " / " + Body(words));
+    }
+
     // The page (/web/, the client's base address) asking for the given codings, with If-None-Match and the other headers
     // given; the response and its body as it came.
     private static async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(HttpClient http, string acceptEncoding, string? ifNoneMatch = null, params (string Name, string Value)[] more)
@@ -178,6 +191,27 @@ static class IndexPage
     private static bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
 
     // Outside the plugin, on a request marked X-Vary-Hint: a Vary of a header whose name holds "Accept-Encoding".
+    // Inside the plugin's filters: a request marked X-Answer is answered here, as Jellyfin answers something other than its
+    // plain page (a 404, a text file).
+    private static Around AnswersInside() => new(async (context, rest) =>
+    {
+        switch (context.Request.Headers["X-Answer"].ToString())
+        {
+            case "404":
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                context.Response.ContentType = "text/html";
+                await context.Response.WriteAsync("missing");
+                break;
+            case "text":
+                context.Response.ContentType = "text/plain";
+                await context.Response.WriteAsync("plain words");
+                break;
+            default:
+                await rest(context);
+                break;
+        }
+    });
+
     private static Around VariesOnAHint() => new((context, rest) =>
     {
         if (context.Request.Headers.ContainsKey("X-Vary-Hint"))

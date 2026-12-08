@@ -1,7 +1,8 @@
 // ---------------- The plugin's services and controllers, with Jellyfin's services faked
 // Maintenance mode from a hand-edited file, Jellyfin's plugin list changing as it is read, the health check's storage
 // and log, the controllers as an API key or a page that has gone away calls them, streams as the Sessions page and the
-// restart card count them, and the restart plan's and maintenance mode's checks against what changes them meanwhile.
+// restart card count them, the restart plan's and maintenance mode's checks against what changes them meanwhile, and a
+// restart asked for twice.
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
@@ -56,6 +57,7 @@ static class Services
             PlanTickChecks(check, Path.Combine(root, "plan-ticks"));
             ReadyTickChecks(check, Path.Combine(root, "ready-ticks"));
             await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
+            await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
         }
         finally
         {
@@ -405,6 +407,29 @@ static class Services
         await maintenance.TurnOffAsync("admin", Guid.Empty);
     }
 
+    // Once a restart is taken (the dialog's Now), a second ask and a plan due at the next check restart nothing more.
+    private static async Task RestartOnceChecks(Action<string, bool, string?> check, string root)
+    {
+        var restarts = 0;
+        var system = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name == nameof(ISystemManager.Restart))
+            {
+                Interlocked.Increment(ref restarts);
+            }
+
+            return null;
+        });
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, system: system);
+        restart.RestartSoon("admin", "now");
+        restart.RestartSoon("another admin", "now");
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow.AddMinutes(-2), 1, string.Empty, "admin")); // due a minute ago
+        Private(restart, "OnTick")();
+        await TwoCopies.Until(() => Volatile.Read(ref restarts) > 0);
+        await Task.Delay(700); // a second restart would follow the first within its 500 ms
+        check("restart: once one is taken, a second ask and a plan due at the next check restart nothing more", Volatile.Read(ref restarts) == 1, $"{restarts} restarts");
+    }
+
     // A private method of the plugin's, as its timer calls it.
     private static Action Private(object service, string name) =>
         service.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action>(service);
@@ -449,11 +474,11 @@ static class Services
         new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths, NullLogger<MaintenanceService>.Instance);
 
     // A server that has started, or is still starting, as `started` says.
-    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null) =>
-        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions);
+    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null) =>
+        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null) => new(
-        Fake<ISystemManager>.Of((_, _) => null),
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null) => new(
+        system ?? Fake<ISystemManager>.Of((_, _) => null),
         host,
         sessions ?? NoSessions,
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
