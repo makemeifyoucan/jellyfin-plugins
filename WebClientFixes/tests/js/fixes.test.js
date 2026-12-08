@@ -21,6 +21,7 @@ const { JSDOM } = require('jsdom');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
 const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
+const SCRIPT_FIXES = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
 // blocks run at once a bare 20 ms wait could end before a 0 ms timer set ahead of it.
@@ -960,7 +961,7 @@ async function speedChanges(fixes, opts = {}) {
         // (the query cache, the SDK, the cast and audio players, a plugin), or on a player only at a reload or a move.
         // The count of wraps is of the script's wrappers stacked together: one put on another script's wrapper counts
         // from 1 (the count isn't a mark, so that wrapper doesn't carry it).
-        const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
+        const all = SCRIPT_FIXES;
         const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
             const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
             return typeof f === 'function' && f.__wcfWraps ? [label + '.' + name, f.__wcfWraps, f.__wcfChain ? f.__wcfChain.links : 1] : null;
@@ -1039,6 +1040,24 @@ async function speedChanges(fixes, opts = {}) {
         const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
         const expected = ['set-up', 'reports'].concat(catalogue.filter(id => groups.includes(id)));
         check('tests: set-up, the reports, then each fix\'s blocks together, in the catalogue\'s order', catalogue.length > 40 && groups.join() === expected.join(), groups.join());
+        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, whose
+        // own list of fixes would otherwise fall behind as fixes are added.
+        const inInit = require('../../tools/live-start-init.js');
+        check('start-up check: tools/live-start-init.js turns on every fix in fixes.js, in its order', SCRIPT_FIXES.length > 40 && inInit.join() === SCRIPT_FIXES.join(), inInit.join());
+        // A fix whose installer throws is only logged by the script's start: the run would time the script without it.
+        const initErrors = logged => {
+            const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
+            w.console.info = () => {};
+            w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
+            w.eval(fs.readFileSync(path.join(__dirname, '../../tools/live-start-init.js'), 'utf8'));
+            logged.forEach(text => w.console.info(text));
+            w.__webClientFixes = { fixes: Object.fromEntries(inInit.map(id => [id, true])), startMs: 1 };
+            w.dispatchEvent(new w.Event('load'));
+            dom.window.close();
+            return errors.join(' | ');
+        };
+        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x']), clean = initErrors(['[Web Client Fixes] something else']);
+        check('start-up check: the set-up fails the run when a fix could not start, and not otherwise', /could not start: next-stop$/.test(threw) && clean === '', threw + ' / ' + clean);
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)

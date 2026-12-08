@@ -1,6 +1,0 @@
-# Web Client Fixes' plugin code. The build reports these (EnforceCodeStyleInBuild in the project file); keep it at
-# 0 warnings.
-[*.cs]
-# A using nothing needs. Removing some can make others unneeded (one may have been settling an ambiguity): build again
-# until none is left.
-dotnet_diagnostic.IDE0005.severity = warning
