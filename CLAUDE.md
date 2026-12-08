@@ -9,7 +9,9 @@ differently.
 Each plugin has its own conversation, and a conversation works only on its own plugin. Work you find outside it is not
 yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to, and tell the user you added it. A bug
 in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
-Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`.
+Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`. The
+plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface, whose code is on its own branch
+(`ServerControlInterface/`) until its first release reaches `main`.
 
 The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
 bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
@@ -296,12 +298,12 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 
 - **At the start of a conversation**, read your plugin's open items: `query` with `where`
   `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`. `plugin` is
-  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe` or `All plugins`.
-- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the
-  plugin it is for (`wcf-`, `dogear-`, `hlp-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
-  `kind` (`release`, `device`, `known`, `idea` or `upstream`), `status` `open`, today's date as `added` and `updated`,
-  and your branch as `by`, and write `details` so another conversation can pick it up without this one. Batch several
-  items into one `batch` call (one approval for the user).
+  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe`, `Server Control Interface` or `All plugins`.
+- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the plugin
+  it is for (`wcf-`, `dogear-`, `hlp-`, `sci-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
+  `kind` (`release`, `device`, `known`, `idea`, `upstream` or `waiting`: below), `status` `open`, today's date as
+  `added` and `updated`, and your branch as `by`, and write `details` so another conversation can pick it up without
+  this one. Batch several items into one `batch` call (one approval for the user).
 - **Change or close an item** with `update` (or `str_replace` for a small change to a long `details`), passing the
   `version` you read as `if_version`. Other conversations write the same documents: when a write is refused because
   the version moved, read the item again and redo the change on what is there now, never over it.
