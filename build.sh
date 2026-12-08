@@ -68,15 +68,7 @@ if [ "$TESTS" = 1 ]; then
             (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
         done
     done
-    # Installs again when a package the lock file names is missing or another version (a checkout made before it was
-    # added, say), not only when node_modules is missing. It compares versions rather than file dates, so a worktree
-    # whose node_modules links to the main checkout's doesn't reinstall through the link.
-    node -e '
-        const fs = require("fs"), lock = require("./package-lock.json").packages;
-        const stale = n => { const p = "node_modules/" + n + "/package.json";
-            return !fs.existsSync(p) || JSON.parse(fs.readFileSync(p, "utf8")).version !== lock["node_modules/" + n].version; };
-        process.exit(Object.keys(require("./package.json").devDependencies).some(stale) ? 1 : 0);' ||
-        npm ci --no-audit --no-fund
+    [ -d node_modules ] || npm ci --no-audit --no-fund
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
             echo "== $suite"
