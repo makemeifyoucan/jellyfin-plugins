@@ -604,6 +604,14 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 var serverOnly = new[] { "playing-favorite", "app-script-cache" };
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
+// The size guard: every device downloads the script once a version and reads all of it on every page load, every fix
+// in it whether on or off. Past the budget, serve only the fixes switched on and not retired (each section ends with
+// FIXES['<id>'], so the server can leave one out), or raise the budget on purpose. The size goes to stderr, which
+// build.sh shows (it shows only the last line of each suite's output).
+const int ScriptBudgetKb = 60;
+var scriptKb = (int)Math.Round(brScript!.FileContents.Length / 1024.0);
+Console.Error.WriteLine($"fixes.js: {scriptKb} KB with Brotli ({Math.Round(text.Length / 1024.0)} KB stripped) for {scriptFixes.Split(',').Length} fixes; budget {ScriptBudgetKb} KB");
+Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptKb <= ScriptBudgetKb, $"{scriptKb} KB");
 // A fix settled by one look calls fixed('<id>', ...), which stands it down on the device at once, and the server takes
 // that only from a fix with a Waiting (whose clean passes it ignores): one without a Waiting would stop repairing there
 // while the server kept checking it, and a Waiting on a fix that doesn't call fixed() would drop its clean passes.
