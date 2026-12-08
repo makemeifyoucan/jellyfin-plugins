@@ -69,9 +69,14 @@ static class IndexPage
         var url = baseUrl + "/web/";
 
         using var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None });
-        async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false)
+        async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string? range = null)
         {
             var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (range is not null)
+            {
+                req.Headers.TryAddWithoutValidation("Range", range);
+            }
+
             if (acceptEncoding.Length > 0)
             {
                 req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -110,6 +115,13 @@ static class IndexPage
         check("page: plain where the device says nothing, the same page and ETag, its length",
             plain.Resp.StatusCode == HttpStatusCode.OK && Coding(plain.Resp) == string.Empty && Encoding.UTF8.GetString(plain.Raw) == edited
             && plain.Resp.Content.Headers.ContentLength == plain.Raw.Length && Tag(plain.Resp) == etag && Varies(plain.Resp), $"{Coding(plain.Resp)} {Tag(plain.Resp)}");
+        // A part of the unedited file would be no part of the edited page: a Range request gets the whole of it, and the page
+        // offers no ranges (static files' Accept-Ranges was the unedited file's).
+        var ranged = await Load(string.Empty, range: "bytes=0-99");
+        check("page: a Range request gets the whole edited page (200, no Content-Range), and the page offers no ranges",
+            ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && ranged.Resp.Content.Headers.ContentRange is null
+            && Tag(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && !plain.Resp.Headers.AcceptRanges.Any(),
+            $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {ranged.Resp.Content.Headers.ContentRange}, Accept-Ranges: {string.Join(",", plain.Resp.Headers.AcceptRanges)}");
         var reload = await Load("gzip, deflate, br, zstd", etag);
         check("page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control",
             reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && Tag(reload.Resp) == etag && Varies(reload.Resp)

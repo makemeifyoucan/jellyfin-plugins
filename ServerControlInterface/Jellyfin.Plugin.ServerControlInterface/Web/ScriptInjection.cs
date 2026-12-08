@@ -138,6 +138,12 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         context.Request.Headers.Remove("If-None-Match");
         context.Request.Headers.Remove("If-Modified-Since");
 
+        // A part of the unedited file would be no part of the edited page (Jellyfin's static files answer Range with a
+        // 206 of the file): the whole page goes out, as RFC 9110 lets a server do. HEAD isn't edited (IsIndex): no
+        // Jellyfin client asks for the page that way.
+        context.Request.Headers.Remove("Range");
+        context.Request.Headers.Remove("If-Range");
+
         var original = context.Response.Body;
         var buffer = new MemoryStream();
         await using (buffer.ConfigureAwait(false))
@@ -186,6 +192,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
             var headers = context.Response.Headers;
             var etag = EntityTag(edited);
             headers.Remove("Last-Modified");
+            headers.Remove("Accept-Ranges"); // the unedited file's, from static files
             headers.ETag = etag;
             if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
             {
