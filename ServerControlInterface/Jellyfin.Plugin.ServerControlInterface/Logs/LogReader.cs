@@ -7,68 +7,6 @@ using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Logs;
 
-/// <summary>One entry of a log: its first line, and the lines that follow it (an exception and its stack).</summary>
-public sealed class LogEntry
-{
-    /// <summary>Gets or sets where the entry starts in the file, in bytes: its id, and where to read on from.</summary>
-    public long Offset { get; set; }
-
-    /// <summary>Gets or sets the time as the log wrote it (the server's own time and zone), or null for a line without one.</summary>
-    public string? Time { get; set; }
-
-    /// <summary>Gets or sets Verbose, Debug, Information, Warning, Error or Fatal; null for a line in another format.</summary>
-    public string? Level { get; set; }
-
-    /// <summary>Gets or sets the last part of the source's name ("ProviderManager").</summary>
-    public string? Source { get; set; }
-
-    public string? FullSource { get; set; }
-
-    public string Message { get; set; } = string.Empty;
-
-    /// <summary>Gets or sets the lines after the first, cut to <see cref="LogReader.MaxDetail"/> characters, or null.</summary>
-    public string? Detail { get; set; }
-}
-
-/// <summary>A page of entries, newest first.</summary>
-public sealed class LogPage
-{
-    public string File { get; set; } = string.Empty;
-
-    /// <summary>Gets or sets the file's size when read: where following carries on.</summary>
-    public long Size { get; set; }
-
-    public List<LogEntry> Entries { get; set; } = new();
-
-    /// <summary>
-    /// Gets or sets a value indicating whether matching entries were left out: older ones, asked for with before = the
-    /// last entry's offset; or, following, entries since the offset followed from (more than the limit, or more than
-    /// <see cref="LogReader.MaxRead"/> written since), so the page reads the newest again rather than add these.
-    /// </summary>
-    public bool More { get; set; }
-
-    /// <summary>
-    /// Gets or sets where the last entry read starts, matching or not: following carries on from here (that entry
-    /// again, as it may still grow), so a quiet filter doesn't read the same stretch again and again.
-    /// </summary>
-    public long Last { get; set; }
-
-    /// <summary>Gets or sets a value indicating whether only the end of a very large file was read.</summary>
-    public bool Cut { get; set; }
-}
-
-public sealed class LogFileLine
-{
-    public string Name { get; set; } = string.Empty;
-
-    public long Size { get; set; }
-
-    public DateTime ModifiedUtc { get; set; }
-
-    /// <summary>Gets or sets "server" (Jellyfin's log) or "ffmpeg" (one conversion's log).</summary>
-    public string Kind { get; set; } = "server";
-}
-
 /// <summary>Reads Jellyfin's log files: entries with their following lines, filtered, from a byte offset. Pure, for tests.</summary>
 public static partial class LogReader
 {

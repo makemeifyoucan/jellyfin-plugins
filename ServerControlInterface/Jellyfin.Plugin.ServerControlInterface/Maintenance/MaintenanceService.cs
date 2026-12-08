@@ -18,38 +18,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
-/// <summary>Maintenance mode as the pages see it.</summary>
-public sealed class MaintenanceLine
-{
-    public bool On { get; set; }
-
-    public string Message { get; set; } = string.Empty;
-
-    public string Mode { get; set; } = "now";
-
-    public DateTime? SinceUtc { get; set; }
-
-    public string? By { get; set; }
-
-    public DateTime? UntilUtc { get; set; }
-
-    /// <summary>Gets or sets the devices still finishing what they played, in words.</summary>
-    public List<string> Finishing { get; set; } = new();
-
-    /// <summary>Gets or sets how many requests it refused since this start of the server.</summary>
-    public long Refused { get; set; }
-}
-
-/// <summary>What anyone may know: whether it is on, the message, and until when.</summary>
-public sealed class PublicMaintenanceLine
-{
-    public bool On { get; set; }
-
-    public string? Message { get; set; }
-
-    public DateTime? UntilUtc { get; set; }
-}
-
 /// <summary>
 /// Maintenance mode: while on, only administrators can use Jellyfin. It keeps the state in maintenance.json (so it
 /// stays on through a restart), tells viewers and stops their playback when it comes on, follows the devices let

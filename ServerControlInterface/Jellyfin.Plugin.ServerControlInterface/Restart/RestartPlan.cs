@@ -16,14 +16,6 @@ public enum PlanMode
     At
 }
 
-/// <summary>What a scheduled restart does at one check.</summary>
-public enum PlanStep
-{
-    Wait,
-    Warn,
-    Restart
-}
-
 /// <summary>
 /// A scheduled restart, kept by the server (not the browser that asked for it) until it restarts or is cancelled.
 /// Kept in memory only: any restart before it, for whatever reason, does what it was for.

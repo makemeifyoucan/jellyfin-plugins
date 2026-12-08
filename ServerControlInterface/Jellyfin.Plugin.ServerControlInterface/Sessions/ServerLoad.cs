@@ -8,32 +8,6 @@ using System.Threading.Tasks;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Sessions;
 
-/// <summary>How hard the server works: CPU of Jellyfin and of its ffmpeg processes, and memory.</summary>
-public sealed class LoadLine
-{
-    /// <summary>Gets or sets Jellyfin's own share of the machine's CPU, 0-100 (all cores together).</summary>
-    public double JellyfinCpu { get; set; }
-
-    /// <summary>Gets or sets the share of the machine's CPU used by Jellyfin's ffmpeg processes (converting), 0-100.</summary>
-    public double FfmpegCpu { get; set; }
-
-    public int FfmpegProcesses { get; set; }
-
-    /// <summary>Gets or sets the cores Jellyfin may use (a container's CPU limit included).</summary>
-    public int Cores { get; set; }
-
-    public long JellyfinMemoryBytes { get; set; }
-
-    /// <summary>Gets or sets the machine's memory, or the container's limit when it has one; null when unknown.</summary>
-    public long? MemoryTotalBytes { get; set; }
-
-    /// <summary>Gets or sets the memory still available (the container's room left under its limit, when it has one).</summary>
-    public long? MemoryAvailableBytes { get; set; }
-
-    /// <summary>Gets or sets a value indicating whether the memory figures are a container's limit rather than the machine's.</summary>
-    public bool MemoryIsContainerLimit { get; set; }
-}
-
 /// <summary>
 /// Samples CPU time between two looks: the first look (or one after a long gap) waits half a second for a second
 /// sample, later looks use the previous one.

@@ -3,51 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
-
-/// <summary>Why and when the server last began to stop, written as it stops and read on the next start.</summary>
-public sealed class StopRecord
-{
-    public DateTime AtUtc { get; set; }
-
-    /// <summary>Gets or sets "restart" or "shutdown".</summary>
-    public string Kind { get; set; } = "restart";
-
-    /// <summary>Gets or sets who asked for it through this plugin, or null (Jellyfin's own button, another client, Docker).</summary>
-    public string? By { get; set; }
-
-    /// <summary>Gets or sets how it was asked for: "now", "idle", "countdown", "at", or null.</summary>
-    public string? How { get; set; }
-}
-
-/// <summary>One stop and start of the server, as the plugin saw it.</summary>
-public sealed class RestartEntry
-{
-    /// <summary>Gets or sets when the server began to stop, or null when it started without stopping cleanly.</summary>
-    public DateTime? StoppedUtc { get; set; }
-
-    public DateTime StartedUtc { get; set; }
-
-    /// <summary>Gets or sets when the server finished starting and answered requests again.</summary>
-    public DateTime ReadyUtc { get; set; }
-
-    /// <summary>Gets or sets "restart", "shutdown" (stopped, then started again, as Docker does) or "unexpected" (no clean stop: a crash or power loss).</summary>
-    public string Kind { get; set; } = "restart";
-
-    public string? By { get; set; }
-
-    public string? How { get; set; }
-
-    /// <summary>Gets or sets the plugins that failed to load on this start ("Name version").</summary>
-    public List<string> FailedPlugins { get; set; } = new();
-
-    /// <summary>Gets the seconds from the start of the stop to ready again, or null without a clean stop.</summary>
-    [JsonIgnore]
-    public double? Seconds => StoppedUtc is { } stopped ? Math.Max(0, (ReadyUtc - stopped).TotalSeconds) : null;
-}
 
 /// <summary>
 /// The last restarts, newest last, and the record of a stop in progress, in history.json and stopping.json in the

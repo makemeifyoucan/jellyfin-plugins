@@ -18,64 +18,6 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Health;
 
-/// <summary>A sentence for the top of the health page, with how serious it is.</summary>
-public sealed class Finding
-{
-    public Level Level { get; set; }
-
-    /// <summary>Gets or sets the part it is about: Storage, Libraries, Plugins, Tasks, Transcoding, Restarts, Log.</summary>
-    public string Area { get; set; } = string.Empty;
-
-    public string Text { get; set; } = string.Empty;
-}
-
-public sealed class HealthReport
-{
-    public DateTime CheckedUtc { get; set; }
-
-    public List<Finding> Findings { get; set; } = new();
-
-    public int Errors { get; set; }
-
-    public int Warnings { get; set; }
-
-    public List<DiskLine> Disks { get; set; } = new();
-
-    /// <summary>Gets or sets folders that weren't there (a library on a drive or share that isn't mounted).</summary>
-    public List<FolderLine> Missing { get; set; } = new();
-
-    /// <summary>Gets or sets a value indicating whether the storage check gave up waiting (a drive that doesn't answer).</summary>
-    public bool StorageTimedOut { get; set; }
-
-    public List<TaskFailure> FailedTasks { get; set; } = new();
-
-    public List<LogGroup> LogErrors { get; set; } = new();
-
-    public string? FfmpegPath { get; set; }
-
-    public string? FfmpegVersion { get; set; }
-
-    public string? HardwareAcceleration { get; set; }
-
-    public string? ServerVersion { get; set; }
-
-    public DateTime StartedUtc { get; set; }
-
-    public int UncleanStarts { get; set; }
-
-    /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
-    public DateTime? MaintenanceSinceUtc { get; set; }
-}
-
-public sealed class TaskFailure
-{
-    public string Name { get; set; } = string.Empty;
-
-    public DateTime EndUtc { get; set; }
-
-    public string? Error { get; set; }
-}
-
 /// <summary>Checks the server: disks, library folders, plugins, scheduled tasks, ffmpeg, crashes and the log's errors.</summary>
 public sealed class HealthService
 {
