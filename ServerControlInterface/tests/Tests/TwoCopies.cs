@@ -42,6 +42,9 @@ static class TwoCopies
     // The plugins Jellyfin's fake plugin manager lists (as folders with a manifest each).
     private static readonly List<LocalPlugin> Listed = new();
 
+    // The settings file's XML, as these tests write and read it.
+    private static readonly System.Xml.Serialization.XmlSerializer SettingsXml = new(typeof(PluginConfiguration));
+
     public static async Task Run(Action<string, bool, string?> check)
     {
         try
@@ -76,6 +79,15 @@ static class TwoCopies
 
     private static async Task Checks(Action<string, bool, string?> check)
     {
+        RunningCopyChecks(check);
+        var (copiesDir, manager, copyA, copyB, pluginA) = StandAsideChecks(check);
+        await ServerChecks(check, copiesDir, manager, copyA, copyB, pluginA);
+        await SettingsFileChecks(check);
+    }
+
+    // Which copy Jellyfin runs, as its plugin manager gives it; every controller marked to answer only there.
+    private static void RunningCopyChecks(Action<string, bool, string?> check)
+    {
         var self = Fake<IPlugin>.Of((_, _) => null);
         var other = Fake<IPlugin>.Of((_, _) => null);
         var changing = Fake<IPluginManager>.Of((_, _) => throw new InvalidOperationException("Collection was modified"));
@@ -88,7 +100,13 @@ static class TwoCopies
             && !t.IsDefined(typeof(Jellyfin.Plugin.ServerControlInterface.Api.CurrentCopyAttribute), true)).Select(t => t.Name).ToList();
         check("copies: every controller answers only in the copy Jellyfin runs ([CurrentCopy])", unmarked.Count == 0, string.Join(",", unmarked));
         check("copies: a plugin alone (no instance: these tests) never stands aside", !Plugin.StandsAside, null);
+    }
 
+    // Two copies loaded apart with one settings file, as Jellyfin loads them: the one it runs acts, the other stands aside
+    // and says so (and an older copy standing aside instead), both read the file, only the acting one offers its pages, and
+    // the one standing aside still saves new settings. Its folder, Jellyfin's plugin manager and the copies, for the server.
+    private static (string Dir, IPluginManager Manager, Assembly CopyA, Assembly CopyB, IPlugin PluginA) StandAsideChecks(Action<string, bool, string?> check)
+    {
         var copiesDir = NewDir();
         var settingsFile = SettingsIn(copiesDir);
         var settingsSaved = File.ReadAllText(settingsFile);
@@ -106,8 +124,7 @@ static class TwoCopies
         check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later",
             !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0, null);
         running = pluginA;
-        Listed.Add(new LocalPlugin("/plugins/Server Control Interface_0.1.0.1", true,
-            new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.1.0.1" }) { Instance = pluginB });
+        Listed.Add(Listing("0.1.0.1", pluginB));
         var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
         // The way back names the newer copy's folder, here this one's: the next start keeps the newer copy and deletes the
         // older (PluginManager.cs:812-850), and the dashboard's Plugins page shows only the copy that runs (one card per
@@ -120,8 +137,7 @@ static class TwoCopies
         var copyOlder = new PluginCopy("SCI older").LoadPlugin(pluginDll);
         var linesOlder = new List<string>();
         var pluginOlder = NewPlugin(copyOlder, PathsIn(NewDir()), new JellyfinXmlSerializer(), manager, linesOlder);
-        Listed.Add(new LocalPlugin("/plugins/Server Control Interface_0.0.9.0", true,
-            new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.0.9.0" }) { Instance = pluginOlder });
+        Listed.Add(Listing("0.0.9.0", pluginOlder));
         check("copies: an older copy standing aside names the newer one as the one the next start keeps, and the newer one's folder", StandsAsideIn(copyOlder) && linesOlder.Count == 1
             && linesOlder[0].Contains("At its next start Jellyfin deletes the older copy and runs 0.1.0.0 alone", StringComparison.Ordinal)
             && linesOlder[0].Contains("delete the newer copy's folder (/plugins/Server Control Interface_0.1.0.0)", StringComparison.Ordinal), string.Join(" | ", linesOlder));
@@ -136,6 +152,18 @@ static class TwoCopies
                 + " | ServerControlHealth, Server health, Jellyfin.Plugin.ServerControlInterface.Configuration.healthPage.html, True, server, monitor_heart"
                 + " | ServerControlLog, Server log, Jellyfin.Plugin.ServerControlInterface.Configuration.logPage.html, True, server, receipt_long", pages);
 
+        // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
+        // new settings with its own serializer, which the file then has.
+        ((IHasPluginConfiguration)pluginB).UpdateConfiguration(SettingsWith(copyB, 12));
+        check("copies: the copy that stood aside saves new settings the file then has, without Jellyfin's serializer",
+            File.ReadAllText(settingsFile).Contains("<CountdownMinutes>12</CountdownMinutes>", StringComparison.Ordinal) && jellyfinSerializer.Uses == 0, File.ReadAllText(settingsFile));
+        return (copiesDir, manager, copyA, copyB, pluginA);
+    }
+
+    // The two copies in one server, the one standing aside alone in a server, and a copy that learns only after starting
+    // that it stands aside.
+    private static async Task ServerChecks(Action<string, bool, string?> check, string copiesDir, IPluginManager manager, Assembly copyA, Assembly copyB, IPlugin pluginA)
+    {
         using var http = new HttpClient();
 
         // In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator): B first, so its middleware is
@@ -175,7 +203,7 @@ static class TwoCopies
         // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and
         // stands aside from their first tick once it can tell: no history, no stop noted.
         var lateDir = NewDir();
-        var copyD = new PluginCopy("SCI D").LoadPlugin(pluginDll);
+        var copyD = new PluginCopy("SCI D").LoadPlugin(typeof(Plugin).Assembly.Location);
         IPlugin? runningD = null;
         var managerD = Manager(() => runningD);
         var linesD = new List<string>();
@@ -189,14 +217,13 @@ static class TwoCopies
         check("copies: a copy missing from Jellyfin's plugin list names its assembly's version",
             linesD.Count(l => l.Contains("stands aside", StringComparison.Ordinal)) == 1 && linesD.Any(l => l.StartsWith("Warning: Server Control Interface " + pluginD.Version + " stands aside", StringComparison.Ordinal)),
             string.Join(" | ", linesD));
+    }
 
-        // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
-        // new settings with its own serializer, which the file then has.
-        var changed = Activator.CreateInstance(In(copyB, typeof(PluginConfiguration)))!;
-        changed.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.SetValue(changed, 12);
-        ((IHasPluginConfiguration)pluginB).UpdateConfiguration((BasePluginConfiguration)changed);
-        check("copies: the copy that stood aside saves new settings the file then has, without Jellyfin's serializer",
-            File.ReadAllText(settingsFile).Contains("<CountdownMinutes>12</CountdownMinutes>", StringComparison.Ordinal) && jellyfinSerializer.Uses == 0, File.ReadAllText(settingsFile));
+    // The settings file, each copy alone with its own: written in place, what runs is what it holds, and one that can't be
+    // read or isn't there yet.
+    private static async Task SettingsFileChecks(Action<string, bool, string?> check)
+    {
+        var pluginDll = typeof(Plugin).Assembly.Location;
 
         // The settings file is written in place, as Jellyfin writes it (MyXmlSerializer.cs:72-78): one kept elsewhere through
         // a link, or mounted on its own into a container (where a rename over it fails), stays where it is, and nothing is
@@ -207,9 +234,7 @@ static class TwoCopies
         var linkTarget = Path.Combine(NewDir(), "settings.xml");
         File.Move(linkedFile, linkTarget);
         File.CreateSymbolicLink(linkedFile, linkTarget);
-        IPlugin? runningE = null;
-        runningE = NewPlugin(copyE, PathsIn(linkedDir), new JellyfinXmlSerializer(), Manager(() => runningE), new List<string>());
-        ((IHasPluginConfiguration)runningE).UpdateConfiguration(SettingsWith(copyE, 13));
+        ((IHasPluginConfiguration)Alone(copyE, linkedDir)).UpdateConfiguration(SettingsWith(copyE, 13));
         var beside = Directory.GetFiles(Path.GetDirectoryName(linkedFile)!);
         check("copies: a save writes through a linked settings file, and leaves nothing beside it",
             new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<CountdownMinutes>13</CountdownMinutes>", StringComparison.Ordinal)
@@ -220,19 +245,17 @@ static class TwoCopies
         // its save lock: BasePluginOfT.cs:163-169).
         var savesDir = NewDir();
         var savesFile = SettingsIn(savesDir);
-        IPlugin? runningS = null;
-        runningS = NewPlugin(copyE, PathsIn(savesDir), new JellyfinXmlSerializer(), Manager(() => runningS), new List<string>());
-        var saves = (IHasPluginConfiguration)runningS;
+        var saves = (IHasPluginConfiguration)Alone(copyE, savesDir);
         int inFile = 0, inMemory = 0;
         for (var round = 0; round < 40 && inFile == inMemory; round++)
         {
             await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => saves.UpdateConfiguration(SettingsWith(copyE, 20 + i)))));
             using (var file = File.OpenRead(savesFile))
             {
-                inFile = ((PluginConfiguration)new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Deserialize(file)!).CountdownMinutes;
+                inFile = ((PluginConfiguration)SettingsXml.Deserialize(file)!).CountdownMinutes;
             }
 
-            inMemory = (int)saves.Configuration.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.GetValue(saves.Configuration)!;
+            inMemory = Countdown(saves.Configuration);
         }
 
         check("copies: after saves at the same moment, the settings running are the ones in the file", inFile == inMemory, inFile + " in the file, " + inMemory + " running");
@@ -244,24 +267,34 @@ static class TwoCopies
         var brokenDir = NewDir();
         var brokenFile = SettingsIn(brokenDir);
         File.WriteAllText(brokenFile, "<PluginConfiguration><CountdownMinutes>");
-        IPlugin? runningC = null;
-        runningC = NewPlugin(copyC, PathsIn(brokenDir), new JellyfinXmlSerializer(), Manager(() => runningC), linesC);
+        Alone(copyC, brokenDir, linesC);
         check("copies: a settings file that can't be read: the defaults, logged once, the file as it was",
             CountdownIn(copyC) == 5 && linesC.Count == 1 && linesC[0].StartsWith("Error: Server Control Interface couldn't read its settings file", StringComparison.Ordinal)
             && File.ReadAllText(brokenFile) == "<PluginConfiguration><CountdownMinutes>", string.Join(" | ", linesC));
         var emptyDir = NewDir();
         linesC.Clear();
-        runningC = NewPlugin(copyC, PathsIn(emptyDir), new JellyfinXmlSerializer(), Manager(() => runningC), linesC);
+        Alone(copyC, emptyDir, linesC);
         check("copies: no settings file yet: the defaults, nothing logged or written", CountdownIn(copyC) == 5 && linesC.Count == 0 && Files(emptyDir).Length == 0, Files(emptyDir));
     }
 
     private static IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Of((m, _) => m.Name switch
     {
-        nameof(IPluginManager.GetPlugin) => new LocalPlugin("/plugins/Server Control Interface_0.1.0.0", true,
-            new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.1.0.0" }) { Instance = running() },
+        nameof(IPluginManager.GetPlugin) => Listing("0.1.0.0", running()),
         "get_Plugins" => Listed.ToArray(),
         _ => null
     });
+
+    // The plugin as Jellyfin's plugin manager lists a version of it, in its folder, with the copy loaded from there.
+    private static LocalPlugin Listing(string version, IPlugin? instance) =>
+        new("/plugins/Server Control Interface_" + version, true, new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = version }) { Instance = instance };
+
+    // A copy alone, with its own folders and its own plugin manager, which gives it as the copy Jellyfin runs.
+    private static IPlugin Alone(Assembly copy, string dir, List<string>? lines = null)
+    {
+        IPlugin? running = null;
+        running = NewPlugin(copy, PathsIn(dir), new JellyfinXmlSerializer(), Manager(() => running), lines ?? new List<string>());
+        return running;
+    }
 
     internal static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
     {
@@ -287,7 +320,7 @@ static class TwoCopies
         var file = Path.Combine(root, "plugins", "configurations", "Jellyfin.Plugin.ServerControlInterface.xml");
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         using var stream = File.Create(file);
-        new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Serialize(stream, new PluginConfiguration { CountdownMinutes = 9 });
+        SettingsXml.Serialize(stream, new PluginConfiguration { CountdownMinutes = 9 });
         return file;
     }
 
@@ -298,11 +331,10 @@ static class TwoCopies
 
     private static bool StandsAsideIn(Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
 
-    private static int CountdownIn(Assembly copy)
-    {
-        var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
-        return (int)config.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.GetValue(config)!;
-    }
+    private static int CountdownIn(Assembly copy) => Countdown(In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!);
+
+    // The countdown minutes of settings of any copy's type.
+    private static int Countdown(object config) => (int)config.GetType().GetProperty(nameof(PluginConfiguration.CountdownMinutes))!.GetValue(config)!;
 
     // New settings of a copy's own type, with the countdown at the given minutes.
     private static BasePluginConfiguration SettingsWith(Assembly copy, int minutes)
