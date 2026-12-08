@@ -1,0 +1,14 @@
+<Project>
+  <!-- Every plugin's own project (not its tests): unused usings (IDE0005, made a warning in the root .editorconfig) are
+       reported by the build, which build.sh fails on any warning. The analyzer reports IDE0005 in a build only with
+       the documentation file on; CS1591 (no XML comment on a public member) stays off. Set here, after the project
+       file, so a plugin's own GenerateDocumentationFile false doesn't turn it off. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Jellyfin.Plugin.'))">
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The SDK has already turned GenerateDocumentationFile into this path by now, so a project that set it false
+         needs the path itself. -->
+    <DocumentationFile Condition="'$(DocumentationFile)' == ''">$(IntermediateOutputPath)$(AssemblyName).xml</DocumentationFile>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>
