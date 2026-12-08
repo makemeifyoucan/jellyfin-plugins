@@ -60,7 +60,12 @@ mkdir -p "$DIR/data/plugins" "$DIR/cache" "$DIR/log"
 # A plugin's folders from earlier starts: this script's (<slug>_<version>) and one Jellyfin installed itself from a
 # repository, which takes the plugin's name (Home Load Probe_1.0.5.0). Left there, Jellyfin loads it beside the fresh
 # build, or keeps it in the fresh build's place when the versions match.
-remove_old() { find "$DIR/data/plugins" -maxdepth 1 \( -iname "${slug}_*" -o -name "${name}_*" \) -exec rm -rf {} +; }
+# The name is matched as written, its glob characters escaped; without one, only the slug is.
+remove_old() {
+    local named=()
+    [ -n "$name" ] && named=(-o -name "$(printf '%s' "$name" | sed 's/[][*?\\]/\\&/g')_*")
+    find "$DIR/data/plugins" -maxdepth 1 \( -iname "${slug}_*" "${named[@]}" \) -exec rm -rf {} +
+}
 for yaml in "$ROOT"/*/build.yaml; do
     folder=$(basename "$(dirname "$yaml")")
     slug=$(echo "$folder" | tr '[:upper:]' '[:lower:]')
