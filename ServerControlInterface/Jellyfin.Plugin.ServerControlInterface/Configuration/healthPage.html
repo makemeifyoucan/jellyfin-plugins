@@ -208,6 +208,7 @@
                 if (!report) {
                     q('sciVerdict').textContent = 'Couldn\'t check the server';
                     q('sciFindings').innerHTML = '';
+                    q('sciChecked').textContent = '';
                     ['sciStorage', 'sciTasks', 'sciLog', 'sciServer'].forEach(function (id) { q(id).innerHTML = ''; });
                     return;
                 }

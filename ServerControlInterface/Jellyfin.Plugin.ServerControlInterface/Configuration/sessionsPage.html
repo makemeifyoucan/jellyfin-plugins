@@ -84,6 +84,7 @@
             var data = null;
             var timer = null;
             var stopping = null; // the session whose Stop form is open
+            var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
 
             function q(id) { return page.querySelector('#' + id); }
@@ -279,7 +280,9 @@
 
             function draw() {
                 if (!data) {
+                    stopping = null; // its form goes with the table
                     q('sciLoad').innerHTML = '';
+                    q('sciLoadNote').textContent = '';
                     q('sciPlaying').innerHTML = '<p class="sciError">Couldn\'t load the sessions.</p>';
                     q('sciIdle').innerHTML = '';
                     return;
@@ -299,19 +302,23 @@
                 });
             }
 
+            // Only while the page is shown: a request still out when it is left schedules nothing more.
             function schedule() {
                 clearTimeout(timer);
+                if (!visible) { return; }
                 timer = setTimeout(function () {
-                    if (!document.body.contains(page)) { return; }
+                    if (!visible || !document.body.contains(page)) { return; }
                     (document.hidden ? Promise.resolve() : refresh()).then(schedule);
                 }, EVERY);
             }
 
             page.addEventListener('pageshow', function () {
+                visible = true;
+                stopping = null; // a form left open last time: the table is drawn afresh
                 Dashboard.showLoadingMsg();
                 refresh().then(function () { Dashboard.hideLoadingMsg(); schedule(); });
             });
-            page.addEventListener('pagehide', function () { clearTimeout(timer); });
+            page.addEventListener('pagehide', function () { visible = false; clearTimeout(timer); });
 
             q('sciPlaying').addEventListener('click', function (e) {
                 var open = e.target.closest('[data-stop]');
@@ -329,6 +336,10 @@
                 var form = e.target.closest('[data-stopform]');
                 if (!form) { return; }
                 e.preventDefault();
+                // Once: the form goes when the request settles (the table is drawn again).
+                var send = form.querySelector('[type="submit"]');
+                if (send.disabled) { return; }
+                send.disabled = true;
                 var id = form.getAttribute('data-stopform');
                 var message = form.querySelector('[data-stopmessage]').value.trim();
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
@@ -345,7 +356,10 @@
             q('sciMessageForm').addEventListener('submit', function (e) {
                 e.preventDefault();
                 var text = q('sciMessageText').value.trim();
-                if (!text) { return false; }
+                // Once until it settles: a second press would send it twice.
+                var send = q('sciMessageForm').querySelector('[type="submit"]');
+                if (!text || send.disabled) { return false; }
+                send.disabled = true;
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/Message'), data: JSON.stringify({ Text: text }),
                     contentType: 'application/json', dataType: 'json' }).then(function (r) {
                     var sent = r && typeof r.Sent === 'number' ? r.Sent : null;
@@ -353,7 +367,7 @@
                     q('sciMessageText').value = '';
                 }, function () {
                     q('sciMessageResult').textContent = 'The message wasn\'t sent. Try again.';
-                });
+                }).then(function () { send.disabled = false; });
                 return false;
             });
         })();

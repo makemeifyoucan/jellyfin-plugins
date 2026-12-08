@@ -121,6 +121,15 @@ async function open(answers) {
         close();
     }
     {
+        // Check again failing after a report: nothing of the last report is left, its time included.
+        const { doc, close } = await open([sick, new Error('500')]);
+        doc.querySelector('#sciCheck').click();
+        await wait(20);
+        check('Check again failing: the last report\'s time gone too', doc.querySelector('#sciVerdict').textContent === 'Couldn\'t check the server' &&
+            doc.querySelector('#sciChecked').textContent === '', doc.querySelector('#sciChecked').textContent);
+        close();
+    }
+    {
         const { doc, errors, shown, close } = await open(new Error('500'));
         check('server error: says so, nothing else drawn', doc.querySelector('#sciVerdict').textContent === 'Couldn\'t check the server' && doc.querySelector('#sciStorage').innerHTML === '' &&
             shown.loading === 0 && errors.length === 0 && !doc.querySelector('#sciCheck').disabled);

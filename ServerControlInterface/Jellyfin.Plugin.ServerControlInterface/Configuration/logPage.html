@@ -76,7 +76,7 @@
             <div id="sciSummary" class="sciSummary fieldDescription"></div>
             <div id="sciEntries"></div>
             <div class="sciMore">
-                <button is="emby-button" type="button" class="raised hide" id="sciOlder"><span>Show older</span></button>
+                <button is="emby-button" type="button" class="button-link hide" id="sciOlder"><span>Show older</span></button>
             </div>
         </div>
     </div>
@@ -94,6 +94,7 @@
             var timer = null;
             var searchTimer = null;
             var asking = 0; // the latest request: answers to older ones are dropped
+            var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var LEVELS = {
                 Fatal: '<span class="sciError">Fatal</span>',
                 Error: '<span class="sciError">Error</span>',
@@ -114,14 +115,18 @@
                 var m = /^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d:\d\d)/.exec(t || '');
                 return m ? m[4] : '';
             }
-            // A server log's day, from its name (log_20261207.log), in words.
+            // A server log's day, from its name (log_20261207.log): the server's local date.
+            function dateOf(name) {
+                var m = /^log_(\d{4})(\d\d)(\d\d)/.exec(name || '');
+                return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+            }
+            // A file in words. Today is the server's day, its newest log's, not the browser's: the two can differ.
             function fileWords(f) {
-                var m = /^log_(\d{4})(\d\d)(\d\d)/.exec(f.Name);
-                if (!m) {
+                var d = dateOf(f.Name);
+                if (!d) {
                     return f.Name + ' (' + size(f.Size) + ')';
                 }
-                var d = new Date(+m[1], +m[2] - 1, +m[3]);
-                var today = new Date();
+                var today = dateOf(newestServerLog()) || new Date();
                 var yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
                 var day = d.toDateString() === today.toDateString() ? 'Today' : d.toDateString() === yesterday.toDateString() ? 'Yesterday'
                     : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
@@ -179,13 +184,36 @@
                     (q('sciFollow').checked ? ' Following: new entries come in at the top.' : '');
             }
 
+            // Following only the newest server log: back on the page after a new day's file began, the one shown isn't.
+            function drawFollow() {
+                var can = canFollow();
+                if (!can && q('sciFollow').checked) {
+                    q('sciFollow').checked = false;
+                    clearTimeout(timer);
+                }
+                q('sciFollow').disabled = !can;
+            }
+
             function draw() {
+                drawFollow();
                 q('sciEntries').innerHTML = entries.length ? table(['Time', 'Level', 'Where', 'Message'], entries.map(row)) : '';
                 q('sciSummary').textContent = summary();
                 q('sciOlder').classList.toggle('hide', !more);
                 var file = q('sciFile').value;
                 q('sciRaw').setAttribute('href', file ? '#/dashboard/logs/' + encodeURIComponent(file) : '#/dashboard/logs');
-                q('sciFollow').disabled = !canFollow();
+            }
+
+            // No list: no file, or it couldn't be read. Nothing of the last one stays (Show older, the cut, where following
+            // goes on from).
+            function nothing(html, words) {
+                entries = [];
+                more = false;
+                cut = false;
+                followFrom = null;
+                q('sciEntries').innerHTML = html;
+                q('sciSummary').textContent = words;
+                q('sciOlder').classList.add('hide');
+                drawFollow();
             }
 
             function url(extra) {
@@ -198,9 +226,7 @@
             function load() {
                 var mine = ++asking;
                 if (!q('sciFile').value) {
-                    entries = [];
-                    more = false;
-                    q('sciSummary').textContent = 'No log files.';
+                    nothing('', 'No log files.');
                     return Promise.resolve();
                 }
                 return ApiClient.getJSON(url()).then(function (r) {
@@ -212,10 +238,7 @@
                     draw();
                 }, function () {
                     if (mine !== asking) { return; }
-                    entries = [];
-                    more = false;
-                    q('sciEntries').innerHTML = '<p class="sciError">Couldn\'t read the log.</p>';
-                    q('sciSummary').textContent = '';
+                    nothing('<p class="sciError">Couldn\'t read the log.</p>', '');
                 });
             }
 
@@ -225,7 +248,8 @@
                 var mine = asking;
                 q('sciOlder').disabled = true;
                 return ApiClient.getJSON(url(['before=' + last.Offset])).then(function (r) {
-                    if (mine !== asking) { return; }
+                    // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
+                    if (mine !== asking || entries[entries.length - 1] !== last) { return; }
                     entries = entries.concat(list(r && r.Entries));
                     more = !!(r && r.More);
                     draw();
@@ -233,22 +257,30 @@
             }
 
             // Following: what was written since, the last entry read again (it may have grown). A new day's file takes over.
+            // Only while the page is shown: a request still out when it is left schedules nothing more.
             function follow() {
                 clearTimeout(timer);
-                if (!q('sciFollow').checked || !document.body.contains(page)) { return; }
+                if (!visible || !q('sciFollow').checked || !document.body.contains(page)) { return; }
                 timer = setTimeout(function () {
-                    if (!q('sciFollow').checked || !document.body.contains(page)) { return; }
-                    if (document.hidden || followFrom == null) { follow(); return; }
+                    if (!visible || !q('sciFollow').checked || !document.body.contains(page)) { return; }
+                    if (document.hidden) { follow(); return; }
+                    // No list (its read failed): read it again, then go on from there.
+                    if (followFrom == null) { load().then(follow, follow); return; }
                     var mine = asking;
                     ApiClient.getJSON(url(['after=' + followFrom])).then(function (r) {
-                        if (mine !== asking || !r) { return; }
+                        if (!visible || mine !== asking || !r) { return; }
+                        // More was written than one answer holds (it has the newest): the list read again, so Show older
+                        // reaches the rest.
+                        if (r.More) { return load(); }
                         var from = followFrom;
                         var fresh = list(r.Entries);
                         var knew = {};
                         entries.forEach(function (e) { knew[e.Offset] = e; });
                         // New since following began stays marked, also when it is read again (it may have grown).
                         fresh.forEach(function (e) { e.fresh = !knew[e.Offset] || !!knew[e.Offset].fresh; });
-                        entries = fresh.concat(entries.filter(function (e) { return e.Offset < from; })).slice(0, KEEP);
+                        var kept = fresh.concat(entries.filter(function (e) { return e.Offset < from; }));
+                        if (kept.length > KEEP) { more = true; } // the oldest dropped: Show older reaches them again
+                        entries = kept.slice(0, KEEP);
                         followFrom = r.Last;
                         if (fresh.length) { draw(); }
                         return newDay();
@@ -273,7 +305,7 @@
                     drawFiles(keep);
                     return load();
                 }, function () {
-                    q('sciEntries').innerHTML = '<p class="sciError">Couldn\'t list the log files.</p>';
+                    nothing('<p class="sciError">Couldn\'t list the log files.</p>', '');
                 });
             }
 
@@ -283,10 +315,11 @@
             }
 
             page.addEventListener('pageshow', function () {
+                visible = true;
                 Dashboard.showLoadingMsg();
                 start(q('sciFile').value).then(function () { Dashboard.hideLoadingMsg(); follow(); });
             });
-            page.addEventListener('pagehide', function () { clearTimeout(timer); clearTimeout(searchTimer); });
+            page.addEventListener('pagehide', function () { visible = false; clearTimeout(timer); clearTimeout(searchTimer); });
 
             q('sciFile').addEventListener('change', function () {
                 if (!canFollow()) { q('sciFollow').checked = false; }
@@ -310,7 +343,8 @@
                 } else {
                     clearTimeout(timer);
                     entries.forEach(function (e) { e.fresh = false; });
-                    draw();
+                    // The list again without the marks, when there is one: the words shown instead of one stay.
+                    if (followFrom != null) { draw(); }
                 }
             });
             q('sciOlder').addEventListener('click', older);

@@ -144,6 +144,8 @@
             var pluginId = 'cbf53e64-2d62-4883-9b0c-d1e8e0991e94';
             var page = document.querySelector('#ServerControlInterfacePage');
             var status = null;
+            var loaded = false; // the settings read: until then Save would write switches the page never showed
+            var refreshing = 0; // /Status requests out
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -274,33 +276,53 @@
             }
 
             function refresh() {
+                refreshing++;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(function (s) {
+                    refreshing--;
                     status = s && typeof s === 'object' ? s : null;
                     draw();
                     drawMaintenance();
                 }, function () {
+                    refreshing--;
                     status = null;
                     draw();
                     drawMaintenance();
                 });
             }
 
+            // The page script's word that the plan or maintenance mode changed (its dialog scheduled a restart, its card
+            // cancelled one). It says so only on a change, so refreshing on it can't loop.
+            function onStatus() {
+                if (!refreshing) { refresh(); }
+            }
+
+            function loadSettings() {
+                var save = q('ServerControlInterfaceForm').querySelector('[type="submit"]');
+                loaded = false;
+                save.disabled = true;
+                return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    q('ReplaceRestartButton').checked = config.ReplaceRestartButton !== false;
+                    q('ShowRestartCard').checked = config.ShowRestartCard !== false;
+                    q('ReloadWhenBack').checked = config.ReloadWhenBack !== false;
+                    q('CountdownMinutes').value = config.CountdownMinutes || 5;
+                    q('ViewerMessage').value = config.ViewerMessage || '';
+                    loaded = true;
+                    save.disabled = false;
+                }, function () {
+                    Dashboard.alert('The settings couldn\'t be loaded, so Save is off until they are. Reload the page to try again.');
+                });
+            }
+
             page.addEventListener('pageshow', function () {
+                window.addEventListener('sci-status', onStatus);
                 Dashboard.showLoadingMsg();
-                Promise.all([
-                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-                        q('ReplaceRestartButton').checked = config.ReplaceRestartButton !== false;
-                        q('ShowRestartCard').checked = config.ShowRestartCard !== false;
-                        q('ReloadWhenBack').checked = config.ReloadWhenBack !== false;
-                        q('CountdownMinutes').value = config.CountdownMinutes || 5;
-                        q('ViewerMessage').value = config.ViewerMessage || '';
-                    }),
-                    refresh()
-                ]).then(function () { Dashboard.hideLoadingMsg(); }, function () { Dashboard.hideLoadingMsg(); });
+                Promise.all([loadSettings(), refresh()]).then(function () { Dashboard.hideLoadingMsg(); }, function () { Dashboard.hideLoadingMsg(); });
             });
+            page.addEventListener('pagehide', function () { window.removeEventListener('sci-status', onStatus); });
 
             q('ServerControlInterfaceForm').addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (!loaded) { return false; }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.ReplaceRestartButton = q('ReplaceRestartButton').checked;
@@ -329,7 +351,12 @@
                     return;
                 }
                 if (window.confirm('Restart Jellyfin now?')) {
-                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' });
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
+                        q('sciCancel').classList.add('hide');
+                        q('sciPlan').innerHTML = '<p><span class="sciDot"></span>Restarting now.</p>';
+                    }, function () {
+                        Dashboard.alert('Jellyfin didn\'t restart. Try again.');
+                    });
                 }
             });
 

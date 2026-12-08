@@ -13,6 +13,9 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
+// A request the page sends without handling its failure rejects in this process, not in the test window.
+const unhandled = [];
+process.on('unhandledRejection', e => unhandled.push(String(e)));
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
@@ -35,7 +38,8 @@ const fullStatus = {
 async function open(status, opts = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=Server%20Control%20Interface', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0 };
+    const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
+    const state = { status, loadFails: opts.loadFails || 0 };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -45,10 +49,15 @@ async function open(status, opts = {}) {
     const config = Object.assign({ ReplaceRestartButton: true, ShowRestartCard: false, ReloadWhenBack: true, CountdownMinutes: 10, ViewerMessage: 'Back soon.' }, opts.config);
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
-        getJSON: () => status instanceof Error ? Promise.reject(status) : Promise.resolve(JSON.parse(JSON.stringify(status))),
-        getPluginConfiguration: () => Promise.resolve(Object.assign({}, config)),
+        getJSON: () => {
+            shown.gets++;
+            const s = state.status;
+            const answer = () => s instanceof Error ? Promise.reject(s) : Promise.resolve(JSON.parse(JSON.stringify(s)));
+            return opts.delay ? wait(opts.delay).then(answer) : answer();
+        },
+        getPluginConfiguration: () => state.loadFails-- > 0 ? Promise.reject(new Error('500')) : Promise.resolve(Object.assign({}, config)),
         updatePluginConfiguration: (id, c) => { shown.updated = c; return opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}); },
-        ajax: o => { shown.ajax.push(o); return Promise.resolve(); }
+        ajax: o => { shown.ajax.push(o); return opts.ajaxFails ? Promise.reject(new Error('500')) : Promise.resolve(); }
     };
     if (opts.withScript) {
         w.ServerControlInterface = {
@@ -56,7 +65,7 @@ async function open(status, opts = {}) {
             refresh: () => { shown.cornered++; return Promise.resolve(); }
         };
     }
-    w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return false; };
+    w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
     const errors = [];
     w.addEventListener('error', e => errors.push(e.message));
     w.onunhandledrejection = e => errors.push(String(e.reason));
@@ -65,7 +74,7 @@ async function open(status, opts = {}) {
     }
     w.document.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pageshow'));
     await wait(50);
-    return { w, doc: w.document, shown, errors };
+    return { w, doc: w.document, shown, errors, state };
 }
 
 (async () => {
@@ -126,6 +135,64 @@ async function open(status, opts = {}) {
         check('Restart… when the page script\'s dialog can\'t open: asks first (declined: nothing sent)', shown.opened === 1 && shown.asked === 1 && shown.ajax.length === 0 && errors.length === 0);
     }
     {
+        // A restart scheduled through the page script's dialog: the page script says the state changed, the page follows.
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true });
+        doc.querySelector('#sciRestart').click();
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the page script\'s sci-status: the scheduled restart shown, Cancel offered', shown.opened === 1 && /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) &&
+            !doc.querySelector('#sciCancel').classList.contains('hide'), doc.querySelector('#sciPlan').textContent);
+        const pageEl = doc.querySelector('#ServerControlInterfacePage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        const gets = shown.gets;
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('sci-status: not listened to once the page is left', shown.gets === gets, shown.gets - gets);
+    }
+    {
+        // sci-status while a refresh is out: that refresh draws the state, no second request.
+        const { w, doc, shown } = await open({ History: [], Plan: null }, { withScript: true, delay: 30 });
+        await wait(10);
+        const gets = shown.gets;
+        doc.querySelector('#sciRefresh').click();
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(50);
+        check('sci-status while a refresh is out: no second request', shown.gets === gets + 1, shown.gets - gets);
+    }
+    {
+        // Restart… without the page script, confirmed: says it is restarting, or that it didn't.
+        const { doc, errors } = await open({ History: [], Plan: null }, { confirm: true });
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, confirmed: says it is restarting', /Restarting now\./.test(doc.querySelector('#sciPlan').textContent) && !!doc.querySelector('#sciPlan .sciDot') &&
+            errors.length === 0, doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        const { doc, shown, errors } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: true });
+        const before = unhandled.length;
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, the request failing: says so', shown.alerts.length === 1 && /didn't restart/.test(shown.alerts[0]) &&
+            unhandled.length === before && errors.length === 0, shown.alerts.join(' | ') + unhandled.slice(before).join(' | '));
+    }
+    {
+        // The settings failing to load: said, and Save writes nothing until a load succeeds.
+        const { w, doc, shown } = await open({ History: [] }, { loadFails: 1 });
+        const save = doc.querySelector('#ServerControlInterfaceForm [type="submit"]');
+        check('settings failed to load: says so, Save off, spinner gone', shown.alerts.length === 1 && /settings couldn't be loaded/.test(shown.alerts[0]) && save.disabled &&
+            shown.loading === 0, shown.alerts.join(' | '));
+        doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(30);
+        check('settings failed to load: Save writes nothing', shown.updated === null && shown.loading === 0, JSON.stringify(shown.updated));
+        doc.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pageshow'));
+        await wait(30);
+        doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(30);
+        check('settings loaded the next time: Save on, saves what was read', !save.disabled && shown.saved === 1 && shown.updated.ShowRestartCard === false &&
+            shown.updated.ReplaceRestartButton === true, JSON.stringify(shown.updated));
+    }
+    {
         // Odd answers: missing lists, wrong types, names with markup.
         const odd = { Plan: { Mode: 'countdown', AtUtc: iso(now + 300000) }, Streams: 'x', WaitingPlugins: null, FailedPlugins: [{ Name: '<b>x</b>', Version: '1' }],
             History: [{ Kind: 'restart', ReadyUtc: 'not a date', Seconds: 'soon', FailedPlugins: null, By: '<i>me</i>' }] };
@@ -181,6 +248,7 @@ async function open(status, opts = {}) {
             doc.querySelector('#sciMaintOff').classList.contains('hide'));
     }
 
+    check('no request failed unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

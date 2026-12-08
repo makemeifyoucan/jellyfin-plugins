@@ -44,9 +44,14 @@ async function open(answers, opts = {}) {
         getJSON: () => {
             shown.gets++;
             const a = Array.isArray(answers) ? answers[Math.min(i++, answers.length - 1)] : answers;
-            return a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a)));
+            const answer = () => a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a)));
+            return opts.delay ? wait(opts.delay).then(answer) : answer();
         },
-        ajax: o => { shown.ajax.push(o); return opts.ajaxFails ? Promise.reject(new Error('404')) : Promise.resolve(opts.ajaxAnswer); }
+        ajax: o => {
+            shown.ajax.push(o);
+            const answer = () => opts.ajaxFails ? Promise.reject(new Error('404')) : Promise.resolve(opts.ajaxAnswer);
+            return opts.ajaxDelay ? wait(opts.ajaxDelay).then(answer) : answer();
+        }
     };
     const errors = [];
     w.addEventListener('error', e => errors.push(e.message));
@@ -136,6 +141,67 @@ async function open(answers, opts = {}) {
         const gets = shown.gets;
         await wait(250);
         check('refresh: stops when the page is left', shown.gets === gets, shown.gets - gets);
+    }
+    {
+        // A refresh failing while a Stop form is open: the error replaces the form, and the next answer draws the table.
+        const second = JSON.parse(JSON.stringify(full));
+        second.Sessions[0].Playing.Title = 'Second episode';
+        const { doc, close } = await open([full, new Error('500'), second, second], { every: 100 });
+        doc.querySelector('[data-stop="s1"]').click();
+        await wait(100);
+        check('refresh failed with a Stop form open: says so, the load note from before gone', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying').textContent) &&
+            doc.querySelector('#sciLoadNote').textContent === '', doc.querySelector('#sciLoadNote').textContent);
+        await wait(100);
+        check('refresh failed with a Stop form open: the next answer draws the Playing table', /Second episode/.test(doc.querySelector('#sciPlaying').textContent) &&
+            !doc.querySelector('[data-stopform]'), doc.querySelector('#sciPlaying').textContent.slice(0, 100));
+        close();
+    }
+    {
+        // A Stop form left open when the page is left: back on the page, the table is drawn afresh.
+        const second = JSON.parse(JSON.stringify(full));
+        second.Sessions[0].Playing.Title = 'Second episode';
+        const { w, doc, close } = await open([full, second]);
+        doc.querySelector('[data-stop="s1"]').click();
+        const pageEl = doc.querySelector('#SciSessionsPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(30);
+        check('back on the page with a Stop form left open: the Playing table drawn afresh', /Second episode/.test(doc.querySelector('#sciPlaying').textContent) &&
+            !doc.querySelector('[data-stopform]'), doc.querySelector('#sciPlaying').textContent.slice(0, 100));
+        close();
+    }
+    {
+        // Left while a request is out: its answer schedules nothing more (jellyfin-web keeps the hidden page in the document).
+        const { w, doc, shown } = await open(full, { every: 50, delay: 60 });
+        doc.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide'));
+        const gets = shown.gets;
+        await wait(300);
+        check('refresh: a request out when the page is left schedules no more', shown.gets === gets && doc.body.contains(doc.querySelector('#SciSessionsPage')), shown.gets - gets);
+        setTimeout(() => w.close(), 80);
+    }
+    {
+        // A second press while the request is out sends nothing more; the button is back once it settles.
+        const { w, doc, shown, close } = await open(full, { ajaxAnswer: { Sent: 1 }, ajaxDelay: 40 });
+        const submit = () => doc.querySelector('#sciMessageForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        doc.querySelector('#sciMessageText').value = 'Restarting';
+        submit();
+        submit();
+        check('message: a second press while it is out sends nothing', shown.ajax.length === 1 && doc.querySelector('#sciMessageForm [type="submit"]').disabled, shown.ajax.length);
+        await wait(60);
+        doc.querySelector('#sciMessageText').value = 'Again';
+        submit();
+        check('message: once it settles, Send works again', shown.ajax.length === 2 && JSON.parse(shown.ajax[1].data).Text === 'Again', shown.ajax.length);
+        close();
+    }
+    {
+        const { w, doc, shown, close } = await open(full, { ajaxFails: true, ajaxDelay: 40 });
+        doc.querySelector('[data-stop="s1"]').click();
+        const submit = () => doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        submit();
+        submit();
+        await wait(60);
+        check('stop: a second press while it is out sends nothing (one request, one alert)', shown.ajax.length === 1 && shown.alerts.length === 1, shown.ajax.length + ' / ' + shown.alerts.length);
+        close();
     }
     {
         const { doc, errors, shown, close } = await open({ Sessions: [] });

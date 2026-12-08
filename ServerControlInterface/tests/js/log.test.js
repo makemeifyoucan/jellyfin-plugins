@@ -23,30 +23,35 @@ function entry(offset, level, message, more) {
         FullSource: 'MediaBrowser.Providers.Manager.ProviderManager', Message: message }, more || {});
 }
 
-// A fake server: a log of entries at offsets, answering like LogReader.Read.
+// A fake server: a log of entries at offsets, answering like LogReader.Read. A follow (after=) answers the newest `limit`
+// entries from the offset on, with More when it left some out. delay(url) holds an answer back (ms), onAsk(url) runs as a
+// request comes in, failLoads fails every read of the log but a follow.
 function makeServer() {
     const log = [entry(0, 'Information', 'Jellyfin version: 12.4.0'), entry(100, 'Debug', 'quiet'), entry(200, 'Error', 'Error downloading image', { Detail: 'System.Net.Http.HttpRequestException: refused\n   at X()' }),
         entry(300, 'Warning', 'Slow start'), entry(400, 'Fatal', 'Database is locked')];
     return {
         files: [{ Name: today, Size: 620000, ModifiedUtc: new Date().toISOString(), Kind: 'server' }, { Name: 'FFmpeg.Transcode-abc.log', Size: 2048, ModifiedUtc: new Date().toISOString(), Kind: 'ffmpeg' },
             { Name: yesterday, Size: 3 * 1048576, ModifiedUtc: new Date(Date.now() - 86400000).toISOString(), Kind: 'server' }],
-        log, asked: [], fails: false,
+        log, asked: [], fails: false, limit: 2,
         answer(url) {
             const u = new URL(url);
             this.asked.push(u);
+            if (this.onAsk) { this.onAsk(u); }
+            const ms = this.delay ? this.delay(u) : 0;
+            return ms ? new Promise(r => setTimeout(r, ms)).then(() => this.read(u)) : this.read(u);
+        },
+        read(u) {
             if (this.fails) { return Promise.reject(new Error('500')); }
             if (u.pathname.endsWith('/Log/Files')) { return Promise.resolve(this.files); }
             const rank = ['Verbose', 'Debug', 'Information', 'Warning', 'Error', 'Fatal'];
             const level = u.searchParams.get('level'), q = (u.searchParams.get('q') || '').toLowerCase();
-            const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = 2;
+            const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = this.limit;
+            if (this.failLoads && after === null) { return Promise.reject(new Error('500')); }
             let found = this.log.filter(e => (!level || rank.indexOf(e.Level) >= rank.indexOf(level)) && (!q || (e.Message + e.Source + (e.Detail || '')).toLowerCase().includes(q)));
-            if (after !== null) {
-                found = found.filter(e => e.Offset >= +after);
-                return Promise.resolve({ File: u.searchParams.get('file'), Entries: found.slice().reverse(), More: false, Last: this.log[this.log.length - 1].Offset });
-            }
+            if (after !== null) { found = found.filter(e => e.Offset >= +after); }
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
-            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log[this.log.length - 1].Offset, Cut: !!this.cut });
+            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log[this.log.length - 1].Offset, Cut: after === null && !!this.cut });
         }
     };
 }
@@ -69,6 +74,7 @@ async function open(server) {
     return { w, doc, shown, errors, rows: () => [...doc.querySelectorAll('#sciEntries tbody tr')], close: () => { pageEl.dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
 }
 const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.get(name));
+const follows = server => asked(server, 'after').filter(a => a !== null);
 
 (async () => {
     {
@@ -83,6 +89,7 @@ const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/L
         check('entries: where, short, the full name as its tip', rows()[0].querySelector('[title="MediaBrowser.Providers.Manager.ProviderManager"]').textContent === 'ProviderManager');
         check('phone labels on each cell after the first', rows()[0].querySelectorAll('.sciLabel').length === 3);
         check('summary: newest, and Show older offered', /^The newest 2 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide'));
+        check('design: Show older is a button-link', doc.querySelector('#sciOlder').classList.contains('button-link') && !doc.querySelector('#sciOlder').classList.contains('raised'));
         check('the file as it is: Jellyfin\'s own Logs page', doc.querySelector('#sciRaw').getAttribute('href') === '#/dashboard/logs/' + today);
         check('follow offered for today\'s log', !doc.querySelector('#sciFollow').disabled);
         doc.querySelector('#sciOlder').click();
@@ -141,6 +148,142 @@ const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/L
         await wait(120);
         check('follow off: no more asking, marks gone', server.asked.length === n && !doc.querySelector('.sciNew'));
         check('follow: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // More written since than a follow answer holds: the list read again, so Show older reaches what was left out.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'One'), entry(600, 'Error', 'Two'), entry(700, 'Error', 'Three'));
+        await wait(80);
+        const reads = server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.has('after') ? 'follow' : 'read');
+        check('follow answered with More: the list read again', reads.indexOf('follow') > 0 && reads.lastIndexOf('read') > reads.indexOf('follow'), reads.join(','));
+        check('follow answered with More: the newest page, Show older offered, still following', rows().length === 2 && /Three/.test(rows()[0].textContent) && /Two/.test(rows()[1].textContent) &&
+            !doc.querySelector('#sciOlder').classList.contains('hide') && doc.querySelector('#sciFollow').checked, rows().map(r => r.textContent.slice(0, 40)).join(' / '));
+        doc.querySelector('#sciOlder').click();
+        await wait(20);
+        check('follow answered with More: Show older reaches what was left out', rows().some(r => /One/.test(r.textContent)), rows().map(r => r.textContent.slice(0, 40)).join(' / '));
+        check('follow answered with More: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // Following trims the list to the newest 2000: the dropped ones can still be reached.
+        const server = makeServer();
+        server.limit = 1999;
+        server.log = Array.from({ length: 1999 }, (_, i) => entry(i * 10, 'Information', 'Line ' + i));
+        const { w, doc, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(20000, 'Error', 'New 1'), entry(20010, 'Error', 'New 2'), entry(20020, 'Error', 'New 3'));
+        await wait(150);
+        check('follow over 2000 entries: the newest 2000 kept, said so, Show older offered', rows().length === 2000 && /New 3/.test(rows()[0].textContent) &&
+            /^The newest 2000 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide'), doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // Left while a follow request is out: its answer schedules nothing more (jellyfin-web keeps the hidden page).
+        const server = makeServer();
+        const { w, doc, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        let n = null;
+        server.delay = () => 30;
+        server.onAsk = u => {
+            if (n === null && u.searchParams.has('after')) {
+                n = server.asked.length;
+                doc.querySelector('#SciLogPage').dispatchEvent(new w.Event('pagehide'));
+            }
+        };
+        await wait(300);
+        check('follow: a request out when the page is left asks no more', n !== null && server.asked.length === n && doc.body.contains(doc.querySelector('#SciLogPage')),
+            server.asked.slice(n || 0).map(u => u.pathname + u.search).join(' '));
+        close();
+    }
+    {
+        // Back on the page after a new day's file began: the file shown can't be followed, so following stops.
+        const server = makeServer();
+        const { w, doc, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        const pageEl = doc.querySelector('#SciLogPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(30);
+        const n = follows(server).length;
+        await wait(120);
+        check('back after a new day\'s file: Follow off and unchecked, not said, the old file not followed', doc.querySelector('#sciFile').value === today &&
+            doc.querySelector('#sciFollow').disabled && !doc.querySelector('#sciFollow').checked && !/Following/.test(doc.querySelector('#sciSummary').textContent) &&
+            follows(server).length === n, doc.querySelector('#sciSummary').textContent + ' / ' + (follows(server).length - n));
+        close();
+    }
+    {
+        // Show older pressed while a filter change loads: the older page asked against the old list isn't added to the new one.
+        const server = makeServer();
+        const { w, doc, rows, close } = await open(server);
+        server.delay = u => u.searchParams.has('before') ? 60 : 20;
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        doc.querySelector('#sciOlder').click();
+        await wait(100);
+        check('Show older during a filter change: the new list alone', rows().length === 2 && /Database is locked/.test(rows()[0].textContent) && /Error downloading image/.test(rows()[1].textContent) &&
+            doc.querySelector('#sciOlder').classList.contains('hide'), rows().map(r => r.textContent.slice(0, 40)).join(' / '));
+        close();
+    }
+    {
+        // A read failing: nothing of the last list is offered or followed from; following reads it again once it can.
+        const server = makeServer();
+        const { w, doc, rows, close } = await open(server);
+        server.failLoads = true;
+        doc.querySelector('#sciLevel').value = 'Warning';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('read failed: says so, Show older gone', /Couldn't read the log/.test(doc.querySelector('#sciEntries').textContent) && doc.querySelector('#sciOlder').classList.contains('hide'));
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(10);
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        check('read failed: Follow turned on and off, still says so', /Couldn't read the log/.test(doc.querySelector('#sciEntries').textContent) &&
+            !/empty/.test(doc.querySelector('#sciSummary').textContent), doc.querySelector('#sciSummary').textContent);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(120);
+        check('read failed: following doesn\'t go on from the last list\'s place', follows(server).length === 0 && /Couldn't read the log/.test(doc.querySelector('#sciEntries').textContent),
+            follows(server).join(','));
+        server.failLoads = false;
+        await wait(100);
+        check('read failed: following reads the list again once the server answers', rows().length === 2 && /Database is locked/.test(rows()[0].textContent) &&
+            /^The newest 2 entries: warnings and errors\. Following/.test(doc.querySelector('#sciSummary').textContent), doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // Back on the page with the files failing to list: nothing of the last list is left (its summary, Show older).
+        const server = makeServer();
+        const { w, doc, rows, close } = await open(server);
+        const pageEl = doc.querySelector('#SciLogPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        server.fails = true;
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(20);
+        check('back on the page, the files failing: says so, nothing of the last list left', /Couldn't list the log files/.test(doc.querySelector('#sciEntries').textContent) &&
+            rows().length === 0 && doc.querySelector('#sciSummary').textContent === '' && doc.querySelector('#sciOlder').classList.contains('hide'), doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // The days in words are the server's: its newest log is today, whatever the browser's clock says.
+        const server = makeServer();
+        server.files = [{ Name: 'log_20200102.log', Size: 1024, ModifiedUtc: '2020-01-02T10:00:00Z', Kind: 'server' },
+            { Name: 'log_20200101.log', Size: 2048, ModifiedUtc: '2020-01-01T23:59:00Z', Kind: 'server' }, { Name: 'log_20191230.log', Size: 2048, ModifiedUtc: '2019-12-30T23:59:00Z', Kind: 'server' }];
+        const { doc, close } = await open(server);
+        const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.textContent);
+        check('files: today and yesterday are the server\'s days (its newest log)', options[0] === 'Today (1 KB)' && options[1] === 'Yesterday (2 KB)' && !/day \(/.test(options[2]), options.join('|'));
         close();
     }
     {
