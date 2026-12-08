@@ -346,6 +346,431 @@ function fakePm(extra = {}) {
 // One whose current player the test sets (_currentPlayer).
 const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, getCurrentPlayer() { return this._currentPlayer; }, getPlayerState() { return {}; } }, extra);
 
+// jellyfin-web 12.z's Chromecast player (plugins/chromecastPlayer/plugin.js), cut down to what the two cast fixes
+// touch: CastPlayer holds the session (initializeCastPlayer, sessionListener, onSessionConnected,
+// sessionUpdateListener, launchApp, sendMessage), ChromecastPlayer is the player playbackManager knows (tryPair, seek,
+// currentTime, getPlayerStateInternal), and initializeChromecast announces it with 'chromecastloaded' before adding
+// its own handlers. chrome.cast is the Android app's bridge (assets/native/chrome.cast.js and ChromecastConnection;
+// the default), whose initialize hands the session it is connected to to the session listener again, as a new
+// Session object, and whose messages reach only the newest one; or, with opts.app false, Chrome's cast library, which
+// hands nothing back. The receiver (jellyfin-chromecast) reports playbackstart as it starts playing (after a pause
+// too) and answers Identify with playbackstop while it has something (IdentifyHandler). playbackManager
+// (playbackmanager.js) as far as players go: trySetActivePlayer pairs, Disconnect is setDefaultPlayerActive (the
+// Chromecast doesn't list EndSession). The playing bar (nowPlayingBar.js) shows what the active player plays from its
+// statechange and playbackstart, and goes on its playbackstop, as Remote Control closes. opts.jellyfin: a Jellyfin
+// without the bug (rejoin: a reconnect taken as the same connection; noReinit: no setting up again on playbackstart;
+// pair 'rejoins' or 'asks': tryPair taking the session back, or asking for a Chromecast, while one is connected).
+// world.noChoice: the device list (requestSession) closes without a Chromecast picked.
+const CAST_NS = 'urn:x-cast:com.connectsdk';
+const EPISODE = { Id: 'ep1', Name: 'Episode 1', Type: 'Episode', MediaType: 'Video' };
+const castWorld = async (fixes, opts = {}) => {
+    const app = opts.app !== false, jf = opts.jellyfin || {};
+    const events = jellyfinEvents();
+    let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
+    const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
+    const receiver = {
+        item: null, position: 0,
+        // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
+        send(type, data) { const s = c.newest; setTimeout(() => s.listeners.forEach(fn => fn(CAST_NS, JSON.stringify({ type, data }))), 0); },
+        state() { return { ItemId: this.item.Id, NowPlayingItem: this.item, PlayState: { PositionTicks: this.position * 1e7, VolumeLevel: 50 } }; },
+        hear(m) {
+            if (m.command === 'Identify' && this.item) { this.send('playbackstop', this.state()); }
+            if (m.command === 'Seek') { this.position = m.options.position || 0; } // an unknown position arrives as null: 0:00
+        },
+        play(item) { this.item = item; this.send('playbackstart', this.state()); },
+        progress(seconds) { this.position = seconds; this.send('playbackprogress', this.state()); }
+    };
+    class Session {
+        constructor(id) {
+            Object.assign(this, { sessionId: id, status: 'connected', media: [], receiver: { friendlyName: 'Living Room TV' }, listeners: [], updates: [] });
+            c.sessions.push(this);
+            c.newest = this;
+        }
+        addMessageListener(ns, fn) { if (ns === CAST_NS) { this.listeners.push(fn); } }
+        addMediaListener() {}
+        addUpdateListener(fn) { this.updates.push(fn); }
+        sendMessage(ns, message, ok) { const m = JSON.parse(message); c.sent.push(m); receiver.hear(m); if (ok) { ok(); } }
+    }
+    const chromeCast = {
+        isAvailable: true,
+        SessionRequest: function (appId) { this.appId = appId; },
+        ApiConfig: function (sessionRequest, sessionListener, receiverListener) { Object.assign(this, { sessionRequest, sessionListener, receiverListener }); },
+        initialize(config, ok) {
+            c.initializes++;
+            setTimeout(() => {
+                ok();
+                config.receiverListener('available');
+                // the app's SESSION_LISTENER, sent again while connected
+                if (app && c.newest && c.newest.status === 'connected') { config.sessionListener(new Session(c.newest.sessionId)); }
+            }, 0);
+        },
+        requestSession(ok, err) {
+            c.requests++;
+            setTimeout(() => (c.noChoice ? err({ code: 'cancel' }) : ok(new Session('s' + (++sessionCount)))), 0);
+        }
+    };
+    const sendConnectionResult = isOk => {
+        const resolve = currentResolve, reject = currentReject;
+        currentResolve = currentReject = null;
+        if (isOk) {
+            if (resolve) { resolve(); }
+        } else if (reject) {
+            reject();
+        } else {
+            pm.removeActivePlayer('Google Cast');
+        }
+    };
+    class CastPlayer {
+        constructor() { Object.assign(this, { deviceState: 0, session: null, hasReceivers: false }); this.initializeCastPlayer(); }
+        initializeCastPlayer() {
+            const chrome = win.chrome;
+            if (!chrome || !chrome.cast || !chrome.cast.isAvailable) { return; }
+            Promise.resolve({ Configuration: { CastReceiverId: 'F007D354' } }).then(user => { // apiClient.getUser(userId)
+                const config = new chrome.cast.ApiConfig(new chrome.cast.SessionRequest(user.Configuration.CastReceiverId), this.sessionListener.bind(this), this.receiverListener.bind(this));
+                chrome.cast.initialize(config, () => { this.isInitialized = true; }, () => {});
+            });
+        }
+        sessionListener(e) { this.session = e; if (this.session) { this.onSessionConnected(e); } }
+        receiverListener(e) { this.hasReceivers = e === 'available'; }
+        messageListener(ns, message) { message = JSON.parse(message); if (message.type) { events.trigger(this, message.type, [message.data]); } }
+        sessionUpdateListener(isAlive) { if (!isAlive) { this.session = null; this.deviceState = 0; sendConnectionResult(false); } }
+        launchApp() { win.chrome.cast.requestSession(this.onRequestSessionSuccess.bind(this), this.onLaunchError.bind(this)); }
+        onRequestSessionSuccess(e) { this.onSessionConnected(e); }
+        onSessionConnected(session) {
+            const again = jf.rejoin && this.deviceState === 1 && this.connectedId === session.sessionId;
+            this.session = session;
+            this.deviceState = 1;
+            this.connectedId = session.sessionId;
+            session.addMessageListener(CAST_NS, this.messageListener.bind(this));
+            session.addMediaListener(() => {});
+            session.addUpdateListener(this.sessionUpdateListener.bind(this));
+            if (again) { return; }
+            events.trigger(this, 'connect');
+            this.sendMessage({ options: {}, command: 'Identify' });
+        }
+        onLaunchError() { this.deviceState = 3; sendConnectionResult(false); }
+        sendMessage(message) { return this.sendMessageInternal(Object.assign(message, { userId: 'u1', accessToken: 'token', serverAddress: 'http://srv' })); }
+        sendMessageInternal(message) { this.session.sendMessage(CAST_NS, JSON.stringify(message), () => {}, () => {}); return Promise.resolve(); }
+    }
+    class ChromecastPlayer {
+        constructor() { Object.assign(this, { name: 'Google Cast', id: 'chromecast', isLocalPlayer: false, lastPlayerData: {} }); }
+        tryPair() {
+            const castPlayer = this._castPlayer;
+            if (jf.pair === 'rejoins' && castPlayer.deviceState === 1) { return Promise.resolve(); }
+            if ((castPlayer.deviceState !== 1 || jf.pair === 'asks') && castPlayer.isInitialized) {
+                return new Promise((resolve, reject) => { currentResolve = resolve; currentReject = reject; castPlayer.launchApp(); });
+            }
+            currentResolve = currentReject = null;
+            return Promise.reject(new Error('tryPair failed'));
+        }
+        getCurrentTargetInfo() {
+            const s = this._castPlayer.session;
+            return { name: 'Google Cast', id: 'Google Cast', playerName: 'Google Cast', isLocalPlayer: false, deviceName: s && s.receiver ? s.receiver.friendlyName : null, deviceType: 'cast',
+                supportedCommands: ['VolumeUp', 'VolumeDown', 'Mute', 'Unmute', 'ToggleMute', 'SetVolume', 'SetAudioStreamIndex', 'SetSubtitleStreamIndex', 'DisplayContent', 'SetRepeatMode'] };
+        }
+        getPlayerStateInternal(data) {
+            const triggerStateChange = !!data && !this.lastPlayerData;
+            data = data || this.lastPlayerData;
+            this.lastPlayerData = data;
+            if (triggerStateChange) { events.trigger(this, 'statechange', [data]); }
+            return data;
+        }
+        seek(position) { this._castPlayer.sendMessage({ options: { position: parseInt(position, 10) / 10000000 }, command: 'Seek' }); }
+        currentTime() { return ((this.lastPlayerData || {}).PlayState || {}).PositionTicks / 10000; }
+    }
+    const player = new ChromecastPlayer();
+    const pm = fakePm({
+        _currentPlayer: null,
+        getCurrentPlayer() { return this._currentPlayer; },
+        setCurrent(p) { pairingId = null; this._currentPlayer = p; events.trigger(this, 'playerchange', [p]); },
+        setActivePlayer(p) {
+            if (p === 'localplayer') {
+                if (!(this._currentPlayer && this._currentPlayer.isLocalPlayer)) { this.setCurrent(null); }
+                return;
+            }
+            c.activations++;
+            this.setCurrent(p === 'Google Cast' ? player : p);
+        },
+        setDefaultPlayerActive() { this.setActivePlayer('localplayer'); },
+        removeActivePlayer(name) { if (this._currentPlayer && this._currentPlayer.name === name) { this.setDefaultPlayerActive(); } },
+        trySetActivePlayer(p, target) {
+            if (pairingId === target.id) { return; }
+            pairingId = target.id;
+            const promise = p.tryPair ? p.tryPair(target) : Promise.resolve();
+            events.trigger(this, 'pairing');
+            promise.then(() => { events.trigger(this, 'paired'); this.setCurrent(p); },
+                () => { c.pairErrors++; events.trigger(this, 'pairerror'); if (pairingId === target.id) { pairingId = null; } });
+        }
+    });
+    const s = await setup(fixes, {
+        before: w => {
+            win = w;
+            Object.defineProperty(w.navigator, 'userAgent', { get: () => (app ? UA.webview : UA.chrome), configurable: true });
+            if (app) { w.NativeInterface = {}; }
+            w.Events = events;
+            w.chrome = { cast: chromeCast };
+            // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
+            if (opts.holdLooks) {
+                const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
+                w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
+                w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
+            }
+        }
+    });
+    if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
+    events.on(pm, 'playerchange', (e, p) => { if (!p) { c.bar = null; } });
+    ['statechange', 'playbackstart'].forEach(type => events.on(player, type, (e, state) => {
+        if (pm.getCurrentPlayer() === player && state && state.NowPlayingItem) { c.bar = state.NowPlayingItem.Name; }
+    }));
+    events.on(player, 'playbackstop', () => { if (pm.getCurrentPlayer() === player) { c.bar = null; c.closed++; } });
+    events.on(player, 'timeupdate', () => { c.timeupdates++; });
+    // initializeChromecast, once the cast library has loaded and a user is signed in
+    player._castPlayer = new CastPlayer();
+    s.doc.dispatchEvent(new s.w.CustomEvent('chromecastloaded', { detail: { player } }));
+    events.on(player._castPlayer, 'connect', () => {
+        if (currentResolve) { sendConnectionResult(true); } else { pm.setActivePlayer('Google Cast', player.getCurrentTargetInfo()); }
+        player.lastPlayerData = null; // so that statechange fires
+    });
+    events.on(player._castPlayer, 'playbackstart', (e, data) => {
+        if (!jf.noReinit) { player._castPlayer.initializeCastPlayer(); }
+        events.trigger(player, 'playbackstart', [player.getPlayerStateInternal(data)]);
+    });
+    events.on(player._castPlayer, 'playbackstop', (e, data) => {
+        events.trigger(player, 'playbackstop', [player.getPlayerStateInternal(data)]);
+        const state = player.lastPlayerData.PlayState || {};
+        player.lastPlayerData = { PlayState: { VolumeLevel: state.VolumeLevel || 0.5, IsMuted: state.IsMuted || false } };
+    });
+    events.on(player._castPlayer, 'playbackprogress', (e, data) => { events.trigger(player, 'timeupdate', [player.getPlayerStateInternal(data)]); });
+    await wait(5);
+    return Object.assign(s, {
+        world: c, receiver, player, pm, cast: player._castPlayer,
+        pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
+        // picked, then the episode plays on the Chromecast (its PLAYING sets the cast player up again)
+        playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); await settle(); },
+        disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
+        // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
+        endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
+        identifies: () => c.sent.filter(m => m.command === 'Identify').length,
+        seeks: () => c.sent.filter(m => m.command === 'Seek').map(m => m.options.position),
+        count: fix => appliedCount(s.w, fix),
+        details: fix => appliedDetails(s.w, fix)
+    });
+};
+
+// jellyfin-web's query cache (jellyfinQueries) as the modern library page uses it, LibraryProvider's useQuery
+// rendering on it (queryHook).
+// The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
+// observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
+// id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages; '<view type> - livetv' at an opts.hash
+// with collectionType=livetv, Live TV from the menu). The page loads on the home screen (the
+// view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
+// there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
+// has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
+// that reads them in that render): it asks the cache for that query (getOptimisticResult) and useQuery's effect moves
+// the observer onto it; then the saved settings (or the defaults) come and it renders again. sort(changes): the
+// view's settings changed (the sort menu, the pager), saved and rendered. step(fn): fn, then a moment. Each step
+// starts shows (what each render of a library view showed: the item ids, played ones marked *, or 'spinner') and
+// fetches ('X SortName', 'X Random page 2', as asked) afresh. The server: the items a..f by name, f..a by date added,
+// a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
+// (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
+// which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
+// it does at REFRESH_NEEDED (refresh); handlers: those subscribed, in order. opts.jellyfinStatic: a Jellyfin whose
+// library query has a staleTime 'static' of its own when sorted by Random. opts.saved: view settings saved before
+// the page loaded. opts.late: the observer mounting before the script finds the query cache (React running its
+// effects in the task that filled #reactRoot). restore(id, type, settings, ids, ago): an answer saved before the
+// page loaded (ago ms before now), restored by the persister. cancelled(): the views whose fetch was cancelled (its
+// signal aborted, as the last observer leaving a fetch aborts it). opts.renamed: a TanStack whose methods the script
+// doesn't know (jellyfinQueries' renamed); jellyfins: the observer's and the cache's methods as TanStack has them.
+const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
+const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
+const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
+const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
+const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
+async function libraryPage(fixes, opts = {}) {
+    let clock = 5000000, shuffles = 0;
+    const handlers = [], shows = [], fetches = [], played = {};
+    const s = await setup(fixes, {
+        hash: opts.hash,
+        react: true,
+        before: win => {
+            win.Date.now = () => clock;
+            win.Events = jellyfinEvents();
+            win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
+            Object.keys(opts.saved || {}).forEach(k => win.localStorage.setItem(k, JSON.stringify(opts.saved[k])));
+        }
+    });
+    const w = s.w, client = jellyfinQueries(w, { renamed: opts.renamed }), core = coreOf.get(client), cancelled = [];
+    const jellyfins = { getOptimisticResult: core.QueryObserver.prototype.getOptimisticResult, build: client.getQueryCache().build };
+    const items = ids => ({ Items: ids.map(i => ({ Id: i, UserData: { ItemId: i, Played: !!played[i], IsFavorite: false } })), TotalRecordCount: 6 });
+    const ask = (id, settings) => {
+        const by = settings.SortBy.join(',');
+        let ids = by === 'DateCreated' ? LIBRARY_ITEMS.slice().reverse() : LIBRARY_ITEMS.slice();
+        if (by === 'Random') {
+            const n = (shuffles++ % 5) + 1;
+            ids = ids.slice(n).concat(ids.slice(0, n));
+        }
+        fetches.push(id + ' ' + by + (settings.StartIndex ? ' page ' + (settings.StartIndex / 100 + 1) : ''));
+        const answer = items(ids);
+        return new Promise(r => setTimeout(() => r(answer), 1));
+    };
+    const storeKey = (id, type) => (type || 'movies') + ' - ' + (/[?&]collectionType=livetv(&|$)/.test(w.location.hash) ? 'livetv' : id);
+    const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
+    const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
+    let settings = read(page.id, page.type), hook = null;
+    const show = r => (r.data === undefined ? 'spinner' : r.data.Items.map(i => i.Id + (i.UserData && i.UserData.Played ? '*' : '')).join(''));
+    const render = next => {
+        settings = next || settings;
+        const id = page.id, type = page.type, these = settings;
+        const queryFn = ({ signal }) => {
+            signal.addEventListener('abort', () => cancelled.push(id + ' ' + these.SortBy.join(',')));
+            return ask(id, these);
+        };
+        const o = { queryKey: viewKey(id, type, these), queryFn, refetchOnWindowFocus: false, enabled: !!type };
+        if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
+        const result = hook.render(o);
+        if (type) { shows.push(show(result)); }
+    };
+    const mount = () => {
+        hook = queryHook(client, () => render());
+        render(settings);
+    };
+    if (opts.late) {
+        mount();
+    }
+    renderReact(w, client);
+    await wait(20);
+    const jellyfin = () => client.invalidateQueries(opts.skipRandom
+        ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
+    handlers.push(jellyfin);
+    w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
+    if (!opts.late) {
+        mount();
+    }
+    await wait(20);
+    const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
+    return Object.assign(s, {
+        client, shows, fetches, step, page, handlers, jellyfins, observer: () => hook.observer(),
+        go: (id = null, type = undefined) => step(() => {
+            const changed = storeKey(id, type) !== storeKey(page.id, page.type);
+            page.id = id;
+            page.type = type;
+            if (changed && !opts.readsAtOnce) { render(settings); }
+            render(read(id, type));
+        }),
+        sort: changes => step(() => {
+            const next = Object.assign({}, settings, changes);
+            w.localStorage.setItem(storeKey(page.id, page.type), JSON.stringify(next));
+            render(next);
+        }),
+        userData: list => {
+            list.forEach(u => { played[u.ItemId] = u.Played; });
+            const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
+            handlers.slice().forEach(h => h(msg));
+        },
+        refresh: () => w.Events.trigger(w.document, 'REFRESH_NEEDED'),
+        restore: (id, type, these, ids, ago) => restoreQueries(client, [{ queryKey: viewKey(id, type, these), state: { data: items(ids), dataUpdatedAt: clock - ago, status: 'success', isInvalidated: false } }]),
+        cached: (id, type, these) => client.getQueryCache().find({ queryKey: viewKey(id, type, these) }),
+        randomQueries: id => client.getQueryCache().findAll({ queryKey: ['User', 'u1', 'Items', id] }).filter(q => q.queryKey[6] && q.queryKey[6].libraryViewSettings.SortBy.includes('Random')),
+        cancelled: () => cancelled,
+        last: () => shows[shows.length - 1],
+        tick: ms => { clock += ms; }
+    });
+}
+// A library sorted by date added, left for the home screen and entered again: the first render asks for its items
+// by name (the home screen's settings), which it showed when first entered.
+const backToSorted = async p => {
+    await p.go('X', 'movies');
+    await p.sort({ SortBy: ['DateCreated'] });
+    await p.go();
+    await p.go('X', 'movies');
+};
+
+// jellyfin-web 12.4's video player (htmlVideoPlayer), for stream-speed's and stream-stop's tests (opts.player: its
+// parts changed). play(streamInfo) gives its <video> in .videoPlayerContainer a new source, making a new one if a stop
+// took it away (createMediaElement): the element back at defaultPlaybackRate (the HTML spec's load algorithm; jsdom
+// doesn't, so play does) and at 0 until the new stream plays. It answers a promise that resolves once the new source
+// plays, as the element fires playing (playWithPromise), or rejects when it can't (loads: those still waiting, all:
+// every one). Its position and speed are the element's (none without one). stop pauses, empties the element (a load
+// waiting on it resolves, as playWithPromise swallows the abort; with hls.js, opts.hls, it never settles; opts.early:
+// a load still to set its source carries on, on the element taken away), fires 'stopped' (onEndedInternal), and,
+// destroying, takes the element away.
+function videoPlayer(s, opts) {
+    const doc = s.doc;
+    const box = () => {
+        const div = doc.body.appendChild(doc.createElement('div'));
+        div.className = 'videoPlayerContainer';
+        div.innerHTML = '<video class="htmlvideoplayer"></video>';
+        return div.querySelector('video');
+    };
+    return Object.assign({
+        id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, sets: [], loads: [], all: [], destroyed: 0, ms: 506000, elem: box(),
+        currentTime() { return this.elem ? this.ms : undefined; },
+        play(streamInfo) {
+            this.elem = this.elem || box();
+            this.elem.playbackRate = this.elem.defaultPlaybackRate;
+            this.ms = 0;
+            this.elem.dispatchEvent(new s.w.Event('loadstart'));
+            const load = { streamInfo, elem: this.elem };
+            load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
+            this.loads.push(load);
+            this.all.push(load);
+            return load.promise;
+        },
+        setPlaybackRate(v) { this.sets.push(Number(v)); if (this.elem) { this.elem.playbackRate = v; } },
+        getPlaybackRate() { return this.elem ? this.elem.playbackRate : null; },
+        stop(destroy) {
+            if (this.elem) {
+                this.all.forEach(l => { l.playing = false; });
+                this.loads.filter(l => l.elem === this.elem && !opts.early).forEach(l => {
+                    l.aborted = true;
+                    if (!opts.hls) { l.resolve(); }
+                });
+                s.w.Events.trigger(this, 'stopped', [{ src: 'http://srv/Videos/film1/master.m3u8' }]);
+            }
+            if (destroy) { this.destroy(); }
+            return Promise.resolve();
+        },
+        destroy() {
+            this.destroyed++;
+            this.all.forEach(l => { l.playing = false; });
+            if (this.elem) { this.elem.parentNode.remove(); this.elem = null; }
+        }
+    }, opts.player);
+}
+// playbackManager announces playbackstart with the video player (the video page then sets the speed its
+// setPlaybackRate keeps in sessionStorage), and reloads the same item, whatever the cause (a quality, audio or subtitle
+// change, a seek the stream can't make, the retry after an error), through changeStream: play with
+// resetSubtitleOffset false, the server asked first. Its changes read the position as stream-position's tests' do, for
+// the two fixes together.
+async function speedChanges(fixes, opts = {}) {
+    const s = await setup(fixes, { before: win => {
+        win.Events = jellyfinEvents();
+        if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
+        if (opts.before) { opts.before(win); }
+    } });
+    const player = videoPlayer(s, opts), ownPlay = player.play, video = player.elem;
+    const media = type => video.dispatchEvent(new s.w.Event(type));
+    const pm = fakePm({
+        item: 'film1', reads: [],
+        getCurrentPlayer: () => player,
+        getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
+        setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+        setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+        setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
+    });
+    s.w.Events.on(pm, 'playerchange', () => {});
+    video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
+    s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
+    // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
+    const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
+    const plays = async (ok = true) => {
+        const load = player.loads.shift();
+        if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
+        await wait(20);
+    };
+    return Object.assign(s, { pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } });
+}
+
 (async () => {
     // ================================================================ set-up and start: nothing switched on, modes, one fix failing, no polling
     test('set-up', async check => {
@@ -2388,216 +2813,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ cast-rejoin (jellyfin-android #459)
-    // jellyfin-web 12.z's Chromecast player (plugins/chromecastPlayer/plugin.js), cut down to what the two cast fixes
-    // touch: CastPlayer holds the session (initializeCastPlayer, sessionListener, onSessionConnected,
-    // sessionUpdateListener, launchApp, sendMessage), ChromecastPlayer is the player playbackManager knows (tryPair, seek,
-    // currentTime, getPlayerStateInternal), and initializeChromecast announces it with 'chromecastloaded' before adding
-    // its own handlers. chrome.cast is the Android app's bridge (assets/native/chrome.cast.js and ChromecastConnection;
-    // the default), whose initialize hands the session it is connected to to the session listener again, as a new
-    // Session object, and whose messages reach only the newest one; or, with opts.app false, Chrome's cast library, which
-    // hands nothing back. The receiver (jellyfin-chromecast) reports playbackstart as it starts playing (after a pause
-    // too) and answers Identify with playbackstop while it has something (IdentifyHandler). playbackManager
-    // (playbackmanager.js) as far as players go: trySetActivePlayer pairs, Disconnect is setDefaultPlayerActive (the
-    // Chromecast doesn't list EndSession). The playing bar (nowPlayingBar.js) shows what the active player plays from its
-    // statechange and playbackstart, and goes on its playbackstop, as Remote Control closes. opts.jellyfin: a Jellyfin
-    // without the bug (rejoin: a reconnect taken as the same connection; noReinit: no setting up again on playbackstart;
-    // pair 'rejoins' or 'asks': tryPair taking the session back, or asking for a Chromecast, while one is connected).
-    // world.noChoice: the device list (requestSession) closes without a Chromecast picked.
-    const CAST_NS = 'urn:x-cast:com.connectsdk';
-    const EPISODE = { Id: 'ep1', Name: 'Episode 1', Type: 'Episode', MediaType: 'Video' };
-    const castWorld = async (fixes, opts = {}) => {
-        const app = opts.app !== false, jf = opts.jellyfin || {};
-        const events = jellyfinEvents();
-        let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
-        const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
-        const receiver = {
-            item: null, position: 0,
-            // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
-            send(type, data) { const s = c.newest; setTimeout(() => s.listeners.forEach(fn => fn(CAST_NS, JSON.stringify({ type, data }))), 0); },
-            state() { return { ItemId: this.item.Id, NowPlayingItem: this.item, PlayState: { PositionTicks: this.position * 1e7, VolumeLevel: 50 } }; },
-            hear(m) {
-                if (m.command === 'Identify' && this.item) { this.send('playbackstop', this.state()); }
-                if (m.command === 'Seek') { this.position = m.options.position || 0; } // an unknown position arrives as null: 0:00
-            },
-            play(item) { this.item = item; this.send('playbackstart', this.state()); },
-            progress(seconds) { this.position = seconds; this.send('playbackprogress', this.state()); }
-        };
-        class Session {
-            constructor(id) {
-                Object.assign(this, { sessionId: id, status: 'connected', media: [], receiver: { friendlyName: 'Living Room TV' }, listeners: [], updates: [] });
-                c.sessions.push(this);
-                c.newest = this;
-            }
-            addMessageListener(ns, fn) { if (ns === CAST_NS) { this.listeners.push(fn); } }
-            addMediaListener() {}
-            addUpdateListener(fn) { this.updates.push(fn); }
-            sendMessage(ns, message, ok) { const m = JSON.parse(message); c.sent.push(m); receiver.hear(m); if (ok) { ok(); } }
-        }
-        const chromeCast = {
-            isAvailable: true,
-            SessionRequest: function (appId) { this.appId = appId; },
-            ApiConfig: function (sessionRequest, sessionListener, receiverListener) { Object.assign(this, { sessionRequest, sessionListener, receiverListener }); },
-            initialize(config, ok) {
-                c.initializes++;
-                setTimeout(() => {
-                    ok();
-                    config.receiverListener('available');
-                    // the app's SESSION_LISTENER, sent again while connected
-                    if (app && c.newest && c.newest.status === 'connected') { config.sessionListener(new Session(c.newest.sessionId)); }
-                }, 0);
-            },
-            requestSession(ok, err) {
-                c.requests++;
-                setTimeout(() => (c.noChoice ? err({ code: 'cancel' }) : ok(new Session('s' + (++sessionCount)))), 0);
-            }
-        };
-        const sendConnectionResult = isOk => {
-            const resolve = currentResolve, reject = currentReject;
-            currentResolve = currentReject = null;
-            if (isOk) {
-                if (resolve) { resolve(); }
-            } else if (reject) {
-                reject();
-            } else {
-                pm.removeActivePlayer('Google Cast');
-            }
-        };
-        class CastPlayer {
-            constructor() { Object.assign(this, { deviceState: 0, session: null, hasReceivers: false }); this.initializeCastPlayer(); }
-            initializeCastPlayer() {
-                const chrome = win.chrome;
-                if (!chrome || !chrome.cast || !chrome.cast.isAvailable) { return; }
-                Promise.resolve({ Configuration: { CastReceiverId: 'F007D354' } }).then(user => { // apiClient.getUser(userId)
-                    const config = new chrome.cast.ApiConfig(new chrome.cast.SessionRequest(user.Configuration.CastReceiverId), this.sessionListener.bind(this), this.receiverListener.bind(this));
-                    chrome.cast.initialize(config, () => { this.isInitialized = true; }, () => {});
-                });
-            }
-            sessionListener(e) { this.session = e; if (this.session) { this.onSessionConnected(e); } }
-            receiverListener(e) { this.hasReceivers = e === 'available'; }
-            messageListener(ns, message) { message = JSON.parse(message); if (message.type) { events.trigger(this, message.type, [message.data]); } }
-            sessionUpdateListener(isAlive) { if (!isAlive) { this.session = null; this.deviceState = 0; sendConnectionResult(false); } }
-            launchApp() { win.chrome.cast.requestSession(this.onRequestSessionSuccess.bind(this), this.onLaunchError.bind(this)); }
-            onRequestSessionSuccess(e) { this.onSessionConnected(e); }
-            onSessionConnected(session) {
-                const again = jf.rejoin && this.deviceState === 1 && this.connectedId === session.sessionId;
-                this.session = session;
-                this.deviceState = 1;
-                this.connectedId = session.sessionId;
-                session.addMessageListener(CAST_NS, this.messageListener.bind(this));
-                session.addMediaListener(() => {});
-                session.addUpdateListener(this.sessionUpdateListener.bind(this));
-                if (again) { return; }
-                events.trigger(this, 'connect');
-                this.sendMessage({ options: {}, command: 'Identify' });
-            }
-            onLaunchError() { this.deviceState = 3; sendConnectionResult(false); }
-            sendMessage(message) { return this.sendMessageInternal(Object.assign(message, { userId: 'u1', accessToken: 'token', serverAddress: 'http://srv' })); }
-            sendMessageInternal(message) { this.session.sendMessage(CAST_NS, JSON.stringify(message), () => {}, () => {}); return Promise.resolve(); }
-        }
-        class ChromecastPlayer {
-            constructor() { Object.assign(this, { name: 'Google Cast', id: 'chromecast', isLocalPlayer: false, lastPlayerData: {} }); }
-            tryPair() {
-                const castPlayer = this._castPlayer;
-                if (jf.pair === 'rejoins' && castPlayer.deviceState === 1) { return Promise.resolve(); }
-                if ((castPlayer.deviceState !== 1 || jf.pair === 'asks') && castPlayer.isInitialized) {
-                    return new Promise((resolve, reject) => { currentResolve = resolve; currentReject = reject; castPlayer.launchApp(); });
-                }
-                currentResolve = currentReject = null;
-                return Promise.reject(new Error('tryPair failed'));
-            }
-            getCurrentTargetInfo() {
-                const s = this._castPlayer.session;
-                return { name: 'Google Cast', id: 'Google Cast', playerName: 'Google Cast', isLocalPlayer: false, deviceName: s && s.receiver ? s.receiver.friendlyName : null, deviceType: 'cast',
-                    supportedCommands: ['VolumeUp', 'VolumeDown', 'Mute', 'Unmute', 'ToggleMute', 'SetVolume', 'SetAudioStreamIndex', 'SetSubtitleStreamIndex', 'DisplayContent', 'SetRepeatMode'] };
-            }
-            getPlayerStateInternal(data) {
-                const triggerStateChange = !!data && !this.lastPlayerData;
-                data = data || this.lastPlayerData;
-                this.lastPlayerData = data;
-                if (triggerStateChange) { events.trigger(this, 'statechange', [data]); }
-                return data;
-            }
-            seek(position) { this._castPlayer.sendMessage({ options: { position: parseInt(position, 10) / 10000000 }, command: 'Seek' }); }
-            currentTime() { return ((this.lastPlayerData || {}).PlayState || {}).PositionTicks / 10000; }
-        }
-        const player = new ChromecastPlayer();
-        const pm = fakePm({
-            _currentPlayer: null,
-            getCurrentPlayer() { return this._currentPlayer; },
-            setCurrent(p) { pairingId = null; this._currentPlayer = p; events.trigger(this, 'playerchange', [p]); },
-            setActivePlayer(p) {
-                if (p === 'localplayer') {
-                    if (!(this._currentPlayer && this._currentPlayer.isLocalPlayer)) { this.setCurrent(null); }
-                    return;
-                }
-                c.activations++;
-                this.setCurrent(p === 'Google Cast' ? player : p);
-            },
-            setDefaultPlayerActive() { this.setActivePlayer('localplayer'); },
-            removeActivePlayer(name) { if (this._currentPlayer && this._currentPlayer.name === name) { this.setDefaultPlayerActive(); } },
-            trySetActivePlayer(p, target) {
-                if (pairingId === target.id) { return; }
-                pairingId = target.id;
-                const promise = p.tryPair ? p.tryPair(target) : Promise.resolve();
-                events.trigger(this, 'pairing');
-                promise.then(() => { events.trigger(this, 'paired'); this.setCurrent(p); },
-                    () => { c.pairErrors++; events.trigger(this, 'pairerror'); if (pairingId === target.id) { pairingId = null; } });
-            }
-        });
-        const s = await setup(fixes, {
-            before: w => {
-                win = w;
-                Object.defineProperty(w.navigator, 'userAgent', { get: () => (app ? UA.webview : UA.chrome), configurable: true });
-                if (app) { w.NativeInterface = {}; }
-                w.Events = events;
-                w.chrome = { cast: chromeCast };
-                // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
-                if (opts.holdLooks) {
-                    const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
-                    w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
-                    w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
-                }
-            }
-        });
-        if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
-        events.on(pm, 'playerchange', (e, p) => { if (!p) { c.bar = null; } });
-        ['statechange', 'playbackstart'].forEach(type => events.on(player, type, (e, state) => {
-            if (pm.getCurrentPlayer() === player && state && state.NowPlayingItem) { c.bar = state.NowPlayingItem.Name; }
-        }));
-        events.on(player, 'playbackstop', () => { if (pm.getCurrentPlayer() === player) { c.bar = null; c.closed++; } });
-        events.on(player, 'timeupdate', () => { c.timeupdates++; });
-        // initializeChromecast, once the cast library has loaded and a user is signed in
-        player._castPlayer = new CastPlayer();
-        s.doc.dispatchEvent(new s.w.CustomEvent('chromecastloaded', { detail: { player } }));
-        events.on(player._castPlayer, 'connect', () => {
-            if (currentResolve) { sendConnectionResult(true); } else { pm.setActivePlayer('Google Cast', player.getCurrentTargetInfo()); }
-            player.lastPlayerData = null; // so that statechange fires
-        });
-        events.on(player._castPlayer, 'playbackstart', (e, data) => {
-            if (!jf.noReinit) { player._castPlayer.initializeCastPlayer(); }
-            events.trigger(player, 'playbackstart', [player.getPlayerStateInternal(data)]);
-        });
-        events.on(player._castPlayer, 'playbackstop', (e, data) => {
-            events.trigger(player, 'playbackstop', [player.getPlayerStateInternal(data)]);
-            const state = player.lastPlayerData.PlayState || {};
-            player.lastPlayerData = { PlayState: { VolumeLevel: state.VolumeLevel || 0.5, IsMuted: state.IsMuted || false } };
-        });
-        events.on(player._castPlayer, 'playbackprogress', (e, data) => { events.trigger(player, 'timeupdate', [player.getPlayerStateInternal(data)]); });
-        await wait(5);
-        return Object.assign(s, {
-            world: c, receiver, player, pm, cast: player._castPlayer,
-            pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
-            // picked, then the episode plays on the Chromecast (its PLAYING sets the cast player up again)
-            playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); await settle(); },
-            disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
-            // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
-            endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
-            identifies: () => c.sent.filter(m => m.command === 'Identify').length,
-            seeks: () => c.sent.filter(m => m.command === 'Seek').map(m => m.options.position),
-            count: fix => appliedCount(s.w, fix),
-            details: fix => appliedDetails(s.w, fix)
-        });
-    };
+    // On the Chromecast world (castWorld, in the shared helpers).
     test('cast-rejoin', async check => {
         const c = await castWorld(['cast-rejoin']);
         await c.pick();
@@ -6470,134 +6686,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ library-flash (#8489)
-    // jellyfin-web's query cache (jellyfinQueries) as the modern library page uses it, LibraryProvider's useQuery
-    // rendering on it (queryHook).
-    // The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
-    // observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
-    // id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages; '<view type> - livetv' at an opts.hash
-    // with collectionType=livetv, Live TV from the menu). The page loads on the home screen (the
-    // view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
-    // there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
-    // has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
-    // that reads them in that render): it asks the cache for that query (getOptimisticResult) and useQuery's effect moves
-    // the observer onto it; then the saved settings (or the defaults) come and it renders again. sort(changes): the
-    // view's settings changed (the sort menu, the pager), saved and rendered. step(fn): fn, then a moment. Each step
-    // starts shows (what each render of a library view showed: the item ids, played ones marked *, or 'spinner') and
-    // fetches ('X SortName', 'X Random page 2', as asked) afresh. The server: the items a..f by name, f..a by date added,
-    // a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
-    // (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
-    // which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
-    // it does at REFRESH_NEEDED (refresh); handlers: those subscribed, in order. opts.jellyfinStatic: a Jellyfin whose
-    // library query has a staleTime 'static' of its own when sorted by Random. opts.saved: view settings saved before
-    // the page loaded. opts.late: the observer mounting before the script finds the query cache (React running its
-    // effects in the task that filled #reactRoot). restore(id, type, settings, ids, ago): an answer saved before the
-    // page loaded (ago ms before now), restored by the persister. cancelled(): the views whose fetch was cancelled (its
-    // signal aborted, as the last observer leaving a fetch aborts it). opts.renamed: a TanStack whose methods the script
-    // doesn't know (jellyfinQueries' renamed); jellyfins: the observer's and the cache's methods as TanStack has them.
-    const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
-    const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
-    const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
-    const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
-    const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
-    const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
-    async function libraryPage(fixes, opts = {}) {
-        let clock = 5000000, shuffles = 0;
-        const handlers = [], shows = [], fetches = [], played = {};
-        const s = await setup(fixes, {
-            hash: opts.hash,
-            react: true,
-            before: win => {
-                win.Date.now = () => clock;
-                win.Events = jellyfinEvents();
-                win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
-                Object.keys(opts.saved || {}).forEach(k => win.localStorage.setItem(k, JSON.stringify(opts.saved[k])));
-            }
-        });
-        const w = s.w, client = jellyfinQueries(w, { renamed: opts.renamed }), core = coreOf.get(client), cancelled = [];
-        const jellyfins = { getOptimisticResult: core.QueryObserver.prototype.getOptimisticResult, build: client.getQueryCache().build };
-        const items = ids => ({ Items: ids.map(i => ({ Id: i, UserData: { ItemId: i, Played: !!played[i], IsFavorite: false } })), TotalRecordCount: 6 });
-        const ask = (id, settings) => {
-            const by = settings.SortBy.join(',');
-            let ids = by === 'DateCreated' ? LIBRARY_ITEMS.slice().reverse() : LIBRARY_ITEMS.slice();
-            if (by === 'Random') {
-                const n = (shuffles++ % 5) + 1;
-                ids = ids.slice(n).concat(ids.slice(0, n));
-            }
-            fetches.push(id + ' ' + by + (settings.StartIndex ? ' page ' + (settings.StartIndex / 100 + 1) : ''));
-            const answer = items(ids);
-            return new Promise(r => setTimeout(() => r(answer), 1));
-        };
-        const storeKey = (id, type) => (type || 'movies') + ' - ' + (/[?&]collectionType=livetv(&|$)/.test(w.location.hash) ? 'livetv' : id);
-        const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
-        const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
-        let settings = read(page.id, page.type), hook = null;
-        const show = r => (r.data === undefined ? 'spinner' : r.data.Items.map(i => i.Id + (i.UserData && i.UserData.Played ? '*' : '')).join(''));
-        const render = next => {
-            settings = next || settings;
-            const id = page.id, type = page.type, these = settings;
-            const queryFn = ({ signal }) => {
-                signal.addEventListener('abort', () => cancelled.push(id + ' ' + these.SortBy.join(',')));
-                return ask(id, these);
-            };
-            const o = { queryKey: viewKey(id, type, these), queryFn, refetchOnWindowFocus: false, enabled: !!type };
-            if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
-            const result = hook.render(o);
-            if (type) { shows.push(show(result)); }
-        };
-        const mount = () => {
-            hook = queryHook(client, () => render());
-            render(settings);
-        };
-        if (opts.late) {
-            mount();
-        }
-        renderReact(w, client);
-        await wait(20);
-        const jellyfin = () => client.invalidateQueries(opts.skipRandom
-            ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
-        handlers.push(jellyfin);
-        w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
-        if (!opts.late) {
-            mount();
-        }
-        await wait(20);
-        const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
-        return Object.assign(s, {
-            client, shows, fetches, step, page, handlers, jellyfins, observer: () => hook.observer(),
-            go: (id = null, type = undefined) => step(() => {
-                const changed = storeKey(id, type) !== storeKey(page.id, page.type);
-                page.id = id;
-                page.type = type;
-                if (changed && !opts.readsAtOnce) { render(settings); }
-                render(read(id, type));
-            }),
-            sort: changes => step(() => {
-                const next = Object.assign({}, settings, changes);
-                w.localStorage.setItem(storeKey(page.id, page.type), JSON.stringify(next));
-                render(next);
-            }),
-            userData: list => {
-                list.forEach(u => { played[u.ItemId] = u.Played; });
-                const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
-                handlers.slice().forEach(h => h(msg));
-            },
-            refresh: () => w.Events.trigger(w.document, 'REFRESH_NEEDED'),
-            restore: (id, type, these, ids, ago) => restoreQueries(client, [{ queryKey: viewKey(id, type, these), state: { data: items(ids), dataUpdatedAt: clock - ago, status: 'success', isInvalidated: false } }]),
-            cached: (id, type, these) => client.getQueryCache().find({ queryKey: viewKey(id, type, these) }),
-            randomQueries: id => client.getQueryCache().findAll({ queryKey: ['User', 'u1', 'Items', id] }).filter(q => q.queryKey[6] && q.queryKey[6].libraryViewSettings.SortBy.includes('Random')),
-            cancelled: () => cancelled,
-            last: () => shows[shows.length - 1],
-            tick: ms => { clock += ms; }
-        });
-    }
-    // A library sorted by date added, left for the home screen and entered again: the first render asks for its items
-    // by name (the home screen's settings), which it showed when first entered.
-    const backToSorted = async p => {
-        await p.go('X', 'movies');
-        await p.sort({ SortBy: ['DateCreated'] });
-        await p.go();
-        await p.go('X', 'movies');
-    };
+    // On the library page (libraryPage, in the shared helpers).
     test('library-flash', async check => {
         const p = await libraryPage(['library-flash']);
         check('0.19 library-flash: the query cache found from the React root; LibraryProvider\'s observer found, its getOptimisticResult hooked, the cache\'s build Jellyfin\'s',
@@ -6680,7 +6769,9 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ random-sort (#8892)
-    // On library-flash's library page (libraryPage, above).
+    // On the library page (libraryPage, in the shared helpers). A query cache of another shape: library-flash's last
+    // test, with both fixes on.
+    const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
     // Each page to library X's movies, sorted by Random there.
     const toRandom = (...pages) => Promise.all(pages.map(async p => {
         await p.go('X', 'movies');
@@ -7053,91 +7144,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ stream-speed (not reported; jellyfin-android #1023 is the app's own player's)
-    // jellyfin-web 12.4's video player (htmlVideoPlayer), for stream-speed's and stream-stop's tests (opts.player: its
-    // parts changed). play(streamInfo) gives its <video> in .videoPlayerContainer a new source, making a new one if a stop
-    // took it away (createMediaElement): the element back at defaultPlaybackRate (the HTML spec's load algorithm; jsdom
-    // doesn't, so play does) and at 0 until the new stream plays. It answers a promise that resolves once the new source
-    // plays, as the element fires playing (playWithPromise), or rejects when it can't (loads: those still waiting, all:
-    // every one). Its position and speed are the element's (none without one). stop pauses, empties the element (a load
-    // waiting on it resolves, as playWithPromise swallows the abort; with hls.js, opts.hls, it never settles; opts.early:
-    // a load still to set its source carries on, on the element taken away), fires 'stopped' (onEndedInternal), and,
-    // destroying, takes the element away.
-    function videoPlayer(s, opts) {
-        const doc = s.doc;
-        const box = () => {
-            const div = doc.body.appendChild(doc.createElement('div'));
-            div.className = 'videoPlayerContainer';
-            div.innerHTML = '<video class="htmlvideoplayer"></video>';
-            return div.querySelector('video');
-        };
-        return Object.assign({
-            id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, sets: [], loads: [], all: [], destroyed: 0, ms: 506000, elem: box(),
-            currentTime() { return this.elem ? this.ms : undefined; },
-            play(streamInfo) {
-                this.elem = this.elem || box();
-                this.elem.playbackRate = this.elem.defaultPlaybackRate;
-                this.ms = 0;
-                this.elem.dispatchEvent(new s.w.Event('loadstart'));
-                const load = { streamInfo, elem: this.elem };
-                load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
-                this.loads.push(load);
-                this.all.push(load);
-                return load.promise;
-            },
-            setPlaybackRate(v) { this.sets.push(Number(v)); if (this.elem) { this.elem.playbackRate = v; } },
-            getPlaybackRate() { return this.elem ? this.elem.playbackRate : null; },
-            stop(destroy) {
-                if (this.elem) {
-                    this.all.forEach(l => { l.playing = false; });
-                    this.loads.filter(l => l.elem === this.elem && !opts.early).forEach(l => {
-                        l.aborted = true;
-                        if (!opts.hls) { l.resolve(); }
-                    });
-                    s.w.Events.trigger(this, 'stopped', [{ src: 'http://srv/Videos/film1/master.m3u8' }]);
-                }
-                if (destroy) { this.destroy(); }
-                return Promise.resolve();
-            },
-            destroy() {
-                this.destroyed++;
-                this.all.forEach(l => { l.playing = false; });
-                if (this.elem) { this.elem.parentNode.remove(); this.elem = null; }
-            }
-        }, opts.player);
-    }
-    // playbackManager announces playbackstart with the video player (the video page then sets the speed its
-    // setPlaybackRate keeps in sessionStorage), and reloads the same item, whatever the cause (a quality, audio or subtitle
-    // change, a seek the stream can't make, the retry after an error), through changeStream: play with
-    // resetSubtitleOffset false, the server asked first. Its changes read the position as stream-position's tests' do, for
-    // the two fixes together.
-    async function speedChanges(fixes, opts = {}) {
-        const s = await setup(fixes, { before: win => {
-            win.Events = jellyfinEvents();
-            if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
-            if (opts.before) { opts.before(win); }
-        } });
-        const player = videoPlayer(s, opts), ownPlay = player.play, video = player.elem;
-        const media = type => video.dispatchEvent(new s.w.Event(type));
-        const pm = fakePm({
-            item: 'film1', reads: [],
-            getCurrentPlayer: () => player,
-            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
-            setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-            setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-            setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
-        });
-        s.w.Events.on(pm, 'playerchange', () => {});
-        video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
-        s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
-        // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
-        const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
-        const plays = async (ok = true) => {
-            const load = player.loads.shift();
-            if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
-            await wait(20);
-        };
-        return Object.assign(s, { pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } });
-    }
+    // On jellyfin-web's video player and its changes (videoPlayer, speedChanges: in the shared helpers).
     test('stream-speed', async check => {
         const t = await speedChanges(['stream-speed']);
         const answer = t.reload();
@@ -9499,7 +9506,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ cast-repair (jellyfin-android #1842, jellyfin-web #35)
-    // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app: picked, then something plays on
+    // castWorld (the shared helpers), in Chrome on a computer unless opts.app: picked, then something plays on
     // it; then Disconnect, and the Chromecast plays on (its progress still reaches Jellyfin's cast player).
     const castDisconnected = async (fixes, opts = {}) => {
         const c = await castWorld(fixes, Object.assign({ app: false }, opts));
