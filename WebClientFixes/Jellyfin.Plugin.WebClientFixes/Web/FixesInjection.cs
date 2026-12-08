@@ -153,6 +153,11 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
         context.Request.Headers.Remove("If-None-Match");
         context.Request.Headers.Remove("If-Modified-Since");
 
+        // A part of the unedited file would be no part of the edited page: the whole page goes out (RFC 9110 lets a
+        // server ignore Range).
+        context.Request.Headers.Remove("Range");
+        context.Request.Headers.Remove("If-Range");
+
         var original = context.Response.Body;
         var buffer = new MemoryStream();
         await using (buffer.ConfigureAwait(false))
@@ -202,8 +207,9 @@ public sealed class FixesInjectionStartupFilter : IStartupFilter
             var headers = context.Response.Headers;
             var etag = EntityTag(edited);
             headers.Remove("Last-Modified");
+            headers.Remove("Accept-Ranges"); // static files' own: the edited page is sent whole
             headers.ETag = etag;
-            if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
+            if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
             {
                 headers.Append("Vary", "Accept-Encoding");
             }

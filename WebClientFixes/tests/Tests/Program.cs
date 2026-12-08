@@ -803,14 +803,26 @@ var (pageApp, pageBase) = await TestHost(
     pages =>
     {
         pages.UseResponseCompression();
+        // The page with a Vary of another header whose name holds "Accept-Encoding".
+        pages.Map("/varied/web/index.html", b => b.Run(async c =>
+        {
+            c.Response.ContentType = "text/html";
+            c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+            await c.Response.WriteAsync(bigPage);
+        }));
         pages.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
         pages.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
     });
 using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false)
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null)
     {
-        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + "/web/");
+        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + path);
+        if (range is not null)
+        {
+            req.Headers.TryAddWithoutValidation("Range", range);
+        }
+
         if (acceptEncoding.Length > 0)
         {
             req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -877,6 +889,10 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Check("0.15 page: another ETag: the page in full", other.Resp.StatusCode == HttpStatusCode.OK && CodingOf(other.Resp) == "br" && Unbrotli(other.Raw) == edited && TagOf(other.Resp) == etag && hasTag, other.Resp.StatusCode.ToString());
     var wrapped = await Load("gzip, deflate, br", etag, outer: true);
     Check("0.15 page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides what the device gets)", wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag, $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
+    var varied = await Load(string.Empty, path: "/varied/web/index.html");
+    Check("page: Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it", varied.Resp.StatusCode == HttpStatusCode.OK && varied.Resp.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"), string.Join(",", varied.Resp.Headers.Vary));
+    var ranged = await Load(string.Empty, range: "bytes=0-99");
+    Check("page: a Range request gets the whole edited page (200), not part of the unedited file, and no Accept-Ranges", ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && TagOf(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && hasTag, $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {string.Join(",", ranged.Resp.Headers.AcceptRanges)}");
 }
 
 await pageApp.StopAsync();
