@@ -622,8 +622,15 @@
         if (!xhrOpenFns) {
             var fns = xhrOpenFns = [];
             beforeMethod(proto, 'open', function (self, args) {
-                // as open() itself turns them into strings (one that can't be fails there the same way)
-                var m = String(args[0]).toUpperCase(), u = String(args[1]);
+                // as open() itself turns them into strings; one that can't be fails there the same way, the caller's
+                // error and not a hook's, so it isn't listed
+                var m, u;
+                try {
+                    m = String(args[0]).toUpperCase();
+                    u = String(args[1]);
+                } catch (e) {
+                    return;
+                }
                 callEach(fns, [self, m, u], 'a request');
             });
         }

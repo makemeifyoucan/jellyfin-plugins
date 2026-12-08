@@ -1076,7 +1076,11 @@ async function speedChanges(fixes, opts = {}) {
         const requestLines = said.filter(text => text.includes('could not hook a request'));
         const everyFailed = everyCall.w.__webClientFixes.failed;
         check('start-up check: a hook failing at every call is listed and logged once, and another failure after it still listed', everyFailed.filter(text => text.startsWith('could not hook a request')).length === 1 && requestLines.length === 1
-            && everyFailed.includes('could not hook window.Events: no events'), everyFailed.length + ' listed, ' + requestLines.length + ' logged: ' + everyFailed.join(' | '));
+            && everyFailed.includes('could not hook window.Events: no events'), everyFailed.length + ' listed, ' + requestLines.length + ' logged: ' + everyFailed.join(' | '));        // A request opened with a method that can't be turned into text: open() fails, the caller's error, not listed.
+        const badOpen = await setup(['dashboard-pages']);
+        const badThrew = throws(() => new badOpen.w.XMLHttpRequest().open({ toString() { throw new Error('bad method'); } }, 'http://srv/web/x'));
+        check('start-up check: a request opened with a method that can\'t be read: open() fails as it would, nothing listed', badThrew && badOpen.w.__webClientFixes.failed.length === 0, badThrew + ' ' + badOpen.w.__webClientFixes.failed.join(' | '));
+
         const initErrors = failed => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
