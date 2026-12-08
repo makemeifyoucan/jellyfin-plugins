@@ -321,10 +321,11 @@
 
             q('sciRefresh').addEventListener('click', refresh);
 
-            // The page script's dialog when it is loaded (it is, unless both of its switches are off).
+            // The page script's dialog when it is loaded (it is, unless both of its switches are off), and when it opens
+            // (false: it couldn't).
             q('sciRestart').addEventListener('click', function () {
-                if (window.ServerControlInterface && window.ServerControlInterface.openRestartDialog) {
-                    window.ServerControlInterface.openRestartDialog();
+                if (window.ServerControlInterface && window.ServerControlInterface.openRestartDialog &&
+                    window.ServerControlInterface.openRestartDialog() !== false) {
                     return;
                 }
                 if (window.confirm('Restart Jellyfin now?')) {

@@ -336,10 +336,13 @@
                 cancel: function () {
                     // abort() on a request never sent fires nothing (XHR spec, abort() step 2), so the page's code
                     // (axios rejects from onabort) would wait for ever: it hears the abort and loadend a sent one gives.
-                    xhr.abort();
-                    ['abort', 'loadend'].forEach(function (type) {
-                        xhr.dispatchEvent(typeof ProgressEvent === 'function' ? new ProgressEvent(type) : new Event(type));
-                    });
+                    try {
+                        xhr.abort();
+                    } finally {
+                        ['abort', 'loadend'].forEach(function (type) {
+                            xhr.dispatchEvent(typeof ProgressEvent === 'function' ? new ProgressEvent(type) : new Event(type));
+                        });
+                    }
                 }
             })) {
                 return undefined;
@@ -458,9 +461,7 @@
         if (!button || !button.querySelector('svg[data-testid="RestartAltIcon"]')) {
             return;
         }
-        try {
-            openDialog(null);
-        } catch (err) {
+        if (!tryOpenDialog()) {
             return; // the dialog couldn't open: Jellyfin's own confirm takes the click
         }
         e.preventDefault();
@@ -1076,7 +1077,7 @@
                 b.disabled = false;
             });
         } else if (what === 'planNow') {
-            openDialog(null, 'now');
+            tryOpenDialog('now');
         } else if (what === 'maintOff') {
             b.disabled = true;
             api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
@@ -1239,7 +1240,7 @@
             (OPT.card ? '<label class="sciCheck"><input type="checkbox" data-part="notify"' + (notify ? ' checked' : '') + '>' +
                 '<span>Tell me when it\'s back, with a notification and a sound, if this tab is in the background</span></label>' : '') +
             '<p class="sciError" data-part="error" hidden></p>' +
-            '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel">Cancel</button>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel" data-part="cancel">Cancel</button>' +
             '<button type="button" class="sciButton sciPrimary" data-act="go" data-part="go">Restart now</button></div></div>';
     }
 
@@ -1276,6 +1277,7 @@
         d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
         var go = d.part.go;
         go.disabled = !d.mode || d.busy;
+        d.part.cancel.disabled = !!d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
                 : d.mode === 'idle' ? 'Restart when nobody is watching'
@@ -1338,6 +1340,28 @@
         }
     }
 
+    // Opens the dialog for a caller with no request of Jellyfin's held, or says it couldn't.
+    function tryOpenDialog(mode) {
+        try {
+            openDialog(null, mode);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // Jellyfin's own request held for the dialog, cancelled once, whatever answers later. Its cancel failing (the
+    // page's own abort throwing) stops nothing here: the request isn't sent either way.
+    function cancelHeld(d) {
+        var held = d.held;
+        d.held = null;
+        if (held) {
+            try {
+                held.cancel();
+            } catch (e) { /* see above */ }
+        }
+    }
+
     function closeDialog(cancelled) {
         if (!dialog) {
             return;
@@ -1346,10 +1370,8 @@
         dialog = null;
         d.root.remove();
         document.removeEventListener('keydown', d.onKey, true);
-        if (cancelled && d.held) {
-            var held = d.held;
-            d.held = null; // cancelled once, whatever answers later
-            held.cancel();
+        if (cancelled) {
+            cancelHeld(d);
         }
         if (d.returnFocus && d.returnFocus.focus) {
             d.returnFocus.focus();
@@ -1361,7 +1383,9 @@
         if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
-            closeDialog(true);
+            if (!d.busy) {
+                closeDialog(true);
+            }
         } else if (e.key === 'Tab') {
             var f = [].slice.call(d.root.querySelectorAll('button,input,textarea,[role=radio][tabindex="0"]')).filter(function (x) { return !x.disabled && x.offsetParent !== null; });
             if (f.length) {
@@ -1377,15 +1401,21 @@
         }
     }
 
+    // While the dialog's own request is on its way, it can't be closed: the server makes the plan either way, so its
+    // answer is shown (or its failure, which makes it closable again).
     function onDialogClick(d, e) {
         if (e.target === d.root) {
-            closeDialog(true);
+            if (!d.busy) {
+                closeDialog(true);
+            }
             return;
         }
         var act = e.target.closest('[data-act]');
         if (act) {
             if (act.getAttribute('data-act') === 'cancel') {
-                closeDialog(true);
+                if (!d.busy) {
+                    closeDialog(true);
+                }
             } else {
                 sendDialog(d);
             }
@@ -1454,9 +1484,7 @@
             if (dialog === d) {
                 closeDialog(false); // not a newer dialog, opened after this one was closed
             }
-            if (d.held) {
-                d.held.cancel(); // scheduled instead: Jellyfin's own request doesn't go
-            }
+            cancelHeld(d); // scheduled instead: Jellyfin's own request doesn't go
             if (mode === 'now') {
                 follow('restart');
             } else {
@@ -1610,7 +1638,7 @@
 
     window.ServerControlInterface = {
         openRestartDialog: function (mode) {
-            openDialog(null, mode);
+            return tryOpenDialog(mode); // false: it couldn't open (the settings page then asks as Jellyfin does)
         },
         refresh: loadStatus,
         options: OPT,

@@ -50,7 +50,8 @@ const unexpectedChanges = [];
 
 // Every property of window, document, history, navigator, console and JSON, of the prototypes the page's scripts share,
 // and of jellyfin-web's ApiClient, as its descriptor (a value, a getter, a setter or a flag changed, a property added or
-// removed: each shows). window's properties named after the page's elements (jsdom's named properties) are left out.
+// removed: each shows). jsdom's named properties (a getter on window for each element id, giving that element) are left
+// out; a value set under an element's id still shows.
 const surfacesBefore = new WeakMap();
 function surfacesOf(w) {
     const surfaces = {
@@ -67,8 +68,10 @@ function surfacesOf(w) {
     const all = new Map();
     for (const [name, obj] of Object.entries(surfaces)) {
         for (const key of Object.getOwnPropertyNames(obj)) {
-            if (obj !== w || !w.document || !w.document.getElementById(key)) {
-                all.set(name + '.' + key, Object.getOwnPropertyDescriptor(obj, key));
+            const desc = Object.getOwnPropertyDescriptor(obj, key);
+            const named = obj === w && desc.get && w.document && w.document.getElementById(key);
+            if (!named || desc.get.call(w) !== named) {
+                all.set(name + '.' + key, desc);
             }
         }
     }
@@ -174,20 +177,20 @@ async function open(opts = {}) {
                 if (/\/ServerControlInterface\/Restart/.test(url) && method === 'POST') {
                     const body = JSON.parse(init.body);
                     server.lastBody = body;
-                    if (server.restartStatus) {
-                        return respond(server.restartStatus, {});
-                    }
-                    if (server.restartDelay) {
-                        const delay = server.restartDelay;
-                        server.restartDelay = 0;
-                        return new Promise(r => setTimeout(r, delay)).then(() => serverFetch(input, init));
-                    }
-                    if (body.Mode === 'now') {
-                        server.restartRequests++;
-                        return respond(204, null);
-                    }
-                    server.plan = { Mode: body.Mode, AtUtc: body.Mode === 'idle' ? null : new Date(Date.now() + 5 * 60000).toISOString(), By: 'admin' };
-                    return respond(200, server.plan);
+                    const answer = () => {
+                        if (server.restartStatus) {
+                            return respond(server.restartStatus, {});
+                        }
+                        if (body.Mode === 'now') {
+                            server.restartRequests++;
+                            return respond(204, null);
+                        }
+                        server.plan = { Mode: body.Mode, AtUtc: body.Mode === 'idle' ? null : new Date(Date.now() + 5 * 60000).toISOString(), By: 'admin' };
+                        return respond(200, server.plan);
+                    };
+                    const delay = server.restartDelay;
+                    server.restartDelay = 0;
+                    return delay ? wait(delay).then(answer) : answer();
                 }
                 if (/\/ServerControlInterface\/Restart/.test(url) && method === 'DELETE') {
                     server.plan = null;
@@ -386,6 +389,7 @@ async function restartThrough(t, opts = {}) {
         await until(() => t.server.lastBody);
         const atTime = new Date(t.server.lastBody.At);
         check('at: sends a time in the next 24 hours', t.server.lastBody.Mode === 'at' && atTime > Date.now() && atTime - Date.now() <= 24 * 3600 * 1000 && t.server.lastBody.Message === 'Back soon.', JSON.stringify(t.server.lastBody));
+        await until(() => !t.dialog()); // answered
         t.w.ServerControlInterface.openRestartDialog();
         t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         check('keyboard: Escape closes', !t.dialog());
@@ -479,8 +483,12 @@ async function restartThrough(t, opts = {}) {
         const second = new t.w.XMLHttpRequest();
         second.open('POST', 'http://srv/System/Restart');
         second.abort = () => { throw new Error('broken'); };
+        const heardSecond = [];
+        second.onabort = () => heardSecond.push('abort');
+        second.addEventListener('loadend', () => heardSecond.push('loadend'));
         second.send();
         check('wraps: a request the holder cancelled isn\'t sent when the cancel fails', !t.xhrSent.includes(second) && !!t.dialog());
+        check('xhr: ...and its caller still hears it end, aborted', heardSecond.join() === 'abort,loadend', heardSecond.join());
         await shut(t);
     }
     {
@@ -528,6 +536,93 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // While the dialog's own request is on its way, Cancel, Escape and the backdrop wait for its answer (the server
+        // makes the plan either way), which closes the dialog and shows the plan.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        server.restartDelay = 150;
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        const cancelOff = t.dialog().querySelector('[data-act="cancel"]').disabled;
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const escaped = !t.dialog();
+        if (!escaped) {
+            t.click(t.doc.querySelector('.sciBackdrop'));
+        }
+        if (t.dialog()) {
+            t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        }
+        check('dialog: while its request is on its way, Cancel (greyed), Escape and the backdrop leave it open', !escaped && !!t.dialog() && cancelOff, 'closed by Escape: ' + escaped);
+        await until(() => !t.dialog() && t.card() && /Restart scheduled/.test(t.card().textContent));
+        check('dialog: ...and the answer closes it and shows the plan', !t.dialog() && !!t.card() && /Restart scheduled/.test(t.card().textContent), t.card() && t.card().textContent);
+        check('fake server: the delayed request is recorded once', server.requests.filter(r => r.method === 'POST' && /ServerControlInterface\/Restart/.test(r.url)).length === 1);
+        await shut(t);
+    }
+    {
+        // A held request whose own abort throws: the restart the server announces is still followed.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { throw new Error('broken'); };
+        xhr.send();
+        new t.w.WebSocket('ws://srv/socket?api_key=tok').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await until(() => t.card());
+        check('dialog: a held request whose cancel fails doesn\'t stop following the restart', !t.dialog() && !!t.card() && /restarting/i.test(t.card().textContent) && t.errors.length === 0,
+            (t.card() && t.card().textContent) + ' ' + t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // ...nor showing the plan the dialog made in its place.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { throw new Error('broken'); };
+        xhr.send();
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent));
+        check('dialog: a held request whose cancel fails doesn\'t stop the plan made in its place being shown', !t.dialog() && !!t.card() && /Restart scheduled/.test(t.card().textContent) && !t.xhrSent.includes(xhr),
+            t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // The dialog failing to open, from the settings page's opener and from the card's Restart now…: no error, and
+        // the settings page hears it didn't open (it then asks as Jellyfin does).
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="planNow"]'));
+        t.doc.addEventListener = function () { throw new Error('broken'); };
+        let opened, threw = false;
+        try {
+            opened = t.w.ServerControlInterface.openRestartDialog();
+        } catch (e) {
+            threw = true;
+        }
+        t.click(t.card().querySelector('[data-sci="planNow"]'));
+        delete t.doc.addEventListener;
+        check('dialog: one that fails to open says so to the settings page, and the card\'s Restart now… throws nothing', !threw && opened === false && !t.dialog() && t.errors.length === 0,
+            threw + ' ' + opened + ' ' + t.errors.join(' | '));
+        check('dialog: ...and one that opens says so', t.w.ServerControlInterface.openRestartDialog() === true && !!t.dialog());
+        await shut(t);
+    }
+    {
+        // The wrap guard itself: a value the script would set on window under an element's id shows.
+        const t = await open();
+        const el = t.doc.createElement('p');
+        el.id = 'sciProbe';
+        t.doc.body.appendChild(el);
+        const unset = !changedSince(t.w).includes('window.sciProbe');
+        t.w.eval('window.sciProbe = document.getElementById("sciProbe")');
+        const shows = changedSince(t.w).includes('window.sciProbe');
+        delete t.w.sciProbe;
+        el.remove();
+        check('guard: an element\'s own id isn\'t a change, a value set under it is', unset && shows, unset + ' ' + shows);
+        await shut(t);
+    }
+    {
         // A restart answered with no status (another script's fetch wrapper) isn't a success, and isn't followed.
         const server = makeServer();
         server.restartAnswer = undefined;
@@ -538,8 +633,8 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // The dialog's own request still on its way when Escape closes it, and a held request opens a new dialog: the
-        // answer leaves the new one open, its request still held.
+        // The dialog's own request still on its way when the server's restart closes it, and a held request opens a new
+        // dialog: the answer leaves the new one open, its request still held.
         const server = makeServer();
         const t = await open({ server });
         t.w.ServerControlInterface.openRestartDialog();
@@ -547,7 +642,8 @@ async function restartThrough(t, opts = {}) {
         server.restartDelay = 150;
         t.click(t.dialog().querySelector('[data-mode="idle"]'));
         t.click(t.dialog().querySelector('[data-act="go"]'));
-        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        // The server says it is restarting: the one thing that closes a dialog whose request is on its way.
+        new t.w.WebSocket('ws://srv/socket?api_key=tok').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
         const xhr = new t.w.XMLHttpRequest();
         xhr.open('POST', 'http://srv/System/Restart');
         xhr.abort = () => { xhr.aborted = true; };
@@ -558,7 +654,8 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // A held request whose dialog is closed while its plan is on its way is cancelled once, not again by the answer.
+        // A held request whose dialog is closed (by the server's restart) while its plan is on its way is cancelled once,
+        // not again by the answer.
         const server = makeServer();
         const t = await open({ server });
         const xhr = new t.w.XMLHttpRequest();
@@ -569,7 +666,8 @@ async function restartThrough(t, opts = {}) {
         server.restartDelay = 150;
         t.click(t.dialog().querySelector('[data-mode="idle"]'));
         t.click(t.dialog().querySelector('[data-act="go"]'));
-        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        // The server says it is restarting: the one thing that closes a dialog whose request is on its way.
+        new t.w.WebSocket('ws://srv/socket?api_key=tok').dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
         await until(() => server.plan);
         await wait(50);
         check('dialog: a held request is cancelled once, though the plan sent answers after the dialog closed', heard.join() === 'abort' && t.xhrSent.length === 0, heard.join());

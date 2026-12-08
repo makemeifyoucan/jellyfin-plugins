@@ -51,9 +51,9 @@ async function open(status, opts = {}) {
         ajax: o => { shown.ajax.push(o); return Promise.resolve(); }
     };
     if (opts.withScript) {
-        w.ServerControlInterface = { openRestartDialog: () => { shown.opened++; } };
+        w.ServerControlInterface = { openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; } };
     }
-    w.confirm = () => false;
+    w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return false; };
     const errors = [];
     w.addEventListener('error', e => errors.push(e.message));
     w.onunhandledrejection = e => errors.push(String(e.reason));
@@ -90,7 +90,7 @@ async function open(status, opts = {}) {
         check('history: each value cell names its column (shown on phones)', [...rows[0].querySelectorAll('.sciLabel')].map(l => l.textContent).join() === 'Took,How,Asked by,Plugins');
         check('history: empty cells marked, so phones hide them', rows[1].cells[3].classList.contains('sciEmpty') && !rows[0].cells[3].classList.contains('sciEmpty'));
         doc.querySelector('#sciRestart').click();
-        check('Restart… opens the page script\'s dialog', shown.opened === 1);
+        check('Restart… opens the page script\'s dialog', shown.opened === 1 && !shown.asked);
         doc.querySelector('#sciCancel').click();
         await wait(20);
         check('Cancel restart: DELETE on the server', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart$/.test(shown.ajax[0].url));
@@ -113,7 +113,13 @@ async function open(status, opts = {}) {
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
         check('save: values kept in range and trimmed', shown.updated.CountdownMinutes === 1440 && shown.updated.ShowRestartCard === true && shown.updated.ViewerMessage === 'Hello', JSON.stringify(shown.updated));
         doc.querySelector('#sciRestart').click();
-        check('Restart… without the page script: asks first (declined: nothing sent)', shown.ajax.length === 0);
+        check('Restart… without the page script: asks first (declined: nothing sent)', shown.ajax.length === 0 && shown.asked === 1);
+    }
+    {
+        // The page script's dialog failing to open: the page asks as it would without it.
+        const { doc, shown, errors } = await open({ History: [], Plan: null }, { withScript: true, dialogFails: true });
+        doc.querySelector('#sciRestart').click();
+        check('Restart… when the page script\'s dialog can\'t open: asks first (declined: nothing sent)', shown.opened === 1 && shown.asked === 1 && shown.ajax.length === 0 && errors.length === 0);
     }
     {
         // Odd answers: missing lists, wrong types, names with markup.
