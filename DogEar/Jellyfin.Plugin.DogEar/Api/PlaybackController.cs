@@ -1,11 +1,8 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
-using MediaBrowser.Common.Api;
-using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Http;
