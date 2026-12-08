@@ -1420,6 +1420,37 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... back from the browser's cache after its pagehide, a visibilitychange before pageshow, after
+    // it, or none (shown again with none; frozen while shown, never hidden): caught up once, at whichever comes first,
+    // with one 1 s timer
+    for (const order of ['visibilitychange, pageshow', 'pageshow, visibilitychange', 'pageshow alone', 'never hidden']) {
+        const live = new Set(); // the 1 s timers running
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, setInterval = win.setInterval, clearInterval = win.clearInterval;
+            win.setInterval = (fn, ms, ...rest) => { const id = setInterval(fn, ms, ...rest); if (ms === 1000) { live.add(id); } return id; };
+            win.clearInterval = id => { live.delete(id); return clearInterval(id); };
+        } });
+        await wait(1100);
+        w.dispatchEvent(new w.PageTransitionEvent('pagehide', { persisted: true })); // into the browser's cache
+        if (order !== 'never hidden') {
+            setHidden(doc, true);
+        }
+        const pageshow = () => w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        const steps = {
+            'visibilitychange, pageshow': [() => setHidden(doc, false), pageshow],
+            'pageshow, visibilitychange': [() => setHidden(doc, false, true), pageshow, () => doc.dispatchEvent(new w.Event('visibilitychange'))],
+            'pageshow alone': [() => setHidden(doc, false, true), pageshow],
+            'never hidden': [pageshow]
+        }[order];
+        // A catch-up looks at the Favorites tab at once (the timer's run, the page's checks): the count after each step
+        const favorites = favoritesLookups(doc);
+        const counts = steps.map(step => { step(); return favorites(); });
+        const first = counts.find(n => n > 0), all = counts[counts.length - 1];
+        check(`back from the browser's cache (${order}): caught up once, with one 1 s timer`, first > 0 && all === first && live.size === 1,
+            { counts, timers: live.size });
+        w.close();
+    }
+
     // ---------------- ... nor do DOM changes on a hidden page (Jellyfin's bar redrawn each 700 ms while a book plays, its
     // home rebuilt): the page's checks wait until it shows, then run at once (the home rows back in place)
     {

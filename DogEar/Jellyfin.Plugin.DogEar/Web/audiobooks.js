@@ -6820,9 +6820,10 @@
         });
 
         document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('pagehide', function () { caughtUp = false; });
         window.addEventListener('pageshow', function (e) {
-            if (e.persisted) {
-                clearInterval(secondTimer); // back from the browser's cache: caught up, with or without a visibilitychange
+            if (e.persisted && !caughtUp) {
+                clearInterval(secondTimer); // still set on a page frozen while shown (no visibilitychange either way)
                 secondTimer = null;
                 onVisibility();
             }
@@ -6853,8 +6854,11 @@
 
     // The 1 s timer runs only while the page shows (root CLAUDE.md, "Scripts every device loads"). As the page shows
     // again, what it and the page's checks would have done while hidden is done at once: the settings asked for, the
-    // hooks, a look at the player, the device controlled from here, the page's buttons and rows.
+    // hooks, a look at the player, the device controlled from here, the page's buttons and rows. Back from the
+    // browser's cache (pageshow, persisted) that is done once: a visibilitychange can come before pageshow, after it,
+    // or not at all (a page frozen while shown), and whichever of them comes first catches up.
     var secondTimer = null, pageWatcher = null; // pageWatcher: boot's, which watches the page while it shows
+    var caughtUp = false; // shown again since the last pagehide (which comes before every stay in the browser's cache)
     function onVisibility() {
         if (document.hidden) {
             clearInterval(secondTimer);
@@ -6865,6 +6869,7 @@
         if (secondTimer) {
             return;
         }
+        caughtUp = true;
         secondTimer = setInterval(eachSecond, 1000);
         pageWatcher.observe(document.body, { childList: true, subtree: true });
         if (cfg && remote) {
