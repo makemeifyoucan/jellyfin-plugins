@@ -57,6 +57,7 @@ step 2), so a release is seen working beside the others.
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
 ```
@@ -65,7 +66,10 @@ JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page 
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
 names (only the plugins `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others); it lists the plugins that loaded.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
-error. Device behaviour (the Android app, TVs) still needs real devices.
+error. `live-start.js` times a device script's start (compile and run, from a Chromium trace with the CPU slowed 4
+times) over first visits and reloads, as a browser and with `--android` as the app, and fails when a median passes its
+budget in ms: the start-up check of every device script over 2,000 lines (`CLAUDE.md`, *Scripts every device loads*).
+Device behaviour (the Android app, TVs) still needs real devices.
 
 ## Releasing
 

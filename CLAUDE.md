@@ -169,7 +169,8 @@ every phone, TV, browser and app that opens Jellyfin, whether or not anyone uses
   off or the page isn't its own, and reads no layout (`getBoundingClientRect`, `offsetParent`, `getComputedStyle`)
   before that; a timer that runs all the time does nothing while the page is hidden.
 - A device script over 500 lines also has budgets a test enforces: its size as devices get it (compressed), which every
-  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live. A
+  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live with
+  the plugin alone (`tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> --android`). A
   smaller script (Home Load Probe's) needs no budgets. Raise a budget, or add a wrap to the list, only on purpose, and
   say why in the commit.
 
