@@ -297,6 +297,26 @@ async function open(answers, opts = {}) {
         close();
     }
     {
+        // A conversion Jellyfin says little about: what is known is named, the rest is "converted" or left out.
+        const sparse = {
+            Load: {}, Playing: 2, Transcoding: 2,
+            Sessions: [
+                { Id: 'b1', User: 'Sam', Device: 'TV', CanControl: true, LastActivityUtc: iso(Date.now()),
+                    Playing: { Title: 'A Film', How: 'Transcode', VideoDirect: false, AudioDirect: true, FromVideoCodec: 'hevc', Hardware: 'vaapi' } },
+                { Id: 'b2', User: 'Kim', Device: 'Phone', CanControl: true, LastActivityUtc: iso(Date.now()),
+                    Playing: { Title: 'Another', How: 'Transcode', VideoDirect: false, AudioDirect: false } }
+            ]
+        };
+        const { doc, errors, close } = await open(sparse);
+        const rows = doc.querySelectorAll('#sciPlaying tbody tr');
+        const film = rows[0] ? rows[0].textContent : '', other = rows[1] ? rows[1].textContent : '';
+        check('sparse: the video from what it was to "converted", the audio kept with nothing to name, the hardware',
+            /Video HEVC → converted/.test(film) && /Audio kept(?! \()/.test(film) && /by VAAPI/.test(film), film);
+        check('sparse: nothing known of either part names neither', /Converting/.test(other) && !/Video|Audio/.test(other), other);
+        check('sparse: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
         const { doc, errors, shown, close } = await open({ Sessions: [] });
         check('empty: nobody playing, faded', /Nobody is playing anything/.test(doc.querySelector('#sciPlaying .sciNothing').textContent) && /Nobody else/.test(doc.querySelector('#sciIdle').textContent));
         check('empty: tiles faded, no errors', doc.querySelectorAll('#sciLoad .sciNothing').length === 5 && errors.length === 0 && shown.loading === 0, errors.join(' | '));
