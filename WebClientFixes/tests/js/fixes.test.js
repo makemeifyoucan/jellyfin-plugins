@@ -7,6 +7,8 @@
 // Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once.
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
+// The shared helpers and fixtures, then set-up, the reports, and a section per fix in fixes.js's order (its header maps
+// them; a set-up check holds this file to it).
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -1016,6 +1018,15 @@ async function speedChanges(fixes, opts = {}) {
         const names = [...SCRIPT.matchAll(/^ {4}(?:function (\w+)|var (\w+)\b)/gm)].map(m => m[1] || m[2]);
         const twice = names.filter((n, i) => names.indexOf(n) !== i);
         check('scope: no function or variable declared twice in the script\'s scope', names.length > 100 && !twice.length, twice.join());
+    });
+    test('set-up', async check => {
+        // This file follows fixes.js, a section per fix in the same order (two fixes that landed the same day once put
+        // early-tracks' tests ahead of next-stop's): the order of the repository's fixes.js (its FIXES['<id>'] = lines),
+        // whichever copy WCF_SCRIPT tests.
+        const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
+        const order = [...code.matchAll(/\bFIXES\['([a-z-]+)'\] = /g)].map(m => m[1]);
+        const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
+        check('tests: each fix\'s blocks together, its section in fixes.js\'s order', order.length > 40 && new Set(groups).size === groups.length && groups.filter(g => order.includes(g)).join() === order.join(), groups.join());
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)

@@ -555,11 +555,11 @@ server restart, an app's start counts from its next start (the app signs in just
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
-   - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
-     there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
-     and watching (`w=`) leaves Jellyfin's code alone until the bug shows. Where jellyfin-web's own library can run
-     there, the tests use it rather than a fake: its query cache is TanStack Query's query-core, the version 12.4 ships
-     and master's (`jellyfinQueries`)
+   - in `tests/js/fixes.test.js`, in a section of its own where `fixes.js` has the fix (a check holds the order), a fake
+     reproducing the bug: the fix repairs it, does nothing when the bug isn't there, and does nothing when switched off;
+     checking (`c=`) reports `clean` and `bug` only in the right situation, and watching (`w=`) leaves Jellyfin's code
+     alone until the bug shows. Where jellyfin-web's own library can run there, the tests use it rather than a fake: its
+     query cache is TanStack Query's query-core, the version 12.4 ships and master's (`jellyfinQueries`)
    - in `tests/Tests/Program.cs`, the new id in `AllIds`, in catalogue order; its tests then check that the switch,
      `fixes.js` and the settings page each have it, in the same order, and that its row's `data-fix` sits beside its own
      switch (a fix that works on the server alone goes in
