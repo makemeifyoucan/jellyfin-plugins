@@ -73,11 +73,13 @@ function parseArgs(argv) {
 }
 
 // The script's evaluation in a Chromium trace (devtools.timeline): its EvaluateScript event's length in ms, or null.
+// Throws when the part names more than one script (its query left out): the time would be whichever came first.
 function evaluationMs(trace, scriptPart) {
-    const events = JSON.parse(trace.toString('utf8')).traceEvents || [];
-    const event = events.find(e => e.name === 'EvaluateScript' && String(e.args?.data?.url ?? '').includes(scriptPart) &&
-        typeof e.dur === 'number');
-    return event ? event.dur / 1000 : null;
+    const events = (JSON.parse(trace.toString('utf8')).traceEvents || []).filter(e => e.name === 'EvaluateScript' &&
+        String(e.args?.data?.url ?? '').includes(scriptPart) && typeof e.dur === 'number');
+    const scripts = [...new Set(events.map(e => e.args.data.url.split('?')[0]))];
+    if (scripts.length > 1) throw new Error(`--script ${scriptPart} matches more than one script: ${scripts.join(', ')}`);
+    return events.length ? events[0].dur / 1000 : null;
 }
 
 function median(list) {

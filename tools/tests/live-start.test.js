@@ -47,6 +47,11 @@ const evaluate = (url, dur) => ({ name: 'EvaluateScript', ph: 'X', dur, args: { 
     check('an event without a length: not counted',
         evaluationMs(trace([{ name: 'EvaluateScript', args: { data: { url: 'x/fixes.js' } } }]), 'fixes.js') === null);
     check('a trace without events: null', evaluationMs(Buffer.from('{}'), 'fixes.js') === null);
+    const two = trace([evaluate('http://srv/Audiobooks/Client/player.js?v=1', 3000), evaluate('http://srv/Audiobooks/Client/audiobooks.js?v=1', 9000)]);
+    check('a part that names two scripts: refused, with both', throws(() => evaluationMs(two, 'Audiobooks/Client/'),
+        /--script Audiobooks\/Client\/ matches more than one script: .*player\.js.*audiobooks\.js/));
+    const versions = trace([evaluate('http://srv/x/fixes.js?v=1', 4000), evaluate('http://srv/x/fixes.js?v=2', 5000)]);
+    check('the same script with another query: still one script', evaluationMs(versions, 'x/fixes.js') === 4);
 }
 
 // Medians and the verdict
