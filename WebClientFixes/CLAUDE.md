@@ -14,8 +14,10 @@ Web Client Fixes' own parts.
   happened; when it can't tell, it says nothing. A check that would mistake a Jellyfin fix for the bug is retired by
   hand (`FixedIn`).
 - **Its wrappers** of a method go through `chainMethod` (or `beforeMethod`, `afterMethod` and `onPlay`, which use it),
-  so a method is wrapped once however many fixes step into it; every wrapper goes through `keepMarks`, which keeps
-  another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
+  so a method is wrapped once however many fixes step into it; a few older wrappers of a method only one fix steps into
+  go straight through `keepMarks`, and move onto `chainMethod` when a second fix steps in. Every wrapper goes through
+  `keepMarks`, which keeps another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for
+  the wrapper guard (below).
 - **Tests on the old code:** save the old script with `git show
   HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
@@ -42,9 +44,10 @@ then Brotli), to the nearest KB: the server tests print it on every build.
 ## The guards
 
 The script's size (the server tests: 60 KB with Brotli), its start-up time (`tools/live-start.js`, in a real Jellyfin)
-and its wraps, each function once (the browser tests); README *Build and test* has the details. When one fails, make the
-change cheaper first. Raise a budget, or add a wrap to the recorded list, only on purpose, and say why in the commit.
-These are the root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes.js`.
+and its wraps, each function once and the fixes in each counted (the browser tests); README *Build and test* has the
+details. When one fails, make the change cheaper first. Raise a budget, or add a wrap (or a fix in one) to the recorded
+list, only on purpose, and say why in the commit. These are the root `CLAUDE.md`'s *Scripts every device loads* budgets
+for `fixes.js`.
 
 ## Review levels
 

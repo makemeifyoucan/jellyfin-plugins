@@ -456,16 +456,19 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     test('set-up', async check => {
         // The wrapper guard. A function the script wraps is wrapped once, however many fixes step into it (through the
         // shared hooks: chainMethod, and beforeMethod, afterMethod and onPlay on it, onTrigger, wrapFetch, onXhrOpen),
-        // and the script's wraps are listed here: a new one changes the list, and is added to it on purpose. Every fix
-        // on, in the Android app, in Chrome on a computer and in Jellyfin Desktop (each has fixes of its own),
-        // playbackManager found and a video player started; not listed: what a fix wraps on the query cache as it
-        // comes, or on a player only at a reload or a move. The count is of the script's wrappers stacked together: one
-        // put on another script's wrapper counts from 1 (the count isn't a mark, so that wrapper doesn't carry it).
+        // and the script's wraps are listed here with the fixes each call runs through (a chain's links; 1 for a
+        // wrapper with its own table of handlers): a new wrap, or a fix joining one, changes the list, and is added to
+        // it on purpose. A function jellyfin-web calls often runs through one fix at most. Every fix on, in the Android
+        // app, in Chrome on a computer and in Jellyfin Desktop (each has fixes of its own), playbackManager found and a
+        // video player started; not listed: what a fix wraps on objects that come later (the query cache, the SDK, the
+        // cast and audio players, a plugin), or on a player only at a reload or a move. The count of wraps is of the
+        // script's wrappers stacked together: one put on another script's wrapper counts from 1 (the count isn't a
+        // mark, so that wrapper doesn't carry it).
         const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
         const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
             const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
-            return [label + '.' + name, (typeof f === 'function' && f.__wcfWraps) || 0];
-        }).filter(([, n]) => n);
+            return typeof f === 'function' && f.__wcfWraps ? [label + '.' + name, f.__wcfWraps, f.__wcfChain ? f.__wcfChain.links : 1] : null;
+        }).filter(Boolean);
         // The page's own properties and every interface's prototype, then jellyfin-web's objects.
         const prototypes = w => Object.getOwnPropertyNames(w).map(name => {
             const d = Object.getOwnPropertyDescriptor(w, name);
@@ -504,21 +507,24 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             events.trigger(pm, 'playbackstart', [video]);
             await wait(20);
             return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell], ['player', video]])
-                .flatMap(([label, obj]) => wrapsOf(label, obj)).map(([name, n]) => name + ':' + n).join();
+                .flatMap(([label, obj]) => wrapsOf(label, obj));
         };
-        const [android, chrome, desktop] = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
-        const twice = [android, chrome, desktop].join().split(',').filter(w => !/:1$/.test(w));
+        const pages = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
+        const twice = pages.flat().filter(([, wraps]) => wraps !== 1).map(([name, wraps]) => name + ':' + wraps);
         check('wrapper guard: each function wrapped once', !twice.length, twice.join());
+        const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
+        const crowded = pages.flat().filter(([name, , links]) => hot.indexOf(name) >= 0 && links !== 1).map(([name, , links]) => name + ':' + links);
+        check('wrapper guard: a function jellyfin-web calls often runs through one fix at most', !crowded.length, crowded.join());
+        const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const pmMethods = 'playbackManager.play:1,playbackManager.stop:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1';
-        const player = 'player.play:1,player.getDeviceProfile:1';
+        const player = 'player.play:3,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
-        const browser = ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser, chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser, desktop);
+        const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the

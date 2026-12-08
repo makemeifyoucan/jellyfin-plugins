@@ -451,11 +451,10 @@ dispatch (`nowplaying-stop` for `playbackstop`, `tv-header` for `modechange`, `c
 `stream-early` for a player's `playbackstart`) share one wrapper of `Events.trigger` (`onTrigger`), whichever is on;
 every other event goes to Jellyfin's own trigger unchanged. A fix failing there before it passed the event on hands it
 to Jellyfin's own trigger: Jellyfin fires some of these events inside its own promise chains, where a throw would stop
-playback. The fixes that step into one of playbackManager's methods (`play`: `stale-player`, `shuffle-order` and
-`next-stop`; `stop`: `stream-stop` and `next-stop`; `nextTrack` and `previousTrack`: `episode-end` and `next-stop`),
-like those that step into any other method, share one wrapper of it (`chainMethod`), which runs each one's part in turn,
-the fix hooked last first, as stacked wrappers would. Every wrapper a fix puts in place (`keepMarks`) is given the
-wrapped function's marks (its own enumerable properties holding a plain value: a flag, a name): a mark another script
+playback. The fixes that step into one of playbackManager's methods, like those that step into any other method, share
+one wrapper of it (`chainMethod`), which runs each one's part in turn, the fix hooked last first, as stacked wrappers
+would. Every wrapper a fix puts in place (`keepMarks`) is given the wrapped function's marks (its own enumerable
+properties holding a plain value: a flag, a name): a mark another script
 left on its wrapper of a shared method (DogEar marks its `playbackManager.seekMs` and `Events.trigger` wrappers) stays
 on top, whichever of the two wrapped first. An object or function kept there (the function it wrapped, for taking its
 wrapper off) isn't copied: on WCF's wrapper, taking that off would take WCF's with it. The fixes that step into a player
@@ -586,8 +585,10 @@ Three guards keep the script cheap for devices as fixes are added. The server te
 60 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are
 on and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step
 into it (`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), and list its
-wraps, so a new one is seen. `tools/live-start.js` loads the web client in
-Chromium with the CPU slowed four times, as a phone, as a computer's browser and as the Android app, and fails when
-compiling and running the script takes more than its budget, on first visits or reloads, or when a fix in the script
+wraps with the fixes each call runs through, so a new wrap, or a fix joining one, is seen; a function jellyfin-web calls
+often (`Storage`'s `getItem` and `setItem`, a media element's `play`, the request functions) runs through one fix at
+most. `tools/live-start.js` loads the web client in Chromium with the CPU slowed four times, as a phone, as a
+computer's browser and as the Android app, and fails when compiling and running the script takes more than its
+budget, on first visits or reloads, or when a fix in the script
 isn't on; every fix is on in the pages it loads, whatever the server has saved (the script times its own start too:
 `__webClientFixes.startMs`).
