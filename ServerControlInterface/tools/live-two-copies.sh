@@ -117,7 +117,7 @@ check "nothing left beside the settings file" "$(is "$beside" 0)" "$beside"
 # What the warning says: the dashboard's Plugins page shows only the copy that runs (the first of the plugin's entries,
 # jellyfin-web's pluginInfo.ts:8-25), and the next start keeps the newer copy and deletes the older one's folder
 # (PluginManager.cs:812-850): a plain restart, nothing uninstalled.
-shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == "${ID//-/}"))' || true)
+shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == sys.argv[1]))' "${ID//-/}" || true)
 check "the dashboard's first entry is the copy that runs (the older)" "$(is "${shown%%,*}" "$version")" "$shown"
 mark=$(wc -l < "$D/server.log")
 starts=$(grep -c "Startup complete" "$D/server.log" || true)
