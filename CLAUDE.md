@@ -157,9 +157,12 @@ README): read those.
 - C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
   exception).
 - Comments say why (often a Jellyfin bug, with its file and line or its issue in a code span); names say what.
-- The build stays at 0 warnings, with unused usings as warnings (IDE0005: `GenerateDocumentationFile` and
-  `EnforceCodeStyleInBuild` in the project, the severity in an `.editorconfig` beside it). Removing some can make others
-  unneeded: build again until none is left.
+- The build stays at 0 warnings, with unused usings as warnings (IDE0005), for every plugin from the repository's root:
+  `Directory.Build.targets` turns the check on in each plugin's own project (`Jellyfin.Plugin.*`, not its tests) and
+  makes every compiler, analyzer or NuGet restore warning there an error (NuGet's audit warnings stay warnings: an
+  advisory on a package Jellyfin pulls in is no plugin's to fix), and the root `.editorconfig` makes IDE0005 a warning.
+  A plugin needs nothing of its own for it. Removing some usings can make others unneeded: build again until none is
+  left.
 - After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.
 
 **Scripts every device loads:** a script a plugin adds to Jellyfin's web page is loaded and run on every page load by
