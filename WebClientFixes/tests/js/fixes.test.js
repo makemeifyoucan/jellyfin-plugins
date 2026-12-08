@@ -457,9 +457,9 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // The wrapper guard. Each call of a wrapped function runs every wrapper on it, so a function jellyfin-web calls
         // often is wrapped by the script once, however many fixes hook it (through the shared hooks: onTrigger,
         // wrapFetch, onXhrOpen, afterMethod), and the script's other wraps are listed here: a new one changes the list,
-        // and either goes through a shared hook or is added to it on purpose. Every fix on, in the Android app and in
-        // Chrome on a computer (the two with the most), playbackManager found; not listed: what a fix wraps on a player or
-        // the query cache as it comes, each for itself. The count is of the script's wrappers stacked together: one put
+        // and either goes through a shared hook or is added to it on purpose. Every fix on, in the Android app, in
+        // Chrome on a computer and in Jellyfin Desktop (each has fixes of its own), playbackManager found; not listed: what
+        // a fix wraps on a player or the query cache as it comes, each for itself. The count is of the script's wrappers stacked together: one put
         // on another script's wrapper counts from 1 (the count isn't a mark, so that wrapper doesn't carry it).
         const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
         const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
@@ -471,12 +471,29 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             const d = Object.getOwnPropertyDescriptor(w, name);
             return typeof d.value === 'function' && d.value.prototype && !d.value.__wcfWraps ? [name, d.value.prototype] : null;
         }).filter(Boolean);
-        const page = async (ua, app) => {
-            const events = jellyfinEvents(), pm = fakePm({ stop() {}, seek() {}, seekMs() {} }), shell = { updateMediaSession() {}, hideMediaSession() {} };
+        // playbackManager and the app's NativeShell with every method the script names on them (pm.<name>, shell.<name>,
+        // a method hooked by name, or each name of a list hooked in turn, written in place or kept in a var): a fix
+        // hooks only a method that is there, so one missing here would leave its wraps out of the list.
+        const quoted = list => (list.match(/'\w+'/g) || []).map(s => s.slice(1, -1));
+        const namedOn = obj => [...new Set([
+            ...[...SCRIPT.matchAll(new RegExp('\\b' + obj + '\\.([a-z]\\w*)', 'g'))].map(m => m[1]),
+            ...[...SCRIPT.matchAll(new RegExp('\\b(?:before|after)Method\\(' + obj + ", '(\\w+)'", 'g'))].map(m => m[1]),
+            ...[...SCRIPT.matchAll(new RegExp('(\\[[^\\]]*\\]|\\b[A-Z_]+)\\.forEach\\(function \\(name\\) \\{\\s*(?:before|after)Method\\(' + obj + ', name', 'g'))]
+                .flatMap(m => quoted(m[1][0] === '[' ? m[1] : (SCRIPT.match(new RegExp('var ' + m[1] + ' = (\\[[^\\]]*\\])')) || ['', ''])[1]))
+        ])];
+        const pmNames = namedOn('pm'), shellNames = namedOn('shell');
+        const methods = names => Object.fromEntries(names.map(n => [n, n === 'getPlayers' ? () => [] : () => {}]));
+        const page = async (ua, app, desktop) => {
+            const events = jellyfinEvents(), pm = fakePm(methods(pmNames.filter(n => !(n in fakePm())))), shell = methods(shellNames);
             const { w } = await setup(all, { events, ua, app: app && pm, before: win => {
                 win.fetch = () => Promise.resolve({ ok: true, status: 200 });
                 if (app) {
                     win.NativeShell = shell;
+                    // Chrome on Android's link speed, which bitrate-cap's hooks wait for
+                    win.NetworkInformation = class NetworkInformation { get downlinkMax() { return 100; } };
+                }
+                if (desktop) {
+                    win.jmpInfo = { settings: {} };
                 }
             } });
             events.on(pm, 'playbackstart', () => {}); // in a browser, how the script finds playbackManager
@@ -484,14 +501,20 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell]])
                 .flatMap(([label, obj]) => wrapsOf(label, obj)).map(([name, n]) => name + ':' + n).join();
         };
-        const [android, chrome] = await Promise.all([page(UA.webview, true), page(UA.chrome, false)]);
+        const [android, chrome, desktop] = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
         const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
-        const twice = (android + ',' + chrome).split(',').filter(w => hot.indexOf(w.split(':')[0]) >= 0 && !/:1$/.test(w));
+        const twice = [android, chrome, desktop].join().split(',').filter(w => hot.indexOf(w.split(':')[0]) >= 0 && !/:1$/.test(w));
         check('wrapper guard: what jellyfin-web calls often is wrapped once', !twice.length, twice.join());
-        check('wrapper guard: the Android app: what the script wraps', android === 'window.fetch:1,AudioContext.createMediaElementSource:1,HTMLMediaElement.play:1,XMLHttpRequest.open:1,' +
-            'XMLHttpRequest.responseText:1,Events.trigger:1,playbackManager.play:2,playbackManager.stop:1,playbackManager.seek:1,playbackManager.seekMs:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', android);
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === 'window.fetch:1,AudioContext.createMediaElementSource:1,XMLHttpRequest.open:1,XMLHttpRequest.responseText:1,' +
-            'Storage.getItem:1,Events.trigger:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seek:1', chrome);
+        // playbackManager's play, stop, nextTrack and previousTrack each wrapped by more than one fix: wcf-pm-one-wrapper.
+        const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
+        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
+        check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.seekMs:1,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
+            'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1'].join(), android);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === ['window.fetch:1,AudioContext.createMediaElementSource:1', common,
+            'Storage.getItem:1,Events.trigger:1,playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams].join(), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === ['window.fetch:1,AudioContext.createMediaElementSource:1', common,
+            'Storage.getItem:1,Events.trigger:1,playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2', pmStreams].join(), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -651,6 +674,23 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         answer();
         await wait(50);
         check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+    });
+    test('reports', async check => {
+        // Hidden and back again before the report on its way is answered: what waits behind it keeps its minute.
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        let answer = null;
+        t.answer = () => new Promise(resolve => { answer = resolve; });
+        await t.step('a');
+        await t.step('b');
+        const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+        hide(true);
+        hide(false);
+        t.answer = () => Promise.resolve();
+        answer();
+        await wait(50);
+        check('report: hidden and shown again while a report is on its way: what waits behind it waits for its minute', t.applied().join() === '1' && t.held.length === 1, t.applied().join() + ' ' + t.held.length);
     });
     test('reports', async check => {
         // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited

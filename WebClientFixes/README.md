@@ -417,8 +417,8 @@ subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a devic
 page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
 fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
 a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
-the fixes it knows in a report it refuses for one it doesn't). The server takes no report
-for a fix switched off (a page loaded before the switch still runs it). The settings page reads `GET /WebClientFixes/Status`
+the fixes it knows in a report it refuses for one it doesn't). For a fix switched off, a page loaded before the switch
+still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
 only).

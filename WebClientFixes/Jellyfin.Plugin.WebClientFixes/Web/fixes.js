@@ -183,10 +183,12 @@
 
     // What waits for its minute goes as the page is hidden (another app, the screen off, a tab closing): the last chance
     // to send it, where Android may stop the app or the tab takes the timer with it; with a report on its way, as that
-    // one is answered. Steps while hidden (audio playing in the background) wait for their minute again. Heard from the
-    // start. (A check's result waiting to go again keeps its own minute: rare, the server out of reach.)
+    // one is answered, unless the page is back by then. Steps while hidden (audio playing in the background) wait for
+    // their minute again. Heard from the start. (A check's result waiting to go again keeps its own minute: rare, the
+    // server out of reach.)
     function reportOnHide() {
         if (!document.hidden) {
+            hiddenWhileSending = false;
             return;
         }
         if (sending) {
