@@ -60,6 +60,7 @@ step 2), so a release is seen working beside the others.
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
 ```
@@ -68,7 +69,16 @@ JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page 
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
 names (only the plugins `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others); it lists the plugins that loaded.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
-error. Device behaviour (the Android app, TVs) still needs real devices.
+error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
+CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
+included, `nativeshell.js` and the rest of its assets, from `../jellyfin/jellyfin-android` or `$JELLYFIN_ANDROID`), and
+fails when a median passes its budget in ms or the script throws: the start-up check of every device script over 2,000
+lines (`CLAUDE.md`, *Scripts every device loads*). It also prints the script's time with its later work during the load
+(the browser's calls into its listeners and timers; not its promise callbacks, or jellyfin-web's calls into its
+wrappers), held to a budget with `--total`; `--init <file>` runs a plugin's own set-up in the page first (every feature
+on, say). It runs with the plugin alone, or with `--together` and every plugin installed in the final check before a
+release.
+Device behaviour (the Android app, TVs) still needs real devices.
 
 ## Releasing
 
