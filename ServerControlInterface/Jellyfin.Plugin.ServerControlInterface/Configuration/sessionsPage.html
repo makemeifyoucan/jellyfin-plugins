@@ -84,6 +84,7 @@
             var data = null;
             var timer = null;
             var stopping = null; // the session whose Stop form is open
+            var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
 
@@ -293,13 +294,14 @@
             }
 
             function refresh() {
-                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Sessions')).then(function (d) {
+                var mine = ++asked;
+                function settle(d) {
+                    if (mine < drawn) { return; }
+                    drawn = mine;
                     data = d && typeof d === 'object' ? d : null;
                     draw();
-                }, function () {
-                    data = null;
-                    draw();
-                });
+                }
+                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Sessions')).then(settle, function () { settle(null); });
             }
 
             // Only while the page is shown: a request still out when it is left schedules nothing more.
@@ -336,20 +338,21 @@
                 var form = e.target.closest('[data-stopform]');
                 if (!form) { return; }
                 e.preventDefault();
-                // Once: the form goes when the request settles (the table is drawn again).
+                // Once: the form goes when the request settles (the table is drawn again), unless the admin has opened
+                // another session's Stop form since.
                 var send = form.querySelector('[type="submit"]');
                 if (send.disabled) { return; }
                 send.disabled = true;
                 var id = form.getAttribute('data-stopform');
                 var message = form.querySelector('[data-stopmessage]').value.trim();
+                var settled = function () {
+                    if (stopping === id) { stopping = null; }
+                    refresh();
+                };
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
-                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(function () {
-                    stopping = null;
-                    refresh();
-                }, function () {
-                    stopping = null;
+                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function () {
                     Dashboard.alert('That device didn\'t stop: it may have stopped already, or it takes no commands.');
-                    refresh();
+                    settled();
                 });
             });
 
@@ -364,7 +367,7 @@
                     contentType: 'application/json', dataType: 'json' }).then(function (r) {
                     var sent = r && typeof r.Sent === 'number' ? r.Sent : null;
                     q('sciMessageResult').textContent = sent === null ? 'Sent.' : sent === 0 ? 'Nobody to send it to.' : 'Sent to ' + plural(sent, 'device', 'devices') + '.';
-                    q('sciMessageText').value = '';
+                    if (q('sciMessageText').value.trim() === text) { q('sciMessageText').value = ''; } // not a next one typed meanwhile
                 }, function () {
                     q('sciMessageResult').textContent = 'The message wasn\'t sent. Try again.';
                 }).then(function () { send.disabled = false; });

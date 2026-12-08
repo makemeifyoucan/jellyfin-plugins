@@ -13,6 +13,7 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
 const iso = ms => new Date(ms).toISOString();
 const T = 10000000; // ticks per second
 
@@ -35,7 +36,8 @@ const full = {
 async function open(answers, opts = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlSessions', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    const shown = { loading: 0, alerts: [], ajax: [], gets: 0 };
+    // shown.hold: each /Sessions request waits for the test to answer it (shown.held[i](answer or Error)).
+    const shown = { loading: 0, alerts: [], ajax: [], gets: 0, hold: false, held: [] };
     w.SCI_TEST_SESSIONS_EVERY = opts.every || 60000;
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; }, alert: m => shown.alerts.push(m) };
     let i = 0;
@@ -43,6 +45,9 @@ async function open(answers, opts = {}) {
         getUrl: p => 'http://srv/' + p,
         getJSON: () => {
             shown.gets++;
+            if (shown.hold) {
+                return new Promise((resolve, reject) => shown.held.push(x => x instanceof Error ? reject(x) : resolve(JSON.parse(JSON.stringify(x)))));
+            }
             const a = Array.isArray(answers) ? answers[Math.min(i++, answers.length - 1)] : answers;
             const answer = () => a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a)));
             return opts.delay ? wait(opts.delay).then(answer) : answer();
@@ -191,6 +196,51 @@ async function open(answers, opts = {}) {
         doc.querySelector('#sciMessageText').value = 'Again';
         submit();
         check('message: once it settles, Send works again', shown.ajax.length === 2 && JSON.parse(shown.ajax[1].data).Text === 'Again', shown.ajax.length);
+        close();
+    }
+    {
+        // Two refreshes out (the timer's, and the one after Stop), the second answering first: the first's older answer
+        // isn't drawn over it.
+        const second = JSON.parse(JSON.stringify(full));
+        second.Sessions[0].Playing.Title = 'Second episode';
+        const { w, doc, shown, errors, close } = await open(full, { every: 150 });
+        shown.hold = true;
+        await until(() => shown.held.length === 1);
+        doc.querySelector('[data-stop="s3"]').click();
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        await until(() => shown.held.length === 2);
+        shown.held[1](second);
+        await wait(10);
+        shown.held[0](full);
+        await wait(10);
+        const playing = doc.querySelector('#sciPlaying').textContent;
+        check('two refreshes out, the second answering first: the first\'s older answer not drawn over it', shown.held.length >= 2 && /Second episode/.test(playing) &&
+            !/Pilot/.test(playing) && errors.length === 0, playing.slice(0, 100));
+        close();
+    }
+    {
+        // Stop sent for one session, then another's Stop form opened (words typed in it): the first's answer leaves it open.
+        const { w, doc, shown, errors, close } = await open(full, { ajaxDelay: 40 });
+        doc.querySelector('[data-stop="s1"]').click();
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        doc.querySelector('[data-stop="s3"]').click();
+        check('stop: another session\'s Stop form opened while one is sent', !doc.querySelector('[data-stopform="s1"]') && !!doc.querySelector('[data-stopform="s3"]'));
+        doc.querySelector('[data-stopform="s3"] [data-stopmessage]').value = 'Dinner';
+        await wait(70);
+        const form = doc.querySelector('[data-stopform="s3"]');
+        check('stop: the first one\'s answer leaves the other session\'s form open, with its words', shown.ajax.length === 1 && shown.gets === 2 && !!form &&
+            form.querySelector('[data-stopmessage]').value === 'Dinner' && errors.length === 0, shown.gets + ' / ' + (form && form.querySelector('[data-stopmessage]').value));
+        close();
+    }
+    {
+        // A message sent, the next one typed while it is out: its answer leaves the new words in the box.
+        const { w, doc, close } = await open(full, { ajaxAnswer: { Sent: 2 }, ajaxDelay: 40 });
+        doc.querySelector('#sciMessageText').value = 'Restarting at 2';
+        doc.querySelector('#sciMessageForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        doc.querySelector('#sciMessageText').value = 'Back at 3';
+        await wait(60);
+        check('message: the next one typed while it is out stays in the box', doc.querySelector('#sciMessageResult').textContent === 'Sent to 2 devices.' &&
+            doc.querySelector('#sciMessageText').value === 'Back at 3', doc.querySelector('#sciMessageText').value);
         close();
     }
     {

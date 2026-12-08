@@ -89,6 +89,7 @@
         (function () {
             var page = document.querySelector('#SciHealthPage');
             var report = null;
+            var checking = 0; // the latest check: an older one still out (the page shown again meanwhile) isn't drawn
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -220,13 +221,16 @@
             }
 
             function check() {
+                var mine = ++checking;
                 q('sciCheck').disabled = true;
                 q('sciVerdict').textContent = 'Checking…';
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Health')).then(function (r) {
-                    report = r && typeof r === 'object' ? r : null;
+                    return r && typeof r === 'object' ? r : null;
                 }, function () {
-                    report = null;
-                }).then(function () {
+                    return null;
+                }).then(function (r) {
+                    if (mine !== checking) { return; }
+                    report = r;
                     q('sciCheck').disabled = false;
                     draw();
                 });

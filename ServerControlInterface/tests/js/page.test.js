@@ -39,7 +39,8 @@ async function open(status, opts = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=Server%20Control%20Interface', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
     const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
-    const state = { status, loadFails: opts.loadFails || 0 };
+    // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)).
+    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [] };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -51,6 +52,9 @@ async function open(status, opts = {}) {
         getUrl: p => 'http://srv/' + p,
         getJSON: () => {
             shown.gets++;
+            if (state.hold) {
+                return new Promise((resolve, reject) => state.held.push(a => a instanceof Error ? reject(a) : resolve(JSON.parse(JSON.stringify(a)))));
+            }
             const s = state.status;
             const answer = () => s instanceof Error ? Promise.reject(s) : Promise.resolve(JSON.parse(JSON.stringify(s)));
             return opts.delay ? wait(opts.delay).then(answer) : answer();
@@ -151,14 +155,40 @@ async function open(status, opts = {}) {
         check('sci-status: not listened to once the page is left', shown.gets === gets, shown.gets - gets);
     }
     {
-        // sci-status while a refresh is out: that refresh draws the state, no second request.
-        const { w, doc, shown } = await open({ History: [], Plan: null }, { withScript: true, delay: 30 });
-        await wait(10);
+        // sci-status while a refresh is out: that refresh may answer with the state from before the change, so the page
+        // asks once more when it settles (not at the same time).
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true, delay: 30 });
         const gets = shown.gets;
         doc.querySelector('#sciRefresh').click();
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
         w.dispatchEvent(new w.Event('sci-status'));
-        await wait(50);
-        check('sci-status while a refresh is out: no second request', shown.gets === gets + 1, shown.gets - gets);
+        await wait(10);
+        check('sci-status while a refresh is out: no second request while it is out', shown.gets === gets + 1, shown.gets - gets);
+        await wait(80);
+        check('sci-status while a refresh is out, answered with the state from before: asked once more, the new state drawn', shown.gets === gets + 2 &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && !doc.querySelector('#sciCancel').classList.contains('hide'),
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
+        doc.querySelector('#sciRefresh').click();
+        w.dispatchEvent(new w.Event('sci-status'));
+        doc.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pagehide'));
+        const left = shown.gets;
+        await wait(80);
+        check('sci-status while a refresh is out, then the page left: nothing more asked', shown.gets === left, shown.gets - left);
+    }
+    {
+        // Two refreshes out (an action's and a sci-status one, or Refresh pressed twice), the second answering first: the
+        // first's older answer isn't drawn over it.
+        const { doc, state, errors } = await open({ History: [], Plan: null }, { withScript: true });
+        state.hold = true;
+        doc.querySelector('#sciRefresh').click();
+        doc.querySelector('#sciRefresh').click();
+        state.held[1]({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } });
+        await wait(10);
+        state.held[0]({ History: [], Plan: null, Maintenance: { On: false } });
+        await wait(10);
+        check('two refreshes out, the second answering first: the first\'s older answer not drawn over it', /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) &&
+            !doc.querySelector('#sciCancel').classList.contains('hide') && /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent) && errors.length === 0,
+            doc.querySelector('#sciPlan').textContent + ' / ' + doc.querySelector('#sciMaint').textContent);
     }
     {
         // Restart… without the page script, confirmed: says it is restarting, or that it didn't.

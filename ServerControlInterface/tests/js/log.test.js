@@ -13,6 +13,7 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
 const today = 'log_' + ymd(new Date()) + '.log';
 const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
@@ -24,8 +25,9 @@ function entry(offset, level, message, more) {
 }
 
 // A fake server: a log of entries at offsets, answering like LogReader.Read. A follow (after=) answers the newest `limit`
-// entries from the offset on, with More when it left some out. delay(url) holds an answer back (ms), onAsk(url) runs as a
-// request comes in, failLoads fails every read of the log but a follow.
+// entries from the offset on, with More when it left some out. delay(url) holds an answer back (ms), hold(url) too but
+// reads it as the request comes in (an answer older than what was asked after it), onAsk(url) runs as a request comes
+// in, failLoads fails every read of the log but a follow.
 function makeServer() {
     const log = [entry(0, 'Information', 'Jellyfin version: 12.4.0'), entry(100, 'Debug', 'quiet'), entry(200, 'Error', 'Error downloading image', { Detail: 'System.Net.Http.HttpRequestException: refused\n   at X()' }),
         entry(300, 'Warning', 'Slow start'), entry(400, 'Fatal', 'Database is locked')];
@@ -36,7 +38,10 @@ function makeServer() {
         answer(url) {
             const u = new URL(url);
             this.asked.push(u);
+            const held = this.hold ? this.hold(u) : 0;
+            const early = held ? this.read(u) : null;
             if (this.onAsk) { this.onAsk(u); }
+            if (early) { return wait(held).then(() => early); }
             const ms = this.delay ? this.delay(u) : 0;
             return ms ? new Promise(r => setTimeout(r, ms)).then(() => this.read(u)) : this.read(u);
         },
@@ -163,10 +168,54 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         check('follow answered with More: the list read again', reads.indexOf('follow') > 0 && reads.lastIndexOf('read') > reads.indexOf('follow'), reads.join(','));
         check('follow answered with More: the newest page, Show older offered, still following', rows().length === 2 && /Three/.test(rows()[0].textContent) && /Two/.test(rows()[1].textContent) &&
             !doc.querySelector('#sciOlder').classList.contains('hide') && doc.querySelector('#sciFollow').checked, rows().map(r => r.textContent.slice(0, 40)).join(' / '));
+        check('follow answered with More: the list read again keeps what was written since following began marked', rows().length === 2 &&
+            rows().every(r => r.classList.contains('sciNew')), rows().map(r => r.className).join(','));
         doc.querySelector('#sciOlder').click();
         await wait(20);
         check('follow answered with More: Show older reaches what was left out', rows().some(r => /One/.test(r.textContent)), rows().map(r => r.textContent.slice(0, 40)).join(' / '));
+        const one = rows().find(r => /One/.test(r.textContent)), before = rows().find(r => /Database is locked/.test(r.textContent));
+        check('follow answered with More: Show older marks the rest written since following began, not what was there before', !!one && one.classList.contains('sciNew') &&
+            !!before && !before.classList.contains('sciNew'), rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
         check('follow answered with More: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // A filter changed while following: the list read again keeps what was written since following began marked.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().some(r => /New error/.test(r.textContent)));
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('a filter changed while following: what was written since following began stays marked, the rest not', rows().length === 2 && /New error/.test(rows()[0].textContent) &&
+            rows()[0].classList.contains('sciNew') && /Database is locked/.test(rows()[1].textContent) && !rows()[1].classList.contains('sciNew') && errors.length === 0,
+            rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
+        close();
+    }
+    {
+        // The files listed while following, answered after the page was left and shown again (and the files listed afresh):
+        // that older list isn't kept over the newer one.
+        const server = makeServer();
+        const { w, doc, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        let held = 0;
+        server.hold = u => u.pathname.endsWith('/Log/Files') && !held++ ? 150 : 0;
+        await until(() => held > 0);
+        const pageEl = doc.querySelector('#SciLogPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        server.files = [{ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' }].concat(server.files); // the held answer keeps the old list
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        await wait(200);
+        doc.querySelector('#sciLevel').value = 'Warning';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('the files listed while following, answered after they were listed afresh: the older list not kept (the earlier day\'s file not followable)', held > 0 &&
+            doc.querySelector('#sciFile').value === today && doc.querySelector('#sciFollow').disabled, doc.querySelector('#sciFile').value + ' / ' + doc.querySelector('#sciFollow').disabled);
         close();
     }
     {
@@ -274,6 +323,21 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(20);
         check('back on the page, the files failing: says so, nothing of the last list left', /Couldn't list the log files/.test(doc.querySelector('#sciEntries').textContent) &&
             rows().length === 0 && doc.querySelector('#sciSummary').textContent === '' && doc.querySelector('#sciOlder').classList.contains('hide'), doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // A day's log in parts (Jellyfin goes on in log_<day>_001.log once it is full): each part named, the first file
+        // part 1, newest first as the server lists them; a day with one file named as before.
+        const server = makeServer();
+        const day = today.slice(0, -4);
+        server.files = [{ Name: day + '_002.log', Size: 12 * 1024, ModifiedUtc: new Date().toISOString(), Kind: 'server' },
+            { Name: day + '_001.log', Size: 100000000, ModifiedUtc: new Date(Date.now() - 3600000).toISOString(), Kind: 'server' },
+            { Name: today, Size: 100000000, ModifiedUtc: new Date(Date.now() - 7200000).toISOString(), Kind: 'server' },
+            { Name: yesterday, Size: 2048, ModifiedUtc: new Date(Date.now() - 86400000).toISOString(), Kind: 'server' }];
+        const { doc, close } = await open(server);
+        const options = [...doc.querySelectorAll('#sciFile option')].map(o => o.textContent);
+        check('files: a day in parts names each part (the first file part 1), a day of one file as before', options.join('|') ===
+            'Today, part 3 (12 KB)|Today, part 2 (95.4 MB)|Today, part 1 (95.4 MB)|Yesterday (2 KB)' && doc.querySelector('#sciFile').value === day + '_002.log', options.join('|'));
         close();
     }
     {

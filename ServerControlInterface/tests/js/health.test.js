@@ -44,13 +44,17 @@ const fine = { CheckedUtc: iso(now), Findings: [], Disks: [{ Id: 'a', FreeBytes:
 async function open(answers) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlHealth', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    const shown = { loading: 0, gets: [] };
+    // shown.hold: each check waits for the test to answer it (shown.held[i](report or Error)).
+    const shown = { loading: 0, gets: [], hold: false, held: [] };
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     let i = 0;
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
         getJSON: url => {
             shown.gets.push(url);
+            if (shown.hold) {
+                return new Promise((resolve, reject) => shown.held.push(x => x instanceof Error ? reject(x) : resolve(JSON.parse(JSON.stringify(x)))));
+            }
             const a = Array.isArray(answers) ? answers[Math.min(i++, answers.length - 1)] : answers;
             return a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a)));
         }
@@ -127,6 +131,22 @@ async function open(answers) {
         await wait(20);
         check('Check again failing: the last report\'s time gone too', doc.querySelector('#sciVerdict').textContent === 'Couldn\'t check the server' &&
             doc.querySelector('#sciChecked').textContent === '', doc.querySelector('#sciChecked').textContent);
+        close();
+    }
+    {
+        // Shown again while a check is out (left and back), the second check answering first: the first's older report
+        // isn't drawn over it.
+        const { w, doc, shown, errors, close } = await open(sick);
+        shown.hold = true;
+        doc.querySelector('#SciHealthPage').dispatchEvent(new w.Event('pageshow'));
+        doc.querySelector('#SciHealthPage').dispatchEvent(new w.Event('pageshow'));
+        shown.held[1](fine);
+        await wait(10);
+        shown.held[0](sick);
+        await wait(10);
+        check('two checks out, the second answering first: the first\'s older report not drawn over it', shown.held.length === 2 &&
+            doc.querySelector('#sciVerdict').textContent === 'Everything looks fine' && !doc.querySelector('#sciCheck').disabled && shown.loading === 0 && errors.length === 0,
+            doc.querySelector('#sciVerdict').textContent + ' / ' + shown.loading);
         close();
     }
     {

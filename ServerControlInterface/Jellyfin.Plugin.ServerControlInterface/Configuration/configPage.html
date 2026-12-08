@@ -146,6 +146,8 @@
             var status = null;
             var loaded = false; // the settings read: until then Save would write switches the page never showed
             var refreshing = 0; // /Status requests out
+            var asked = 0, drawn = 0; // refreshes numbered: an answer is drawn only if no later one has been
+            var again = false; // a sci-status while a refresh was out: that refresh may answer with the state from before it
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -276,24 +278,29 @@
             }
 
             function refresh() {
+                var mine = ++asked;
                 refreshing++;
-                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(function (s) {
+                function settle(s) {
                     refreshing--;
-                    status = s && typeof s === 'object' ? s : null;
-                    draw();
-                    drawMaintenance();
-                }, function () {
-                    refreshing--;
-                    status = null;
-                    draw();
-                    drawMaintenance();
-                });
+                    if (mine > drawn) {
+                        drawn = mine;
+                        status = s && typeof s === 'object' ? s : null;
+                        draw();
+                        drawMaintenance();
+                    }
+                    if (again && !refreshing) {
+                        again = false;
+                        refresh();
+                    }
+                }
+                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(settle, function () { settle(null); });
             }
 
             // The page script's word that the plan or maintenance mode changed (its dialog scheduled a restart, its card
-            // cancelled one). It says so only on a change, so refreshing on it can't loop.
+            // cancelled one). It says so only on a change, so refreshing on it can't loop. A refresh already out may have
+            // been answered before the change: asked once more when it settles (the page doesn't poll).
             function onStatus() {
-                if (!refreshing) { refresh(); }
+                if (refreshing) { again = true; } else { refresh(); }
             }
 
             function loadSettings() {
@@ -318,7 +325,10 @@
                 Dashboard.showLoadingMsg();
                 Promise.all([loadSettings(), refresh()]).then(function () { Dashboard.hideLoadingMsg(); }, function () { Dashboard.hideLoadingMsg(); });
             });
-            page.addEventListener('pagehide', function () { window.removeEventListener('sci-status', onStatus); });
+            page.addEventListener('pagehide', function () {
+                again = false; // back on the page, its own refresh is asked after the change
+                window.removeEventListener('sci-status', onStatus);
+            });
 
             q('ServerControlInterfaceForm').addEventListener('submit', function (e) {
                 e.preventDefault();
