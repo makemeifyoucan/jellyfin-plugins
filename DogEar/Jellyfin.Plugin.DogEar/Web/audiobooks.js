@@ -1208,18 +1208,24 @@
     // follows it, as at the end of its last file (hookPlaybackEvents): the book is only marked finished, and the queue
     // goes on to that entry, past the credits' own file. Otherwise the next book of the series starts, or playback
     // stops (bookEnded). The queue is read only where the book plays here (on a device controlled from here it is that
-    // device's), and not while a start DogEar asked for is on its way (planPending: it replaces Jellyfin's queue with
-    // its book's files).
+    // device's). A start DogEar asked for that is on its way (planPending) replaces Jellyfin's queue with its book's
+    // files: the queue is read once that start has put back what was queued with the book (queueBack, startLocally,
+    // which checks that the queue holds the book: meanwhile no file plays), 8 s at most (a start that hasn't played by
+    // then is sent again: watchStart); with nothing to put back, the book ends at once.
     function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
         }
-        if (remoteOn() || planPending() || fileIndexOf(playingId()) < 0) {
+        var pending = planPending(), back = pending && state.planned.queueBack;
+        if (remoteOn() || (pending ? !back : fileIndexOf(playingId()) < 0)) {
             bookEnded();
             return;
         }
         var pm = localPlayer();
-        queuedAfterBook().then(function (entry) {
+        var putBack = back ? Promise.race([back, new Promise(function (resolve) { setTimeout(resolve, START_MS, false); })]) : Promise.resolve(true);
+        putBack.then(function (inQueue) {
+            return inQueue ? queuedAfterBook() : null;
+        }).then(function (entry) {
             if (state.detail !== d || state.endHandledFor === d.Book.Id) {
                 return; // ended meanwhile, or another book is loaded
             }
@@ -1428,7 +1434,7 @@
             plan.pressedAt = pressedAt;
             diag('plan', { ms: Date.now() - pressedAt });
             if (pm) {
-                startLocally(pm, plan);
+                startLocally(pm, plan, planned);
             }
             // A retry (the first attempt never started) asks again with the same options, "from the beginning" too:
             // the server clears the place only once the book really starts.
@@ -1436,7 +1442,7 @@
                 tried: false,
                 run: function () {
                     if (pm) {
-                        startLocally(pm, plan);
+                        startLocally(pm, plan, planned);
                         return Promise.resolve();
                     }
                     return viaServer(send).catch(function () {});
@@ -1468,7 +1474,10 @@
     // Jellyfin's own bugs that reach a book here (a leftover player after a video, a sleeping sound path, Now Playing's
     // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
     // bugs" there), which also wraps playbackManager's play, stop, nextTrack, previousTrack and setCurrentPlaylistItem.
-    function startLocally(pm, plan) {
+    // planned: the start's (state.planned). What it keeps of Jellyfin's queue (queuedWithBook) goes back once it plays:
+    // planned.queueBack, a promise of whether it did, which the book's end at skipped end credits waits for meanwhile
+    // (creditsEnd).
+    function startLocally(pm, plan, planned) {
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         try {
@@ -1477,9 +1486,18 @@
                 r.catch(function (e) { diag('local play failed', String(e && e.message || e)); });
             }
             if (queued) {
-                Promise.all([queued, r]).then(function (done) {
-                    return done[0] && putBackQueued(pm, files, done[0]);
-                }, function () {}).then(null, function (e) { diag('queue not put back', String(e && e.message || e)); }); // a failed play: told above
+                queued.then(function (kept) {
+                    if (kept) {
+                        planned.queueBack = Promise.resolve(r).then(function () {
+                            return putBackQueued(pm, files, kept);
+                        }, function () {
+                            return false; // a failed play: told above
+                        }).then(null, function (e) {
+                            diag('queue not put back', String(e && e.message || e));
+                            return false;
+                        });
+                    }
+                });
             }
         } catch (e) {
             diag('local play failed', String(e && e.message || e));
@@ -1535,24 +1553,32 @@
 
     // The entries kept go back once the play has replaced the queue: none of them is in it, and the entry playing is one
     // of the book's files. Not after a play that failed or never replaced it, nor twice (a newer start of the book put
-    // them back already). They are queued as they are (jellyfin-web keeps an entry's PlaylistItemId), at the end, then
-    // moved among the book's files (movePlaylistItem, `playbackmanager.js:3160`). Where jellyfin-web queued something
-    // else (a lone episode becomes the series' episodes from it on: getEpisodePlaybackPromise, `playbackmanager.js:2068`),
-    // they stay at the end.
+    // them back already). They are queued as they are (asQueued; jellyfin-web keeps an entry's PlaylistItemId), at the
+    // end, then moved among the book's files (movePlaylistItem, `playbackmanager.js:3160`); should the queue's end not be
+    // them, they stay where jellyfin-web put them. Resolves with whether they are in the queue.
     function putBackQueued(pm, files, kept) {
-        var ids = kept.map(function (k) { return k.entry.PlaylistItemId; });
         var idOf = function (e) { return e.PlaylistItemId; };
+        var ids = kept.map(function (k) { return idOf(k.entry); });
         return queueOf(pm).then(function (q) {
-            if (!holdsBook(q, files) || q.list.some(function (e) { return ids.indexOf(idOf(e)) >= 0; })) {
-                return null;
+            if (!holdsBook(q, files)) {
+                return false;
+            }
+            if (q.list.some(function (e) { return ids.indexOf(idOf(e)) >= 0; })) {
+                return true; // put back already
+            }
+            var order = asQueued(kept);
+            if (!order) {
+                diag('queue not put back', { n: kept.length, type: kept[0].entry.Type, mediaType: kept[0].entry.MediaType });
+                return false;
             }
             diag('queue put back', { n: kept.length });
-            return Promise.resolve(pm.queue({ items: kept.map(function (k) { return k.entry; }) })).then(function () {
+            return Promise.resolve(pm.queue({ items: order.map(function (k) { return k.entry; }) })).then(function () {
                 return pm.getPlaylist();
             }).then(function (now) {
                 var rest = now.slice(0, now.length - kept.length);
-                if (now.slice(rest.length).map(idOf).join() !== ids.join() || typeof pm.movePlaylistItem !== 'function') {
-                    return;
+                if (now.slice(rest.length).map(idOf).join() !== order.map(function (k) { return idOf(k.entry); }).join()
+                    || typeof pm.movePlaylistItem !== 'function') {
+                    return true;
                 }
                 // Each entry kept goes after the book's file it goes after (at the end if that file is no longer in the
                 // queue), placed from the front: the rest keep their order, so each of them is in place when reached,
@@ -1574,8 +1600,27 @@
                     place(files.indexOf(normId(e.Id)));
                 });
                 Object.keys(byFile).forEach(place);
+                return true;
             });
         });
+    }
+
+    // jellyfin-web's queue goes by the first item it is given, and may queue others in place of all of them
+    // (translateItemsForPlayback, `playbackmanager.js:1815`; getPlaybackPromise, 1841): a Photo becomes its folder's
+    // photos and videos (getNonItemTypePromise, 1931), a lone Episode the series' episodes from it on
+    // (getEpisodePlaybackPromise, 2068), a folder, playlist, artist, genre, series or season what it holds. The entries
+    // kept are moved into place once queued, so the order they are queued in doesn't matter: one that stays as it is
+    // goes first. With none (a lone episode, photos alone), null: they aren't put back.
+    var QUEUED_AS_OTHERS = ['Program', 'Playlist', 'MusicArtist', 'PhotoAlbum', 'MusicGenre', 'Genre', 'Studio', 'Person', 'Series', 'Season'];
+    function asQueued(kept) {
+        for (var i = 0; i < kept.length; i++) {
+            var e = kept[i].entry;
+            if (QUEUED_AS_OTHERS.indexOf(e.Type) < 0 && e.MediaType !== 'Photo' && !e.IsFolder
+                && !(e.Type === 'Episode' && kept.length === 1)) {
+                return [kept[i]].concat(kept.slice(0, i), kept.slice(i + 1));
+            }
+        }
+        return null;
     }
 
     // ---- watching the start until it plays: sent again once, or reported

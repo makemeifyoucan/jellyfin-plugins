@@ -65,7 +65,9 @@
  * playqueuemanager.js's: getPlaylist (a promise of a copy), getCurrentPlaylistIndex, setRepeatMode and getRepeatMode
  * (RepeatOne plays the entry again, RepeatAll goes round; a new queue or its reset sets RepeatNone), queue and queueNext
  * (Add to queue, Play next: with the items given, at the end or after the entry playing; an entry keeps its
- * PlaylistItemId), removeFromPlaylist and movePlaylistItem (an entry to an index; the entry playing stays current), each
+ * PlaylistItemId; as jellyfin-web translates them, a lone Episode is queued as the series' episodes from it on and a
+ * Photo as its folder's, new items from the library: options.episodes, SeriesId → ids, and options.folders, ParentId →
+ * ids), removeFromPlaylist and movePlaylistItem (an entry to an index; the entry playing stays current), each
  * change told to the current player as jellyfin-web tells it (playlistitemadd, playlistitemremove, playlistitemmove,
  * repeatmodechange).
  * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
@@ -75,7 +77,8 @@
  * always transcodes, unless the item says SupportsTranscoding: false. Items: {Id, Name, Type, MediaType, ServerId,
  * RunTimeTicks, Container, AudioCodec, IsRemote, SupportsTranscoding}.
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
- * rejected play(); default 100), library (id → item, for play({ids})).
+ * rejected play(); default 100), library (id → item, for play({ids}) and what queue translates), episodes and folders
+ * (above).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
  * stops (playbackstop infos), stopCalls (calls to its stop: Jellyfin's Stop), failedPlays (plays whose promise chain
  * failed inside playInternal, swallowed: {itemId, error}), streamInfos (every one given to
@@ -1061,13 +1064,29 @@ function makePlaybackManager(window, player, options) {
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
         return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
+    // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
+    // `playbackmanager.js:1815`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2068); a
+    // Photo, its folder's (getNonItemTypePromise, 1931); each a new item. Otherwise the items themselves.
+    function translated(items) {
+        const first = items[0] || {}, fresh = ids => ids.map(id => {
+            const item = Object.assign({}, (options.library || {})[id]);
+            delete item.PlaylistItemId;
+            return item;
+        });
+        const series = first.Type === 'Episode' && items.length === 1 && (options.episodes || {})[first.SeriesId];
+        if (series) {
+            return fresh(series.slice(Math.max(0, series.indexOf(first.Id))));
+        }
+        const folder = first.MediaType === 'Photo' && (options.folders || {})[first.ParentId];
+        return folder ? fresh(folder) : items;
+    }
     // queue and queueNext (Add to queue, Play next), with the items given (jellyfin-web fetches them by id first): at the
     // queue's end, or after the entry playing; with nothing playing, a play.
     function enqueue(o, p, next) {
         if (!(p || current)) {
             return pm.play(o);
         }
-        const items = o.items.slice();
+        const items = translated(o.items.slice());
         entries(items);
         pm.playlist.splice(next && pm.index >= 0 ? pm.index + 1 : pm.playlist.length, 0, ...items);
         Events.trigger(p || current, 'playlistitemadd');

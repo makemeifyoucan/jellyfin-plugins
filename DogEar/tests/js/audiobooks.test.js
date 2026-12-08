@@ -3677,6 +3677,71 @@ function jellyfinBar(w, pm, player) {
         t.w.close();
     }
     {
+        // A photo added by Play next (jellyfin-web queues its folder's: it and another), the other taken out by hand, a
+        // song added by Add to queue, then a chapter picked in Part 3: the song is queued first (a photo first would
+        // bring its folder in place of both), and each goes back where it was.
+        const PH1 = 'dddd0000dddd0000dddd0000dddd0001', PH2 = 'dddd0000dddd0000dddd0000dddd0002';
+        const ids = MULTI_IDS, photo = { Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ParentId: 'album1' };
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true, folders: { album1: [PH1, PH2] } }, __items: { [PH1]: photo, [PH2]: photo },
+            __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await t.pm.queueNext({ items: [t.itemFor(PH1)] });
+        const folder = queueIds(t) === [ids[0], PH1, PH2, ids[1], ids[2]].join();
+        await t.pm.removeFromPlaylist([t.pm.playlist[2].PlaylistItemId]);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        const wanted = [ids[0], PH1, ids[1], ids[2], SONG].join();
+        const entries = () => t.pm.playlist.filter(i => !ids.includes(i.Id)).map(i => i.PlaylistItemId).join();
+        const before = queueIds(t) === wanted, added = entries();
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => playingItem(t) === ids[2] && t.pm.playlist.length === 5);
+        await wait(100);
+        check('a photo added by Play next and a song by Add to queue, then a chapter picked in the book\'s last file: neither lost, the photo\'s folder not queued, each back where it was',
+            folder && before && playingItem(t) === ids[2] && queueIds(t) === wanted && entries() === added, Object.assign({ folder, before }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // An episode added by Play next (jellyfin-web queues the series' episodes from it on: it and the next), the next
+        // taken out by hand, then a chapter picked in Part 3: queued again, the lone episode would bring the series'
+        // episodes back, so it isn't put back.
+        const EP1 = 'eeee0000eeee0000eeee0000eeee0001', EP2 = 'eeee0000eeee0000eeee0000eeee0002';
+        const ids = MULTI_IDS, ep = { Name: 'An episode', Type: 'Episode', MediaType: 'Video', SeriesId: 'series1' };
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true, episodes: { series1: [EP1, EP2] } }, __items: { [EP1]: ep, [EP2]: ep },
+            __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await t.pm.queueNext({ items: [t.itemFor(EP1)] });
+        const series = queueIds(t) === [ids[0], EP1, EP2, ids[1], ids[2]].join();
+        await t.pm.removeFromPlaylist([t.pm.playlist[2].PlaylistItemId]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => playingItem(t) === ids[2]);
+        await wait(300);
+        check('a lone episode left queued after Part 1, then a chapter picked in the book\'s last file: the series\' episodes not queued, the book\'s files alone in the queue',
+            series && playingItem(t) === ids[2] && queueIds(t) === ids.join(), Object.assign({ series }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // A song added by Add to queue, a chapter picked in Part 2, then Next into the skipped end credits while that
+        // start is still on its way (Part 2's stream held): the book ends once the start has put the song back, and
+        // Jellyfin's queue goes on to it.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        release();
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0);
+        await wait(300);
+        check('a song queued after the book, a chapter picked in another file, then Next into the skipped end credits while that start is on its way: Jellyfin\'s queue goes on to the song, the book finished (once), no next book, no Stop',
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), queueNow(t));
+        t.w.close();
+    }
+    {
         // Kept: with nothing queued beside the book, a start within it plays as before: its files alone in the queue,
         // nothing queued or moved.
         const ids = MULTI_IDS;
