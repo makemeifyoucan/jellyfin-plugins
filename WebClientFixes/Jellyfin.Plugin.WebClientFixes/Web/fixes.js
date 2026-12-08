@@ -1017,32 +1017,33 @@
     }
 
     // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the items
-    // it plays itself): each fix that steps into it wraps it once per player (mark: set on the player).
-    // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
-    // earlier fix's wrapper) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
-    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it wrapped it now.
+    // it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix through
+    // the player's one wrapper of it (chainMethod). handler(streamInfo, play, player) runs for each play, play() being
+    // the play before it (Jellyfin's own, or an earlier fix's part) for that very call; the handler's answer is the
+    // play's. A later fix's handler runs first. A handler failing before it calls play() lets the play go on as if that
+    // fix weren't there. Whether it stepped in now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
             return false;
         }
         player[mark] = true;
-        var before = player.play;
-        player.play = keepMarks(function () {
-            var self = this, args = arguments, called = false;
-            var play = function () {
-                called = true;
-                return before.apply(self, args);
-            };
-            try {
-                return handler(args[0], play, player);
-            } catch (e) {
-                if (called) {
-                    throw e;
+        return chainMethod(player, 'play', function (before) {
+            return function () {
+                var self = this, args = arguments, called = false;
+                var play = function () {
+                    called = true;
+                    return before.apply(self, args);
+                };
+                try {
+                    return handler(args[0], play, player);
+                } catch (e) {
+                    if (called) {
+                        throw e;
+                    }
+                    return play();
                 }
-                return play();
-            }
-        }, before);
-        return true;
+            };
+        });
     }
 
     // Whether anything listens to obj's type events (jellyfin-web's Events keeps the listeners in obj._callbacks).

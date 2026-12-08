@@ -13,9 +13,9 @@ Web Client Fixes' own parts.
 - **Its check** says "clean" only when the situation came up and Jellyfin handled it, and "bug" only when the bug
   happened; when it can't tell, it says nothing. A check that would mistake a Jellyfin fix for the bug is retired by
   hand (`FixedIn`).
-- **Its wrappers** of a method go through `chainMethod` (or `beforeMethod` and `afterMethod`, which use it), so a
-  method is wrapped once however many fixes step into it; every wrapper goes through `keepMarks`, which keeps another
-  plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
+- **Its wrappers** of a method go through `chainMethod` (or `beforeMethod`, `afterMethod` and `onPlay`, which use it),
+  so a method is wrapped once however many fixes step into it; every wrapper goes through `keepMarks`, which keeps
+  another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
 - **Tests on the old code:** save the old script with `git show
   HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
@@ -49,8 +49,8 @@ These are the root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes
 ## Review levels
 
 On top of the root `CLAUDE.md`'s list, these take an `xhigh` review: `keepMarks` and the shared hooks (`chainMethod`,
-`beforeMethod`, `afterMethod`, `onTrigger`, `wrapFetch`, `onXhrOpen`, `wrapGetter`), the fixes on the playback path
-(`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and their counts
+`beforeMethod`, `afterMethod`, `onPlay`, `onTrigger`, `wrapFetch`, `onXhrOpen`, `wrapGetter`), the fixes on the playback
+path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and their counts
 (`report`, `FixLog`, `applied.json`), and the server's index injection and request filters (`Web/`).
 
 ## When to do what
