@@ -1112,7 +1112,8 @@
         // player be left over some other way all the same, it is let go before the next play, unless a change of item is
         // under way, when this player looks the same for a moment (see "changes of item").
         //
-        // Let go at that stop, no player is current until the new item starts. Should playbackManager give up on it
+        // Let go at that stop, no player is current until the new item starts. A Stop in that time still reaches this
+        // player (see "a stop between two items"). Should playbackManager give up on the new item
         // instead (cancelPlayback: the server refused it, say, or had no stream for it), cancelPlayback finds no player
         // current, so it neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
         // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
@@ -1349,6 +1350,12 @@
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the
         // Stop is noted, and lets this player's stop() know whether it ended a change. A stop of a player that isn't
         // current (one jellyfin-web leaves for a remote device, a play that failed) isn't a Stop of what plays.
+        //
+        // Except while this player is let go at its stop for an item another player plays (see "a leftover player after
+        // a video"): until that item starts no player is current, and the now-playing bar's Stop still names this
+        // player. A Stop then, naming this player or none, is the user's Stop of what plays, and goes to this player:
+        // jellyfin-web's stop calls the player named, or the current one, and with none would call nobody (12.4
+        // `playbackmanager.js` stop, line 4087), so nothing would reset the queue, announce the stop or hide the bar.
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
@@ -1358,9 +1365,10 @@
                 named = (info && info.nextItem) || null;
             });
             pm.stop = function (player) {
-                stopAsked = !player || player === pm._currentPlayer ? endChange() : false;
+                var letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
                 try {
-                    return stop.apply(this, arguments);
+                    return letGoStop && !player ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
                 }

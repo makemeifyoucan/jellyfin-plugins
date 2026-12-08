@@ -2073,28 +2073,38 @@ function done(t, name) {
         done(t, 'stop with nothing on its way');
     }
     // A move to another player, a video in Jellyfin's own: the video goes on as Jellyfin has it (Web Client Fixes' to
-    // hold back), nothing of this player's to refuse. A Stop before onPlaybackChanging stops the book; after it, while the
+    // hold back), nothing of this player's to refuse. A Stop before onPlaybackChanging stops the book. After it, while the
     // video waits for its PlaybackInfo, this player has let go (its stop named an item it doesn't play: see "a leftover
-    // player after a video"), and the Stop doesn't reach it.
-    for (const when of ['just after a video is picked', 'while the video waits for its PlaybackInfo']) {
+    // player after a video") and no player is current: a Stop naming none, or this player (the now-playing bar's), goes
+    // to this player all the same, and Jellyfin stops as for any Stop: its queue reset, a stop with nothing next. Once
+    // the video plays, a stop naming this player isn't a Stop of what plays.
+    for (const when of ['just after a video is picked', 'while the video waits for its PlaybackInfo', 'from the bar while the video waits for its PlaybackInfo']) {
         const A = book('a1', 30), V = { Id: 'v1', Name: 'Video', Type: 'Movie', MediaType: 'Video', ServerId: 'srv1' }, g = gatedNext('v1');
         const t = await setup({ items: { a1: A }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
         await turns();
         t.pm.play({ items: [V] });
-        const after = when !== 'just after a video is picked';
+        const after = when !== 'just after a video is picked', bar = when.startsWith('from the bar');
         if (after) {
             await turns();
         }
         const onItsWay = after ? t.hub.item() === null && t.pm.stops.length === 1 && t.pm.stops[0].nextItem === V && t.pm.getCurrentPlayer() === null : t.hub.item() === A;
-        await t.pm.stop();
-        const stopped = t.pm.stops.length === 1 && t.pm.stops[0].nextItem === (after ? V : null) && t.pm.getCurrentPlayer() === null;
+        await (bar ? t.pm.stop(t.player) : t.pm.stop());
+        const stops = t.pm.stops.map(s => s.nextItem && s.nextItem.Id);
+        const stopped = t.pm.getCurrentPlayer() === null && t.hub.changing() === 0 && (after
+            ? stops.join() === 'v1,' && t.pm.playlist.length === 0 && stopsBetween(t) === 1
+            : stops.join() === '' && stopsBetween(t) === 0);
         g.release();
         await turns();
-        check(`a Stop ${when}: the book stopped, the video left to Jellyfin`, onItsWay && stopped && t.pm.jellyfinPlays.join() === 'v1'
-            && t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && notPlayed(t) === 0 && stopsBetween(t) === 0 && t.hub.item() === null && reportsOf(t, 'stopped', 'a1').length === 1,
-        { onItsWay, stopped, plays: t.pm.jellyfinPlays, stops: t.pm.stops.map(s => s.nextItem && s.nextItem.Id) });
-        done(t, `stop ${after ? 'during' : 'before'} a video`);
+        check(`a Stop ${when}: the book stopped${after ? ' and Jellyfin told (its queue reset, a stop with nothing next)' : ''}, the video left to Jellyfin`, onItsWay && stopped
+            && t.pm.jellyfinPlays.join() === 'v1' && t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && notPlayed(t) === 0 && t.hub.item() === null
+            && reportsOf(t, 'stopped', 'a1').length === 1, { onItsWay, stopped, plays: t.pm.jellyfinPlays, stops });
+        if (bar) {
+            await t.pm.stop(t.player);
+            check('...: once the video plays, a stop naming this player isn\'t a Stop of what plays', t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer
+                && t.pm.jellyfinPlayer.holds && stopsBetween(t) === 1 && t.pm.stops.length === 2);
+        }
+        done(t, `stop ${after ? 'during' : 'before'} a video${bar ? ', from the bar' : ''}`);
     }
     {
         // A stop of a player that isn't current (jellyfin-web leaving it for a remote device, a play that failed) isn't a
