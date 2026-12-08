@@ -298,6 +298,32 @@ static class TwoCopies
         check("copies: a settings file that can't be read: the defaults, logged once, the file as it was",
             SkipBackIn(copyD) == 30 && linesD.Count == 1 && linesD[0].StartsWith("Error: DogEar couldn't read its settings file", StringComparison.Ordinal)
             && File.ReadAllText(brokenFile) == "<PluginConfiguration><SkipBackSeconds>", string.Join(" | ", linesD));
+
+        // Until settings are saved, the defaults stay in the plugin: Recently Added's pass doesn't apply them (they keep
+        // every Books library out of every user's Recently Added) and nothing saves them over the file. Then both again.
+        var brokenServer = new Server(users: true);
+        var brokenServices = new ServiceCollection();
+        brokenServices.AddLogging();
+        brokenServices.AddSingleton(PathsIn(brokenDir));
+        brokenServices.AddSingleton(Fake<ILibraryManager>.Create(brokenServer.Answer));
+        brokenServices.AddSingleton(Fake<IUserManager>.Create(brokenServer.Answer));
+        ((IPluginServiceRegistrator)Activator.CreateInstance(In(copyD, typeof(PluginServiceRegistrator)))!).RegisterServices(brokenServices, Fake<IServerApplicationHost>.Create(brokenServer.Answer));
+        await using (var brokenProvider = brokenServices.BuildServiceProvider())
+        {
+            var integration = brokenProvider.GetRequiredService(In(copyD, typeof(LibraryIntegration)));
+            Task Pass() => (Task)integration.GetType().GetMethod(nameof(LibraryIntegration.ApplyAsync), Type.EmptyTypes)!.Invoke(integration, null)!;
+            await Pass();
+            runningD.GetType().GetMethod(nameof(Plugin.SaveConfiguration), Type.EmptyTypes)!.Invoke(runningD, null);
+            check("copies: a settings file that can't be read: no Recently Added pass, and no save of the defaults over it, until settings are saved",
+                brokenServer.UserUpdates == 0 && File.ReadAllText(brokenFile) == "<PluginConfiguration><SkipBackSeconds>", brokenServer.UserUpdates + " " + File.ReadAllText(brokenFile));
+            ((IHasPluginConfiguration)runningD).UpdateConfiguration(NewSettings(copyD, 27));
+            await Pass();
+            var savedSince = File.ReadAllText(brokenFile);
+            check("copies: once settings are saved, the file has them and Recently Added's pass runs, its record saved",
+                brokenServer.UserUpdates == 1 && savedSince.Contains("<SkipBackSeconds>27</SkipBackSeconds>", StringComparison.Ordinal)
+                && savedSince.Contains(brokenServer.Listener.Id.ToString(), StringComparison.Ordinal), brokenServer.UserUpdates + " " + savedSince);
+        }
+
         var emptyDir = NewDir();
         linesD.Clear();
         runningD = NewPlugin(copyD, PathsIn(emptyDir), new JellyfinXmlSerializer(), Manager(() => runningD), linesD);

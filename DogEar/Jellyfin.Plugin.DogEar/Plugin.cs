@@ -49,7 +49,7 @@ namespace Jellyfin.Plugin.DogEar;
 /// to write the defaults over it (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:192-196`) into a file it had opened
 /// with FileMode.Create (`MyXmlSerializer.cs:74`), which left nothing in it but the XML declaration. The settings are
 /// read once, as the plugin is created; a file that can't be read gives the defaults, is left as it is, and is replaced
-/// only when the settings are saved.
+/// only when the settings are saved. Until then the defaults stay in the plugin (<see cref="SettingsUnread"/>).
 /// </para>
 /// </remarks>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
@@ -76,6 +76,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
+
+    // See SettingsUnread: set as the plugin is created, cleared by the first settings saved.
+    private volatile bool _unread;
 
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IPluginManager pluginManager, ILogger<Plugin> logger)
         : base(applicationPaths, xmlSerializer)
@@ -111,6 +114,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// remarks).
     /// </summary>
     public static bool StandsAside => Instance is { } plugin && !plugin.IsCurrent;
+
+    /// <summary>
+    /// Gets a value indicating whether the plugin runs on the defaults because its settings file couldn't be read as it
+    /// started, and no settings have been saved since. Until then the defaults stay in the plugin: nothing saves them
+    /// over the file, and Recently Added's pass doesn't apply them (they keep every Books library out of every user's
+    /// Recently Added, then save that over the settings the file still holds).
+    /// </summary>
+    public bool SettingsUnread => _unread;
 
     // Whether this is the copy of the plugin that Jellyfin's plugin manager gives for its id. Worked out at the first
     // look once Jellyfin has created the plugins, then kept: a request costs one field read.
@@ -218,19 +229,24 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>
     /// Saves the settings the plugin has, in turn with the changes. Jellyfin's reads them before its save takes its
     /// lock (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:157-160`), so a change made in between was saved, then written
-    /// over with the settings from before it.
+    /// over with the settings from before it. Not the defaults over a file that couldn't be read
+    /// (<see cref="SettingsUnread"/>).
     /// </summary>
     public override void SaveConfiguration()
     {
         lock (_saveLock)
         {
-            SaveConfiguration(Configuration);
+            if (!_unread)
+            {
+                SaveConfiguration(Configuration);
+            }
         }
     }
 
     /// <summary>
     /// Puts Recently Added's record of the exclusions it added on the settings the plugin has now, and saves them, in
-    /// turn with the changes: settings changed while its pass ran keep what the pass added on record.
+    /// turn with the changes: settings changed while its pass ran keep what the pass added on record. Not the defaults
+    /// over a file that couldn't be read (<see cref="SettingsUnread"/>).
     /// </summary>
     /// <param name="record">The exclusions the plugin added, per user.</param>
     public void SaveExcludedForUsers(UserExclusions[] record)
@@ -238,7 +254,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_saveLock)
         {
             Configuration.ExcludedForUsers = record;
-            SaveConfiguration(Configuration);
+            if (!_unread)
+            {
+                SaveConfiguration(Configuration);
+            }
         }
     }
 
@@ -259,6 +278,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 settings.ExcludedForUsers = Configuration.ExcludedForUsers;
             }
 
+            _unread = false; // settings someone chose: the file takes them, and they apply (ConfigurationChanged, below)
             base.UpdateConfiguration(configuration);
         }
     }
@@ -328,7 +348,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "DogEar couldn't read its settings file {Path}: using the defaults until the settings are saved (the file is left as it is)", path);
+            _logger.LogError(ex, "DogEar couldn't read its settings file {Path}: using the defaults until the settings are saved, without saving them or changing anyone's Recently Added by them (the file is left as it is)", path);
+            _unread = true;
             return new PluginConfiguration();
         }
     }
