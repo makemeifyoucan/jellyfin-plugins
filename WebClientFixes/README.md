@@ -581,5 +581,7 @@ Three guards keep the script cheap for devices as fixes are added. The server te
 on and not retired. The browser tests fail when the script wraps a function jellyfin-web calls often (`Events.trigger`,
 `fetch`, `XMLHttpRequest`'s `open()` and `responseText`, `localStorage`'s `getItem` and `setItem`, a media element's
 `play()`) more than once, and list its other wraps, so a new one is seen. `tools/live-start.js` loads the web client in
-Chromium with the CPU slowed four times, as a phone, and fails when compiling and running the script takes more than
-its budget, the first load and the later ones (the script times its own start too: `__webClientFixes.startMs`).
+Chromium with the CPU slowed four times, as a phone, as a computer's browser and as the Android app, and fails when
+compiling and running the script takes more than its budget, on first visits or reloads, or when a fix in the script
+isn't on; it turns every switch on for the run and puts the saved settings back after (the script times its own start
+too: `__webClientFixes.startMs`).

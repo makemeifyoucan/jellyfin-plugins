@@ -20,9 +20,6 @@ namespace Jellyfin.Plugin.WebClientFixes.Api;
 [CurrentCopy]
 public sealed class FixesController : ControllerBase
 {
-    // A device's AppliedAll holds one report per fix that stepped in: at most every fix, with room for more fixes.
-    private const int MaxReports = 200;
-
     private readonly FixLog _log;
     private readonly FixRetirement _retirement;
 
@@ -170,37 +167,33 @@ public sealed class FixesController : ControllerBase
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Applied([FromBody] AppliedReport report)
     {
-        if (report is null || string.IsNullOrEmpty(report.Fix))
-        {
-            return BadRequest();
-        }
-
-        return Record(report) ? NoContent() : BadRequest();
+        return Record(report, User.FindFirstValue(Claims.Device), User.FindFirstValue(Claims.Client)) ? NoContent() : BadRequest();
     }
 
     /// <summary>A device reports every fix that stepped in since its last report, in one request a minute (0.24; scripts loaded before then send <see cref="Applied"/>).</summary>
-    /// <remarks>Each known fix is counted; a 400 when any wasn't, which the device doesn't send again.</remarks>
+    /// <remarks>One report per fix, so at most every fix. Each known fix is counted; a 400 when any wasn't, which the device doesn't send again.</remarks>
     [HttpPost("AppliedAll")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult AppliedAll([FromBody] List<AppliedReport> reports)
     {
-        if (reports is null || reports.Count == 0 || reports.Count > MaxReports)
+        if (reports is null || reports.Count == 0 || reports.Count > FixCatalog.All.Count)
         {
             return BadRequest();
         }
 
+        string? device = User.FindFirstValue(Claims.Device), client = User.FindFirstValue(Claims.Client);
         var all = true;
         foreach (var report in reports)
         {
-            all &= report is not null && !string.IsNullOrEmpty(report.Fix) && Record(report);
+            all &= Record(report, device, client);
         }
 
         return all ? NoContent() : BadRequest();
     }
 
-    // Device and app from the session's sign-in, not from the report.
-    private bool Record(AppliedReport report) =>
-        _log.Record(report.Fix, User.FindFirstValue(Claims.Device), User.FindFirstValue(Claims.Client), report.Detail, null, report.Count ?? 1);
+    // device and client: the session's sign-in's, not the report's.
+    private bool Record(AppliedReport? report, string? device, string? client) =>
+        report is not null && !string.IsNullOrEmpty(report.Fix) && _log.Record(report.Fix, device, client, report.Detail, null, report.Count ?? 1);
 
     /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule).</summary>
     [HttpPost("Checked")]

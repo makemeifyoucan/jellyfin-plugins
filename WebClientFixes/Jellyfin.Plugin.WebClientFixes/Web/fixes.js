@@ -19,8 +19,7 @@
  *
  * When a fix steps in it says so in the console and, at most once a minute (every fix in one report), to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
- * checking on a device (in its developer tools); startMs is how long the script took to start, which
- * WebClientFixes/tools/live-start.js holds to a budget.
+ * checking on a device (in its developer tools); startMs is how long the script took to start, in ms.
  */
 (function () {
     'use strict';
@@ -122,7 +121,7 @@
     // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
     var CLEAN_EVERY = 3600000; // the server counts one clean pass an hour per device and fix (CleanSpacing)
-    var lastEvidence = {}, unreported = {}, lastDetail = {}, lastReport = 0, reportTimer = null, sending = false;
+    var lastEvidence = {}, pending = {}, lastReport = 0, reportTimer = null, sending = false;
 
     // A fix stepped in. The server hears of it at most once a minute per device, every fix in one report, with how many
     // times each stepped in since the last report (the latest detail), so its count is every time without a request each
@@ -134,39 +133,42 @@
             W.log.shift();
         }
         say(fix + (detail ? ': ' + detail : ''));
-        unreported[fix] = (unreported[fix] || 0) + 1;
-        lastDetail[fix] = detail || null;
+        var p = pending[fix] || (pending[fix] = { Fix: fix, Detail: null, Count: 0 });
+        p.Count++;
+        p.Detail = detail || null;
         report();
     }
 
     // One report on its way: what steps in meanwhile, or counts the server didn't take, go in the next.
     function report() {
-        var fixes = Object.keys(unreported);
-        if (!fixes.length || sending) {
+        if (sending || reportTimer) {
+            return; // the report on its way, or the one waiting for its minute, takes this too
+        }
+        var fixes = Object.keys(pending);
+        if (!fixes.length) {
             return;
         }
         var wait = lastReport ? lastReport + REPORT_EVERY - Date.now() : 0;
         if (wait > 0) {
-            if (!reportTimer) {
-                reportTimer = setTimeout(function () {
-                    reportTimer = null;
-                    report();
-                }, wait);
-            }
+            reportTimer = setTimeout(function () {
+                reportTimer = null;
+                report();
+            }, wait);
             return;
         }
-        var reports = fixes.map(function (fix) {
-            var r = { Fix: fix, Detail: lastDetail[fix], Count: unreported[fix] };
-            delete unreported[fix];
-            return r;
-        });
+        var reports = fixes.map(function (fix) { return pending[fix]; });
+        pending = {};
         lastReport = Date.now();
         sending = true;
         post('WebClientFixes/AppliedAll', reports, function (again) {
             sending = false;
             if (again) {
                 reports.forEach(function (r) {
-                    unreported[r.Fix] = (unreported[r.Fix] || 0) + r.Count;
+                    if (pending[r.Fix]) {
+                        pending[r.Fix].Count += r.Count; // with the newer detail
+                    } else {
+                        pending[r.Fix] = r;
+                    }
                 });
             }
             report();
@@ -404,11 +406,14 @@
     // a plain value: a flag, a name): the marks another script left on its wrapper of a shared method (to find it on
     // top, or not to wrap twice) stay where it looks, whichever of the two wrapped first. Not an object or function it
     // keeps there (the function it wrapped, say, for taking its wrapper off again): on WCF's wrapper that would take
-    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment, and is counted
-    // (countWrap).
+    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment, and is counted: how
+    // many of WCF's wrappers are stacked at a function (__wcfWraps, not enumerable, so no wrapper keeps it as a mark).
+    // Every call runs each one, so the tests' wrapper guard holds the functions jellyfin-web calls often to one.
     function keepMarks(wrapper, original) {
+        var wraps = 1;
         if (typeof original === 'function') {
             try {
+                wraps += original.__wcfWraps || 0;
                 Object.keys(original).forEach(function (key) {
                     var mark = Object.getOwnPropertyDescriptor(original, key), value = mark.value;
                     if (!('value' in mark) || (value !== null && (typeof value === 'object' || typeof value === 'function')) ||
@@ -419,16 +424,8 @@
                 });
             } catch (e) { /* the wrapper works without them */ }
         }
-        countWrap(wrapper, original);
+        Object.defineProperty(wrapper, '__wcfWraps', { value: wraps, configurable: true });
         return wrapper;
-    }
-
-    // How many of WCF's wrappers are stacked at a function, on the wrapper: every call runs each one, so the tests'
-    // wrapper guard holds the functions jellyfin-web calls often to one. Not enumerable, so no wrapper keeps it as a mark.
-    function countWrap(wrapper, original) {
-        try {
-            Object.defineProperty(wrapper, '__wcfWraps', { value: ((original && original.__wcfWraps) || 0) + 1, configurable: true });
-        } catch (e) { /* only the tests read it */ }
     }
 
     // fn's result, with obj[name] answered by make(the method it had) while fn runs, put back as it was (obj's own, or
@@ -496,8 +493,7 @@
             return false;
         }
         var get = desc.get, wrapped = function () { return answer(this, get.call(this)); };
-        countWrap(wrapped, get);
-        Object.defineProperty(proto, name, { get: wrapped, configurable: true, enumerable: desc.enumerable });
+        Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
         return true;
     }
 
@@ -7363,6 +7359,5 @@
     callEach(AFTER_START, []);
     if (startedAt !== null) {
         W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;
-        say('started in ' + W.startMs + ' ms');
     }
 })();

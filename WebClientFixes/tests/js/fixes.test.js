@@ -49,7 +49,7 @@ const stopGuarded = (events, jellyfinTrigger) => {
 // The check results a page sent, as "<fix>:<result>".
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
 // The fix reports a page sent, every request's in order: { Fix, Detail, Count } (one request a minute holds every fix's).
-const reported = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/AppliedAll').flatMap(p => p.body);
+const reported = posts => posts.filter(p => /WebClientFixes\/AppliedAll$/.test(p.url)).flatMap(p => p.body);
 // The same, joined, for a page or harness r (its posts): what most checks compare.
 const checksOf = r => checks(r.posts).join();
 // The mode a page runs a fix in: 'fix', 'watch', or undefined (off).
@@ -394,37 +394,39 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // often is wrapped by the script once, however many fixes hook it (through the shared hooks: onTrigger,
         // wrapFetch, onXhrOpen, afterMethod), and the script's other wraps are listed here: a new one changes the list,
         // and either goes through a shared hook or is added to it on purpose. Every fix on, in the Android app and in
-        // Chrome on a computer, playbackManager found (not listed: what a fix wraps on a player or the query cache as it
-        // comes, each for itself).
+        // Chrome on a computer (the two with the most), playbackManager found; not listed: what a fix wraps on a player or
+        // the query cache as it comes, each for itself.
         const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
         const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
             const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
             return [label + '.' + name, (typeof f === 'function' && f.__wcfWraps) || 0];
         }).filter(([, n]) => n);
+        // The page's own properties and every interface's prototype, then jellyfin-web's objects.
+        const prototypes = w => Object.getOwnPropertyNames(w).map(name => {
+            const d = Object.getOwnPropertyDescriptor(w, name);
+            return typeof d.value === 'function' && d.value.prototype && !d.value.__wcfWraps ? [name, d.value.prototype] : null;
+        }).filter(Boolean);
         const page = async (ua, app) => {
             const events = jellyfinEvents(), pm = fakePm({ stop() {}, seek() {}, seekMs() {} }), shell = { updateMediaSession() {}, hideMediaSession() {} };
-            const { w } = await setup(all, { events, ua, before: win => {
+            const { w } = await setup(all, { events, ua, app: app && pm, before: win => {
                 win.fetch = () => Promise.resolve({ ok: true, status: 200 });
                 if (app) {
-                    win.NativeInterface = {};
-                    win.NavigationHelper = { playbackManager: pm };
                     win.NativeShell = shell;
                 }
             } });
             events.on(pm, 'playbackstart', () => {}); // in a browser, how the script finds playbackManager
             await wait(50);
-            return [['Events', events], ['window', w], ['XMLHttpRequest', w.XMLHttpRequest.prototype], ['Storage', w.Storage.prototype],
-                ['HTMLMediaElement', w.HTMLMediaElement.prototype], ['AudioContext', w.AudioContext.prototype], ['playbackManager', pm], ['NativeShell', shell]]
+            return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell]])
                 .flatMap(([label, obj]) => wrapsOf(label, obj)).map(([name, n]) => name + ':' + n).join();
         };
         const [android, chrome] = await Promise.all([page(UA.webview, true), page(UA.chrome, false)]);
         const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
         const twice = (android + ',' + chrome).split(',').filter(w => hot.indexOf(w.split(':')[0]) >= 0 && !/:1$/.test(w));
         check('wrapper guard: what jellyfin-web calls often is wrapped once', !twice.length, twice.join());
-        check('wrapper guard: the Android app: what the script wraps', android === 'Events.trigger:1,window.fetch:1,XMLHttpRequest.open:1,XMLHttpRequest.responseText:1,HTMLMediaElement.play:1,' +
-            'AudioContext.createMediaElementSource:1,playbackManager.play:2,playbackManager.stop:1,playbackManager.seek:1,playbackManager.seekMs:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', android);
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === 'Events.trigger:1,window.fetch:1,XMLHttpRequest.open:1,XMLHttpRequest.responseText:1,Storage.getItem:1,' +
-            'AudioContext.createMediaElementSource:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seek:1', chrome);
+        check('wrapper guard: the Android app: what the script wraps', android === 'window.fetch:1,AudioContext.createMediaElementSource:1,HTMLMediaElement.play:1,XMLHttpRequest.open:1,' +
+            'XMLHttpRequest.responseText:1,Events.trigger:1,playbackManager.play:2,playbackManager.stop:1,playbackManager.seek:1,playbackManager.seekMs:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', android);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === 'window.fetch:1,AudioContext.createMediaElementSource:1,XMLHttpRequest.open:1,XMLHttpRequest.responseText:1,' +
+            'Storage.getItem:1,Events.trigger:1,playbackManager.play:1,playbackManager.stop:1,playbackManager.seek:1', chrome);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -522,7 +524,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             }
         });
         t.step = async id => { pm._loaded = false; await pm.play({ ids: [id] }); await wait(50); };
-        t.applied = () => sent.filter(x => /AppliedAll$/.test(x.url)).flatMap(x => x.body.map(r => r.Count));
+        t.applied = () => reported(sent).map(r => r.Count);
         return t;
     }
     test('reports', async check => {
