@@ -1753,8 +1753,11 @@ Check("copies: two copies loaded apart, as Jellyfin loads them", pluginA.GetType
 Check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later", !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0);
 runningCopy = pluginA;
 var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
-Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions", asideOnce && linesA.Count == 0 && linesB.Count == 1
-    && linesB[0].StartsWith("Warning: Web Client Fixes " + pluginB.Version + " stands aside: Jellyfin runs Web Client Fixes 0.22.2.1 as well", StringComparison.Ordinal), string.Join(" | ", linesB));
+// Dashboard › Plugins shows and uninstalls only the copy that runs (jellyfin-web's findBestPluginInfo keeps the first
+// entry for an id, the server lists the older first): the one standing aside goes by deleting its folder.
+Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and its own folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
+    && linesB[0].StartsWith("Warning: Web Client Fixes " + pluginB.Version + " stands aside: Jellyfin runs Web Client Fixes 0.22.2.1 as well", StringComparison.Ordinal)
+    && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal), string.Join(" | ", linesB));
 CheckEqual("copies: the copy that acts reads the settings", OffIn(copyA), "FixPauseKey");
 CheckEqual("copies: the copy that stands aside has every switch off, AutoRetire too", OffIn(copyB), allSwitches);
 Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);

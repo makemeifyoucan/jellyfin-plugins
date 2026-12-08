@@ -15,8 +15,10 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
    `plugins` folder and restart. Coming from 1.0.x: delete the old `WebClientFixes_1.0.x` folder first (public releases
    are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over. Installing an older
    version over a newer one makes Jellyfin 12.4 load both copies at every start until one is removed: the newer copy
-   stands aside (the server log says so) and the older one runs, with the settings as they were. To run one copy,
-   uninstall the other in Dashboard › Plugins, or install the newer version again, and restart Jellyfin. The plugin
+   stands aside (the server log says so) and the older one runs, with the settings as they were. Dashboard › Plugins then
+   shows and uninstalls only the copy that runs (jellyfin-web keeps one card a plugin): to keep the newer version,
+   uninstall the older one there; to keep the older one, stop Jellyfin and delete the newer copy's folder
+   (in `plugins`; the server log's warning names it). Then restart Jellyfin. The plugin
    reads and writes its settings file (`plugins/configurations/Jellyfin.Plugin.WebClientFixes.xml`) itself: one it can't
    read is left as it is, with the defaults in force (the log says so) until it reads, tried again every minute, or the
    settings are saved.

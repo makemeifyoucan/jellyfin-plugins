@@ -158,9 +158,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
                 _logger.LogWarning(
-                    "Web Client Fixes {Version} stands aside: Jellyfin runs Web Client Fixes {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
+                    "Web Client Fixes {Version} stands aside: Jellyfin runs Web Client Fixes {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed. The dashboard's Plugins page shows and uninstalls only the copy that runs: to keep this version, uninstall that one there; to keep the other, delete this copy's folder ({Folder}) while Jellyfin is stopped. Then restart Jellyfin",
                     Version,
-                    running!.Version);
+                    running!.Version,
+                    Path.GetDirectoryName(AssemblyFilePath));
             }
 
             return current;
