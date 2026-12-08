@@ -673,7 +673,8 @@
     // that matters: each check that waits names its moment (notYet), and nextMoment adds the timer's and the book's
     // (the next chapter, the sleep timer's end, the book's end, the up-next countdown). While credits are skipped the
     // book ends where its end credits start (that moment); otherwise its end is Jellyfin's stop at the end of its last
-    // file. While the player is open its time is shown each second of the stream (timeupdate). Whatever else changes
+    // file. While the player is open on a shown page its time is shown each second of the stream (timeupdate), and its
+    // sleep timer's each second of the clock; a hidden page catches up as it shows (onShown). Whatever else changes
     // what a look reads looks again at once (tickSoon): the settings' arrival, a sleep timer set or extended, voice
     // boost, a book's details loaded again, a start given up. Nothing looks at the player otherwise.
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
@@ -702,10 +703,10 @@
 
     onPlayer(MEDIA_EVENTS.join(' '), function (a, name) {
         if (name === 'timeupdate') {
-            // Only for a new second on the open player, or when a moment that matters is due and its timer hasn't
-            // fired (browsers hold timers back in pages in the background, not the element's events).
+            // Only for a new second on the open player of a shown page, or when a moment that matters is due and its
+            // timer hasn't fired (browsers hold timers back in pages in the background, not the element's events).
             var second = Math.floor(a.currentTime || 0);
-            if (!((playerScreen() && second !== shownSecond) || (wakeAt && Date.now() >= wakeAt))) {
+            if (!((!document.hidden && playerScreen() && second !== shownSecond) || (wakeAt && Date.now() >= wakeAt))) {
                 return;
             }
             shownSecond = second;
@@ -797,8 +798,8 @@
             var left = sleep.endAt - now;
             // The fade steps five times a second (the player's own volume, unreported and unsaved).
             at.push(left > 10000 ? sleep.endAt - 10000 : now + 200, sleep.endAt, sleep.endAt - 60000);
-            if (playerScreen()) {
-                at.push(now + (left > 0 ? left % 1000 || 1000 : 1000));
+            if (!document.hidden && playerScreen()) {
+                at.push(now + (left > 0 ? left % 1000 || 1000 : 1000)); // the label's next second
             }
         }
         var d = state.detail;

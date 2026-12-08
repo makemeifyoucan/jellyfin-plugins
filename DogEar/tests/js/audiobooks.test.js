@@ -5254,6 +5254,30 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a hidden page with DogEar's player open, a book playing and its sleep timer running: nothing looks
+    // each second (the time shown, the sleep timer's label), and the page catches up as it shows
+    {
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, '30');
+        await wait(200);
+        setHidden(doc, true);
+        await wait(1100); // a wake set while the page showed (at most a second away) runs
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        for (let s = 0; s < 3; s++) {
+            w.__t.media.advance(a, 1); // the stream's next second (timeupdate)
+            await wait(400);
+        }
+        const hidden = looks;
+        setHidden(doc, false);
+        await wait(100);
+        check('hidden page, DogEar\'s player open, a book playing, a sleep timer: no look each second, one as it shows', hidden === 0 && looks > 0, { hidden, shown: looks });
+        w.close();
+    }
+
     // ---------------- sleep timer: the last choice offered first and kept on the server; +5 min; a shake; bedtime
     {
         const { w, calls, doc } = await setup('#/home');
