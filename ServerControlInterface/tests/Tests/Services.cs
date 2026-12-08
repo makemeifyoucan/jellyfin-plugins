@@ -1,6 +1,7 @@
 // ---------------- The plugin's services and controllers, with Jellyfin's services faked
 // Maintenance mode from a hand-edited file, Jellyfin's plugin list changing as it is read, the health check's storage
-// and log, and the controllers as an API key or a page that has gone away calls them.
+// and log, the controllers as an API key or a page that has gone away calls them, streams as the Sessions page and the
+// restart card count them, and the restart plan's and maintenance mode's checks against what changes them meanwhile.
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
@@ -40,6 +41,8 @@ static class Services
 
     private static readonly ISystemManager NoStorage = Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? Storage() : null);
 
+    internal static readonly ISessionManager NoSessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null);
+
     public static async Task Run(Action<string, bool, string?> check)
     {
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
@@ -50,7 +53,9 @@ static class Services
             await HealthChecks(check, Path.Combine(root, "health"));
             await ControllerChecks(check, Path.Combine(root, "api"));
             await StreamChecks(check, Path.Combine(root, "streams"));
-            await TickChecks(check, Path.Combine(root, "ticks"));
+            PlanTickChecks(check, Path.Combine(root, "plan-ticks"));
+            ReadyTickChecks(check, Path.Combine(root, "ready-ticks"));
+            await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
         }
         finally
         {
@@ -62,14 +67,12 @@ static class Services
     // service throwing (both startup filters need it).
     private static void StateChecks(Action<string, bool, string?> check, string root)
     {
-        var file = Path.Combine(root, "plugins", "configurations", "ServerControlInterface", "maintenance.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        File.WriteAllText(file, "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
+        TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceLine? line = null;
         string? error = null;
         try
         {
-            line = Maintenance(TwoCopies.PathsIn(root), Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null)).Line();
+            line = Maintenance(TwoCopies.PathsIn(root)).Line();
         }
         catch (Exception ex)
         {
@@ -110,21 +113,16 @@ static class Services
         // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load: not while
         // it can't be read (noted then, "none failed" would stay in the history for good), and once it can. The server is
         // ready all the same: Ping, the plan's checks and the start's ready time don't wait on the list.
-        var history = Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
-        Directory.CreateDirectory(history);
-        File.WriteAllText(Path.Combine(history, "history.json"), "[]");
+        TwoCopies.StateFile(root, "history.json", "[]");
         var list = new ChangingList(new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned }));
         var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
-        var pingApi = new ServerControlController(restart, Maintenance(paths, Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null)))
+        var pingApi = new ServerControlController(restart, Maintenance(paths))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
         restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin")); // its first check marks the server idle since then
         await restart.StartAsync(CancellationToken.None);
-        for (var waited = 0; waited < 5000 && list.Reads < 3; waited += 50)
-        {
-            await Task.Delay(50); // its first tick reads the list, three tries
-        }
+        await TwoCopies.Until(() => list.Reads >= 3); // its first tick reads the list, three tries
 
         await Task.Delay(200); // and would note the start straight after
         var notedWhileChanging = restart.History.Entries.Count;
@@ -136,10 +134,7 @@ static class Services
             readyWhileChanging is not null && pingWhileChanging?.Contains("ready = True", StringComparison.Ordinal) == true && idleSince is not null,
             $"ready={readyWhileChanging} ping={pingWhileChanging} idle since={idleSince}");
         list.Changing = false;
-        for (var waited = 0; waited < 5000 && restart.History.Entries.Count == 0; waited += 50)
-        {
-            await Task.Delay(50); // the next tick notes it
-        }
+        await TwoCopies.Until(() => restart.History.Entries.Count > 0); // the next tick notes it
 
         await restart.StopAsync(CancellationToken.None);
         restart.Dispose();
@@ -252,8 +247,7 @@ static class Services
         // The Sessions page's Message everyone and Stop…, sent as a page that went away at once would: not with its token.
         told.Clear();
         stopped.Clear();
-        var sessionsService = new SessionsService(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
-        var sessionsApi = new SessionsHealthController(sessionsService, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
+        var sessionsApi = new SessionsHealthController(Sessions(sessions), Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
         var sent = await sessionsApi.Message(new MessageRequest { Text = "Back soon" }) as OkObjectResult;
         string stop;
         try
@@ -288,8 +282,7 @@ static class Services
             Converting("copied", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, AudioCodec = "aac", Bitrate = 320_000 })
         };
         var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? streams : null);
-        var sessionsService = new SessionsService(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
-        using var counts = JsonDocument.Parse(JsonSerializer.Serialize(await sessionsService.SnapshotAsync()));
+        using var counts = JsonDocument.Parse(JsonSerializer.Serialize(await Sessions(sessions).SnapshotAsync()));
         int Count(string name) => counts.RootElement.TryGetProperty(name, out var value) ? (int)value.GetInt64() : -1;
         var seen = $"Transcoding={Count("Transcoding")} TranscodeBitrate={Count("TranscodeBitrate")} AudioTranscoding={Count("AudioTranscoding")}";
         check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
@@ -300,13 +293,12 @@ static class Services
     }
 
     // The restart plan's and maintenance mode's checks decide and act in one turn of their lock: a Cancel, a new plan or a
-    // TurnOn that lands between the two finds the decision gone. Their timers' ticks are called by hand, by reflection.
-    private static async Task TickChecks(Action<string, bool, string?> check, string root)
+    // TurnOn that lands between the two finds the decision gone. Their timers' ticks are called by hand, by reflection
+    // (here and in the two after).
+    // A plan replaced, then one cancelled, while the check reads who is playing: it looked at the plan before, and (in the
+    // old code) decided on it after. The fake's SendMessageCommand answers at once, so a warning is sent within the tick.
+    private static void PlanTickChecks(Action<string, bool, string?> check, string root)
     {
-        var paths = TwoCopies.PathsIn(root);
-
-        // A plan replaced, then one cancelled, while the check reads who is playing: it looked at the plan before, and
-        // (in the old code) decided on it after.
         var warned = new List<string>();
         Action? whileReading = null;
         var viewers = new[] { Playing("one") };
@@ -318,17 +310,12 @@ static class Services
                     Interlocked.Exchange(ref whileReading, null)?.Invoke();
                     return viewers;
                 case nameof(ISessionManager.SendMessageCommand):
-                    lock (warned)
-                    {
-                        warned.Add(((MessageCommand)args![2]!).Text);
-                    }
-
-                    return Task.CompletedTask;
+                    return Reach(warned, ((MessageCommand)args![2]!).Text, (CancellationToken)args[3]!);
                 default:
                     return null;
             }
         });
-        var restart = Restart(paths, NoPlugins, true, sessions);
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions);
         var restartTick = Private(restart, "OnTick");
         string Warned()
         {
@@ -341,12 +328,10 @@ static class Services
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
         whileReading = () => restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "another admin"));
         restartTick();
-        await Task.Delay(100); // the warning would go out on a task of its own
         var afterReplaced = Warned();
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
         whileReading = () => restart.Cancel();
         restartTick();
-        await Task.Delay(100);
         var afterCancelled = Warned();
         check("restart: a plan replaced, or cancelled, while a check runs sends no warning from the plan that is gone",
             afterReplaced.Length == 0 && afterCancelled.Length == 0 && restart.Plan is null, $"replaced: {afterReplaced} / cancelled: {afterCancelled}");
@@ -357,16 +342,16 @@ static class Services
 
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
         restartTick();
-        await Task.Delay(100);
         check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
         restart.Cancel();
+    }
 
-        // Two checks at once as the server becomes ready (a first one slow on its disk runs past the next): the second
-        // runs whole while the first asks whether Jellyfin has started. The start is noted once: a restart, not a crash
-        // too (the second to take the stop record would find it gone).
-        var readyRoot = Path.Combine(root, "ready");
-        Directory.CreateDirectory(Path.Combine(readyRoot, "plugins", "configurations", "ServerControlInterface"));
-        File.WriteAllText(Path.Combine(readyRoot, "plugins", "configurations", "ServerControlInterface", "history.json"), "[]");
+    // Two checks at once as the server becomes ready (a first one slow on its disk runs past the next): the second runs
+    // whole while the first asks whether Jellyfin has started. The start is noted once: a restart, not a crash too (the
+    // second to take the stop record would find it gone).
+    private static void ReadyTickChecks(Action<string, bool, string?> check, string root)
+    {
+        TwoCopies.StateFile(root, "history.json", "[]");
         Action? whileAsked = null;
         var host = Fake<IServerApplicationHost>.Of((m, _) =>
         {
@@ -378,18 +363,22 @@ static class Services
             Interlocked.Exchange(ref whileAsked, null)?.Invoke();
             return true;
         });
-        var starting = Restart(TwoCopies.PathsIn(readyRoot), NoPlugins, true, host: host);
+        var starting = Restart(TwoCopies.PathsIn(root), NoPlugins, host);
         starting.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow, Kind = "restart", By = "admin", How = "now" });
         var startingTick = Private(starting, "OnTick");
         whileAsked = startingTick;
         startingTick();
         var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
         check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
+    }
 
-        // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over:
-        // right after, it is on. A check that found the old end time passed has turned it off before (and the TurnOn
-        // turned it on again), or finds nothing to do after.
-        var maintenance = Maintenance(paths, Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null));
+    // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right
+    // after, it is on. A check that found the old end time passed has turned it off before (and the TurnOn turned it on
+    // again), or finds nothing to do after. Each round writes the state file twice or more, flushed to disk: 1000 rounds
+    // (the code before d972e23 was turned off in round 29, 29 and 17 of three runs).
+    private static async Task MaintenanceTickChecks(Action<string, bool, string?> check, string root)
+    {
+        var maintenance = Maintenance(TwoCopies.PathsIn(root));
         var maintenanceTick = Private(maintenance, "Tick");
         var checking = true;
         var ticking = Task.Run(() =>
@@ -400,7 +389,7 @@ static class Services
             }
         });
         var turnedOff = 0;
-        for (var round = 1; round <= 3000 && turnedOff == 0; round++)
+        for (var round = 1; round <= 1000 && turnedOff == 0; round++)
         {
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", DateTime.UtcNow.AddMinutes(-1));
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
@@ -428,7 +417,8 @@ static class Services
         return session;
     }
 
-    private static Task Reach(List<string> reached, string sessionId, CancellationToken ct)
+    // What a viewer was sent (its session's id, or the message's text), noted unless the token was already cancelled.
+    private static Task Reach(List<string> reached, string sent, CancellationToken ct)
     {
         if (ct.IsCancellationRequested)
         {
@@ -437,13 +427,13 @@ static class Services
 
         lock (reached)
         {
-            reached.Add(sessionId);
+            reached.Add(sent);
         }
 
         return Task.CompletedTask;
     }
 
-    private static SessionInfo Playing(string id) => new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
+    internal static SessionInfo Playing(string id) => new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
     {
         Id = id,
         DeviceId = id + "-tv",
@@ -452,13 +442,20 @@ static class Services
         NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Film" }
     };
 
-    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager sessions, IActivityManager activity) =>
-        new(sessions, Fake<IUserManager>.Of((_, _) => null), activity, paths, NullLogger<MaintenanceService>.Instance);
+    private static SessionsService Sessions(ISessionManager sessions) =>
+        new(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, IServerApplicationHost? host = null) => new(
+    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null) =>
+        new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths, NullLogger<MaintenanceService>.Instance);
+
+    // A server that has started, or is still starting, as `started` says.
+    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null) =>
+        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions);
+
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null) => new(
         Fake<ISystemManager>.Of((_, _) => null),
-        host ?? Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
-        sessions ?? Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
+        host,
+        sessions ?? NoSessions,
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         plugins,
         paths,
@@ -474,7 +471,7 @@ static class Services
         Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null),
         paths,
         Restart(paths, plugins, false),
-        Maintenance(paths, Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null)),
+        Maintenance(paths),
         NullLogger<HealthService>.Instance);
 
     // No folders: the health check's storage part has nothing to measure.

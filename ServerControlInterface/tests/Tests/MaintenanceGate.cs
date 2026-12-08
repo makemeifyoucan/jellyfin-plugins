@@ -15,12 +15,10 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
-using MediaBrowser.Model.Dto;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 static class MaintenanceGate
 {
@@ -72,13 +70,7 @@ static class MaintenanceGate
             _ => null
         });
         // One viewer playing on the device that will finish its item when maintenance mode is turned on with "finish".
-        var playing = new SessionInfo(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
-        {
-            DeviceId = "finishing-tv",
-            DeviceName = "TV",
-            UserName = "viewer",
-            NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Film" }
-        };
+        var playing = Services.Playing("finishing"); // on the device finishing-tv
         var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { playing } : null);
 
         var web = Path.Combine(root, "web");

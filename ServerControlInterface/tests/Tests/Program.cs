@@ -13,10 +13,6 @@ using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using Microsoft.Extensions.Logging.Abstractions;
 using MediaBrowser.Common.Plugins;
-using MediaBrowser.Controller;
-using MediaBrowser.Controller.Session;
-using MediaBrowser.Model.Tasks;
-using Microsoft.Extensions.Hosting;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -184,9 +180,7 @@ Check("snapshot: no plan -> null", PlanLine.From(null) is null);
 // ---------------- The restart service: the plugins Jellyfin waits on or couldn't load
 // Its dialog lists them, and a start that didn't follow a clean stop notes the ones that failed in the history.
 var restartDir = Directory.CreateTempSubdirectory().FullName;
-var restartHistory = Path.Combine(restartDir, "plugins", "configurations", "ServerControlInterface");
-Directory.CreateDirectory(restartHistory);
-File.WriteAllText(Path.Combine(restartHistory, "history.json"), "[]"); // it ran here before: this start is "unexpected"
+TwoCopies.StateFile(restartDir, "history.json", "[]"); // it ran here before: this start is "unexpected"
 static LocalPlugin Installed(string name, string version, PluginStatus status) =>
     new($"/plugins/{name}_{version}", true, new PluginManifest { Id = Guid.NewGuid(), Name = name, Version = version, Status = status });
 var installed = new[]
@@ -194,25 +188,14 @@ var installed = new[]
     Installed("Broken", "1.0.0.0", PluginStatus.Malfunctioned), Installed("Old", "0.9.0.0", PluginStatus.NotSupported), Installed("New", "2.0.0.0", PluginStatus.Restart),
     Installed("Gone", "3.0.0.0", PluginStatus.Deleted), Installed("Fine", "1.0.0.0", PluginStatus.Active), Installed("Off", "1.0.0.0", PluginStatus.Disabled)
 };
-var restartService = new RestartService(
-    Fake<ISystemManager>.Of((_, _) => null),
-    Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? true : null),
-    Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
-    Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
-    Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? installed : null),
-    TwoCopies.PathsIn(restartDir),
-    Fake<IHostApplicationLifetime>.Of((_, _) => null),
-    NullLogger<RestartService>.Instance);
+var restartService = Services.Restart(TwoCopies.PathsIn(restartDir), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? installed : null), true);
 var restartSnapshot = restartService.Snapshot();
 string Lines(IEnumerable<PluginLine> lines) => string.Join(",", lines.Select(p => $"{p.Name} {p.Version} {p.Status}"));
 Check("restart: the dialog lists the plugins waiting for a restart (installed, updated, removed) and those that failed to load or aren't made for this version",
     Lines(restartSnapshot.WaitingPlugins) == "New 2.0.0.0 Restart,Gone 3.0.0.0 Deleted" && Lines(restartSnapshot.FailedPlugins) == "Broken 1.0.0.0 Malfunctioned,Old 0.9.0.0 NotSupported",
     Lines(restartSnapshot.WaitingPlugins) + " | " + Lines(restartSnapshot.FailedPlugins));
 await restartService.StartAsync(CancellationToken.None);
-for (var waited = 0; waited < 5000 && restartService.History.Entries.Count == 0; waited += 50)
-{
-    await Task.Delay(50); // its first tick notes this start
-}
+await TwoCopies.Until(() => restartService.History.Entries.Count > 0); // its first tick notes this start
 
 await restartService.StopAsync(CancellationToken.None);
 restartService.Dispose();
@@ -239,18 +222,21 @@ Check("sessions: reason flags as names", reasons.Count == 2 && reasons.Contains(
 Check("sessions: no reasons", SessionsService.ReasonNames(0).Count == 0);
 Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == "DirectPlay" && SessionsService.How(null, null) == "DirectPlay");
 Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == "DirectStream");
-Check("sessions: converting video", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, VideoCodec = "h264", AudioCodec = "aac" }) == "Transcode");
-Check("sessions: converting both", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac" }) == "Transcode");
-Check("sessions: both copied = remux", SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = true, VideoCodec = "h264", AudioCodec = "aac" }) == "Remux");
+// A stream Jellyfin transcodes, an h264 video with aac audio unless a codec is given as null (a part the file hasn't got).
+string Transcoded(bool videoCopied, bool audioCopied, string? videoCodec = "h264", string? audioCodec = "aac") =>
+    SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = videoCopied, IsAudioDirect = audioCopied, VideoCodec = videoCodec, AudioCodec = audioCodec });
+Check("sessions: converting video", Transcoded(videoCopied: false, audioCopied: true) == "Transcode");
+Check("sessions: converting both", Transcoded(videoCopied: false, audioCopied: false) == "Transcode");
+Check("sessions: both copied = remux", Transcoded(videoCopied: true, audioCopied: true) == "Remux");
 // As Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): IsVideoDirect and IsAudioDirect say whether that part is
 // copied, and are false for a part the file hasn't got, whose codec is then null.
-var audioOnly = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac" });
+var audioOnly = Transcoded(videoCopied: true, audioCopied: false);
 Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == "AudioTranscode", audioOnly);
-var song = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, AudioCodec = "aac" });
+var song = Transcoded(videoCopied: false, audioCopied: false, videoCodec: null);
 Check("sessions: a song converted is converting the audio (no video to convert)", song == "AudioTranscode", song);
-var songCopied = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, AudioCodec = "aac" });
+var songCopied = Transcoded(videoCopied: false, audioCopied: true, videoCodec: null);
 Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == "Remux", songCopied);
-var silent = SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = false, VideoCodec = "h264" });
+var silent = Transcoded(videoCopied: true, audioCopied: false, audioCodec: null);
 Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == "Remux", silent);
 Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
 

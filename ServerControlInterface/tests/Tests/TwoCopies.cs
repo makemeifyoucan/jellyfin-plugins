@@ -21,7 +21,6 @@ using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
-using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
@@ -150,11 +149,8 @@ static class TwoCopies
             .SelectMany(g => g.Items).Select(d => d.HttpMethod + " " + d.RelativePath).Where(d => d.Contains("ServerControlInterface/", StringComparison.Ordinal)).ToList();
         check("copies: the API description has each of the plugin's routes once (the copy standing aside left out)",
             described.Count > 0 && described.Count == described.Distinct().Count() && described.Contains("GET ServerControlInterface/Maintenance"), string.Join(" | ", described));
-        var history = Path.Combine(copiesDir, "plugins", "configurations", "ServerControlInterface");
-        for (var waited = 0; waited < 5000 && !File.Exists(Path.Combine(history, "history.json")); waited += 50)
-        {
-            await Task.Delay(50); // the restart service's first tick notes this start
-        }
+        var history = StateFolder(copiesDir);
+        await Until(() => File.Exists(Path.Combine(history, "history.json"))); // the restart service's first tick notes this start
 
         await both.StopAsync();
         await both.DisposeAsync();
@@ -164,9 +160,7 @@ static class TwoCopies
         // The copy that stands aside alone in a server (its own folders), with maintenance mode on in its file: nothing it
         // does shows, and it writes nothing.
         var asideDir = NewDir();
-        var asideState = Path.Combine(asideDir, "plugins", "configurations", "ServerControlInterface", "maintenance.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(asideState)!);
-        File.WriteAllText(asideState, "{\"on\":true,\"message\":\"Back soon\",\"mode\":\"now\",\"by\":\"admin\"}");
+        StateFile(asideDir, "maintenance.json", "{\"on\":true,\"message\":\"Back soon\",\"mode\":\"now\",\"by\":\"admin\"}");
         var before = Files(asideDir);
         var (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB]);
         check("copies: standing aside, the page goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/index.html") == Page, null);
@@ -277,6 +271,16 @@ static class TwoCopies
         _ => null
     });
 
+    // The folder of the plugin's own files (maintenance.json, history.json, stopping.json) under PathsIn's folders.
+    internal static string StateFolder(string root) => Path.Combine(root, "plugins", "configurations", "ServerControlInterface");
+
+    // One of the plugin's own files, written as given (its folder made).
+    internal static void StateFile(string root, string name, string text)
+    {
+        Directory.CreateDirectory(StateFolder(root));
+        File.WriteAllText(Path.Combine(StateFolder(root), name), text);
+    }
+
     // The settings file as Jellyfin keeps it, with the countdown at 9 minutes (the default is 5).
     private static string SettingsIn(string root)
     {
@@ -344,7 +348,7 @@ static class TwoCopies
         services.AddSingleton(server);
         services.AddSingleton(Fake<ISystemManager>.Of((_, _) => null));
         services.AddSingleton(Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null));
-        services.AddSingleton(Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null));
+        services.AddSingleton(Services.NoSessions);
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
         services.AddSingleton(Fake<IActivityManager>.Of((_, _) => null));
         // Every token is a viewer's, not an administrator's: the one kind of request maintenance mode refuses.
@@ -373,6 +377,15 @@ static class TwoCopies
         app.MapControllers();
         await app.StartAsync();
         return (app, app.Urls.First());
+    }
+
+    // Waits until `done` holds, looking every 50 ms, for up to 5 s (the caller's check then says whether it did).
+    internal static async Task Until(Func<bool> done)
+    {
+        for (var waited = 0; waited < 5000 && !done(); waited += 50)
+        {
+            await Task.Delay(50);
+        }
     }
 }
 
