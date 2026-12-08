@@ -1,0 +1,127 @@
+using System;
+using System.Collections.Generic;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Health;
+
+public sealed class HealthReport
+{
+    public DateTime CheckedUtc { get; set; }
+
+    public List<Finding> Findings { get; set; } = new();
+
+    public int Errors { get; set; }
+
+    public int Warnings { get; set; }
+
+    public List<DiskLine> Disks { get; set; } = new();
+
+    /// <summary>Gets or sets folders that weren't there (a library on a drive or share that isn't mounted).</summary>
+    public List<FolderLine> Missing { get; set; } = new();
+
+    /// <summary>Gets or sets a value indicating whether the storage check gave up waiting (a drive that doesn't answer).</summary>
+    public bool StorageTimedOut { get; set; }
+
+    public List<TaskFailure> FailedTasks { get; set; } = new();
+
+    public List<LogGroup> LogErrors { get; set; } = new();
+
+    public string? FfmpegPath { get; set; }
+
+    public string? FfmpegVersion { get; set; }
+
+    public string? HardwareAcceleration { get; set; }
+
+    public string? ServerVersion { get; set; }
+
+    public DateTime StartedUtc { get; set; }
+
+    public int UncleanStarts { get; set; }
+
+    /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
+    public DateTime? MaintenanceSinceUtc { get; set; }
+}
+
+/// <summary>A sentence for the top of the health page, with how serious it is.</summary>
+public sealed class Finding
+{
+    public Level Level { get; set; }
+
+    /// <summary>Gets or sets the part it is about: Storage, Libraries, Plugins, Tasks, Transcoding, Restarts, Log.</summary>
+    public string Area { get; set; } = string.Empty;
+
+    public string Text { get; set; } = string.Empty;
+}
+
+public enum Level
+{
+    Ok,
+    Warning,
+    Error
+}
+
+/// <summary>One disk, with the folders on it.</summary>
+public sealed class DiskLine
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string? StorageType { get; set; }
+
+    public long FreeBytes { get; set; }
+
+    public long TotalBytes { get; set; }
+
+    public Level Level { get; set; }
+
+    public List<FolderLine> Folders { get; set; } = new();
+}
+
+/// <summary>One folder Jellyfin uses, as the storage check saw it.</summary>
+public sealed class FolderLine
+{
+    /// <summary>Gets or sets what it is: "Cache", "Transcodes", or a library's name.</summary>
+    public string Label { get; set; } = string.Empty;
+
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets a value indicating whether it is one of the server's own folders (data, cache, metadata, transcodes, logs), not a library's.</summary>
+    public bool Server { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the folder was there.</summary>
+    public bool Found { get; set; } = true;
+
+    public long FreeBytes { get; set; } = -1;
+
+    public long UsedBytes { get; set; } = -1;
+
+    public string? DeviceId { get; set; }
+
+    public string? StorageType { get; set; }
+}
+
+public sealed class TaskFailure
+{
+    public string Name { get; set; } = string.Empty;
+
+    public DateTime EndUtc { get; set; }
+
+    public string? Error { get; set; }
+}
+
+/// <summary>Errors of one kind in the server's log.</summary>
+public sealed class LogGroup
+{
+    /// <summary>Gets or sets the part of Jellyfin that logged it (the logger's last name: "LibraryMonitor").</summary>
+    public string Source { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the latest message of the group, cut at 400 characters.</summary>
+    public string Message { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the exception under it, when the next line names one.</summary>
+    public string? Exception { get; set; }
+
+    public int Count { get; set; }
+
+    public DateTime LastUtc { get; set; }
+
+    public bool Fatal { get; set; }
+}

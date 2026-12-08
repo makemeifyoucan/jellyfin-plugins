@@ -8,6 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -32,6 +33,7 @@ plugin's README has the details.
   sources you leave switched on in its settings (Audible and Audnexus, iTunes, Open Library, Google Books).
 - Devices report to your own server only: playback diagnostics (DogEar), which fix stepped in (Web Client Fixes), and
   load times while the probe is on (Home Load Probe).
+- Server Control Interface sends nothing anywhere. Its restart warnings and messages go to your own viewers' screens, and Server health reads the server's own log files where they are.
 
 ## Build
 
@@ -159,6 +161,23 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
   beside the words for something in progress or needing attention, and a failure is error-light text.
+- **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions*, *Server
+  health* and *Server log*) are pages of their own in the dashboard's side panel, in its Server section (`EnableInMainMenu`,
+  `MenuSection = "server"`, a Material icon), each with an intro saying what it shows. A page that shows live state
+  says how often it updates and only asks the server while it is open and the tab is in front; a page that checks
+  something slow asks once when opened and has a **Check again** button beside its heading.
+- **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
+  about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
+  to look at have the warning dot. The heading above counts them in words ("2 problems and 1 thing to look at"), or
+  says "Everything looks fine" with nothing under it. The detail sections follow, each with a faded line when it has
+  nothing to show ("None: every task worked the last time it ran.").
+- **An action on one row:** a button at the row's end ("Stop…", the ellipsis because it asks first) opens a form in a
+  row under it, across every column: an optional field, then the action named by what it does ("Stop playback") and a
+  way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves
+  that table alone. A row that can't take the action says why in faded words instead of a button ("Takes no
+  commands").
+- **Facts:** names and values (a version, a path, "Running for") are a two-column `detailTable` with no header row,
+  the name in the first column; they stay two columns on phones.
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
   padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
   column names beside the values (Home Load Probe's `table()` helper). In a switch table the result's cells go under
@@ -181,6 +200,31 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   line of the player's own text names it: Jellyfin's Material `cast` icon at 1.3em in `--jf-palette-text-secondary`,
   then the device's name as Jellyfin's cast menu gives it ("Chrome"), with "Playing on Chrome" as its tooltip. No
   colour of its own: Jellyfin's cast button in the header already shows the connection in the accent.
+- **The corner card:** a status card fixed bottom right (above Jellyfin's now playing bar when it shows), first used by
+  Server Control Interface's restart card. `--jf-palette-background-paper`, a 1px divider border, 8px radius, 22em wide
+  (full width under 40em). A heading line with a dot in front (warning while in progress, success when done,
+  error-light on a failure), a tabular clock and a × to hide it. Steps under it are a row of labels on 3px bars:
+  done in the accent, the current one in warning with its label in `ink` and `aria-current="step"`. Actions sit bottom
+  right, the main one in the accent. It is `role="status"`, so screen readers hear each change.
+- **A screen over everything:** when the page can't be used at all (Server Control Interface's maintenance screen),
+  *A dialog of the plugin's own*'s panel centred on Jellyfin's page ground (`--jf-palette-background-default`, not a
+  dimmed backdrop: what's behind is broken), with a 1px divider border, above everything jellyfin-web shows, its
+  loading spinner included (hidden while the screen shows). A heading saying what is going on, the administrator's
+  words, what happens next ("This page carries on by itself when it's over"), and one way out named by what it's for
+  ("Sign in as an administrator"). It goes by itself when the reason is gone, back to where the user was.
+- **Filters above a long table** (Server Control Interface's *Server log*): one wrapping flex row of Jellyfin's own
+  fields with their labels (`emby-select`s, a search `emby-input` given twice the room, an `emby-checkbox` last), which
+  stack on phones. Filtering and searching run on the server, a search when typing pauses (400 ms) or at Enter. Under
+  the row, one sentence says what is shown ("The newest 200 entries: warnings and errors, matching "image"."), and
+  nothing found says so in the same words. More comes from a **Show older** `button-link` under the table, not paging.
+- **A table that follows:** a *Follow* checkbox adds what's new at the top, each new row marked by a 3px
+  `--jf-palette-primary-main` left border, and says so in the sentence ("Following: new entries come in at the top.").
+  It asks only while the page is open and the tab is in front, and keeps a bounded number of rows.
+- **A dialog of the plugin's own:** where jellyfin-web's dialog isn't loaded (the React dashboard), as Server Control
+  Interface's Restart dialog: a centred `--jf-palette-background-paper` panel, 34em wide, on a dark backdrop, with
+  `role="dialog"`, `aria-modal`, focus kept inside, and Escape or the backdrop to cancel. A choice inside it uses *A
+  choice of one, with descriptions* (below). The main button names exactly what it will do ("Restart in 5 minutes",
+  "Restart now, stopping 2 streams").
 - **A choice of one, with descriptions** (DogEar's *Combine or convert*): Jellyfin's own radio (`emby-radio`) loads
   only with the pages that use it and has no line for a description, so each option is a `listItem listItem-button`
   with `role="radio"` and `aria-checked`, in a `role="radiogroup"` under an `h2.sectionTitle`: Jellyfin's Material

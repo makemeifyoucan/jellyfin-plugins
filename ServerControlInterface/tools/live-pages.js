@@ -1,0 +1,253 @@
+'use strict';
+// Opens the plugin's Sessions, Server health and Server log pages in the real Jellyfin tools/live-server.sh started, on desktop and
+// phone, with something on them: a short video (made with ffmpeg) in a new library, a second "device" that says it
+// plays it, and a second library whose folder is removed afterwards, so Server health has a missing folder to report.
+// Then it stops that playback from the Sessions page and sends a message to everyone, searches, filters and follows the
+// server log, and saves screenshots.
+//   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
+//   node ServerControlInterface/tools/live-pages.js <out-dir>
+// (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset for both)
+// Uses the Playwright that comes with the cloud container, and ffmpeg from the PATH.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const zlib = require('zlib');
+const { execFileSync } = require('child_process');
+const { chromium } = require('playwright');
+
+const out = path.resolve(process.argv[2] || 'live-pages');
+const SERVER = 'http://127.0.0.1:8096';
+const BASE = SERVER + '/web/';
+const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
+const DEVICES = [
+    ['desktop', { viewport: { width: 1440, height: 900 } }],
+    ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
+];
+
+let failed = 0;
+function check(name, ok, detail) {
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || detail === undefined ? '' : ' (' + detail + ')'}`);
+    failed += ok ? 0 : 1;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// The API, as a device of its own (so its session is not the browser's).
+function auth(device, token) {
+    return `MediaBrowser Client="SCI live check", Device="${device}", DeviceId="sci-live-${device.replace(/\W/g, '')}", Version="1.0"` + (token ? `, Token="${token}"` : '');
+}
+async function api(method, url, { device = 'Test TV', token, body } = {}) {
+    const r = await fetch(SERVER + url, { method, headers: { Authorization: auth(device, token), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) { throw new Error(`${method} ${url}: ${r.status} ${await r.text()}`); }
+    const text = await r.text();
+    return text ? JSON.parse(text) : null;
+}
+
+async function setUp() {
+    const media = fs.mkdtempSync(path.join(os.tmpdir(), 'sci-live-media-'));
+    const movies = path.join(media, 'movies'), gone = path.join(media, 'gone');
+    fs.mkdirSync(path.join(movies, 'Test Film (2026)'), { recursive: true });
+    fs.mkdirSync(gone);
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440',
+        '-t', '120', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', path.join(movies, 'Test Film (2026)', 'Test Film (2026).mkv')]);
+    const login = await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } });
+    const token = login.AccessToken;
+    const existing = await api('GET', '/Library/VirtualFolders', { token });
+    for (const name of ['SCI Movies', 'SCI Gone']) {
+        if (existing.some(f => f.Name === name)) { await api('DELETE', `/Library/VirtualFolders?name=${encodeURIComponent(name)}`, { token }); }
+    }
+    await api('POST', `/Library/VirtualFolders?name=SCI%20Movies&collectionType=movies&refreshLibrary=true`, { token, body: { LibraryOptions: { PathInfos: [{ Path: movies }] } } });
+    await api('POST', `/Library/VirtualFolders?name=SCI%20Gone&collectionType=movies&refreshLibrary=false`, { token, body: { LibraryOptions: { PathInfos: [{ Path: gone }] } } });
+    fs.rmSync(gone, { recursive: true });
+    let item = null;
+    for (let i = 0; i < 60 && !item; i++) {
+        await sleep(1000);
+        const found = await api('GET', `/Items?recursive=true&includeItemTypes=Movie&searchTerm=Test%20Film`, { token });
+        item = found.Items && found.Items[0];
+    }
+    if (!item) { throw new Error('the test film never appeared in the library'); }
+    // A second device says it plays the film: a session with something playing, as a real app's would be. Its
+    // WebSocket is how Jellyfin sends it commands, so the check sees the Stop and the messages arrive.
+    await api('POST', '/Sessions/Capabilities/Full', { token, body: { PlayableMediaTypes: ['Video'], SupportedCommands: ['DisplayMessage'], SupportsMediaControl: true } });
+    const received = [];
+    const socket = new WebSocket(`ws://127.0.0.1:8096/socket?ApiKey=${token}&deviceId=sci-live-TestTV`);
+    socket.onmessage = e => { try { received.push(JSON.parse(e.data)); } catch { /* not JSON */ } };
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    await sleep(1000);
+    await api('POST', '/Sessions/Playing', { token, body: { ItemId: item.Id, PositionTicks: 300000000, PlayMethod: 'DirectPlay', CanSeek: true } });
+    return { token, item, media, socket, received };
+}
+
+async function signIn(page) {
+    await page.goto(BASE + '#/login', { waitUntil: 'networkidle' });
+    await page.waitForSelector('#txtManualName, .btnManual', { timeout: 30000 });
+    if (!(await page.isVisible('#txtManualName'))) { await page.click('.btnManual'); }
+    await page.fill('#txtManualName', 'admin');
+    await page.fill('#txtManualPassword', PASSWORD);
+    // The home screen loads the user's libraries once for jellyfin-web's toolbar and its older library menu together.
+    // Leaving it while that request runs cancels it, and the menu, which doesn't catch, reports "Uncaught
+    // CancelledError" (jellyfin-web's own, as tools/live-pages.js says): so the request is let finish first.
+    const libraries = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/UserViews'), { timeout: 30000 })
+        .then(r => r.finished()).catch(() => null);
+    await page.click('.manualLoginForm button[type=submit]');
+    await page.waitForURL(/#\/home/, { timeout: 30000 });
+    await libraries;
+    await page.waitForTimeout(500);
+}
+
+// A file as a browser asks for it (Node's fetch would decompress it out of sight): status, headers, the bytes sent, the
+// file. index.html by default.
+function getPage(headers, where = '/web/') {
+    return new Promise((resolve, reject) => {
+        http.get(SERVER + where, { headers }, res => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks);
+                const coding = res.headers['content-encoding'] || '';
+                const body = coding === 'br' ? zlib.brotliDecompressSync(raw) : coding === 'gzip' ? zlib.gunzipSync(raw) : raw;
+                resolve({ status: res.statusCode, headers: res.headers, raw, page: body.toString('utf8') });
+            });
+        }).on('error', reject);
+    });
+}
+
+(async () => {
+    fs.mkdirSync(out, { recursive: true });
+    const { token, media, socket, received } = await setUp();
+
+    // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
+    const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
+    const etag = br.headers.etag || '';
+    // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
+    const only = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean); // as tools/live-server.sh reads it
+    const alone = only.length > 0 && only.every(f => f === 'ServerControlInterface');
+    check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
+        && (alone ? /^W\/"sci-[0-9a-f]{16}"$/ : /^W\/"[a-z]+-[0-9a-f]{16}"$/).test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
+    check(`page: ${br.raw.length} bytes sent for ${Buffer.byteLength(br.page)}`, br.raw.length * 3 < Buffer.byteLength(br.page));
+    const reload = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd', 'If-None-Match': etag });
+    check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
+    const gz = await getPage({ 'Accept-Encoding': 'gzip' });
+    check('page: gzip for a device without Brotli, the same page and ETag', gz.status === 200 && gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
+    // The page script as devices get it: Brotli, within its budget (ScriptBudgetKb, which the build checks too).
+    const budgetKb = +fs.readFileSync(path.join(__dirname, '../tests/Tests/Program.cs'), 'utf8').match(/ScriptBudgetKb = ([\d.]+)/)[1];
+    const version = (br.page.match(/ServerControlInterface\/sci\.js\?v=([^&"]+)/) || [])[1];
+    // Any v gets the year-long cache: without the page's own, the check below would pass on the wrong address.
+    check('script: the page names it with its version', !!version, br.page.match(/<script[^>]*sci\.js[^>]*>/));
+    const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
+    check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
+        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || ''),
+        `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']}`);
+    const browser = await chromium.launch();
+    try {
+        for (const [device, options] of DEVICES) {
+            const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
+            const page = await context.newPage();
+            const errors = [];
+            page.on('pageerror', e => errors.push(e.message));
+            await signIn(page);
+
+            // The dashboard's menu lists both pages, in the Server section.
+            if (device === 'desktop') {
+                await page.goto(BASE + '#/dashboard', { waitUntil: 'networkidle' });
+                await page.waitForTimeout(1500);
+                const menu = await page.locator('a[href*="configurationpage?name=ServerControl"]').allTextContents();
+                check('desktop: the dashboard menu has Sessions and Server health', menu.some(t => /Sessions/.test(t)) && menu.some(t => /Server health/.test(t)), menu.join(' | '));
+            }
+
+            await page.goto(BASE + '#/configurationpage?name=ServerControlSessions', { waitUntil: 'networkidle' });
+            await page.waitForSelector('#SciSessionsPage #sciLoad > div', { timeout: 15000 });
+            if (device === 'desktop') { await page.waitForSelector('#SciSessionsPage [data-session]', { timeout: 15000 }); }
+            const tiles = await page.locator('#sciLoad').textContent();
+            if (device === 'phone') {
+                const idleNow = await page.locator('#SciSessionsPage #sciIdle').textContent();
+                check('phone: after it stopped, the test device is signed in, not playing', /Test TV/.test(idleNow) && /Nobody is playing/.test(await page.locator('#sciPlaying').textContent()), idleNow);
+                await page.screenshot({ path: path.join(out, `${device}-sessions.png`), fullPage: true });
+            } else {
+                check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*\d+%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
+                const playing = await page.locator('#SciSessionsPage #sciPlaying').textContent();
+                check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Test Film/.test(playing) && /0:\d\d of 2:00/.test(playing) && /Direct play/.test(playing), playing);
+                const idle = await page.locator('#SciSessionsPage #sciIdle').textContent();
+                check(`${device}: the browser itself is signed in, not playing`, /admin/.test(idle), idle);
+                await page.screenshot({ path: path.join(out, `${device}-sessions.png`), fullPage: true });
+            }
+
+            if (device === 'desktop') {
+                await page.click('[data-stop]');
+                await page.fill('[data-stopmessage]', 'Live check: stopping you');
+                await page.screenshot({ path: path.join(out, `${device}-sessions-stop.png`) });
+                // The test device is not a real app, so it won't stop by itself: the server's command is what is checked.
+                const stop = page.waitForResponse(r => /\/Sessions\/[^/]+\/Stop$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+                await page.click('[data-stopform] button[type=submit]');
+                const answer = await stop;
+                check('desktop: Stop playback answers', answer.status() === 204, answer.status());
+                await sleep(1000);
+                const words = received.filter(m => m.MessageType === 'GeneralCommand' && m.Data && m.Data.Name === 'DisplayMessage').map(m => m.Data.Arguments.Text);
+                check('desktop: the device gets the message, then the stop command', words.includes('Live check: stopping you') &&
+                    received.some(m => m.MessageType === 'Playstate' && m.Data && m.Data.Command === 'Stop'), JSON.stringify(received.map(m => m.MessageType)));
+                await page.fill('#sciMessageText', 'Live check: hello everyone');
+                await page.click('#sciMessageForm button[type=submit]');
+                await page.waitForFunction(() => /Sent to \d+ device/.test(document.querySelector('#sciMessageResult').textContent), null, { timeout: 10000 });
+                check('desktop: Message everyone reaches the devices', /Sent to \d+ devices?/.test(await page.locator('#sciMessageResult').textContent()), await page.locator('#sciMessageResult').textContent());
+                await sleep(1000);
+                check('desktop: the test device shows it', received.some(m => m.MessageType === 'GeneralCommand' && m.Data && m.Data.Arguments && m.Data.Arguments.Text === 'Live check: hello everyone'));
+                // The device stops as told, so the phone sees it signed in and not playing.
+                await api('POST', '/Sessions/Playing/Stopped', { token, body: { ItemId: (await api('GET', '/Sessions', { token })).find(x => x.DeviceId === 'sci-live-TestTV').NowPlayingItem.Id, PositionTicks: 400000000 } });
+            }
+
+            await page.goto(BASE + '#/configurationpage?name=ServerControlHealth', { waitUntil: 'networkidle' });
+            await page.waitForFunction(() => { const v = document.querySelector('#SciHealthPage #sciVerdict'); return v && v.textContent !== 'Checking…'; }, null, { timeout: 30000 });
+            const verdict = await page.locator('#SciHealthPage #sciVerdict').textContent();
+            const findings = await page.locator('#SciHealthPage #sciFindings').textContent();
+            check(`${device}: Server health reports the removed library folder`, /problem/.test(verdict) && /SCI Gone/.test(findings) && /isn't there/.test(findings), verdict + ' / ' + findings);
+            const storage = await page.locator('#SciHealthPage #sciStorage').textContent();
+            check(`${device}: storage lists the disks with the server's folders`, /Server data/.test(storage) && /\d+(\.\d)? (GB|TB|MB) of/.test(storage) && /Not there/.test(storage), storage.slice(0, 300));
+            const server = await page.locator('#SciHealthPage #sciServer').textContent();
+            check(`${device}: server facts: version and ffmpeg`, /12\.\d+\.\d+/.test(server) && /ffmpeg/.test(server), server);
+            await page.screenshot({ path: path.join(out, `${device}-health.png`), fullPage: true });
+
+            // Server log: the newest entries of today's log; search and the level filter go to the server; following
+            // shows a failed sign-in as it comes in.
+            await page.goto(BASE + '#/configurationpage?name=ServerControlLog', { waitUntil: 'networkidle' });
+            await page.waitForFunction(() => document.querySelectorAll('#SciLogPage #sciEntries tbody tr').length > 0, null, { timeout: 20000 });
+            const file = await page.locator('#SciLogPage #sciFile').inputValue();
+            check(`${device}: Server log opens today's log`, /^log_\d{8}\.log$/.test(file) && /^Today/.test(await page.locator('#SciLogPage #sciFile option:checked').textContent()), file);
+            check(`${device}: newest entries, with time and level`, /The newest \d+ entries/.test(await page.locator('#SciLogPage #sciSummary').textContent()) &&
+                /\d\d:\d\d:\d\d/.test(await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()));
+            await page.fill('#SciLogPage #sciSearch', 'Jellyfin version');
+            await page.press('#SciLogPage #sciSearch', 'Enter');
+            await page.waitForFunction(() => /matching/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+            check(`${device}: search finds the startup line`, /Jellyfin version: "?12\./.test(await page.locator('#SciLogPage #sciEntries').textContent()), await page.locator('#SciLogPage #sciSummary').textContent());
+            await page.fill('#SciLogPage #sciSearch', '');
+            await page.press('#SciLogPage #sciSearch', 'Enter');
+            await page.selectOption('#SciLogPage #sciLevel', 'Warning');
+            await page.waitForFunction(() => /warnings and errors/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+            const levels = await page.locator('#SciLogPage #sciEntries tbody tr td:nth-child(2)').allTextContents();
+            check(`${device}: Warnings and errors shows only those`, levels.every(l => /Warning|Error|Fatal/.test(l)), levels.slice(0, 5).join(','));
+            await page.screenshot({ path: path.join(out, `${device}-log.png`) });
+            if (device === 'desktop') {
+                await page.selectOption('#SciLogPage #sciLevel', '');
+                await page.waitForFunction(() => /^The newest/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+                await page.locator('#SciLogPage label:has(#sciFollow)').click();
+                await sleep(2500);
+                await fetch(SERVER + '/Users/AuthenticateByName', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth('Log check') },
+                    body: JSON.stringify({ Username: 'sci-nobody', Pw: 'wrong' }) });
+                const came = await page.waitForFunction(() => [...document.querySelectorAll('#SciLogPage #sciEntries tbody tr.sciNew')].some(r => /sci-nobody/.test(r.textContent)), null, { timeout: 15000 }).then(() => true, () => false);
+                check('desktop: following shows a failed sign-in as it comes in, marked', came, (await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()).slice(0, 200));
+                await page.screenshot({ path: path.join(out, 'desktop-log-follow.png') });
+                await page.locator('#SciLogPage label:has(#sciFollow)').click();
+            }
+            check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
+            await context.close();
+        }
+    } finally {
+        await browser.close();
+        socket.close();
+        for (const name of ['SCI Movies', 'SCI Gone']) {
+            await api('DELETE', `/Library/VirtualFolders?name=${encodeURIComponent(name)}`, { token }).catch(() => null);
+        }
+        fs.rmSync(media, { recursive: true, force: true });
+    }
+    console.log(failed ? `\n${failed} failed` : '\nall passed');
+    process.exit(failed ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

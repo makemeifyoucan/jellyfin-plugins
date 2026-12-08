@@ -1,0 +1,476 @@
+using System.Text;
+using System.Text.Json;
+using Jellyfin.Plugin.ServerControlInterface.Configuration;
+using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Primitives;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Session;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Web;
+using Microsoft.Extensions.Logging.Abstractions;
+using MediaBrowser.Common.Plugins;
+
+int pass = 0, fail = 0;
+void Check(string name, bool ok, string? detail = null)
+{
+    if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
+}
+
+// ---------------- Inject (pure)
+const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div></body></html>";
+var config = new PluginConfiguration();
+var injected = ScriptInjectionStartupFilter.Inject(Page, "0.1.0.0", config);
+var tagAt = injected.IndexOf("../ServerControlInterface/sci.js?v=0.1.0.0&replace=1&card=1&reload=1", StringComparison.Ordinal);
+Check("inject: tag with the settings", tagAt > 0, injected);
+Check("inject: before jellyfin-web's first script, so its holds are in place first", tagAt < injected.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
+Check("inject: deferred", injected.Contains("<script defer src=\"../ServerControlInterface/sci.js", StringComparison.Ordinal));
+Check("inject: once", ScriptInjectionStartupFilter.Inject(injected, "0.1.0.0", config) == injected);
+var off = new PluginConfiguration { ReplaceRestartButton = false, ReloadWhenBack = false };
+Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0", StringComparison.Ordinal));
+Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(config) && ScriptInjectionStartupFilter.Wanted(off));
+Check("inject: not wanted with both parts off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
+Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
+Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
+
+// ---------------- The page script's size, as devices get it
+// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as Jellyfin's response
+// compression sends it: ASP.NET Core's defaults (Jellyfin.Server/Startup.cs, AddResponseCompression()), Brotli at its
+// fastest level for browsers and the apps, gzip for the rest, plain over HTTPS straight to Jellyfin (EnableForHttps is
+// off). The budget is on Brotli; every build prints all three. Raise it only on purpose, and say why in the commit (the
+// root CLAUDE.md, Scripts every device loads).
+const double ScriptBudgetKb = 25;
+byte[] script;
+var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
+using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!) // as ServerControlController serves it
+using (var copy = new MemoryStream())
+{
+    resource.CopyTo(copy);
+    script = copy.ToArray();
+}
+
+// As ASP.NET Core sends a file: in 64 KiB writes, each flushed through the compressor (which costs a few hundred bytes a
+// flush; the live check measures the same within a few bytes).
+byte[] Compressed(Func<Stream, Stream> compressor)
+{
+    using var buffer = new MemoryStream();
+    using (var z = compressor(buffer))
+    {
+        for (var at = 0; at < script.Length; at += 64 * 1024)
+        {
+            z.Write(script, at, Math.Min(64 * 1024, script.Length - at));
+            z.Flush();
+        }
+    }
+
+    return buffer.ToArray();
+}
+
+string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
+var scriptBrotli = Compressed(s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
+var scriptGzip = Compressed(s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
+var scriptSize = $"sci.js {Kb(scriptBrotli)} as devices get it (Brotli; gzip {Kb(scriptGzip)}, plain {Kb(script.Length)}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
+Check("budget: " + scriptSize, scriptBrotli <= ScriptBudgetKb * 1024);
+
+// ---------------- RestartPlan: idle
+var t0 = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+var idle = RestartPlan.Idle(t0, "admin");
+Check("idle: waits while someone watches", idle.Next(t0, true, false) == PlanStep.Wait && idle.IdleSinceUtc is null);
+Check("idle: waits while a task runs", idle.Next(t0.AddSeconds(5), false, true) == PlanStep.Wait && idle.IdleSinceUtc is null);
+Check("idle: idle starts the clock", idle.Next(t0.AddSeconds(10), false, false) == PlanStep.Wait && idle.IdleSinceUtc == t0.AddSeconds(10));
+Check("idle: a pause shorter than 30 s doesn't restart", idle.Next(t0.AddSeconds(35), false, false) == PlanStep.Wait);
+Check("idle: playing again resets the clock", idle.Next(t0.AddSeconds(38), true, false) == PlanStep.Wait && idle.IdleSinceUtc is null);
+idle.Next(t0.AddSeconds(40), false, false);
+Check("idle: 30 s idle restarts", idle.Next(t0.AddSeconds(70), false, false) == PlanStep.Restart);
+Check("idle: never warns", idle.AtUtc is null);
+
+// ---------------- RestartPlan: countdown
+var cd = RestartPlan.Countdown(t0, 5, "Back soon.", "admin");
+Check("countdown: at = now + 5 min", cd.AtUtc == t0.AddMinutes(5));
+Check("countdown: warns at once", cd.Next(t0, true, false) == PlanStep.Warn);
+Check("countdown: a warning is used up", cd.Next(t0.AddSeconds(5), true, false) == PlanStep.Wait);
+Check("countdown: warns again a minute before", cd.Next(t0.AddMinutes(4), true, false) == PlanStep.Warn);
+Check("countdown: then waits", cd.Next(t0.AddMinutes(4.5), true, false) == PlanStep.Wait);
+Check("countdown: restarts at the time, whoever watches", cd.Next(t0.AddMinutes(5), true, true) == PlanStep.Restart);
+var late = RestartPlan.Countdown(t0, 5, "", null);
+Check("countdown: a late check sends one warning for both due", late.Next(t0.AddMinutes(4.2), false, false) == PlanStep.Warn && late.Next(t0.AddMinutes(4.3), false, false) == PlanStep.Wait);
+var one = RestartPlan.Countdown(t0, 1, "", null);
+Check("countdown: 1 minute warns once", one.Next(t0, false, false) == PlanStep.Warn && one.Next(t0.AddSeconds(30), false, false) == PlanStep.Wait && one.Next(t0.AddMinutes(1), false, false) == PlanStep.Restart);
+Check("countdown: minutes clamped to a day", RestartPlan.Countdown(t0, 100000, "", null).AtUtc == t0.AddDays(1) && RestartPlan.Countdown(t0, 0, "", null).AtUtc == t0.AddMinutes(1));
+
+// ---------------- RestartPlan: at
+var at = RestartPlan.At(t0, t0.AddHours(2), "", null);
+Check("at: no warning hours ahead", at.Next(t0, true, false) == PlanStep.Wait && at.Next(t0.AddMinutes(114), true, false) == PlanStep.Wait);
+Check("at: warns 5 minutes before", at.Next(t0.AddMinutes(115), true, false) == PlanStep.Warn);
+Check("at: and 1 minute before", at.Next(t0.AddMinutes(119), true, false) == PlanStep.Warn);
+Check("at: restarts at the time", at.Next(t0.AddHours(2), false, false) == PlanStep.Restart);
+var soon = RestartPlan.At(t0, t0.AddMinutes(3), "", null);
+Check("at: under 5 minutes ahead warns at once", soon.Next(t0, false, false) == PlanStep.Warn);
+var threw = 0;
+foreach (var bad in new[] { t0, t0.AddMinutes(-1), t0.AddDays(1).AddMinutes(1) })
+{
+    try { RestartPlan.At(t0, bad, "", null); } catch (ArgumentOutOfRangeException) { threw++; }
+}
+
+Check("at: refuses the past and beyond 24 hours", threw == 3);
+Check("words: minutes left", RestartPlan.MinutesLeft(t0, t0.AddMinutes(5)) == "in 5 minutes" && RestartPlan.MinutesLeft(t0, t0.AddSeconds(50)) == "in 1 minute" && RestartPlan.MinutesLeft(t0, t0.AddSeconds(5)) == "in 1 minute");
+
+// ---------------- RestartHistory
+var dir = Directory.CreateTempSubdirectory().FullName;
+var history = new RestartHistory(dir, NullLogger.Instance);
+Check("history: new folder, nothing before", !history.Existed && history.Entries.Count == 0 && history.TypicalSeconds is null);
+Check("history: no stop record -> null", history.TakeStopping() is null);
+history.WriteStopping(new StopRecord { AtUtc = t0, Kind = "restart", By = "admin", How = "idle" });
+var taken = history.TakeStopping();
+Check("history: stop record read back", taken is { Kind: "restart", By: "admin", How: "idle" } && taken.AtUtc == t0);
+Check("history: stop record used once", history.TakeStopping() is null && !File.Exists(history.StopPath));
+foreach (var s in new[] { 10.0, 30, 20, 40, 25 })
+{
+    history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(s) });
+}
+
+Check("history: typical is the median of the last 5", history.TypicalSeconds == 25, history.TypicalSeconds?.ToString());
+history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddHours(3) });
+history.Add(new RestartEntry { StartedUtc = t0, ReadyUtc = t0.AddSeconds(5), Kind = "unexpected" });
+history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(200), Kind = "shutdown" });
+Check("history: a server off for hours, a crash and a shutdown don't count", history.TypicalSeconds == 25, history.TypicalSeconds?.ToString());
+history.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(50) });
+Check("history: the newest restart moves it", history.TypicalSeconds == 30, history.TypicalSeconds?.ToString());
+Check("history: seconds from the stop", history.Entries[^1].Seconds == 50 && history.Entries[^3].Seconds is null);
+var again = new RestartHistory(dir, NullLogger.Instance);
+Check("history: saved and read back", again.Existed && again.Entries.Count == 9 && again.TypicalSeconds == 30);
+for (var i = 0; i < 40; i++)
+{
+    again.Add(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(i) });
+}
+
+Check("history: capped, oldest dropped", again.Entries.Count == RestartHistory.MaxEntries && again.Entries[^1].Seconds == 39);
+Check("history: no temp file left", Directory.GetFiles(dir, "*.tmp").Length == 0, string.Join(",", Directory.GetFiles(dir)));
+Check("history: camelCase JSON on disk", File.ReadAllText(again.FilePath).Contains("\"readyUtc\"", StringComparison.Ordinal));
+File.WriteAllText(again.FilePath, "{not json");
+File.WriteAllText(again.StopPath, "[1,2]");
+var broken = new RestartHistory(dir, NullLogger.Instance);
+Check("history: unreadable files start fresh", broken.Entries.Count == 0 && broken.TakeStopping() is null);
+File.WriteAllText(again.FilePath, "[null,{\"stoppedUtc\":\"2026-12-07T12:00:00Z\",\"startedUtc\":\"2026-12-07T12:00:00Z\",\"readyUtc\":\"2026-12-07T12:00:20Z\",\"kind\":\"restart\",\"failedPlugins\":null}]");
+string? handEditedError = null;
+var handEdited = new RestartHistory(dir, NullLogger.Instance);
+try
+{
+    _ = handEdited.TypicalSeconds;
+    _ = handEdited.Entries.Select(HistoryLine.From).ToList();
+}
+catch (Exception ex)
+{
+    handEditedError = ex.GetType().Name;
+}
+
+Check("history: a hand-edited file's null entry left out, an entry's null plugins taken as none (the typical time and the snapshot read it)",
+    handEditedError is null && handEdited.TypicalSeconds == 20 && handEdited.Entries.Count == 1 && handEdited.Entries[0].FailedPlugins?.Count == 0, handEditedError);
+
+// ---------------- Snapshot lines
+var line = HistoryLine.From(new RestartEntry { StoppedUtc = t0, StartedUtc = t0, ReadyUtc = t0.AddSeconds(12.345), Kind = "restart", FailedPlugins = { "X 1.0" } });
+Check("snapshot: seconds rounded, plugins kept", line.Seconds == 12.3 && line.FailedPlugins.Count == 1);
+var planLine = PlanLine.From(RestartPlan.Countdown(t0, 2, "m", "admin"));
+Check("snapshot: plan words", planLine is { Mode: "countdown", By: "admin", Message: "m" } && planLine.AtUtc == t0.AddMinutes(2));
+Check("snapshot: no plan -> null", PlanLine.From(null) is null);
+
+// ---------------- The restart service: the plugins Jellyfin waits on or couldn't load
+// Its dialog lists them, and a start that didn't follow a clean stop notes the ones that failed in the history.
+var restartDir = Directory.CreateTempSubdirectory().FullName;
+TwoCopies.StateFile(restartDir, "history.json", "[]"); // it ran here before: this start is "unexpected"
+static LocalPlugin Installed(string name, string version, PluginStatus status) =>
+    new($"/plugins/{name}_{version}", true, new PluginManifest { Id = Guid.NewGuid(), Name = name, Version = version, Status = status });
+var installed = new[]
+{
+    Installed("Broken", "1.0.0.0", PluginStatus.Malfunctioned), Installed("Old", "0.9.0.0", PluginStatus.NotSupported), Installed("New", "2.0.0.0", PluginStatus.Restart),
+    Installed("Gone", "3.0.0.0", PluginStatus.Deleted), Installed("Fine", "1.0.0.0", PluginStatus.Active), Installed("Off", "1.0.0.0", PluginStatus.Disabled)
+};
+var restartService = Services.Restart(TwoCopies.PathsIn(restartDir), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? installed : null), true);
+var restartSnapshot = restartService.Snapshot();
+string Lines(IEnumerable<PluginLine> lines) => string.Join(",", lines.Select(p => $"{p.Name} {p.Version} {p.Status}"));
+Check("restart: the dialog lists the plugins waiting for a restart (installed, updated, removed) and those that failed to load or aren't made for this version",
+    Lines(restartSnapshot.WaitingPlugins) == "New 2.0.0.0 Restart,Gone 3.0.0.0 Deleted" && Lines(restartSnapshot.FailedPlugins) == "Broken 1.0.0.0 Malfunctioned,Old 0.9.0.0 NotSupported",
+    Lines(restartSnapshot.WaitingPlugins) + " | " + Lines(restartSnapshot.FailedPlugins));
+await restartService.StartAsync(CancellationToken.None);
+await TwoCopies.Until(() => restartService.History.Entries.Count > 0); // its first tick notes this start
+
+await restartService.StopAsync(CancellationToken.None);
+restartService.Dispose();
+var noted = restartService.History.Entries.LastOrDefault();
+Check("restart: a start that didn't follow a clean stop notes the plugins that failed to load",
+    noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0,Old 0.9.0.0", noted is null ? "nothing noted" : noted.Kind + " " + string.Join(",", noted.FailedPlugins));
+Directory.Delete(restartDir, true);
+var json = JsonSerializer.Serialize(new ServerSnapshot { Plan = planLine });
+Check("snapshot: serialises", json.Contains("\"Plan\"", StringComparison.Ordinal));
+
+// ---------------- Server load (pure)
+Check("load: one core busy of four = 25%", ServerLoad.CpuPercent(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 4) == 25);
+Check("load: capped at 100", ServerLoad.CpuPercent(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1), 2) == 100);
+Check("load: nothing measured = 0", ServerLoad.CpuPercent(TimeSpan.FromSeconds(1), TimeSpan.Zero, 4) == 0 && ServerLoad.CpuPercent(TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(1), 4) == 0);
+var mem = ServerLoad.ParseMemInfo("MemTotal:       16303112 kB\nMemFree:  100 kB\nMemAvailable:    8151556 kB\n");
+Check("load: meminfo in bytes", mem.Total == 16303112L * 1024 && mem.Available == 8151556L * 1024);
+Check("load: meminfo missing keys", ServerLoad.ParseMemInfo("junk") == (null, null));
+Check("load: cgroup bytes", ServerLoad.ParseCgroupBytes("4294967296\n") == 4294967296L);
+Check("load: cgroup max = no limit", ServerLoad.ParseCgroupBytes("max\n") is null && ServerLoad.ParseCgroupBytes(null) is null && ServerLoad.ParseCgroupBytes("0") is null);
+
+// ---------------- Sessions (pure)
+var reasons = SessionsService.ReasonNames(TranscodeReason.VideoCodecNotSupported | TranscodeReason.ContainerBitrateExceedsLimit);
+Check("sessions: reason flags as names", reasons.Count == 2 && reasons.Contains("VideoCodecNotSupported") && reasons.Contains("ContainerBitrateExceedsLimit"), string.Join(",", reasons));
+Check("sessions: no reasons", SessionsService.ReasonNames(0).Count == 0);
+Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == "DirectPlay" && SessionsService.How(null, null) == "DirectPlay");
+Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == "DirectStream");
+// A stream Jellyfin transcodes, an h264 video with aac audio unless a codec is given as null (a part the file hasn't got).
+string Transcoded(bool videoCopied, bool audioCopied, string? videoCodec = "h264", string? audioCodec = "aac") =>
+    SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = videoCopied, IsAudioDirect = audioCopied, VideoCodec = videoCodec, AudioCodec = audioCodec });
+Check("sessions: converting video", Transcoded(videoCopied: false, audioCopied: true) == "Transcode");
+Check("sessions: converting both", Transcoded(videoCopied: false, audioCopied: false) == "Transcode");
+Check("sessions: both copied = remux", Transcoded(videoCopied: true, audioCopied: true) == "Remux");
+// As Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): IsVideoDirect and IsAudioDirect say whether that part is
+// copied, and are false for a part the file hasn't got, whose codec is then null.
+var audioOnly = Transcoded(videoCopied: true, audioCopied: false);
+Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == "AudioTranscode", audioOnly);
+var song = Transcoded(videoCopied: false, audioCopied: false, videoCodec: null);
+Check("sessions: a song converted is converting the audio (no video to convert)", song == "AudioTranscode", song);
+var songCopied = Transcoded(videoCopied: false, audioCopied: true, videoCodec: null);
+Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == "Remux", songCopied);
+var silent = Transcoded(videoCopied: true, audioCopied: false, audioCodec: null);
+Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == "Remux", silent);
+Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
+
+// ---------------- Health: disks
+const long G = HealthRules.GB;
+Check("disk: server folders, 1 GB = error", HealthRules.DiskLevel(1 * G, 500 * G, true) == Level.Error);
+Check("disk: server folders, 8 GB = warning", HealthRules.DiskLevel(8 * G, 500 * G, true) == Level.Warning);
+Check("disk: server folders, under 5% = warning", HealthRules.DiskLevel(20 * G, 1000 * G, true) == Level.Warning);
+Check("disk: server folders, plenty = ok", HealthRules.DiskLevel(100 * G, 500 * G, true) == Level.Ok);
+Check("disk: libraries only, 3 GB = warning, 0.5 GB = error, 6 GB = ok", HealthRules.DiskLevel(3 * G, 8000 * G, false) == Level.Warning && HealthRules.DiskLevel(G / 2, 8000 * G, false) == Level.Error && HealthRules.DiskLevel(6 * G, 8000 * G, false) == Level.Ok);
+Check("disk: not measured = ok", HealthRules.DiskLevel(-1, 0, true) == Level.Ok);
+var folders = new List<FolderLine>
+{
+    new() { Label = "Server data", Path = "/config", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
+    new() { Label = "Anime", Path = "/config/anime", DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
+    new() { Label = "Cache", Path = "/cache", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
+    new() { Label = "Movies", Path = "/media/movies", DeviceId = "b", FreeBytes = 2 * G, UsedBytes = 3998 * G },
+    new() { Label = "Shows", Path = "/media/shows", Found = false },
+    new() { Label = "Music", Path = "/music", FreeBytes = 600 * G, UsedBytes = 400 * G },
+};
+var disks = HealthRules.Disks(folders);
+Check("disks: grouped by device, missing left out", disks.Count == 3 && disks.Sum(d => d.Folders.Count) == 5);
+Check("disks: worst first", disks[0].Folders[0].Label == "Movies" && disks[0].Level == Level.Warning && disks[0].TotalBytes == 4000 * G);
+Check("disks: server folders first in a disk", string.Join(",", disks.First(d => d.Id == "a").Folders.Select(f => f.Label)) == "Cache,Server data,Anime" && disks.First(d => d.Id == "a").Level == Level.Ok);
+Check("disks: unknown device grouped by path", disks.Any(d => d.Id == "/music"));
+
+// ---------------- Health: the log
+var log = new[]
+{
+    "[2026-12-07 08:00:00.000 +00:00] [INF] [1] Main: Starting",
+    "[2026-12-07 08:01:00.000 +00:00] [ERR] [12] MediaBrowser.Providers.Manager.ProviderManager: Error downloading image \"https://a/1.jpg\" for 3f2b8c1d4e5f60718293a4b5c6d7e8f9",
+    "System.Net.Http.HttpRequestException: Connection refused (a:443)",
+    "   at System.Net.Http.Something()",
+    "[2026-12-07 08:02:00.000 +00:00] [ERR] [13] MediaBrowser.Providers.Manager.ProviderManager: Error downloading image \"https://b/2.jpg\" for 0a2b8c1d4e5f60718293a4b5c6d7e8f9",
+    "[2026-12-07 08:03:00.000 +00:00] [FTL] [1] Main: Database is locked at /config/data/library.db",
+    "[2026-12-05 08:03:00.000 +00:00] [ERR] [1] Old: Too old to count",
+    "a line in another format",
+};
+var groups = HealthRules.ScanLog(log, new DateTime(2026, 12, 6, 8, 30, 0, DateTimeKind.Utc));
+Check("log: alike errors grouped, old ones and info left out", groups.Count == 2, string.Join(" | ", groups.Select(g => g.Source + ":" + g.Message)));
+Check("log: latest first, fatal marked", groups[0].Fatal && groups[0].Source == "Main");
+var dl = groups[1];
+Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == "ProviderManager" && dl.Message.Contains("2.jpg", StringComparison.Ordinal) && dl.LastUtc == new DateTime(2026, 12, 7, 8, 2, 0, DateTimeKind.Utc));
+var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
+Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
+var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
+Check("log: files, tomorrow to yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && HealthRules.LogFiles(Array.Empty<string>(), t0).Count == 0,
+    string.Join(",", HealthRules.LogFiles(logFolder, t0)));
+
+// ---------------- Health: findings
+Check("size: words", HealthService.Size(812L * 1024 * 1024) == "812 MB" && HealthService.Size(4 * G + G / 5) == "4.2 GB" && HealthService.Size(1843L * G) == "1.8 TB");
+var fine = new HealthReport { FfmpegPath = "/usr/lib/jellyfin-ffmpeg/ffmpeg" };
+Check("findings: nothing wrong, nothing said", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), false).Count == 0);
+var sick = new HealthReport
+{
+    Disks = { new DiskLine { FreeBytes = G, TotalBytes = 100 * G, Level = Level.Error, Folders = { new FolderLine { Label = "Transcodes" } } } },
+    Missing = { new FolderLine { Label = "Shows", Path = "/media/shows" } },
+    FailedTasks = { new TaskFailure { Name = "Scan Media Library" } },
+    UncleanStarts = 2,
+    LogErrors = { new LogGroup { Fatal = true, Count = 3 } },
+};
+var plugins = new[] { ("Broken", "1.0", PluginStatus.Malfunctioned), ("New", "2.0", PluginStatus.Restart), ("Fine", "1.0", PluginStatus.Active) };
+var found = HealthService.Findings(sick, plugins, true);
+Check("findings: errors before warnings", found.Count > 0 && found.TakeWhile(f => f.Level == Level.Error).Count() == found.Count(f => f.Level == Level.Error));
+Check("findings: the full disk names its folders and why", found.Any(f => f.Text.StartsWith("The disk with Transcodes has 1.0 GB free of 100.0 GB.", StringComparison.Ordinal) && f.Text.Contains("playback stops", StringComparison.Ordinal)));
+Check("findings: missing library asks about the mount", found.Any(f => f.Area == "Libraries" && f.Text.Contains("/media/shows", StringComparison.Ordinal) && f.Text.Contains("mounted", StringComparison.Ordinal)));
+Check("findings: ffmpeg missing is an error", found.Any(f => f.Area == "Transcoding" && f.Level == Level.Error));
+Check("findings: plugins", found.Any(f => f.Text.StartsWith("Broken 1.0 failed to load", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("New 2.0 waits for a restart", StringComparison.Ordinal)) && !found.Any(f => f.Text.StartsWith("Fine", StringComparison.Ordinal)));
+Check("findings: a pending restart isn't said twice when a plugin explains it", !found.Any(f => f.Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal)));
+Check("findings: pending restart alone", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal));
+Check("findings: tasks, crashes, fatal errors", found.Any(f => f.Text.Contains("Scan Media Library", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("Jellyfin started 2 times", StringComparison.Ordinal)) && found.Any(f => f.Text.Contains("3 fatal errors", StringComparison.Ordinal)));
+var hjson = JsonSerializer.Serialize(new HealthReport());
+Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
+
+// ---------------- Maintenance mode (pure)
+Check("maint: BaseUrl taken off", MaintenanceRules.Relative("/jellyfin/Users/Me", "/jellyfin") == "/Users/Me" && MaintenanceRules.Relative("/jellyfin/Users/Me", "jellyfin/") == "/Users/Me");
+Check("maint: no BaseUrl, or another path", MaintenanceRules.Relative("/Users/Me", "") == "/Users/Me" && MaintenanceRules.Relative("/jellyfinx/a", "/jellyfin") == "/jellyfinx/a" && MaintenanceRules.Relative("/jellyfin", "/jellyfin") == "/");
+Check("maint: the web client's files, the plugin's own and the sign-in page's are open", new[] { "/web/", "/web/main.jellyfin.bundle.js", "/ServerControlInterface/Maintenance", "/ServerControlInterface/sci.js", "/System/Info/Public", "/Branding/Configuration", "/" }.All(p => MaintenanceRules.AlwaysOpen("GET", p)));
+Check("maint: signing out is open, other requests aren't", MaintenanceRules.AlwaysOpen("POST", "/Sessions/Logout") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Logout")
+    && !new[] { "/Items", "/Videos/abc/stream", "/socket", "/System/Configuration", "/Users/abc", "/webx" }.Any(p => MaintenanceRules.AlwaysOpen("GET", p)));
+Check("maint: the sign-in check as a page loads is open, so nobody is signed out", MaintenanceRules.AlwaysOpen("GET", "/System/Info") && MaintenanceRules.AlwaysOpen("GET", "/Users/Me")
+    && !MaintenanceRules.AlwaysOpen("POST", "/Users/Me"));
+Check("maint: the reports that end playback are open (the stream stopped, its conversion stopped); the progress reports aren't",
+    MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped") && MaintenanceRules.AlwaysOpen("delete", "/videos/activeencodings")
+    && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Progress") && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Playing/Stopped")
+    && !MaintenanceRules.AlwaysOpen("GET", "/Videos/ActiveEncodings"));
+Check("maint: the old stop reports older clients send are open (DELETE PlayingItems/{itemId} and Users/{userId}/PlayingItems/{itemId}, a slash at the end too); their start and progress reports aren't",
+    MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems/abc") && MaintenanceRules.AlwaysOpen("delete", "/users/7d1e2c5a9b8f4e3d8c7b6a5f4e3d2c1b/playingitems/abc/")
+    && !MaintenanceRules.AlwaysOpen("POST", "/PlayingItems/abc") && !MaintenanceRules.AlwaysOpen("POST", "/Users/u/PlayingItems/abc") && !MaintenanceRules.AlwaysOpen("POST", "/PlayingItems/abc/Progress")
+    && !MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems/abc/Progress") && !MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems") && !MaintenanceRules.AlwaysOpen("DELETE", "/PlayingItems//")
+    && !MaintenanceRules.AlwaysOpen("DELETE", "/Users//PlayingItems/abc") && !MaintenanceRules.AlwaysOpen("DELETE", "/Users/u/PlayingItems/abc//") && !MaintenanceRules.AlwaysOpen("DELETE", "/Items/u/PlayingItems/abc")
+    && !MaintenanceRules.AlwaysOpen("DELETE", "/Users/u/PlayedItems/abc") && !MaintenanceRules.AlwaysOpen("DELETE", "/x/PlayingItems/abc/y"));
+Check("maint: the named routes that stay open take a slash at the end too, as Jellyfin's routing does (a stop report sent so isn't refused); two aren't one",
+    MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped/") && MaintenanceRules.AlwaysOpen("DELETE", "/Videos/ActiveEncodings/") && MaintenanceRules.AlwaysOpen("POST", "/Sessions/Logout/")
+    && MaintenanceRules.AlwaysOpen("GET", "/System/Info/") && MaintenanceRules.AlwaysOpen("GET", "/Users/Me/") && MaintenanceRules.AlwaysOpen("GET", "/System/Info/Public/")
+    && !MaintenanceRules.AlwaysOpen("POST", "/Sessions/Playing/Stopped//") && !MaintenanceRules.AlwaysOpen("GET", "/Sessions/Playing/Stopped/"));
+Check("maint: sign-in found", MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName") && MaintenanceRules.IsSignIn("post", "/users/authenticatebyname") && !MaintenanceRules.IsSignIn("GET", "/Users/AuthenticateByName"));
+var someUser = Guid.NewGuid();
+Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any form of id) and with a slash at the end found; not another path",
+    MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Authenticate") && MaintenanceRules.IsSignIn("POST", $"/users/{someUser:B}/authenticate/") && MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName/")
+    && !MaintenanceRules.IsSignIn("GET", $"/Users/{someUser:N}/Authenticate") && !MaintenanceRules.IsSignIn("POST", "/Users/me/Authenticate") && !MaintenanceRules.IsSignIn("POST", $"/Users/{someUser:N}/Password")
+    && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
+Check("maint: the user a sign-in by id names", MaintenanceRules.SignInUserId($"/Users/{someUser}/Authenticate") == someUser && MaintenanceRules.SignInUserId("/Users/AuthenticateByName") is null);
+var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
+Check("maint: anonymous, administrators and finishing devices pass", MaintenanceRules.Passes(false, false, null, finishing) && MaintenanceRules.Passes(true, true, "x", finishing) && MaintenanceRules.Passes(true, false, "tv", finishing));
+Check("maint: other viewers don't", !MaintenanceRules.Passes(true, false, "phone", finishing) && !MaintenanceRules.Passes(true, false, null, finishing) && !MaintenanceRules.Passes(true, false, "", finishing));
+var playing = new Dictionary<string, string?> { ["tv"] = "pilot" };
+Check("maint: still on its item, kept and seen", MaintenanceRules.Prune(finishing, playing, t0.AddMinutes(30)).Count == 0 && finishing[0].LastSeenUtc == t0.AddMinutes(30));
+Check("maint: paused or between, kept within the grace", MaintenanceRules.Prune(finishing, new Dictionary<string, string?>(), t0.AddMinutes(31)).Count == 0 && finishing.Count == 1);
+Check("maint: nothing for 2 minutes, done", MaintenanceRules.Prune(finishing, new Dictionary<string, string?> { ["tv"] = null }, t0.AddMinutes(32)).Count == 1 && finishing.Count == 0);
+var binge = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
+Check("maint: the next episode ends its pass", MaintenanceRules.Prune(binge, new Dictionary<string, string?> { ["tv"] = "episode2" }, t0.AddSeconds(10)).Single().ItemId == "pilot" && binge.Count == 0);
+Check("maint: turns off at its time", MaintenanceRules.Expired(new MaintenanceState { On = true, UntilUtc = t0 }, t0) && !MaintenanceRules.Expired(new MaintenanceState { On = true, UntilUtc = t0 }, t0.AddSeconds(-1))
+    && !MaintenanceRules.Expired(new MaintenanceState { On = true }, t0.AddYears(1)) && !MaintenanceRules.Expired(new MaintenanceState { On = false, UntilUtc = t0 }, t0));
+Check("maint: message trimmed, cut, or the default", MaintenanceRules.CleanMessage("  Back at 9  ") == "Back at 9" && MaintenanceRules.CleanMessage(" ") == MaintenanceRules.DefaultMessage
+    && MaintenanceRules.CleanMessage(new string('x', 900)).Length == MaintenanceRules.MaxMessage);
+var noToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection());
+var headerToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary { ["Authorization"] = "MediaBrowser Token=\"abc\"" }, new QueryCollection());
+var queryToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection(new Dictionary<string, StringValues> { ["ApiKey"] = "abc" }));
+Check("maint: the token from a header or the query, none without", noToken is null && headerToken is not null && queryToken is not null && headerToken != queryToken);
+Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("reload=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
+Check("maint: the script is wanted while on, even with both parts off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }, true));
+var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
+var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();
+Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);
+var stateJson = JsonSerializer.Serialize(new MaintenanceState { On = true, Finishing = { new FinishingDevice { DeviceId = "tv" } } });
+Check("maint: the state round-trips", JsonSerializer.Deserialize<MaintenanceState>(stateJson)!.Finishing.Single().DeviceId == "tv");
+
+// ---------------- The log reader (pure)
+const string LogText =
+    "[2026-12-07 08:00:00.000 +00:00] [INF] [1] Main: Jellyfin version: \"12.4.0\"\n" +
+    "[2026-12-07 08:00:01.000 +00:00] [DBG] [2] Emby.Server.Implementations.Thing: quiet detail\n" +
+    "[2026-12-07 08:01:00.000 +00:00] [ERR] [12] MediaBrowser.Providers.Manager.ProviderManager: Error downloading image\n" +
+    "System.Net.Http.HttpRequestException: Connection refused\n" +
+    "   at System.Net.Http.Something()\n" +
+    "[2026-12-07 08:02:00.000 +00:00] [WRN] [13] Jellyfin.Server.Startup: Slow start\r\n" +
+    "[2026-12-07 08:03:00.000 +00:00] [FTL] [1] Main: Database is locked\n" +
+    "[2026-12-07 08:04:00.000 +00:00] [INF] [1] Main: still writ";
+LogPage ReadLog(string text, string? level = null, string? q = null, long? before = null, long? after = null, int limit = 100)
+    => LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)), "log_20261207.log", level, q, before, after, limit);
+var all = ReadLog(LogText);
+Check("log: entries newest first, an unfinished last line left out", all.Entries.Count == 5 && all.Entries[0].Message == "Database is locked" && all.Entries[^1].Message.StartsWith("Jellyfin version", StringComparison.Ordinal),
+    string.Join(" | ", all.Entries.Select(e => e.Message)));
+var err = all.Entries.Single(e => e.Level == "Error");
+Check("log: an error keeps its exception and stack as detail", err.Detail == "System.Net.Http.HttpRequestException: Connection refused\n   at System.Net.Http.Something()" && err.Source == "ProviderManager"
+    && err.FullSource == "MediaBrowser.Providers.Manager.ProviderManager" && err.Time == "2026-12-07 08:01:00.000 +00:00", err.Detail);
+Check("log: a Windows line end taken off", all.Entries.Single(e => e.Level == "Warning").Message == "Slow start");
+Check("log: offsets are where entries start in bytes", all.Entries[^1].Offset == 0 && all.Entries.Single(e => e.Level == "Debug").Offset == LogText.IndexOf("[2026-12-07 08:00:01", StringComparison.Ordinal));
+Check("log: level filter", string.Join(",", ReadLog(LogText, "Warning").Entries.Select(e => e.Level)) == "Fatal,Warning,Error");
+Check("log: search in message, source and detail, any case", ReadLog(LogText, q: "STARTUP").Entries.Single().Level == "Warning" && ReadLog(LogText, q: "connection refused").Entries.Single().Level == "Error"
+    && ReadLog(LogText, q: "nothing like this").Entries.Count == 0);
+var firstTwo = ReadLog(LogText, limit: 2);
+Check("log: a page of the newest, saying more are older", firstTwo.Entries.Count == 2 && firstTwo.More && firstTwo.Entries[0].Level == "Fatal");
+var olderPage = ReadLog(LogText, before: firstTwo.Entries[^1].Offset, limit: 2);
+Check("log: paging back from the last entry shown", olderPage.Entries.Count == 2 && olderPage.Entries[0].Level == "Error" && olderPage.More && !ReadLog(LogText, before: olderPage.Entries[^1].Offset, limit: 2).More);
+var grown = LogText + "ing\n[2026-12-07 08:05:00.000 +00:00] [ERR] [1] Main: New error\nSystem.Exception: boom\n";
+var followed = ReadLog(grown, after: all.Last);
+Check("log: following from the last entry read: it again (finished now), and the new ones", followed.Entries.Count == 3 && followed.Entries[0].Message == "New error" && followed.Entries[0].Detail == "System.Exception: boom"
+    && followed.Entries[2].Offset == all.Last && followed.Entries[2].Level == "Fatal", string.Join(" | ", followed.Entries.Select(e => e.Message)));
+var quiet = ReadLog(grown, "Fatal", after: all.Last);
+Check("log: a quiet filter still moves on to the last entry read", quiet.Entries.Single().Level == "Fatal" && quiet.Last == grown.IndexOf("[2026-12-07 08:05", StringComparison.Ordinal));
+var followedFew = ReadLog(grown, after: all.Last, limit: 1);
+Check("log: following keeps the newest entries up to the limit, saying some were left out; it still moves on to the last entry read",
+    followedFew.Entries.Count == 1 && followedFew.Entries[0].Message == "New error" && followedFew.More && followedFew.Last == followed.Last && !followed.More,
+    $"{followedFew.Entries.Count} more={followedFew.More} last={followedFew.Last}/{followed.Last}");
+// A file that grew by more than can be read since the offset followed: only its last MaxRead bytes, the first (cut) line
+// left out, and the page told entries were left out. Long lines of filler between, so it reads fast.
+var oldEntry = "[2026-12-07 08:00:00.000 +00:00] [INF] [1] Main: before the gap\n";
+var newEntry = "[2026-12-07 09:00:00.000 +00:00] [INF] [1] Main: after the gap\n";
+var filler = new string('x', 1024 * 1024 - 1) + "\n";
+var hugeLog = new MemoryStream((int)LogReader.MaxRead + 4 * filler.Length);
+hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(oldEntry));
+var fillerBytes = System.Text.Encoding.UTF8.GetBytes(filler);
+for (var i = 0; i <= LogReader.MaxRead / fillerBytes.Length; i++)
+{
+    hugeLog.Write(fillerBytes);
+}
+
+hugeLog.Write(System.Text.Encoding.UTF8.GetBytes(newEntry));
+var newAt = hugeLog.Length - System.Text.Encoding.UTF8.GetByteCount(newEntry);
+var acrossTheGap = LogReader.Read(hugeLog, "log_20261207.log", null, "Main", null, 0, 100);
+hugeLog.Dispose();
+Check("log: following a file grown by more than it reads: only the newest part read, saying entries were left out",
+    acrossTheGap.Entries.Count == 1 && acrossTheGap.Entries[0].Message == "after the gap" && acrossTheGap.More && acrossTheGap.Last == newAt,
+    string.Join(" | ", acrossTheGap.Entries.Select(e => e.Message)) + $" more={acrossTheGap.More} last={acrossTheGap.Last}/{newAt}");
+Check("log: size for following on", all.Size == System.Text.Encoding.UTF8.GetByteCount(LogText));
+var ffmpegLog = LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ffmpeg version 7.1\n\nStream #0:0: Video: h264\n")), "FFmpeg.Transcode-x.log", "Error", null, null, null, 100);
+Check("log: another format: each line an entry without a level, shown at every level", ffmpegLog.Entries.Count == 2 && ffmpegLog.Entries.All(e => e.Level is null) && ffmpegLog.Entries[0].Message.StartsWith("Stream", StringComparison.Ordinal));
+var big = new string('x', 10000);
+var long1 = ReadLog("[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: " + big + "\n" + string.Join("\n", Enumerable.Repeat(big, 3)) + "\n");
+Check("log: long messages and details cut", long1.Entries[0].Message.Length == LogReader.MaxMessage + 1 && long1.Entries[0].Detail!.Length <= LogReader.MaxDetail + 1);
+Check("log: only bare log names", LogReader.SafeName("log_20261207.log") && LogReader.SafeName("FFmpeg.Transcode-2026.log") && !LogReader.SafeName("../config/system.xml") && !LogReader.SafeName("a/log.log")
+    && !LogReader.SafeName(".jellyfin-log") && !LogReader.SafeName("data.db") && !LogReader.SafeName(null));
+Check("log: levels from what a page sends", LogReader.MinLevel("warning") == "Warning" && LogReader.MinLevel("") is null && LogReader.MinLevel("loud") is null);
+Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
+    new LogFileLine { Name = "FFmpeg.Transcode-z.log", Kind = "ffmpeg", ModifiedUtc = t0.AddHours(2) },
+    new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
+    new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
+// In an order that is neither the names' nor its reverse, so an order that keeps ties as they came doesn't pass by luck.
+LogFileLine[] logFiles =
+[
+    new() { Name = "log_20261207.log", ModifiedUtc = t0 }, new() { Name = "log_20261206.log", ModifiedUtc = t0.AddDays(-1) }, new() { Name = "log_20261207_002.log", ModifiedUtc = t0 },
+    new() { Name = "log_20261207_001.log", ModifiedUtc = t0 }, new() { Name = "log_20261208.log", ModifiedUtc = t0.AddHours(2) }
+];
+var orderedLogs = string.Join(",", LogReader.Ordered(logFiles).Select(f => f.Name));
+Check("log: files newest first by write time, then by name (one write time, a copy or a restore: a day's later part first), the newest picked the same way",
+    orderedLogs == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206.log" && LogReader.Newest(logFiles.Where(f => f.ModifiedUtc == t0)) == "log_20261207_002.log", orderedLogs);
+
+// ---------------- AtomicFile
+var atomicDir = Directory.CreateTempSubdirectory("sci-atomic-").FullName;
+var atomicPath = Path.Combine(atomicDir, "sub", "state.json");
+Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("one"));
+Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("two"));
+var leftover = atomicPath + ".0123.tmp"; // an interrupted write's, from an hour ago; a recent one may be another copy's
+var recent = atomicPath + ".4567.tmp";
+File.WriteAllText(leftover, "old");
+File.SetLastWriteTimeUtc(leftover, DateTime.UtcNow.AddHours(-1));
+File.WriteAllText(recent, "new");
+Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("two"));
+Check("atomic file: an old leftover removed, a recent one left", !File.Exists(leftover) && File.Exists(recent));
+File.Delete(recent);
+Directory.CreateDirectory(Path.Combine(atomicDir, "taken")); // a folder where the file would go: the move fails
+var atomicFailed = false;
+try { Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(Path.Combine(atomicDir, "taken"), Encoding.UTF8.GetBytes("x")); } catch (IOException) { atomicFailed = true; } catch (UnauthorizedAccessException) { atomicFailed = true; }
+Check("atomic file: written, its folder made, replaced; a failed move throws and leaves no temporary file",
+    File.ReadAllText(atomicPath) == "two" && atomicFailed && Directory.GetFiles(atomicDir, "*.tmp", SearchOption.AllDirectories).Length == 0,
+    string.Join(",", Directory.GetFiles(atomicDir, "*", SearchOption.AllDirectories)));
+Directory.Delete(atomicDir, true);
+
+await Services.Run(Check);
+await IndexPage.Run(Check);
+await MaintenanceGate.Run(Check);
+await TwoCopies.Run(Check);
+
+Console.WriteLine($"\n{pass} passed, {fail} failed · {scriptSize}");
+return fail == 0 ? 0 : 1;

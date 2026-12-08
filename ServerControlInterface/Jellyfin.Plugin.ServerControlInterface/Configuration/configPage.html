@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Server Control Interface</title>
+</head>
+<body>
+<div id="ServerControlInterfacePage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #ServerControlInterfacePage .sciIntro { margin: 0 0 2em; }
+        #ServerControlInterfacePage .sciGroup > .sectionTitle,
+        #ServerControlInterfacePage .sciHead > .sectionTitle { font-weight: 700; }
+        #ServerControlInterfacePage .sciGroup > .sectionTitle { margin: 0 0 1em; }
+        /* Jellyfin's checkbox label is one line high: let a long label wrap above its description. */
+        #ServerControlInterfacePage .emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em; padding-bottom: .35em; }
+        #ServerControlInterfacePage .sciSave { margin-top: 1em; }
+        #ServerControlInterfacePage .sciResults { margin-top: 2em; }
+        #ServerControlInterfacePage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        #ServerControlInterfacePage .sciHead > .sectionTitle { flex-grow: 1; }
+        #ServerControlInterfacePage .sciBlock { margin-bottom: 2em; }
+        #ServerControlInterfacePage .sciBlock p { margin: 0 0 .5em; }
+        #ServerControlInterfacePage .sciNothing { opacity: .7; }
+        #ServerControlInterfacePage .sciError { color: var(--jf-palette-error-light, #f44336); }
+        #ServerControlInterfacePage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
+            background: var(--jf-palette-warning-main, #f2b01e); }
+        #ServerControlInterfacePage .sciTable { overflow-x: auto; }
+        #ServerControlInterfacePage .sciTable table { font-variant-numeric: tabular-nums; }
+        #ServerControlInterfacePage .sciTable .detailTableHeaderCell,
+        #ServerControlInterfacePage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #ServerControlInterfacePage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #ServerControlInterfacePage .sciLabel { display: none; }
+        /* Phones: each row becomes a block, with the column names beside the values. */
+        @media all and (max-width: 40em) {
+            #ServerControlInterfacePage .sciTable thead { display: none; }
+            #ServerControlInterfacePage .sciTable table,
+            #ServerControlInterfacePage .sciTable tbody,
+            #ServerControlInterfacePage .sciTable tr { display: block; }
+            #ServerControlInterfacePage .sciTable tbody tr { padding: .6em 0; }
+            #ServerControlInterfacePage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #ServerControlInterfacePage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
+            #ServerControlInterfacePage .sciTable .sciEmpty { display: none; }
+            #ServerControlInterfacePage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; }
+        }
+    </style>
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="ServerControlInterfaceForm">
+                <div class="sectionTitleContainer flex align-items-center">
+                    <h2 class="sectionTitle">Server Control Interface</h2>
+                </div>
+                <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back; keep everyone but administrators out while you work on it.
+                    Only administrators see any of it.</p>
+
+                <div class="verticalSection sciGroup">
+                    <h3 class="sectionTitle">Restarting</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ReplaceRestartButton"><span>Ask when and how to restart</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">The dashboard's Restart button shows who is watching, which tasks
+                            are running and which plugins wait for the restart. Then it restarts now, when nobody is watching, in a few minutes
+                            with a warning on viewers' screens, or at a set time.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ShowRestartCard"><span>Follow restarts in a corner card</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Shows each stage of a restart, whoever started it: shutting down,
+                            offline, starting, back. Then it says how long it took and whether every plugin loaded.</div>
+                        <details class="fieldDescription checkboxFieldDescription">
+                                <summary class="button-link focusable">Details</summary>
+                                While the server restarts it can't send any page, so the card runs in the page that was already open. Reloading
+                                the page before Jellyfin is back would lose it, so the browser asks first. If Jellyfin takes much longer than
+                                usual, the card says so and names any plugin installed for this restart, the usual cause. The tab's title follows
+                                the restart too, and the Restart dialog can add a notification and a sound for a tab in the background.
+                        </details>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="ReloadWhenBack"><span>Reload the page when Jellyfin is back</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">So it runs the server's current scripts: a plugin installed or updated
+                            by the restart changes them. The card's report stays after the reload.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="number" id="CountdownMinutes" min="1" max="1440" label="Minutes of warning the dialog offers">
+                    </div>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="ViewerMessage" maxlength="500" label="Message on viewers' screens">
+                        <div class="fieldDescription">Shown after the time left: "Jellyfin restarts in 5 minutes." and then this message.</div>
+                    </div>
+                </div>
+                <div class="fieldDescription">Changes apply to the next page load on each device.</div>
+                <div class="sciSave">
+                    <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+                </div>
+            </form>
+
+            <div class="sciResults">
+                <div class="sectionTitleContainer flex align-items-center sciHead">
+                    <h3 class="sectionTitle">Scheduled restart</h3>
+                    <button is="emby-button" type="button" class="raised" id="sciRestart"><span>Restart…</span></button>
+                    <button is="emby-button" type="button" class="raised hide" id="sciCancel"><span>Cancel restart</span></button>
+                </div>
+                <div id="sciPlan" class="sciBlock"></div>
+
+                <div class="sectionTitleContainer flex align-items-center sciHead">
+                    <h3 class="sectionTitle">Maintenance mode</h3>
+                    <button is="emby-button" type="button" class="raised hide" id="sciMaintOff"><span>Turn off</span></button>
+                </div>
+                <div id="sciMaint" class="sciBlock"></div>
+                <form id="sciMaintForm" class="sciBlock hide">
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="sciMaintMessage" maxlength="500" label="Message for viewers">
+                    </div>
+                    <div class="selectContainer">
+                        <select is="emby-select" id="sciMaintMode" label="What's playing">
+                            <option value="now">Stops now, with the message on their screen</option>
+                            <option value="finish">Can finish, but nothing new starts</option>
+                        </select>
+                    </div>
+                    <div class="selectContainer">
+                        <select is="emby-select" id="sciMaintHours" label="Turns off by itself">
+                            <option value="0">No: when you turn it off</option>
+                            <option value="1">In 1 hour</option>
+                            <option value="2">In 2 hours</option>
+                            <option value="4">In 4 hours</option>
+                            <option value="8">In 8 hours</option>
+                            <option value="24">In a day</option>
+                        </select>
+                    </div>
+                    <button is="emby-button" type="submit" class="raised"><span>Turn on maintenance mode</span></button>
+                    <div class="fieldDescription">While it's on, only administrators can use Jellyfin. Everyone else sees the message (in apps
+                        that show messages, and on a maintenance screen in the web client and the Android app), and can't sign in. It stays on
+                        through restarts.</div>
+                </form>
+
+                <div class="sectionTitleContainer flex align-items-center sciHead">
+                    <h3 class="sectionTitle">Recent restarts</h3>
+                    <button is="emby-button" type="button" class="raised" id="sciRefresh"><span>Refresh</span></button>
+                </div>
+                <div id="sciHistory" class="sciBlock"></div>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = 'cbf53e64-2d62-4883-9b0c-d1e8e0991e94';
+            var page = document.querySelector('#ServerControlInterfacePage');
+            var status = null;
+            var loaded = false; // the settings read: until then Save would write switches the page never showed
+            var reading = 0; // the latest settings read: shown again while one is out, an older answer fills nothing
+            var refreshing = 0; // /Status requests out
+            var asked = 0, drawn = 0; // refreshes numbered: an answer is drawn only if no later one has been
+            var again = false; // a sci-status while a refresh was out: that refresh may answer with the state from before it
+
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            function list(x) { return Array.isArray(x) ? x : []; }
+            function duration(seconds) {
+                if (seconds == null || !isFinite(seconds)) { return null; }
+                var s = Math.round(seconds);
+                if (s < 1) { return 'Under 1s'; }
+                if (s < 60) { return s + 's'; }
+                return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+            }
+            function when(iso) {
+                var d = new Date(iso);
+                return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+            }
+            function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            function table(heads, rows) {
+                return '<div class="sciTable"><table class="detailTable"><thead><tr>' +
+                    heads.map(function (h) { return '<th class="detailTableHeaderCell">' + esc(h) + '</th>'; }).join('') +
+                    '</tr></thead><tbody>' + rows.map(function (r) {
+                        return '<tr>' + r.map(function (cell, i) {
+                            var empty = cell === '' || cell == null;
+                            return '<td class="detailTableBodyCell' + (empty ? ' sciEmpty' : '') + '">' +
+                                (i ? '<span class="sciLabel secondaryText">' + esc(heads[i]) + '</span>' : '') + (empty ? '' : cell) + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
+            function how(e) {
+                switch (e.Kind) {
+                    case 'first': return 'First start with this plugin';
+                    case 'unexpected': return '<span class="sciError">Started without stopping cleanly (a crash or power loss)</span>';
+                    case 'shutdown': return 'Shut down, then started again';
+                }
+                switch (e.How) {
+                    case 'now': return 'Restart, now';
+                    case 'idle': return 'Restart, when nobody was watching';
+                    case 'countdown': return 'Restart, after warning viewers';
+                    case 'at': return 'Restart, at a set time';
+                }
+                return 'Restart, from Jellyfin or another app';
+            }
+
+            function planText(plan) {
+                if (plan.Mode === 'idle') {
+                    var s = list(status.Streams).length, t = list(status.Tasks).length, w = [];
+                    if (s) { w.push(plural(s, 'stream', 'streams')); }
+                    if (t) { w.push(plural(t, 'task', 'tasks')); }
+                    return 'When nobody is watching' + (w.length ? ': waiting for ' + w.join(' and ') : ': about to restart');
+                }
+                var at = new Date(plan.AtUtc);
+                return (plan.Mode === 'countdown' ? 'After warning viewers, at ' : 'At ') +
+                    at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) +
+                    (at.toDateString() !== new Date().toDateString() ? ' tomorrow' : '');
+            }
+
+            function draw() {
+                var plan = status && status.Plan;
+                // Jellyfin's own class: its button styles override the hidden attribute.
+                q('sciCancel').classList.toggle('hide', !plan);
+                if (!status) {
+                    q('sciPlan').innerHTML = '<p class="sciError">Couldn\'t load the server\'s state.</p>';
+                    q('sciHistory').innerHTML = '';
+                    return;
+                }
+                var html = plan
+                    ? '<p><span class="sciDot"></span>' + esc(planText(plan)) + '</p>' + (plan.By ? '<p class="secondaryText">Asked by ' + esc(plan.By) + '.</p>' : '')
+                    : '<p class="sciNothing">None.</p>';
+                var waiting = list(status.WaitingPlugins);
+                if (waiting.length) {
+                    html += '<p>Waiting for a restart: ' + waiting.map(function (p) { return esc(p.Name + ' ' + p.Version) + (p.Status === 'Deleted' ? ' (removed)' : ''); }).join(', ') + '.</p>';
+                } else if (status.PendingRestart) {
+                    html += '<p>Jellyfin says a restart is needed to apply changes.</p>';
+                }
+                var failed = list(status.FailedPlugins);
+                if (failed.length) {
+                    html += '<p class="sciError">Failed to load: ' + failed.map(function (p) { return esc(p.Name + ' ' + p.Version); }).join(', ') + '.</p>';
+                }
+                q('sciPlan').innerHTML = html;
+
+                var history = list(status.History);
+                var typical = duration(status.TypicalSeconds);
+                q('sciHistory').innerHTML = history.length
+                    ? (typical ? '<p>Usually back in ' + esc(typical) + '.</p>' : '') + table(['When', 'Took', 'How', 'Asked by', 'Plugins'], history.map(function (e) {
+                        var failedHere = list(e.FailedPlugins);
+                        return [
+                            esc(when(e.StoppedUtc || e.ReadyUtc)),
+                            duration(e.Seconds) ? esc(duration(e.Seconds)) : '<span class="sciNothing">–</span>',
+                            how(e),
+                            e.By ? esc(e.By) : '',
+                            failedHere.length ? '<span class="sciError">Failed: ' + esc(failedHere.join(', ')) + '</span>' : (e.Kind === 'first' ? '' : '<span class="sciNothing">All loaded</span>')
+                        ];
+                    }))
+                    : '<p class="sciNothing">No restarts yet. Each one is listed here once Jellyfin is back.</p>';
+            }
+
+            function drawMaintenance() {
+                var m = status && status.Maintenance;
+                var on = !!(m && m.On);
+                q('sciMaintOff').classList.toggle('hide', !on);
+                q('sciMaintForm').classList.toggle('hide', !m || on);
+                if (!m) {
+                    q('sciMaint').innerHTML = '';
+                    return;
+                }
+                if (!on) {
+                    q('sciMaint').innerHTML = '<p class="sciNothing">Off.</p>';
+                    if (!q('sciMaintMessage').value) {
+                        q('sciMaintMessage').value = m.Message || '';
+                    }
+                    return;
+                }
+                var html = '<p><span class="sciDot"></span>On' + (m.SinceUtc ? ' since ' + esc(when(m.SinceUtc)) : '') + (m.By ? ', by ' + esc(m.By) : '') +
+                    ': only administrators can use Jellyfin.</p><p class="secondaryText">Viewers see: ' + esc(m.Message) + '</p>';
+                if (m.UntilUtc) {
+                    html += '<p class="secondaryText">Turns off by itself ' + esc(when(m.UntilUtc)) + '.</p>';
+                }
+                var finishing = list(m.Finishing);
+                if (finishing.length) {
+                    html += '<p>Finishing what they watch: ' + esc(finishing.join('; ')) + '.</p>';
+                }
+                if (m.Refused) {
+                    html += '<p class="secondaryText">Kept out ' + plural(m.Refused, 'request', 'requests') + ' so far.</p>';
+                }
+                q('sciMaint').innerHTML = html;
+            }
+
+            function refresh() {
+                var mine = ++asked;
+                refreshing++;
+                function settle(s) {
+                    refreshing--;
+                    if (mine > drawn) {
+                        drawn = mine;
+                        status = s && typeof s === 'object' ? s : null;
+                        draw();
+                        drawMaintenance();
+                    }
+                    if (again && !refreshing) {
+                        again = false;
+                        refresh();
+                    }
+                }
+                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(settle, function () { settle(null); });
+            }
+
+            // The page script's word that the plan or maintenance mode changed (its dialog scheduled a restart, its card
+            // cancelled one). It says so only on a change, so refreshing on it can't loop. A refresh already out may have
+            // been answered before the change: asked once more when it settles (the page doesn't poll).
+            function onStatus() {
+                if (refreshing) { again = true; } else { refresh(); }
+            }
+
+            function loadSettings() {
+                var mine = ++reading;
+                var save = q('ServerControlInterfaceForm').querySelector('[type="submit"]');
+                loaded = false;
+                save.disabled = true;
+                return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    if (mine !== reading) { return; }
+                    q('ReplaceRestartButton').checked = config.ReplaceRestartButton !== false;
+                    q('ShowRestartCard').checked = config.ShowRestartCard !== false;
+                    q('ReloadWhenBack').checked = config.ReloadWhenBack !== false;
+                    q('CountdownMinutes').value = config.CountdownMinutes || 5;
+                    q('ViewerMessage').value = config.ViewerMessage || '';
+                    loaded = true;
+                    save.disabled = false;
+                }, function () {
+                    if (mine !== reading) { return; }
+                    Dashboard.alert('The settings couldn\'t be loaded, so Save is off until they are. Reload the page to try again.');
+                });
+            }
+
+            page.addEventListener('pageshow', function () {
+                window.addEventListener('sci-status', onStatus);
+                Dashboard.showLoadingMsg();
+                Promise.all([loadSettings(), refresh()]).then(function () { Dashboard.hideLoadingMsg(); }, function () { Dashboard.hideLoadingMsg(); });
+            });
+            page.addEventListener('pagehide', function () {
+                again = false; // back on the page, its own refresh is asked after the change
+                window.removeEventListener('sci-status', onStatus);
+            });
+
+            q('ServerControlInterfaceForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                if (!loaded) { return false; }
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    config.ReplaceRestartButton = q('ReplaceRestartButton').checked;
+                    config.ShowRestartCard = q('ShowRestartCard').checked;
+                    config.ReloadWhenBack = q('ReloadWhenBack').checked;
+                    config.CountdownMinutes = Math.max(1, Math.min(1440, parseInt(q('CountdownMinutes').value, 10) || 5));
+                    config.ViewerMessage = q('ViewerMessage').value.trim();
+                    return ApiClient.updatePluginConfiguration(pluginId, config);
+                }).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                    refresh();
+                }, function () {
+                    Dashboard.hideLoadingMsg();
+                    Dashboard.alert('The settings weren\'t saved. Try again.');
+                });
+                return false;
+            });
+
+            q('sciRefresh').addEventListener('click', refresh);
+
+            // The page script's dialog when it is loaded (it is, unless both of its switches are off), and when it opens
+            // (false: it couldn't).
+            q('sciRestart').addEventListener('click', function () {
+                if (window.ServerControlInterface && window.ServerControlInterface.openRestartDialog &&
+                    window.ServerControlInterface.openRestartDialog() !== false) {
+                    return;
+                }
+                if (window.confirm('Restart Jellyfin now?')) {
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
+                        q('sciCancel').classList.add('hide');
+                        q('sciPlan').innerHTML = '<p><span class="sciDot"></span>Restarting now.</p>';
+                    }, function (r) {
+                        // 409: a restart already under way, or Jellyfin shutting down.
+                        Dashboard.alert(r && r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
+                    });
+                }
+            });
+
+            q('sciMaintForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Maintenance'), contentType: 'application/json', dataType: 'json',
+                    data: JSON.stringify({ Message: q('sciMaintMessage').value.trim(), Mode: q('sciMaintMode').value, Hours: parseFloat(q('sciMaintHours').value) || 0 })
+                }).then(function () {
+                    corner();
+                    return refresh();
+                }, function () {
+                    Dashboard.alert('Maintenance mode didn\'t turn on. Try again.');
+                }).then(function () { Dashboard.hideLoadingMsg(); });
+                return false;
+            });
+
+            // Turn off and Cancel restart: busy and a failure said, as turning maintenance mode on; the state drawn again either
+            // way. gone: an answer that means it is done already (Cancel's 404: no plan left to cancel, as the card reads it).
+            function undo(path, failed, gone) {
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl(path) }).then(corner, function (e) {
+                    if (gone && e && e.status === gone) { corner(); } else { Dashboard.alert(failed); }
+                }).then(refresh).then(function () { Dashboard.hideLoadingMsg(); });
+            }
+
+            q('sciMaintOff').addEventListener('click', function () {
+                undo('ServerControlInterface/Maintenance', 'Maintenance mode didn\'t turn off. Try again.');
+            });
+
+            // The page script's corner card shows the scheduled restart and maintenance mode too: it follows at once.
+            function corner() {
+                if (window.ServerControlInterface && window.ServerControlInterface.refresh) {
+                    window.ServerControlInterface.refresh().catch(function () { /* its next look */ });
+                }
+            }
+
+            q('sciCancel').addEventListener('click', function () {
+                undo('ServerControlInterface/Restart', 'The scheduled restart wasn\'t cancelled. Try again.', 404);
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

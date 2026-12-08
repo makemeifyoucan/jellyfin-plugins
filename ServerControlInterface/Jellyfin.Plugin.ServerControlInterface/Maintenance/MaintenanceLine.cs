@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
+
+/// <summary>Maintenance mode as the pages see it.</summary>
+public sealed class MaintenanceLine
+{
+    public bool On { get; set; }
+
+    public string Message { get; set; } = string.Empty;
+
+    public string Mode { get; set; } = "now";
+
+    public DateTime? SinceUtc { get; set; }
+
+    public string? By { get; set; }
+
+    public DateTime? UntilUtc { get; set; }
+
+    /// <summary>Gets or sets the devices still finishing what they played, in words.</summary>
+    public List<string> Finishing { get; set; } = new();
+
+    /// <summary>Gets or sets how many requests it refused since this start of the server.</summary>
+    public long Refused { get; set; }
+}

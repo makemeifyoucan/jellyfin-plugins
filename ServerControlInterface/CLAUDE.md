@@ -1,0 +1,57 @@
+# Server Control Interface: notes for Claude sessions
+
+The repository's `CLAUDE.md` applies in full; its *Changing a plugin's code* says how every plugin's code is changed
+(one kind of change per commit, a fix's steps, proving a reorganization, organization, when to do what). This file adds
+Server Control Interface's own parts.
+
+## Checking it
+
+- Build and test alone: `./build.sh --plugin ServerControlInterface`.
+- Live checks, alone, against the server `JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh`
+  starts (through the lock, with `trap "./tools/live-server.sh stop" EXIT`):
+  - `node ServerControlInterface/tools/live-pages.js <dir>`: the pages, the edited index.html (compressed, 304 on a
+    reload), sessions, health, the log;
+  - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
+  - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
+  - and `node tools/live-pages.js <dir>`, with `JELLYFIN_LIVE_PLUGINS` exported.
+- `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
+
+## A test on the old code
+
+The JS tests read the scripts from the plugin's folder, and the C# tests build against the plugin. To run a new test
+on an older commit, use a worktree at that commit (`git worktree add <dir> <commit>`, then
+`ln -s <main checkout>/node_modules <dir>/node_modules`), copy only the test file into it, and run the test there.
+
+## Its code
+
+- C#: a type per file, except small types only one other type uses (the root's rule) and the types of one JSON shape
+  (an answer the API sends, or a file the plugin stores), which share a file named after the shape's root, so the whole
+  shape reads in one place: `Health/HealthReport.cs`, `Restart/ServerSnapshot.cs`, `Sessions/SessionsSnapshot.cs`,
+  `Logs/LogPage.cs`, `Maintenance/MaintenanceState.cs`. A type that two shapes hold (`MaintenanceLine`, in the
+  server's snapshot and in maintenance mode's answer) has a file of its own.
+- `Web/sci.js` opens with a map of its sections and the dialog's sub-sections: keep it in step with the headers.
+- The browser functions sci.js wraps are in its *wraps* section, each wrapped once, and the other sections add
+  handlers to its tables (`REQUEST_HANDLERS`, `SOCKET_HANDLERS`). A section adds a handler there; it never wraps a
+  function itself.
+
+## Budgets (sci.js, loaded by every device)
+
+- **Size:** 25 KB as devices get it (Brotli at ASP.NET Core's default level, in its 64 KiB flushed writes, as Jellyfin
+  sends it): `ScriptBudgetKb` in `tests/Tests/Program.cs`. Every build prints the size on the C# suite's last line, and
+  `ServerControlInterface/tools/live-pages.js` checks the bytes a real Jellyfin sends against the same number. Set at
+  22 KB when the script was 19.6 KB; raised to 24 KB for the whole-plugin review's fixes, which took it to 23.3 KB;
+  raised to 25 KB, with the user, for the second whole-plugin review's fixes (sci.js at 23.8 KB, 178 B left, with
+  seven important bugs to fix).
+  Comments are about a fifth of it: stripping them as it is served is the way to room (`sci-efficiency-ideas`).
+- **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`.
+  Every test window, as it closes, fails on any other change to window, document, history, navigator, console, JSON,
+  the shared prototypes (`surfacesOf` lists them) or jellyfin-web's ApiClient (a value, a getter, a setter or a flag,
+  added or removed), besides the script's own global.
+- Raise either only on purpose, and say why in the commit.
+
+## Reviews and agents
+
+- `xhigh` (the root's rules): sci.js's top level (its wraps and listeners run before jellyfin-web's own scripts),
+  `Web/ScriptInjection.cs` and `Maintenance/MaintenanceStartupFilter.cs` (on every request), and the plugin's first
+  release.
+- Agent lanes split by file: the C#, `Web/sci.js`, and the pages (`Configuration/*.html`). Two lanes in one file: no.
