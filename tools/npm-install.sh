@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run by build.sh before the browser tests: installs the npm packages again when node_modules isn't what
-# package-lock.json names (tools/npm-current.js).
+# Run by build.sh first, before the tools' tests (acorn) and the browser tests (jsdom): installs the npm packages again
+# when node_modules isn't what package-lock.json names (tools/npm-current.js).
 #
 #   tools/npm-install.sh [offline]   any argument: an offline build (build.sh passes its --refdir)
 #

@@ -10,7 +10,9 @@
 // lands clear of the server's rules for a stop near a file's start or end.) Then Live Book's end with another book's
 // file added to Jellyfin's queue after it, once played to its end and once at its end credits skipped (its last chapter
 // taken for credits for the run), a Stop between Long Book's two files, and a Stop while its second file loads (after
-// Next). Puts the books and DogEar's settings back as found.
+// Next). Then a video for Jellyfin's own video player, picked while the book plays: refused by the server, or stopped
+// (naming no player, or DogEar's) as it loads; and a start of DogEar's in Long Book's second file with another book's
+// file queued after it. Puts the books and DogEar's settings back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -636,6 +638,132 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 && !n.player && !n.server && n.el && !n.el.src && starts.length === 0 && tip === ''
                 && lines.some(l => /^player play after a stop between two items: not played/.test(l)), { asked, between, n, starts, tip, lines });
             check('...: DogEar has the book where Next left the first file', near(b.pos, at, 2) && !b.finished, { b, at });
+        }
+
+        // 17. A video picked while a book plays, for Jellyfin's own video player (a real item, not a book, taken for a
+        // video): DogEar lets its player go at the stop jellyfin-web makes for it, and no player is current until the
+        // video starts. The server refuses the video here (its PlaybackInfo answered 500): playbackManager gives up on it
+        // (cancelPlayback), finding no player current, and DogEar announces the player change it would have; the
+        // now-playing bar goes, and comes back with the next book. Or a Stop comes while the video's PlaybackInfo is on its way (held, then refused), naming
+        // no player or DogEar's (the bar's Stop): it reaches DogEar's player, Jellyfin resets its queue and says nothing
+        // comes next, and the bar goes.
+        const viewId = await page.evaluate(async () => {
+            const c = window.ApiClient;
+            return (await c.getJSON(c.getUrl('Users/' + c.getCurrentUserId() + '/Views'))).Items[0].Id;
+        });
+        const videoInfo = new RegExp('/Items/' + viewId.replace(/-/g, '') + '/PlaybackInfo', 'i');
+        await page.evaluate(() => {
+            const hub = window.__dogearPlayer, pm = hub.deps.playbackManager, events = hub.deps.events;
+            const id = p => p ? p.id || p.name : null;
+            // into the record of the case under way (window.__letGo, made afresh as its video is picked)
+            events.on(pm, 'playerchange', (e, now, target, before) => window.__letGo && window.__letGo.changes.push([id(now), id(before)]));
+            events.on(pm, 'playbackstop', (e, info) => window.__letGo && window.__letGo.stops.push(info && info.nextItem ? info.nextItem.Id || 'entry' : null));
+        });
+        for (const how of ['refused', 'Stop', 'bar Stop']) {
+            const logFrom = playerLog.length, stopping = how !== 'refused';
+            let release, reached;
+            const held = new Promise(r => { release = r; }), askedFor = new Promise(r => { reached = r; });
+            const refuse = async route => {
+                reached();
+                if (stopping) {
+                    await held;
+                }
+                await route.fulfill({ status: 500, body: '' });
+            };
+            await page.route(videoInfo, refuse);
+            await playFile(f1, 20);
+            await playingItem(f1);
+            await wait(1000);
+            const barShown = await page.evaluate(() => !document.querySelector('.nowPlayingBar').classList.contains('nowPlayingBar-hidden'));
+            // after the refused video, the bar comes back only if playbackManager announces the book's player again
+            check(`the book before the ${how} case plays with the bar shown`, barShown);
+            await page.evaluate(async viewId => {
+                const pm = window.__dogearPlayer.deps.playbackManager, c = window.ApiClient;
+                window.__letGo = { changes: [], stops: [] };
+                const view = await c.getItem(c.getCurrentUserId(), viewId);
+                const video = Object.assign({}, view, { Type: 'Movie', MediaType: 'Video', IsFolder: false });
+                pm.play({ items: [video], fullscreen: false }).catch(() => {});
+            }, viewId);
+            await Promise.race([askedFor, wait(10000)]);
+            const between = await look();
+            if (stopping) {
+                await wait(300);
+                await page.evaluate(bar => {
+                    const hub = window.__dogearPlayer, pm = hub.deps.playbackManager;
+                    return bar ? pm.stop(hub.player) : pm.stop();
+                }, how === 'bar Stop');
+                // its stop, saying nothing comes next, before the video's PlaybackInfo is answered
+                await until(() => window.__letGo.stops.slice(-1)[0] === null, null, 5000).catch(() => {});
+                release();
+            }
+            // jellyfin-web's message for the refused video comes once it has given up on it (onPlaybackRejection, after
+            // cancelPlayback), then the player's lines
+            await until(() => document.querySelector('.dialog .btnOption'), null, 10000).catch(() => {});
+            await wait(300);
+            await page.unroute(videoInfo, refuse);
+            const r = await page.evaluate(async () => {
+                const pm = window.__dogearPlayer.deps.playbackManager, current = pm.getCurrentPlayer();
+                return Object.assign({}, window.__letGo, {
+                    current: current ? current.id : null,
+                    queue: (await pm.getPlaylist()).length,
+                    barHidden: document.querySelector('.nowPlayingBar').classList.contains('nowPlayingBar-hidden'),
+                    page: location.hash
+                });
+            });
+            // jellyfin-web's message for the refused video, closed by its button as a person would
+            await page.evaluate(() => document.querySelectorAll('.dialog .btnOption').forEach(b => b.click()));
+            await wait(500);
+            const lines = playerLog.slice(logFrom), letGo = lines.some(l => /let go of the leftover player "stopped for another player"/.test(l));
+            const announced = lines.filter(l => /player change announced after a cancelled play/.test(l)).length;
+            if (!stopping) {
+                check('a video the server refuses, picked while a book plays: DogEar lets go, then announces the player change Jellyfin\'s cancel would have, and the bar goes',
+                    letGo && !between.player && announced === 1 && r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][1] === 'dogearplayer'
+                    && !r.current && r.barHidden, { between, r, lines });
+            } else {
+                const stopsAfter = r.stops.slice(r.stops.indexOf(viewId) + 1);
+                check(`a ${how} while that video loads (after the let go): it reaches DogEar's player, Jellyfin's queue is reset, a stop with nothing next, the bar goes`,
+                    letGo && !between.player && r.stops.indexOf(viewId) >= 0 && stopsAfter.length === 1 && stopsAfter[0] === null
+                    && lines.some(l => /^player stop between two items/.test(l)) && announced === 0 && !r.current && r.queue === 0 && r.barHidden, { between, r, lines });
+            }
+        }
+
+        // 18. A start of DogEar's within a book keeps what is queued after it: Long Book's first file plays on its own
+        // (played in Jellyfin), Multi Book's first file is queued after it (Add to queue), and a chapter of the second
+        // file picked on DogEar's player (standing in for Now Playing) starts it: a new play of the book's files, which
+        // jellyfin-web makes its whole queue. The queued file goes back after the book's files, and plays at its end.
+        {
+            const from = now();
+            const chapter = await page.evaluate(async ids => {
+                const c = window.ApiClient;
+                await Promise.all(ids.map(id => c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + id + '/Progress') }))); // afresh, as above
+                return (await c.getJSON(c.getUrl('Audiobooks/Books/' + ids[0]))).Chapters.filter(ch => ch.FileIndex === 1)[0].Index;
+            }, [BOOK, q.queued.id]);
+            await playFile(f1, 20);
+            await playingItem(f1);
+            await queueFile(q.queued.file);
+            const queueNow = () => page.evaluate(async () => {
+                const pm = window.__dogearPlayer.deps.playbackManager;
+                return { ids: (await pm.getPlaylist()).map(e => e.Id), at: pm.getCurrentPlaylistIndex() };
+            });
+            const idsOf = list => list.map(norm).join();
+            const before = await queueNow();
+            await page.evaluate(() => { location.hash = '#/queue'; });
+            const row = `.abp-player .abp-chapter-list [data-chapter="${chapter}"]`;
+            await page.waitForSelector(row, { timeout: 10000 });
+            await page.evaluate(sel => document.querySelector(sel).click(), row);
+            await playingItem(f2);
+            await wait(1000);
+            const after = await queueNow();
+            check('a book\'s file played on its own, a book queued after it, then a chapter of the book\'s second file picked in DogEar: the queued file still after the book\'s files',
+                idsOf(before.ids) === idsOf([f1, q.queued.file]) && idsOf(after.ids) === idsOf([f1, f2, q.queued.file]) && after.at === 1, { chapter, before, after });
+            await pm('seek', (files[1].rt - 4) * 1e7);
+            const queuedPlays = await playingItem(q.queued.file).then(() => true, () => false);
+            const ends = finishes.filter(f => f.s >= from), ownPlays = bookPlays.filter(x => x.s >= from);
+            check('...and at the book\'s end Jellyfin\'s queue goes on to it, on DogEar\'s player: the book finished once, DogEar\'s only start the chapter picked', queuedPlays
+                && ends.length === 1 && ends[0].url.indexOf(BOOK) >= 0 && ownPlays.length === 1, { queuedPlays, ends, ownPlays });
+            await stopAndSettle();
+            await page.evaluate(() => history.back());
+            await wait(1000);
         }
 
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);

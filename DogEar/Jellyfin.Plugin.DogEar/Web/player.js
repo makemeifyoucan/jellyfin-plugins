@@ -1111,6 +1111,20 @@
         // book's next file (whose first stop leaves jellyfin-web holding the file that ended), never qualifies. Should a
         // player be left over some other way all the same, it is let go before the next play, unless a change of item is
         // under way, when this player looks the same for a moment (see "changes of item").
+        //
+        // Let go, it goes with its target, as setCurrentPlayerInternal keeps them: playbackManager keeps the current
+        // player's target apart from _currentPlayer, and announces no change to a player whose target is the one it still
+        // holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 944 and 68), so the next
+        // start of this player would announce nothing, and the now-playing bar, once released, would stay down.
+        // setActivePlayer('localplayer') with no player current clears the target and announces nothing (line 796).
+        //
+        // Let go at that stop, no player is current until the new item starts. A Stop in that time still reaches this
+        // player (see "a stop between two items"). Should playbackManager give up on the new item
+        // instead (cancelPlayback: the server refused it, say, or had no stream for it), cancelPlayback finds no player
+        // current, so it neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
+        // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
+        // notification), which follow playerchange, stay on the book. The change it would have announced, had this player
+        // not been let go, is announced here.
         function leftover(pm) {
             try {
                 return !opts && pm._currentPlayer === self && !pm.currentItem(self);
@@ -1120,16 +1134,35 @@
         }
 
         function letGo(pm, why) {
-            if (leftover(pm)) {
-                pm._currentPlayer = null;
-                log('let go of the leftover player', why);
+            if (!leftover(pm)) {
+                return false;
             }
+            pm._currentPlayer = null;
+            if (typeof pm.setActivePlayer === 'function') {
+                pm.setActivePlayer('localplayer');
+            }
+            log('let go of the leftover player', why);
+            return true;
         }
 
-        // playbackManager's 'playbackstop': this player stopped for an item another player plays.
+        var letGoChange = false; // the change of item noted last (changeAt) began with this player let go at its stop
+
+        // playbackManager's 'playbackstop' naming a next item (as the change of item is noted): whether this player
+        // stopped for an item another player plays, and was let go.
         function stoppedForAnother(pm, info) {
-            if (info && info.player === self && info.nextItem && !self.canPlayItem(info.nextItem)) {
-                letGo(pm, 'stopped for another player');
+            return info.player === self && !self.canPlayItem(info.nextItem) && letGo(pm, 'stopped for another player');
+        }
+
+        // The change of item under way began with this player let go at its stop, and no player is current yet.
+        function letGoUnderWay(pm) {
+            return letGoChange && !pm._currentPlayer && changeUnderWay() > 0 && changeAt > 0;
+        }
+
+        // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
+        function cancelledAfterLetGo(pm) {
+            if (letGoUnderWay(pm)) {
+                log('player change announced after a cancelled play');
+                events.trigger(pm, 'playerchange', [null, null, self]);
             }
         }
 
@@ -1203,11 +1236,14 @@
             events.on(pm, 'playbackstop', function (e, info) {
                 if (info && info.nextItem) {
                     changeAt = Date.now();
+                    letGoChange = stoppedForAnother(pm, info);
                 }
-                stoppedForAnother(pm, info);
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function () {
+                    if (type === 'playbackcancelled') {
+                        cancelledAfterLetGo(pm);
+                    }
                     changeAt = 0;
                     move = null;
                 });
@@ -1320,6 +1356,12 @@
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the
         // Stop is noted, and lets this player's stop() know whether it ended a change. A stop of a player that isn't
         // current (one jellyfin-web leaves for a remote device, a play that failed) isn't a Stop of what plays.
+        //
+        // Except while this player is let go at its stop for an item another player plays (see "a leftover player after
+        // a video"): until that item starts no player is current, and the now-playing bar's Stop still names this
+        // player. A Stop then, naming this player or none, is the user's Stop of what plays, and goes to this player:
+        // jellyfin-web's stop calls the player named, or the current one, and with none would call nobody (12.4
+        // `playbackmanager.js` stop, line 4087), so nothing would reset the queue, announce the stop or hide the bar.
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
@@ -1329,9 +1371,10 @@
                 named = (info && info.nextItem) || null;
             });
             pm.stop = function (player) {
-                stopAsked = !player || player === pm._currentPlayer ? endChange() : false;
+                var letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
                 try {
-                    return stop.apply(this, arguments);
+                    return letGoStop ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
                 }

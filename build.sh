@@ -51,9 +51,26 @@ else
     for yaml in */build.yaml; do PLUGINS+=("${yaml%/build.yaml}"); done
 fi
 
+if [ "$TESTS" = 1 ]; then
+    # What needs no build comes first, so a failure there stops the build at once: the npm packages (acorn for the
+    # tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and CLAUDE.md's
+    # organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the plugin's
+    # tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
+    tools/npm-install.sh "$REFDIR"
+    for suite in tools/tests/*.test.js; do
+        echo "== $suite"
+        node "$suite" | tail -n 1
+    done
+    for plugin in "${PLUGINS[@]}"; do
+        echo "== organization: $plugin"
+        node tools/check-organization.js "$plugin"
+    done
+fi
+
 # All plugins first: some tests load the other plugins' DLLs to check that they work side by side.
 for plugin in "${PLUGINS[@]}"; do
     for csproj in "$plugin"/Jellyfin.Plugin.*/*.csproj; do
+        # A compiler or analyzer warning fails it, unused usings included (Directory.Build.targets, the root .editorconfig).
         dotnet build "$csproj" "${PROPS[@]}" -v quiet
     done
 done
@@ -68,12 +85,6 @@ if [ "$TESTS" = 1 ]; then
             (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
         done
     done
-    # The repository's own tools, whichever plugins are built.
-    for suite in tools/tests/*.test.js; do
-        echo "== $suite"
-        node "$suite" | tail -n 1
-    done
-    tools/npm-install.sh "$REFDIR"
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
             echo "== $suite"
