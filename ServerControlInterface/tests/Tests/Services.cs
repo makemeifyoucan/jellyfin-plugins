@@ -3,6 +3,7 @@
 // and log, and the controllers as an API key or a page that has gone away calls them.
 using System.Collections;
 using System.Globalization;
+using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using Jellyfin.Database.Implementations.Entities;
@@ -49,6 +50,7 @@ static class Services
             await HealthChecks(check, Path.Combine(root, "health"));
             await ControllerChecks(check, Path.Combine(root, "api"));
             await StreamChecks(check, Path.Combine(root, "streams"));
+            await TickChecks(check, Path.Combine(root, "ticks"));
         }
         finally
         {
@@ -293,9 +295,105 @@ static class Services
         check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
             Count("Transcoding") == 1 && Count("TranscodeBitrate") == 8_000_000 && Count("AudioTranscoding") == 2, seen);
 
-        var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, streams).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
+        var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, sessions).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
         check("restart: the card marks the three conversions, not the song repackaged (it has no video to convert)", marked == "converting,converting,converting,not", marked);
     }
+
+    // The restart plan's and maintenance mode's checks decide and act in one turn of their lock: a Cancel, a new plan or a
+    // TurnOn that lands between the two finds the decision gone. Their timers' ticks are called by hand, by reflection.
+    private static async Task TickChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+
+        // A plan replaced, then one cancelled, while the check reads who is playing: it looked at the plan before, and
+        // (in the old code) decided on it after.
+        var warned = new List<string>();
+        Action? whileReading = null;
+        var viewers = new[] { Playing("one") };
+        var sessions = Fake<ISessionManager>.Of((m, args) =>
+        {
+            switch (m.Name)
+            {
+                case "get_Sessions":
+                    Interlocked.Exchange(ref whileReading, null)?.Invoke();
+                    return viewers;
+                case nameof(ISessionManager.SendMessageCommand):
+                    lock (warned)
+                    {
+                        warned.Add(((MessageCommand)args![2]!).Text);
+                    }
+
+                    return Task.CompletedTask;
+                default:
+                    return null;
+            }
+        });
+        var restart = Restart(paths, NoPlugins, true, sessions);
+        var restartTick = Private(restart, "OnTick");
+        string Warned()
+        {
+            lock (warned)
+            {
+                return string.Join(" | ", warned);
+            }
+        }
+
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
+        whileReading = () => restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "another admin"));
+        restartTick();
+        await Task.Delay(100); // the warning would go out on a task of its own
+        var afterReplaced = Warned();
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        whileReading = () => restart.Cancel();
+        restartTick();
+        await Task.Delay(100);
+        var afterCancelled = Warned();
+        check("restart: a plan replaced, or cancelled, while a check runs sends no warning from the plan that is gone",
+            afterReplaced.Length == 0 && afterCancelled.Length == 0 && restart.Plan is null, $"replaced: {afterReplaced} / cancelled: {afterCancelled}");
+        lock (warned)
+        {
+            warned.Clear();
+        }
+
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        restartTick();
+        await Task.Delay(100);
+        check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
+        restart.Cancel();
+
+        // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over:
+        // right after, it is on. A check that found the old end time passed has turned it off before (and the TurnOn
+        // turned it on again), or finds nothing to do after.
+        var maintenance = Maintenance(paths, Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null), Fake<IActivityManager>.Of((_, _) => null));
+        var maintenanceTick = Private(maintenance, "Tick");
+        var checking = true;
+        var ticking = Task.Run(() =>
+        {
+            while (Volatile.Read(ref checking))
+            {
+                maintenanceTick();
+            }
+        });
+        var turnedOff = 0;
+        for (var round = 1; round <= 3000 && turnedOff == 0; round++)
+        {
+            await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", DateTime.UtcNow.AddMinutes(-1));
+            await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+            if (!maintenance.Line().On)
+            {
+                turnedOff = round;
+            }
+        }
+
+        Volatile.Write(ref checking, false);
+        await ticking;
+        check("maint: turned on again with no end time while a check finds the old end time passed, it stays on", turnedOff == 0, $"turned off in round {turnedOff}");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+    }
+
+    // A private method of the plugin's, as its timer calls it.
+    private static Action Private(object service, string name) =>
+        service.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action>(service);
 
     private static SessionInfo Converting(string id, TranscodingInfo info)
     {
@@ -332,10 +430,10 @@ static class Services
     private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager sessions, IActivityManager activity) =>
         new(sessions, Fake<IUserManager>.Of((_, _) => null), activity, paths, NullLogger<MaintenanceService>.Instance);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, SessionInfo[]? playing = null) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null) => new(
         Fake<ISystemManager>.Of((_, _) => null),
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
-        Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? playing ?? Array.Empty<SessionInfo>() : null),
+        sessions ?? Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         plugins,
         paths,

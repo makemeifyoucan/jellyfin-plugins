@@ -209,16 +209,27 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return Line();
             }
 
-            _state.On = false;
-            _state.Finishing.Clear();
-            _state.UntilUtc = null;
-            _on = false;
-            Save();
+            SwitchOff();
         }
 
+        await NoteOffAsync(by, byUserId).ConfigureAwait(false);
+        return Line();
+    }
+
+    // Under the lock.
+    private void SwitchOff()
+    {
+        _state.On = false;
+        _state.Finishing.Clear();
+        _state.UntilUtc = null;
+        _on = false;
+        Save();
+    }
+
+    private async Task NoteOffAsync(string? by, Guid byUserId)
+    {
         _logger.LogInformation("Server Control Interface: maintenance mode off, {By}", by is null ? "by itself, at the time given" : "by " + by);
         await LogActivityAsync(by is null ? "Maintenance mode off, at the time given" : $"Maintenance mode off, by {by}", byUserId).ConfigureAwait(false);
-        return Line();
     }
 
     private void Tick()
@@ -240,8 +251,14 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             bool expired;
             lock (_lock)
             {
+                // Turned off in the turn that finds it expired: a TurnOn that moves the end time, or takes it away, comes
+                // before it (nothing expired) or after it (on again), never in between.
                 expired = MaintenanceRules.Expired(_state, DateTime.UtcNow);
-                if (!expired && _state.Finishing.Count > 0)
+                if (expired)
+                {
+                    SwitchOff();
+                }
+                else if (_state.Finishing.Count > 0)
                 {
                     var playing = _sessions.Sessions.Where(s => !string.IsNullOrEmpty(s.DeviceId))
                         .GroupBy(s => s.DeviceId).ToDictionary(g => g.Key, g => g.Select(s => s.NowPlayingItem?.Id.ToString("N")).FirstOrDefault(i => i is not null));
@@ -259,7 +276,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
             if (expired)
             {
-                _ = TurnOffAsync(null, Guid.Empty);
+                _ = NoteOffAsync(null, Guid.Empty);
             }
         }
         catch (Exception ex)

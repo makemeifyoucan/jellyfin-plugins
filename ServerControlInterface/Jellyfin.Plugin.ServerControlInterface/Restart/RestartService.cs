@@ -124,17 +124,32 @@ public sealed class RestartService : IHostedService, IDisposable
     /// <summary>Restarts the server in a moment (after the answer to the request that asked has gone out).</summary>
     public void RestartSoon(string? by, string how)
     {
-        if (Interlocked.Exchange(ref _restarting, 1) == 1)
-        {
-            return;
-        }
-
         lock (_lock)
         {
-            _asked = new StopRecord { Kind = "restart", By = by, How = how };
-            _plan = null;
+            if (!TakeRestart(by, how))
+            {
+                return;
+            }
         }
 
+        BeginRestart(by, how);
+    }
+
+    // Under the lock: the first to ask restarts, and the plan is done with.
+    private bool TakeRestart(string? by, string how)
+    {
+        if (Interlocked.Exchange(ref _restarting, 1) == 1)
+        {
+            return false;
+        }
+
+        _asked = new StopRecord { Kind = "restart", By = by, How = how };
+        _plan = null;
+        return true;
+    }
+
+    private void BeginRestart(string? by, string how)
+    {
         _logger.LogInformation("Server Control Interface: restarting ({How}, asked by {By})", how, by ?? "an administrator"); // null: an API key
         _ = Task.Run(async () =>
         {
@@ -241,14 +256,34 @@ public sealed class RestartService : IHostedService, IDisposable
                 _lastPlanCheck = now;
             }
 
-            var step = plan.Next(now, Playing().Any(), _tasks.ScheduledTasks.Any(t => t.State == TaskState.Running));
+            // Jellyfin's lists read outside the lock, then the step decided and taken in one turn of it: a Cancel or a new
+            // plan that lands while they are read leaves nothing to do from this one, and a Cancel after it finds the
+            // restart under way (or the warning on its way).
+            var anyonePlaying = Playing().Any();
+            var taskRunning = _tasks.ScheduledTasks.Any(t => t.State == TaskState.Running);
+            var how = plan.Mode.ToString().ToLowerInvariant();
+            PlanStep step;
+            lock (_lock)
+            {
+                if (!ReferenceEquals(_plan, plan))
+                {
+                    return;
+                }
+
+                step = plan.Next(now, anyonePlaying, taskRunning);
+                if (step == PlanStep.Restart && !TakeRestart(plan.By, how))
+                {
+                    return;
+                }
+            }
+
             if (step == PlanStep.Warn && plan.AtUtc is { } at)
             {
                 _ = WarnAsync(plan, $"Jellyfin restarts {RestartPlan.MinutesLeft(now, at)}. {plan.Message}".Trim());
             }
-            else if (step == PlanStep.Restart && ReferenceEquals(Plan, plan))
+            else if (step == PlanStep.Restart)
             {
-                RestartSoon(plan.By, plan.Mode.ToString().ToLowerInvariant());
+                BeginRestart(plan.By, how);
             }
         }
         catch (Exception ex)
