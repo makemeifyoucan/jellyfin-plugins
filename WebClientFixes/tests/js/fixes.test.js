@@ -219,7 +219,9 @@ function xhrFetch(win) {
 // watched); the objects it makes are this file's, as the keys and answers the tests hand it are. renamed: a TanStack
 // whose methods the script doesn't know (defaultQueryOptions, and the observer's getOptimisticResult and getCurrentQuery,
 // under other names: RENAMED).
-const QUERY_CORE = {}, pageCores = new WeakMap(), coreDirs = ['@tanstack/query-core', 'query-core-master'].map(name => path.dirname(require.resolve(name)));
+const QUERY_CORE = {}, pageCores = new WeakMap(), coreDirs = ['@tanstack/query-core', 'query-core-master'].map(name => {
+    try { return path.dirname(require.resolve(name)); } catch (e) { throw new Error(name + ' is missing: run npm ci at the repository root (node_modules predates package.json)'); }
+});
 const RENAMED = { defaultQueryOptions: 'optionsOf', getOptimisticResult: 'optimisticResult', getCurrentQuery: 'currentQuery' };
 const RENAMED_NAMES = new RegExp('\\b(' + Object.keys(RENAMED).join('|') + ')\\b', 'g');
 function queryCore(w, master, renamed) {
@@ -273,23 +275,26 @@ function jellyfinQueries(w, opts = {}) {
     client.mount();
     coreOf.set(client, core);
     const invalidations = [], invalidate = client.invalidateQueries;
-    return Object.assign(client, { fetched, invalidations, invalidateQueries(filters) { invalidations.push(filters); return invalidate.apply(this, arguments); } });
+    return Object.assign(client, { fetched, invalidations, invalidateQueries(filters) { invalidations.push(filters || {}); return invalidate.apply(this, arguments); } });
 }
 // A useQuery with these options mounting on client (useBaseQuery): its observer subscribed, which watches the query and
 // fetches it if it has no answer or a stale one. Returns the unmount.
 const mountQuery = (client, options) => new (coreOf.get(client).QueryObserver)(client, options).subscribe(() => {});
 // The persister restoring saved queries ({ queryKey, state }) into client (PersistQueryClientProvider: hydrate). Each
-// goes in with its key's hash, as the persister saved it: hydrate looks the cache up by it, and without it a query
-// already in the cache keeps its own state and the saved one is dropped.
+// goes in as the persister saved it: with its key's hash, which hydrate looks the cache up by (without it a query
+// already in the cache keeps its own state and the saved one is dropped), and with a whole state, the counts a test
+// leaves out filled as dehydrate writes them for one answer (left out, they come back NaN after the next fetch).
+const SAVED_STATE = { dataUpdateCount: 1, error: null, errorUpdateCount: 0, errorUpdatedAt: 0, fetchFailureCount: 0, fetchFailureReason: null, fetchMeta: null, fetchStatus: 'idle', isInvalidated: false };
 function restoreQueries(client, saved) {
     const { hashKey, hydrate } = coreOf.get(client);
-    hydrate(client, { queries: saved.map(d => Object.assign({ queryHash: hashKey(d.queryKey) }, d)) });
+    hydrate(client, { queries: saved.map(d => Object.assign({ queryHash: hashKey(d.queryKey) }, d, { state: Object.assign({}, SAVED_STATE, d.state) })) });
 }
 // A component's useQuery on client (useBaseQuery), each render(options) a render of it: the first makes its observer
 // (useState), each asks it for the result to show (getOptimisticResult, which builds that render's query); the effects
 // after it subscribe (once: useSyncExternalStore) and move the observer onto that query (setOptions: observerRemoved
 // from the one before, observerAdded, its fetch if stale and enabled); and the component renders again (rerender)
-// when the observer's result is no longer the one it showed. The methods under whichever names the client's copy has.
+// when the observer's result is no longer the one it showed, which the observer tells only when a part of the result
+// the component read changed (trackResult). The methods under whichever names the client's copy has.
 function queryHook(client, rerender) {
     const core = coreOf.get(client);
     let observer = null, shown = null;
@@ -304,7 +309,7 @@ function queryHook(client, rerender) {
             shown = observer.getCurrentResult();
             if (first) { observer.subscribe(core.notifyManager.batchCalls(changed)); observer.updateResult(); }
             observer.setOptions(o);
-            return result;
+            return observer.trackResult(result);
         }
     };
 }
@@ -3207,7 +3212,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     // the swiped menu's list mounts at once, fetching too; by default it isn't mounted while closed). The page loads at
     // 1000 s. load(): home's call, its outcome kept; turn(): the menu swapping; requests: the server's, each held
     // ({ aborted, answer, fail }) until answer(i) answers it; scans(): how often the cache was searched (find, findAll)
-    // rather than looked up by hash. opts.views: more of the views query's options; opts.noSignal: a query function
+    // rather than looked up by hash, by anyone: TanStack's own invalidate, cancel and remove search it too, and none of
+    // those run here unless a test makes them. opts.views: more of the views query's options; opts.noSignal: a query function
     // that doesn't read its signal; opts.revertJoined: a TanStack that gives a joined call the answer the query went
     // back to (one that fixed the bug).
     const USER = 'bbbb2222bbbb2222bbbb2222bbbb2222';
@@ -5573,7 +5579,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         if (!opts.sdkLater) { sdkLater(); }
         s.w.ApiClient = apiClient;
         if (opts.sdkLater) { sdkLater(); }
-        const client = jellyfinQueries(s.w), written = [], { hashKey } = coreOf.get(client), same = key => k => hashKey(k) === hashKey(key);
+        const client = jellyfinQueries(s.w, { queries: opts.queries }), written = [], { hashKey } = coreOf.get(client), same = key => k => hashKey(k) === hashKey(key);
         client.getQueryCache().subscribe(({ type, query, action }) => { if (type === 'updated' && action.type === 'success' && action.manual) { written.push(query.queryKey); } });
         renderReact(s.w, client);
         await wait(20);
@@ -5735,17 +5741,20 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('dashboard-live', async check => {
         // Checking: the page shown again within the second after a new entry, when TanStack fetches the lists shown
-        // again whatever the message (refetchOnWindowFocus): nothing judged (code review). And the fix's own fetch made
-        // through the client's own invalidateQueries, which the other fixes' hooks of it (home-rows' here) don't hear.
-        const [shown, own] = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=home-rows&c=dashboard-live')]);
+        // again whatever the message (refetchOnWindowFocus, the lists stale by then: staleTime 0 here; the event
+        // bubbles to window, where TanStack's focusManager hears it): nothing judged (code review). And the fix's own
+        // fetch made through the client's own invalidateQueries, which the other fixes' hooks of it (home-rows' here)
+        // don't hear.
+        const [shown, own] = await Promise.all([dashboardHome('f=&c=dashboard-live', { queries: { staleTime: 0 } }), dashboardHome('f=home-rows&c=dashboard-live')]);
+        const before = shown.fetches(shown.ACTIVITY);
         shown.newEntry();
-        shown.w.document.dispatchEvent(new shown.w.Event('visibilitychange'));
+        shown.w.document.dispatchEvent(new shown.w.Event('visibilitychange', { bubbles: true }));
         const hooked = own.client.invalidateQueries;
         let heard = 0;
         own.client.invalidateQueries = function () { heard++; return hooked.apply(this, arguments); };
         own.newEntry();
         await wait(ACTIVITY_JUDGED);
-        check('dashboard-live check: the page shown again within the second: nothing judged, nothing fetched', !checks(shown.posts).length && shown.ours() === 0, checksOf(shown));
+        check('dashboard-live check: the page shown again within the second: TanStack fetches the list itself, nothing judged, the fix fetches nothing', shown.fetches(shown.ACTIVITY) === before + 1 && !checks(shown.posts).length && shown.ours() === 0, `${before} ${shown.fetches(shown.ACTIVITY)} ${checksOf(shown)}`);
         check('dashboard-live check: its own fetch through the client\'s own invalidateQueries, which other fixes don\'t hear', checksOf(own) === 'dashboard-live:bug' && own.ours() === 1 && heard === 0, `${checks(own.posts)} ${own.ours()} ${heard}`);
     });
     test('dashboard-live', async check => {
@@ -5759,13 +5768,15 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('dashboard-live', async check => {
         // The Activity page (its own list, paged) and a user the server doesn't give the activity log to: no messages.
-        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/dashboard/activity' }), dashboardHome(['dashboard-live'], { mount: false })]);
+        // The refusal not retried, so both lists have failed by the time the script looks.
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/dashboard/activity' }), dashboardHome(['dashboard-live'], { mount: false, queries: { retry: false } })]);
         const [page, refused] = runs;
         refused.server.refuse = true;
         refused.mountActivity();
         await wait(50);
+        const failed = [refused.ACTIVITY, refused.ALERTS].map(key => refused.client.getQueryState(key).status).join();
         check('dashboard-live: the Activity page\'s list: no activity messages asked for', !page.socket.sent.includes('ActivityLogEntryStart'), page.socket.sent.join());
-        check('dashboard-live: the activity log refused (not an admin): no activity messages asked for', !refused.socket.sent.length, refused.socket.sent.join());
+        check('dashboard-live: the activity log refused (not an admin): both lists failed, no activity messages asked for', failed === 'error,error' && !refused.socket.sent.length, failed + ' ' + refused.socket.sent.join());
         page.newEntry();
         await wait(ACTIVITY_JUDGED);
         check('dashboard-live: ...nor anything fetched', page.ours() === 0 && page.count() === 0);

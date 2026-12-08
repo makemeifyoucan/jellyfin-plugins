@@ -575,7 +575,7 @@ server restart, an app's start counts from its next start (the app signs in just
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
-    npm ci                                      # once, at the repository root (jsdom and TanStack Query for the browser tests)
+    npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
     node tools/live-start.js                    # with the live server running (README at the repository root)
 
