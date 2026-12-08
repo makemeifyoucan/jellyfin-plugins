@@ -1,4 +1,4 @@
-// tools/npm-current.js and tools/npm-install.sh, which build.sh runs before the browser tests, on small made-up
+// tools/npm-current.js and tools/npm-install.sh, which build.sh runs before every other test, on small made-up
 // repositories: a lock file of a few packages, their package.json files, and an npm that only notes how it was called.
 // Needs nothing installed. Run: node tools/tests/npm.test.js
 'use strict';

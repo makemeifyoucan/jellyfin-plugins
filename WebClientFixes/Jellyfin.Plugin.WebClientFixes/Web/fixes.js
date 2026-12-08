@@ -11,15 +11,19 @@
  *           back on, on this device at once and on the server for every device.
  *
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, requests, waiting for
- * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in the
- * settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the function
- * that installs its hooks; then the start, which calls those for the fixes that are on, each on its own so one failing
- * can't stop the others. playing-favorite and app-script-cache have no section:
- * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
+ * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in
+ * the settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the
+ * function that installs its hooks. playing-favorite and app-script-cache have no section: they work on the server
+ * alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs). The sections over 300 lines are split into sub-sections
+ * (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
+ * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap
+ * or a move; the Stop carried out; the next item's plays; the hooks). Then the start, which calls those for the fixes
+ * that are on, each on its own so one failing can't stop the others.
  *
- * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
- * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, contextStates() }, for checking on a
- * device (in its developer tools).
+ * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
+ * report), to the server.
+ * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
+ * checking on a device (in its developer tools); startMs is how long the script took to start, in ms.
  */
 (function () {
     'use strict';
@@ -28,6 +32,7 @@
     }
 
     // ================================================================== set-up
+    var perf = window.performance, startedAt = perf && perf.now ? perf.now() : null;
     var tag = document.currentScript || document.querySelector('script[src*="WebClientFixes/fixes.js"]');
     var src = (tag && tag.src) || '';
     // data-f/-c/-w on the tag; a page from before 0.14 put them in the URL (?f=&c=&w=).
@@ -120,10 +125,11 @@
     // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
     var CLEAN_EVERY = 3600000; // the server counts one clean pass an hour per device and fix (CleanSpacing)
-    var lastEvidence = {}, lastReport = {}, unreported = {}, lastDetail = {}, reportTimer = {}, sending = {};
+    var lastEvidence = {}, pending = {}, lastReport = 0, reportTimer = null, sending = false, hiddenWhileSending = false;
 
-    // A fix stepped in. The server hears of it at most once a minute per fix, with how many times it stepped in since
-    // the last report (the latest detail), so its count is every time without a request each time.
+    // A fix stepped in. The server hears of it at most once a minute per device, every fix in one report, with how many
+    // times each stepped in since the last report (the latest detail), so its count is every time without a request each
+    // time.
     function applied(fix, detail) {
         W.applied[fix] = (W.applied[fix] || 0) + 1;
         W.log.push({ at: new Date().toISOString(), fix: fix, detail: detail || '' });
@@ -131,37 +137,70 @@
             W.log.shift();
         }
         say(fix + (detail ? ': ' + detail : ''));
-        unreported[fix] = (unreported[fix] || 0) + 1;
-        lastDetail[fix] = detail || null;
-        report(fix);
+        var p = pending[fix] || (pending[fix] = { Fix: fix, Detail: null, Count: 0 });
+        p.Count++;
+        p.Detail = detail || null;
+        report();
     }
 
-    // One report on its way per fix: what steps in meanwhile, or a count the server didn't take, goes in the next.
-    function report(fix) {
-        if (!unreported[fix] || sending[fix]) {
+    // One report on its way: what steps in meanwhile, or counts the server didn't take, go in the next. now: without
+    // waiting for the minute. A report that gets no answer holds the next until the network gives up on it.
+    function report(now) {
+        if (sending || reportTimer) {
+            return; // the report on its way, or the one waiting for its minute, takes this too
+        }
+        var fixes = Object.keys(pending);
+        if (!fixes.length) {
             return;
         }
-        var wait = lastReport[fix] ? lastReport[fix] + REPORT_EVERY - Date.now() : 0;
+        // From the last report's answer (one held until sign-in counts from then), never more than the minute (a clock
+        // set back).
+        var wait = lastReport && !now ? Math.min(lastReport + REPORT_EVERY - Date.now(), REPORT_EVERY) : 0;
         if (wait > 0) {
-            if (!reportTimer[fix]) {
-                reportTimer[fix] = setTimeout(function () {
-                    reportTimer[fix] = null;
-                    report(fix);
-                }, wait);
-            }
+            reportTimer = setTimeout(function () {
+                reportTimer = null;
+                report();
+            }, wait);
             return;
         }
-        var count = unreported[fix];
-        lastReport[fix] = Date.now();
-        unreported[fix] = 0;
-        sending[fix] = true;
-        post('WebClientFixes/Applied', { Fix: fix, Detail: lastDetail[fix], Count: count }, function (again) {
-            sending[fix] = false;
+        var reports = fixes.map(function (fix) { return pending[fix]; });
+        pending = {};
+        sending = true;
+        post('WebClientFixes/AppliedAll', reports, function (again) {
+            sending = false;
+            lastReport = Date.now();
             if (again) {
-                unreported[fix] += count;
+                reports.forEach(function (r) {
+                    if (pending[r.Fix]) {
+                        pending[r.Fix].Count += r.Count; // with the newer detail
+                    } else {
+                        pending[r.Fix] = r;
+                    }
+                });
             }
-            report(fix);
+            var hid = hiddenWhileSending;
+            hiddenWhileSending = false;
+            report(hid);
         });
+    }
+
+    // What waits for its minute goes as the page is hidden (another app, the screen off, a tab closing): the last chance
+    // to send it, where Android may stop the app or the tab takes the timer with it; with a report on its way, as that
+    // one is answered, unless the page is back by then. Steps while hidden (audio playing in the background) wait for
+    // their minute again. Heard from the start. (A check's result waiting to go again keeps its own minute: rare, the
+    // server out of reach.)
+    function reportOnHide() {
+        if (!document.hidden) {
+            hiddenWhileSending = false;
+            return;
+        }
+        if (sending) {
+            hiddenWhileSending = true;
+        } else if (reportTimer) {
+            clearTimeout(reportTimer);
+            reportTimer = null;
+            report(true);
+        }
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
@@ -395,8 +434,11 @@
     // a plain value: a flag, a name): the marks another script left on its wrapper of a shared method (to find it on
     // top, or not to wrap twice) stay where it looks, whichever of the two wrapped first. Not an object or function it
     // keeps there (the function it wrapped, say, for taking its wrapper off again): on WCF's wrapper that would take
-    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment.
+    // WCF's off with it. Every wrapper a fix puts in place goes through here, at its assignment, and is counted: how
+    // many of WCF's wrappers are stacked at a function (__wcfWraps, not enumerable, so no wrapper keeps it as a mark).
+    // The fixes that step into one method share one wrapper (chainMethod), and the tests' wrapper guard holds each to one.
     function keepMarks(wrapper, original) {
+        var wraps = 1;
         if (typeof original === 'function') {
             try {
                 Object.keys(original).forEach(function (key) {
@@ -407,8 +449,10 @@
                     }
                     Object.defineProperty(wrapper, key, mark);
                 });
+                wraps += original.__wcfWraps || 0; // after the marks: a function that won't say keeps them all the same
             } catch (e) { /* the wrapper works without them */ }
         }
+        Object.defineProperty(wrapper, '__wcfWraps', { value: wraps, configurable: true });
         return wrapper;
     }
 
@@ -428,45 +472,73 @@
         }
     }
 
-    // Wraps obj[name], a method (usually a prototype's): the original runs as asked, then after(self, args, result),
-    // whose failure the caller never sees; an answer from after other than undefined is returned in place of the
-    // original's. The wrapper is marked mark (true) where tests look for it. Whether obj has that method.
-    function afterMethod(obj, name, mark, after) {
-        var original = obj && obj[name];
-        if (typeof original !== 'function') {
+    // Steps into obj[name], a method: make(method) gives the function that answers its calls from now on, method being
+    // what answered them until now (the fixes that stepped in before, then the method as the script found it). However
+    // many fixes step into it, obj[name] is wrapped once, by the first, while no other script wraps over that wrapper
+    // (the root CLAUDE.md's "Scripts every device loads"): that wrapper calls the last fix's function, so the last fix
+    // runs first, as stacked wrappers would. Its chain hangs on the wrapper itself, not in a list here, so an object
+    // that goes (a query observer) takes its chain with it, and counts the fixes in it (links) for the tests' wrapper
+    // guard. mark: set (true) on the wrapper, where tests look for it, and a fix may, not to step in twice. Whether obj
+    // has that method.
+    function chainMethod(obj, name, make, mark) {
+        var current = obj && obj[name];
+        if (typeof current !== 'function') {
             return false;
         }
-        var wrapped = function () {
-            var result = original.apply(this, arguments);
-            try {
-                var answer = after(this, arguments, result);
-                if (answer !== undefined) {
-                    return answer;
-                }
-            } catch (e) { /* as the original answered */ }
-            return result;
-        };
-        if (mark) {
-            wrapped[mark] = true;
+        var chain = null;
+        try {
+            chain = current.__wcfChain;
+        } catch (e) { /* another script's wrapper that won't say: not the script's */ }
+        // Joined only while the chain's own wrapper is obj[name] itself: not one obj inherits (wrapped on its own, over
+        // it), nor one another script's wrapper over it answers for (a Proxy reads through, a copy of its properties
+        // carries it), wrapped over as stacked wrappers were, nor another method's that obj[name] holds too.
+        if (!chain || chain.obj !== obj || chain.name !== name || chain.wrapper !== current) {
+            var wrapper = function () {
+                return chain.top.apply(this, arguments);
+            };
+            chain = { obj: obj, name: name, top: current, wrapper: wrapper, links: 0 };
+            Object.defineProperty(wrapper, '__wcfChain', { value: chain }); // not enumerable: no wrapper keeps it as a mark
+            obj[name] = keepMarks(wrapper, current);
         }
-        obj[name] = keepMarks(wrapped, original);
+        chain.top = make(chain.top);
+        chain.links++;
+        if (mark) {
+            try {
+                chain.wrapper[mark] = true;
+            } catch (e) { /* that mark copied from another script's wrapper, fixed there: as it is */ }
+        }
         return true;
     }
 
-    // Wraps obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the original as
-    // asked, whose answer is the call's. Whether obj has that method.
+    // Steps into obj[name], a method (usually a prototype's): the method runs as asked, then after(self, args, result),
+    // whose failure the caller never sees; an answer from after other than undefined is returned in place of the
+    // method's. mark: as chainMethod's. Whether obj has that method.
+    function afterMethod(obj, name, mark, after) {
+        return chainMethod(obj, name, function (method) {
+            return function () {
+                var result = method.apply(this, arguments);
+                try {
+                    var answer = after(this, arguments, result);
+                    if (answer !== undefined) {
+                        return answer;
+                    }
+                } catch (e) { /* as the method answered */ }
+                return result;
+            };
+        }, mark);
+    }
+
+    // Steps into obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the method
+    // as asked, whose answer is the call's. Whether obj has that method.
     function beforeMethod(obj, name, before) {
-        var original = obj && obj[name];
-        if (typeof original !== 'function') {
-            return false;
-        }
-        obj[name] = keepMarks(function () {
-            try {
-                before(this, arguments);
-            } catch (e) { /* the original runs all the same */ }
-            return original.apply(this, arguments);
-        }, original);
-        return true;
+        return chainMethod(obj, name, function (method) {
+            return function () {
+                try {
+                    before(this, arguments);
+                } catch (e) { /* the method runs all the same */ }
+                return method.apply(this, arguments);
+            };
+        });
     }
 
     // Puts answer(self, value) in place of the getter of proto's property name, value being what that getter gives.
@@ -476,12 +548,8 @@
         if (!desc || typeof desc.get !== 'function') {
             return false;
         }
-        var get = desc.get;
-        Object.defineProperty(proto, name, {
-            get: function () { return answer(this, get.call(this)); },
-            configurable: true,
-            enumerable: desc.enumerable
-        });
+        var get = desc.get, wrapped = function () { return answer(this, get.call(this)); };
+        Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
         return true;
     }
 
@@ -956,33 +1024,35 @@
         }
     }
 
-    // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the items
-    // it plays itself): each fix that steps into it wraps it once per player (mark: set on the player).
+    // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the
+    // items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
+    // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
     // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
-    // earlier fix's wrapper) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
-    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it wrapped it now.
+    // earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
+    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it stepped in
+    // now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
             return false;
         }
         player[mark] = true;
-        var before = player.play;
-        player.play = keepMarks(function () {
-            var self = this, args = arguments, called = false;
-            var play = function () {
-                called = true;
-                return before.apply(self, args);
-            };
-            try {
-                return handler(args[0], play, player);
-            } catch (e) {
-                if (called) {
-                    throw e;
+        return chainMethod(player, 'play', function (before) {
+            return function () {
+                var self = this, args = arguments, called = false;
+                var play = function () {
+                    called = true;
+                    return before.apply(self, args);
+                };
+                try {
+                    return handler(args[0], play, player);
+                } catch (e) {
+                    if (called) {
+                        throw e;
+                    }
+                    return play();
                 }
-                return play();
-            }
-        }, before);
-        return true;
+            };
+        });
     }
 
     // Whether anything listens to obj's type events (jellyfin-web's Events keeps the listeners in obj._callbacks).
@@ -1585,33 +1655,34 @@
     }
 
     function hookStalePlayer(pm) {
-        var play = pm.play;
-        pm.play = keepMarks(function (options) {
-            if (checking('stale-player')) {
-                noteInterruption(pm, options);
-            }
-            countStaleLetGo(true);
-            if (!playUnderWay()) {
-                clearLeftover(pm, 'before play'); // during another play, its change of item is what looks like one
-            }
-            var at = Date.now(), self = this, args = arguments;
-            playsUnderWay.push(at);
-            var settled = function () {
-                var i = playsUnderWay.indexOf(at);
-                if (i < 0) {
-                    return; // forgotten already (past PLAY_SETTLES): looked at then
+        chainMethod(pm, 'play', function (play) {
+            return function (options) {
+                if (checking('stale-player')) {
+                    noteInterruption(pm, options);
                 }
-                playsUnderWay.splice(i, 1);
-                if (changeUnderWay >= at) {
-                    changeUnderWay = 0; // the change of item this play announced: it has landed with it
+                countStaleLetGo(true);
+                if (!playUnderWay()) {
+                    clearLeftover(pm, 'before play'); // during another play, its change of item is what looks like one
                 }
-                playLanded();
+                var at = Date.now(), self = this, args = arguments;
+                playsUnderWay.push(at);
+                var settled = function () {
+                    var i = playsUnderWay.indexOf(at);
+                    if (i < 0) {
+                        return; // forgotten already (past PLAY_SETTLES): looked at then
+                    }
+                    playsUnderWay.splice(i, 1);
+                    if (changeUnderWay >= at) {
+                        changeUnderWay = 0; // the change of item this play announced: it has landed with it
+                    }
+                    playLanded();
+                };
+                capPlay();
+                return afterSettling(function () {
+                    return play.apply(self, args);
+                }, settled);
             };
-            capPlay();
-            return afterSettling(function () {
-                return play.apply(self, args);
-            }, settled);
-        }, play);
+        });
         // The leftover forms when playbackManager stops the audio player for the video (onPlaybackChanging, after its
         // asynchronous bitrate detection), and it announces that stop: let go then (switched on), or look. Played by id,
         // the item wasn't at hand in play(): the stop also says what plays next. A stop that names a next item starts a
@@ -1682,7 +1753,7 @@
         }
     };
 
-    // ================================================================== fix: wake-audio
+    // ================================================================== fix: wake-audio: not reported
     //
     // With audio normalization on (Jellyfin's default) the audio element plays through a Web Audio context that
     // jellyfin-web creates once and never resumes. Android suspends it when something else takes the audio (the app's
@@ -1827,7 +1898,7 @@
         });
     };
 
-    // ================================================================== fix: audio-route
+    // ================================================================== fix: audio-route: not reported
     //
     // Android app: music and audiobooks answer Jellyfin's own controls (the now-playing bar's pause, seek, stop and play)
     // about half a second late, on the speaker and on Bluetooth; videos, which play in the app's own player, and audio
@@ -2699,16 +2770,14 @@
     // while jellyfin-web's audio player is the current player. Another plugin's wrapper of seekMs, made before this one
     // or after it, is called as it was.
     function hookNotificationSeeks(pm) {
-        var seekMs = pm.seekMs;
-        if (typeof seekMs !== 'function') {
-            return;
-        }
-        pm.seekMs = keepMarks(function (ms) {
-            if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1 && audioPlayerCurrent()) {
-                return seekMs.call(pm, Math.round(ms * notifyRate));
-            }
-            return seekMs.apply(pm, arguments);
-        }, seekMs);
+        chainMethod(pm, 'seekMs', function (seekMs) {
+            return function (ms) {
+                if (arguments.length === 1 && typeof ms === 'number' && notifyShown && notifyRate !== 1 && audioPlayerCurrent()) {
+                    return seekMs.call(pm, Math.round(ms * notifyRate));
+                }
+                return seekMs.apply(pm, arguments);
+            };
+        });
     }
 
     FIXES['app-notification'] = function () {
@@ -2721,7 +2790,7 @@
 
     // ################################################################## fixes for phones
 
-    // ================================================================== fix: nowplaying-stop
+    // ================================================================== fix: nowplaying-stop: not reported
     //
     // Phone layout: when playback stops while Now Playing is open, its "playbackstop" listener throws
     // (remotecontrol.js updatePlayerState tests `item !== null`, which is true for undefined, then reads item.Type).
@@ -4218,7 +4287,7 @@
         }
     });
 
-    // ================================================================== fix: user-policy
+    // ================================================================== fix: user-policy: not reported
     //
     // Dashboard › Users › a user: after the Access tab (libraries, channels, devices) or the Parental Control tab
     // (maximum rating, tags, schedules) is saved, saving the Profile tab in the same visit silently puts those settings
@@ -4351,6 +4420,8 @@
     var activityStop = null, activityLook = null, activityJudge = null; // the messages' unsubscribe; a look due; a judgement due
     var fetchesNow = null; // the Activity lists whose fetch started in this task, once a fetch (null: none yet)
     var pageShows = 0; // the page shown again (visibilitychange), when TanStack fetches the lists shown again itself
+
+    // ------------------------------------------------------------------ dashboard-live: the Devices list
 
     // The dashboard's pages (#/dashboard...), or its home alone.
     function dashboardShown(home) {
@@ -4487,6 +4558,8 @@
         return true;
     }
 
+    // ------------------------------------------------------------------ dashboard-live: the Activity and Alerts lists
+
     // The dashboard home's Activity and Alerts lists on screen: watched ['ActivityLogEntries', ...] queries.
     function shownActivity(client) {
         if (!dashboardShown(true)) {
@@ -4585,6 +4658,8 @@
         applied('dashboard-live', 'Activity: fetched again after a new entry');
     }
 
+    // ------------------------------------------------------------------ dashboard-live: the hooks
+
     // The query cache, kept for the Devices lists; its events for an Activity list: each fetch started (the fix's own
     // too: a message's count before it is taken as the message comes), and the messages followed again a moment after
     // a list is watched, left, answered or removed.
@@ -4654,6 +4729,8 @@
     var HOME_ROWS = { ResumeItems: 'Continue Watching', NextUp: 'Next Up', LatestMedia: 'Recently Added' };
     var watchStates = {}; // item id -> { state, at }: its watch state as last heard in a UserDataChanged message
     var judging = false; // a watch-status change is being judged
+
+    // ------------------------------------------------------------------ home-rows: rows marked stale and their fetches
 
     function homeRowOf(key) {
         return Array.isArray(key) && key[0] === 'User' && Object.prototype.hasOwnProperty.call(HOME_ROWS, key[2]) ? key[2] : null;
@@ -4790,6 +4867,8 @@
         }
     }
 
+    // ------------------------------------------------------------------ home-rows: watch-status changes
+
     // Every home row with an answer cached (of one user, given their id).
     function homeRowsOf(client, userId) {
         return userQueries(client, userId, homeRowOf);
@@ -4910,6 +4989,8 @@
         }
     }
 
+    // ------------------------------------------------------------------ home-rows: the hooks
+
     function hookHomeRows(client) {
         onCacheEvent(client, function (event) {
             rowEvent(client, event);
@@ -4984,33 +5065,32 @@
     }
 
     function hookShuffle(pm) {
-        var play = pm.play;
-        var shufflePlay = function (options) {
-            var items = options && options.items;
-            if (options && randomSort(options.queryOptions) && Array.isArray(items) && items.length > 1) {
-                if (options.shuffle) {
-                    evidence('shuffle-order', 'clean', 'a random-sorted queue asked for shuffle');
-                } else if (!viewOrder(options.queryOptions) && items.every(function (i) { return i && !i.IsFolder; })) {
-                    var what = items.length + ' items';
-                    if (bug('shuffle-order', what + ' to play in view order')) {
-                        var queue = items.slice();
-                        for (var i = queue.length - 1; i > 0; i--) {
-                            var j = Math.floor(Math.random() * (i + 1)), t = queue[i];
-                            queue[i] = queue[j];
-                            queue[j] = t;
+        chainMethod(pm, 'play', function (play) {
+            return function (options) {
+                var items = options && options.items;
+                if (options && randomSort(options.queryOptions) && Array.isArray(items) && items.length > 1) {
+                    if (options.shuffle) {
+                        evidence('shuffle-order', 'clean', 'a random-sorted queue asked for shuffle');
+                    } else if (!viewOrder(options.queryOptions) && items.every(function (i) { return i && !i.IsFolder; })) {
+                        var what = items.length + ' items';
+                        if (bug('shuffle-order', what + ' to play in view order')) {
+                            var queue = items.slice();
+                            for (var i = queue.length - 1; i > 0; i--) {
+                                var j = Math.floor(Math.random() * (i + 1)), t = queue[i];
+                                queue[i] = queue[j];
+                                queue[j] = t;
+                            }
+                            var shuffled = copyOf(options, { items: queue, startIndex: 0 });
+                            applied('shuffle-order', 'shuffled ' + what);
+                            var args = Array.prototype.slice.call(arguments);
+                            args[0] = shuffled;
+                            return play.apply(this, args);
                         }
-                        var shuffled = copyOf(options, { items: queue, startIndex: 0 });
-                        applied('shuffle-order', 'shuffled ' + what);
-                        var args = Array.prototype.slice.call(arguments);
-                        args[0] = shuffled;
-                        return play.apply(this, args);
                     }
                 }
-            }
-            return play.apply(this, arguments);
-        };
-        shufflePlay.__wcfShuffle = true;
-        pm.play = keepMarks(shufflePlay, play);
+                return play.apply(this, arguments);
+            };
+        }, '__wcfShuffle');
     }
 
     FIXES['shuffle-order'] = function () {
@@ -5744,26 +5824,27 @@
     }
 
     function hookStops(pm) {
-        var stop = pm.stop;
-        if (typeof stop !== 'function') {
+        if (typeof pm.stop !== 'function') {
             return;
         }
-        pm.stop = keepMarks(function (player) {
-            var p = null;
-            try {
-                p = player || pm.getCurrentPlayer();
-            } catch (e) { /* none known */ }
-            stopAsked = p;
-            var self = this, args = arguments;
-            // the audio player fades out first: its 'stopped' comes as its stop settles
-            return afterSettling(function () {
-                return stop.apply(self, args);
-            }, function () {
-                if (stopAsked === p) {
-                    stopAsked = null;
-                }
-            });
-        }, stop);
+        chainMethod(pm, 'stop', function (stop) {
+            return function (player) {
+                var p = null;
+                try {
+                    p = player || pm.getCurrentPlayer();
+                } catch (e) { /* none known */ }
+                stopAsked = p;
+                var self = this, args = arguments;
+                // the audio player fades out first: its 'stopped' comes as its stop settles
+                return afterSettling(function () {
+                    return stop.apply(self, args);
+                }, function () {
+                    if (stopAsked === p) {
+                        stopAsked = null;
+                    }
+                });
+            };
+        });
         onPlaybackEvent(pm, 'playbackstop', function (e, info) {
             stopsHeard++;
             if (info && jellyfinPlayer(info.player)) {
@@ -5957,6 +6038,8 @@
     var NEXT_HOLD = 30000;
     var NEXT_WAIT = 2000; // how long a Stop waits for onPlaybackChanging's own stop (the fade-out: 0.7 s)
 
+    // ------------------------------------------------------------------ next-stop: the gap, the move and the players
+
     // from: the player the gap or move began from (the one a playbackstop named, or the one playing at the pick).
     function newGap(item, from) {
         return { item: item, from: from, stopped: false, player: null, empty: false, heard: 0, picked: false, counted: false, bug: false };
@@ -6005,7 +6088,9 @@
         return !!player && player.isLocalPlayer === true && typeof player.getPlaylist !== 'function' && !jellyfinPlayer(player);
     }
 
-    // stop: Jellyfin's playbackManager.stop.
+    // ------------------------------------------------------------------ next-stop: a Stop in a gap or a move
+
+    // stop: playbackManager's stop under next-stop's step (the fixes hooked before it, then Jellyfin's).
     function onNextStop(pm, info, stop) {
         var other = !!info && otherQueuedPlayer(info.player);
         if (!info || (!other && !queuedPlayer(info.player))) {
@@ -6122,6 +6207,8 @@
         });
     }
 
+    // ------------------------------------------------------------------ next-stop: the Stop carried out
+
     // Whether a playbackManager.play is for item (its items, or the Ids it fetches).
     function playsItem(options, item) {
         var items = (options && (options.items || options.ids)) || [];
@@ -6220,6 +6307,8 @@
         return new Promise(noop);
     }
 
+    // ------------------------------------------------------------------ next-stop: the next item's plays
+
     // The play of one of Jellyfin's players with a queue of its own, handed the new list (options.items, see above): the
     // gap of an item it holds, or the move, is over; the held gap's item, or any after a Stop in the move, isn't started.
     function ownQueuePlay(options, play, player) {
@@ -6298,28 +6387,33 @@
         });
     }
 
+    // ------------------------------------------------------------------ next-stop: the hooks
+
     function hookNextStops(pm) {
-        var stop = pm.stop;
-        if (typeof stop !== 'function' || typeof pm.getPlayers !== 'function') {
+        if (typeof pm.stop !== 'function' || typeof pm.getPlayers !== 'function') {
             return;
         }
-        pm.stop = keepMarks(function (player) {
-            var self = this, args = arguments, g = gap, h = g || (move && !move.stopped ? move : null);
-            var run = function () {
-                return stop.apply(self, args);
+        var stop = null; // playbackManager's stop under this fix's (the fixes before it, then Jellyfin's), for later too
+        chainMethod(pm, 'stop', function (below) {
+            stop = below;
+            return function (player) {
+                var self = this, args = arguments, g = gap, h = g || (move && !move.stopped ? move : null);
+                var run = function () {
+                    return stop.apply(self, args);
+                };
+                var current = h && currentPlayer(pm);
+                if (!h || !usersStop(player, current, h)) {
+                    return run();
+                }
+                var stopIn = g ? stopInGap : stopInMove;
+                if (player || current || h.other) {
+                    return stopIn(h, player || current, run);
+                }
+                return stopIn(h, h.from, function () {
+                    return stop.call(self, h.from); // naming none, with none current: one of Jellyfin's players h began from
+                });
             };
-            var current = h && currentPlayer(pm);
-            if (!h || !usersStop(player, current, h)) {
-                return run();
-            }
-            var stopIn = g ? stopInGap : stopInMove;
-            if (player || current || h.other) {
-                return stopIn(h, player || current, run);
-            }
-            return stopIn(h, h.from, function () {
-                return stop.call(self, h.from); // naming none, with none current: one of Jellyfin's players h began from
-            });
-        }, stop);
+        });
         beforeMethod(pm, 'play', function (self, args) {
             gap = null; // something new: a Stop from here on is for it
             var held = heldGap;
@@ -7345,4 +7439,8 @@
         }
     });
     callEach(AFTER_START, []);
+    document.addEventListener('visibilitychange', reportOnHide);
+    if (startedAt !== null) {
+        W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;
+    }
 })();

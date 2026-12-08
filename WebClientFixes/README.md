@@ -407,15 +407,18 @@ after one (the stale player 3 s after playback stops, say). The one exception is
 checking, it looks four times a second for at most 10 s after a video reads the subtitle setting, three times a page at
 most.
 
-Each device reports a fix stepping in to `POST /WebClientFixes/Applied`, at most once a minute per fix with how many
-times it stepped in since its last report (so *Stepped in* counts every time; the counts are kept in
-`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and
+Each device reports the fixes that stepped in to `POST /WebClientFixes/AppliedAll`, at most once a minute, and what is
+waiting as the page is hidden, every fix in one request with how many times it stepped in since the last report and its
+latest detail, so *Stepped in* counts every time (the counts are kept in
+`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running). Pages
+loaded before 0.24 send each fix on its own to `POST /WebClientFixes/Applied`, which stays. Each device also reports
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
 page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
 fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
-a count with the next report and a check's result up to ten times; an answer of 4xx is final. The server takes no report
-for a fix switched off (a page loaded before the switch still runs it). The settings page reads `GET /WebClientFixes/Status`
+a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
+the fixes it knows in a report it refuses for one it doesn't). For a fix switched off, a page loaded before the switch
+still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
 only).
@@ -423,14 +426,13 @@ only).
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
 settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
 every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
-helpers (modes and the console, telling the server, the page, requests, waiting for jellyfin-web's objects, playback,
-the query cache, the Chromecast player, Web Audio), then one section per fix in the same order, each ending with
-`FIXES['<id>']`, the function that installs its hooks. `evidence` sends what a check saw: a clean pass at most once an
-hour per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this
-device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has
-the fix stand down on this page as the server retires it. Comments are for people: the server drops whole-line ones
-before sending the script, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the
-endpoints and the counts, `Web/` the page injection and the fixes' parts on the server.
+helpers, then one section per fix in the same order, each ending with `FIXES['<id>']`, the function that installs its
+hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
+per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this device
+(`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has the fix
+stand down on this page as the server retires it. Comments are for people: the server drops whole-line ones before
+sending the script, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
+and the counts, `Web/` the page injection and the fixes' parts on the server.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
 the Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
@@ -448,7 +450,9 @@ dispatch (`nowplaying-stop` for `playbackstop`, `tv-header` for `modechange`, `c
 `stream-early` for a player's `playbackstart`) share one wrapper of `Events.trigger` (`onTrigger`), whichever is on;
 every other event goes to Jellyfin's own trigger unchanged. A fix failing there before it passed the event on hands it
 to Jellyfin's own trigger: Jellyfin fires some of these events inside its own promise chains, where a throw would stop
-playback. Every wrapper a fix puts in place (`keepMarks`) is given the wrapped function's marks (its own enumerable
+playback. The fixes that step into one of playbackManager's methods, like those that step into most other methods, share
+one wrapper of it (`chainMethod`), which runs each one's part in turn, the fix hooked last first, as stacked wrappers
+would. Every wrapper a fix puts in place (`keepMarks`) is given the wrapped function's marks (its own enumerable
 properties holding a plain value: a flag, a name): a mark another script left on its wrapper of a shared method (DogEar
 marks its `playbackManager.seekMs` and `Events.trigger` wrappers) stays on top, whichever of the two wrapped first. An
 object or function kept there (the function it wrapped, for taking its wrapper off) isn't copied: on WCF's wrapper,
@@ -461,16 +465,16 @@ fixes listening as it goes (its method and URL read once), and only one that som
 `ui-language` adds its header in that same `fetch` wrapper (`onFetchSend`), before the request goes. `keep-sign-in`
 hands jellyfin-web another promise for one request (`onFetchResult`), asking again meanwhile through the same wrapper.
 On a browser without `fetch` (old TVs' Chrome), jellyfin-web's polyfill is wrapped once it is set, and the
-`XMLHttpRequest` it sends through isn't heard a second time. `app-fullscreen` and `episode-end` hear the video page
-start to close through one `viewbeforehide` listener captured on `document` (`onVideoPageClosing`), which jellyfin-web's
-view manager fires on `#videoOsdPage` however the page is left; captured, it is heard ahead of the page's own handlers.
-A page in a layout of its own (the dashboard's) takes the video page out of the document before it closes, so the same
-helper also listens on the page itself, captured, from when it is shown (`viewbeforeshow`; `app-fullscreen` adds it
-already as the page asks for fullscreen), still ahead of the page's own handlers. `wake-audio` and `audio-route` share
-one wrapper of `AudioContext.prototype.createMediaElementSource`, put in place before jellyfin-web starts, which keeps
-the contexts that route Jellyfin's own media elements and tells the fixes of each of those routed (`onAudioRoute`);
-every call goes on to the method as it was, and another plugin's element routed through it is left out. Another plugin's
-wrapper of the same method works with it either way round.
+`XMLHttpRequest` it sends through isn't heard a second time.
+`app-fullscreen` and `episode-end` hear the video page start to close through one `viewbeforehide` listener captured on
+`document` (`onVideoPageClosing`), which jellyfin-web's view manager fires on `#videoOsdPage` however the page is left;
+captured, it is heard ahead of the page's own handlers. A page in a layout of its own (the dashboard's) takes the video
+page out of the document before it closes, so the same helper also listens on the page itself, captured, from when it is
+shown (`viewbeforeshow`; `app-fullscreen` adds it already as the page asks for fullscreen), still ahead of the page's
+own handlers. `wake-audio` and `audio-route` share one wrapper of `AudioContext.prototype.createMediaElementSource`, put
+in place before jellyfin-web starts, which keeps the contexts that route Jellyfin's own media elements and tells the
+fixes of each of those routed (`onAudioRoute`); every call goes on to the method as it was, and another plugin's element
+routed through it is left out. Another plugin's wrapper of the same method works with it either way round.
 
 Three fixes work on the server. `parental-refusal`'s `Web/ParentalRefusal.cs`, a second startup filter, looks at
 each response as it starts while the fix's switch is on (read on every request, so no restart), and at a 403 only:
@@ -551,9 +555,11 @@ server restart, an app's start counts from its next start (the app signs in just
      sentences on what the user sees, and under *Details* the cause, what the fix does, who it affects and the
      Jellyfin issue. Colours come only from Jellyfin's classes and theme variables, so every Jellyfin theme applies
 4. **Test it:**
-   - in `tests/js/fixes.test.js`, a fake reproducing the bug: the fix repairs it, does nothing when the bug isn't
-     there, and does nothing when switched off; checking (`c=`) reports `clean` and `bug` only in the right situation,
-     and watching (`w=`) leaves Jellyfin's code alone until the bug shows
+   - in `tests/js/fixes.test.js`, in a section of its own where `fixes.js` has the fix (a check holds the order), a fake
+     reproducing the bug: the fix repairs it, does nothing when the bug isn't there, and does nothing when switched off;
+     checking (`c=`) reports `clean` and `bug` only in the right situation, and watching (`w=`) leaves Jellyfin's code
+     alone until the bug shows. Where jellyfin-web's own library can run there, the tests use it rather than a fake: its
+     query cache is TanStack Query's query-core, the version 12.4 ships and master's (`jellyfinQueries`)
    - in `tests/Tests/Program.cs`, the new id in `AllIds`, in catalogue order; its tests then check that the switch,
      `fixes.js` and the settings page each have it, in the same order, and that its row's `data-fix` sits beside its own
      switch (a fix that works on the server alone goes in
@@ -570,5 +576,26 @@ server restart, an app's start counts from its next start (the app signs in just
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
-    npm ci                                      # once, at the repository root (jsdom for the browser tests)
+    npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
+    node ../tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
+        --init tools/live-start-init.js         # with the live server running (README at the repository root)
+
+A warning fails the plugin's build, as it does every plugin's (the repository's `Directory.Build.targets`, top README);
+`-p:TreatWarningsAsErrors=false` on a plain `dotnet build` builds past one while you fix it.
+
+Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes 60
+KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are on
+and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step into it
+(`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), on the page,
+jellyfin-web's `Events`, playbackManager, the app's `NativeShell` and a video player as it starts (not on objects that
+come later, such as the query cache or the cast and audio players), and list those wraps with the links each call runs
+through (a fix's own step, or one table of the fixes that want it, as for `fetch` and `Events.trigger`), so a new wrap,
+or a fix joining a chain, is seen; a function jellyfin-web calls often (`Storage`'s `getItem` and `setItem`, a media
+element's `play`, the request functions, `Events.trigger`) runs through one link at most. The repository's
+`tools/live-start.js` loads the web client in Chromium with the CPU slowed four times to stand in for a phone, as a
+computer's browser and as the Android app, and fails when compiling and running the script takes more than its budget
+(80 ms on first visits, 25 ms on reloads, the medians; with every fix on, 0.24 took 20-40 ms and 8 ms in the cloud
+container). `tools/live-start-init.js` sets each page up for it: every fix on, whatever the server has saved, and the
+run fails when a fix in the script isn't on, a fix could not start (the script's start only logs that) or the script
+didn't time its own start (`__webClientFixes.startMs`); a set-up test keeps its list of fixes equal to `fixes.js`'s.

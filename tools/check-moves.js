@@ -12,12 +12,13 @@
 const fs = require('fs');
 
 function loadAcorn() {
-    for (const where of ['acorn', '/opt/node-tools/node_modules/acorn']) {
-        try { return require(where); } catch (e) { /* try the next place */ }
+    try {
+        return require('acorn');
+    } catch (e) {
+        console.error('check-moves.js needs acorn (package.json): run npm ci in the repository root (./build.sh does,'
+            + ' unless offline with --refdir)');
+        process.exit(2);
     }
-    console.error('check-moves.js needs acorn: run `npm install --no-save acorn` in the repository root '
-        + '(package.json stays as it is)');
-    process.exit(2);
 }
 const acorn = loadAcorn();
 

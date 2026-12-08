@@ -553,6 +553,15 @@ Check("api: device and app from the sign-in", s2.LastDevice == "Test Phone" && s
 Controller(log2).Applied(new AppliedReport { Fix = "nowplaying-stop", Detail = "closed Now Playing", Count = 3 });
 Check("0.11 api: a report's count is added", log2.Status().Single(s => s.Id == "nowplaying-stop").Count == 4);
 Check("api: unknown or empty fix -> 400", Controller(log2).Applied(new AppliedReport { Fix = "nope" }) is BadRequestResult && Controller(log2).Applied(new AppliedReport()) is BadRequestResult);
+// 0.24: a device sends every fix that stepped in that minute in one report.
+var log3 = new FixLog(NullLogger<FixLog>.Instance);
+int Count3(string fix) => log3.Status().Single(s => s.Id == fix).Count;
+Check("0.24 api: one report for several fixes: each counted with its detail, device and app from the sign-in", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "nowplaying-stop", Count = 2 }, new() { Fix = "stale-player", Detail = "before play" } }) is NoContentResult &&
+    Count3("nowplaying-stop") == 2 && log3.Status().Single(s => s.Id == "stale-player") is { Count: 1, LastDetail: "before play", LastDevice: "Test Phone", LastClient: "Jellyfin Android" });
+Check("0.24 api: an unknown, empty or missing fix among them: 400 (the device doesn't send it again), the known ones still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "nope" }, new() { Fix = "stale-player" }, new(), null! }) is BadRequestResult && Count3("stale-player") == 2);
+Check("0.24 api: no list, an empty one or more reports than there are fixes: 400, nothing counted", Controller(log3).AppliedAll(null!) is BadRequestResult && Controller(log3).AppliedAll(new List<AppliedReport>()) is BadRequestResult &&
+    Controller(log3).AppliedAll(Enumerable.Range(0, FixCatalog.All.Count + 1).Select(_ => new AppliedReport { Fix = "stale-player" }).ToList()) is BadRequestResult && Count3("stale-player") == 2);
+Check("0.24 api: a fix named twice in one report: counted once, 400", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "stale-player", Count = 1000 }, new() { Fix = "stale-player", Count = 1000 } }) is BadRequestResult && Count3("stale-player") == 1002);
 Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == FixCatalog.All.Count);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
@@ -564,7 +573,7 @@ Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin ve
 Check("0.17.1 api: status says what a one-look check waits for, and what a check needs (the page reads them)", status.Single(x => x.Id == "native-subtitles").Waiting == "a video with subtitles in a Chromium browser on a computer" && spStatus.Waiting is null && status.All(x => x.CleanNeeded == FixRetirement.CleanNeeded && x.DaysNeeded == FixRetirement.DaysNeeded && x.DevicesNeeded == FixRetirement.DevicesNeeded));
 Check("0.17.1 api: an older script's results are taken", Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "native" }) is NoContentResult && Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "jellyfin-own" }) is NoContentResult && Controller(log2).Checked(new CheckedReport { Fix = "native-subtitles", Result = "fixed" }) is NoContentResult);
 // parental-refusal: a user refused by their access schedule still reports (Jellyfin's policy for a sign-in without the schedule).
-Check("0.17 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
+Check("0.17 api: reports and checks are taken from a user outside their access schedule", new[] { nameof(FixesController.Applied), nameof(FixesController.AppliedAll), nameof(FixesController.Checked) }.All(m => typeof(FixesController).GetMethod(m)!.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Single().Policy == MediaBrowser.Common.Api.Policies.IgnoreParentalControl));
 Check("0.10 api: restore", Controller(log2).Restore("stale-player") is NoContentResult && S(apiRetirement, "stale-player").Mode == FixMode.Active && Controller(log2).Restore("nope") is BadRequestResult);
 var sc = Controller(log2);
 sc.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&f=stale-player");
@@ -604,6 +613,14 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 var serverOnly = new[] { "playing-favorite", "app-script-cache" };
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
+// The size guard: every device downloads the script once a version and reads all of it on every page load, every fix
+// in it whether on or off. Past the budget, serve only the fixes switched on and not retired (each section ends with
+// FIXES['<id>'], so the server can leave one out), or raise the budget on purpose. The size goes to stderr, which
+// build.sh shows (it shows only the last line of each suite's output).
+const int ScriptBudgetKb = 60;
+var scriptBytes = brScript?.FileContents.Length ?? -1;
+Console.Error.WriteLine($"fixes.js: {Math.Round(scriptBytes / 1024.0)} KB with Brotli ({Math.Round((script?.FileContents.Length ?? 0) / 1024.0)} KB stripped) for {scriptFixes.Split(',').Length} fixes; budget {ScriptBudgetKb} KB");
+Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptBytes >= 0 && scriptBytes <= ScriptBudgetKb * 1024, $"{scriptBytes} bytes");
 // A fix settled by one look calls fixed('<id>', ...), which stands it down on the device at once, and the server takes
 // that only from a fix with a Waiting (whose clean passes it ignores): one without a Waiting would stop repairing there
 // while the server kept checking it, and a Waiting on a fix that doesn't call fixed() would drop its clean passes.

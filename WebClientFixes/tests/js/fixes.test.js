@@ -1,12 +1,19 @@
 'use strict';
 // Web Client Fixes: device script tests in jsdom.
 //   npm ci (once, at the repository root), then: node tests/js/fixes.test.js
-// (or point NODE_PATH at any node_modules folder that has jsdom; WCF_SCRIPT=<file> tests another copy of the script,
-// such as the one the server sends)
+// (or point NODE_PATH at any node_modules folder with the root package.json's packages; WCF_SCRIPT=<file> tests
+// another copy of the script, such as the one the server sends)
 //
 // Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once.
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
+// Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
+// query cache and React; clocks, timers, players and playbackManager), the fixtures two sections use (the Chromecast
+// world, the library page, the video player), then set-up, the reports, and a section per fix in the catalogue's order
+// (Fixes.cs, which fixes.js follows: its header maps the sections), playing-favorite's included; a set-up check holds
+// this file to that order.
+
+// ================================================================ shared: the runner (the script, waits, test, check)
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -14,6 +21,7 @@ const { JSDOM } = require('jsdom');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
 const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
+const SCRIPT_FIXES = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
 // blocks run at once a bare 20 ms wait could end before a 0 ms timer set ahead of it.
@@ -38,6 +46,7 @@ function checker(block) {
     };
 }
 
+// ================================================================ shared: what a page did, and cases
 // Whether a page's Events.trigger is nowplaying-stop's guard: changed from jellyfin-web's own (jellyfinTrigger), and a
 // failing playbackstop listener contained.
 const stopGuarded = (events, jellyfinTrigger) => {
@@ -48,6 +57,8 @@ const stopGuarded = (events, jellyfinTrigger) => {
 };
 // The check results a page sent, as "<fix>:<result>".
 const checks = posts => posts.filter(p => p.url === 'http://srv/WebClientFixes/Checked').map(p => p.body.Fix + ':' + p.body.Result);
+// The fix reports a page sent, every request's in order: { Fix, Detail, Count } (one request a minute holds every fix's).
+const reported = posts => posts.filter(p => /WebClientFixes\/AppliedAll$/.test(p.url)).flatMap(p => p.body);
 // The same, joined, for a page or harness r (its posts): what most checks compare.
 const checksOf = r => checks(r.posts).join();
 // The mode a page runs a fix in: 'fix', 'watch', or undefined (off).
@@ -74,6 +85,7 @@ const appliedCount = (w, fix) => w.__webClientFixes.applied[fix] || 0;
 const appliedDetails = (w, fix) => w.__webClientFixes.log.filter(l => l.fix === fix).map(l => l.detail);
 const fixStyles = doc => [...doc.querySelectorAll('style[data-web-client-fixes]')].map(el => el.textContent);
 
+// ================================================================ shared: the page (setup), events, media, requests
 const UA = {
     chrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36',
     edge: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0',
@@ -211,57 +223,104 @@ function xhrFetch(win) {
     });
 }
 
-// TanStack Query 5's query keys and filters, for the query cache fakes: a query is kept under the hash of its key (the
-// key as JSON, object keys sorted); filters (findAll, find, invalidateQueries) match a key prefix, or with exact the
-// whole key, and then a predicate.
-const hashKey = key => JSON.stringify(key, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
-    ? Object.keys(v).sort().reduce((r, k) => { r[k] = v[k]; return r; }, {}) : v));
-const partialMatch = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && typeof b === 'object' &&
-    !(Array.isArray(a) && Array.isArray(b) && b.length > a.length) && Object.keys(b).every(k => partialMatch(a[k], b[k])));
-const queryMatches = (f, q) => (!f.queryKey || (f.exact ? q.queryHash === hashKey(f.queryKey) : partialMatch(q.queryKey, f.queryKey))) &&
-    (!f.predicate || f.predicate(q));
-// Its QueryCache as jellyfin-web's client holds it: queries by hash, found by filters, and its events ('added',
-// 'updated', 'removed') sent to subscribers. Each fake client adds how it builds and fetches queries.
-function queryCache() {
-    const queries = new Map(), listeners = [];
-    const notify = event => listeners.slice().forEach(l => l(event));
-    const cache = {
-        listeners,
-            get: hash => queries.get(hash),
-            find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
-            findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q)),
-            subscribe(l) { listeners.push(l); return () => { listeners.splice(listeners.indexOf(l), 1); }; }
+// ================================================================ shared: the query cache and React
+// TanStack Query's query-core as jellyfin-web has it: 5.91.2 (jellyfin-web 12.4), or with master 5.104.5 (jellyfin-web
+// master, whose QueryClient has query). One copy for each page w: in the browser it shares the page's clock, timers and
+// window with this script, so its modules run with w's Date, timers and window (a browser's: gcTime counts, focus is
+// watched); the objects it makes are this file's, as the keys and answers the tests hand it are. renamed: a TanStack
+// whose methods the script doesn't know (defaultQueryOptions, and the observer's getOptimisticResult and getCurrentQuery,
+// under other names: RENAMED).
+const QUERY_CORE = {}, pageCores = new WeakMap(), coreDirs = ['@tanstack/query-core', 'query-core-master'].map(name => {
+    try { return path.dirname(require.resolve(name)); } catch (e) { throw new Error(name + ' is missing: run npm ci at the repository root (node_modules predates package.json)'); }
+});
+const RENAMED = { defaultQueryOptions: 'optionsOf', getOptimisticResult: 'optimisticResult', getCurrentQuery: 'currentQuery' };
+const RENAMED_NAMES = new RegExp('\\b(' + Object.keys(RENAMED).join('|') + ')\\b', 'g');
+function queryCore(w, master, renamed) {
+    const dir = coreDirs[master ? 1 : 0], copy = dir + (renamed ? ' renamed' : '');
+    const cores = pageCores.get(w) || pageCores.set(w, {}).get(w);
+    if (cores[copy]) { return cores[copy]; }
+    const compiled = QUERY_CORE[copy] || (QUERY_CORE[copy] = {}), loaded = {};
+    const source = file => { const text = fs.readFileSync(path.join(dir, file), 'utf8'); return renamed ? text.replace(RENAMED_NAMES, name => RENAMED[name]) : text; };
+    const page = [w, w, w.Date, (fn, ms) => w.setTimeout(fn, ms), id => w.clearTimeout(id), (fn, ms) => w.setInterval(fn, ms), id => w.clearInterval(id)];
+    const load = file => {
+        if (!loaded[file]) {
+            loaded[file] = { exports: {} };
+            compiled[file] = compiled[file] || new Function('exports', 'require', 'module', 'window', 'globalThis', 'Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', source(file));
+            compiled[file](loaded[file].exports, name => load(path.basename(name)), loaded[file], ...page);
+        }
+        return loaded[file].exports;
     };
-    return { queries, listeners, notify, cache };
+    return (cores[copy] = load('index.cjs'));
 }
-
-// TanStack Query 5's QueryClient as the user page uses it (@tanstack/query-core): fetchQuery serves a cached answer
-// younger than its staleTime (jellyfin-web's default: 60 s) that nothing marked stale; find takes the whole key unless
-// told otherwise. invalidations: what invalidateQueries was called with.
-function fakeQueryClient(now) {
-    const queries = new Map(); // queryHash -> query
-    const invalidations = [];
-    const load = async o => {
-        const hash = hashKey(o.queryKey), staleTime = o.staleTime !== undefined ? o.staleTime : 60000;
-        let q = queries.get(hash);
-        if (q && q.state.status === 'success' && !q.state.isInvalidated && now() - q.state.dataUpdatedAt < staleTime) { return q.state.data; }
-        const data = await o.queryFn();
-        if (!q) { q = { queryKey: o.queryKey, queryHash: hash }; queries.set(hash, q); }
-        q.state = { status: 'success', data, dataUpdatedAt: now(), isInvalidated: false };
-        return data;
-    };
-    const cache = {
-        find: filters => [...queries.values()].find(q => queryMatches(Object.assign({ exact: true }, filters), q)),
-        findAll: (filters = {}) => [...queries.values()].filter(q => queryMatches(filters, q))
-    };
+// jellyfin-web's QueryClient (utils/query/queryClient.ts) on page w, mounted as its provider mounts it: queries kept a
+// day (gcTime) and fresh a minute (staleTime), queries and mutations run with or without a connection, queries retried
+// twice unless refused with a 401, which its QueryCache's onError answers with cancelQueries and setQueryData(key, null)
+// (a throw there only warned of). fetched: the keys of the fetches answered (its QueryCache's onSuccess, which
+// jellyfin-web's has none of); invalidations: what invalidateQueries was called with (by Jellyfin, or by a fix through
+// the client's own). opts.master: master's query-core; opts.renamed: queryCore's renamed copy; opts.queries: more
+// default query options; opts.unauthorized(client, key): what a Jellyfin with another onError does at a 401.
+const coreOf = new WeakMap(); // a client's query-core
+function jellyfinQueries(w, opts = {}) {
+    const core = queryCore(w, opts.master, opts.renamed), { QueryCache, QueryClient } = core;
+    const status = e => e && ((e.response && e.response.status) || e.status || e.statusCode), fetched = [];
+    const queryCache = new QueryCache({
+        onSuccess(data, { queryKey }) { fetched.push(queryKey); },
+        onError(error, { queryKey }) {
+            if (status(error) !== 401) { return; }
+            if (opts.unauthorized) { opts.unauthorized(client, queryKey); return; }
+            try {
+                void client.cancelQueries({ queryKey });
+                client.setQueryData(queryKey, null);
+            } catch (e) {
+                w.console.warn('[QueryCache] failed to remove unauthorized data', e);
+            }
+        }
+    });
+    const client = new QueryClient({
+        queryCache,
+        defaultOptions: {
+            mutations: { networkMode: 'always' },
+            queries: Object.assign({ gcTime: 86400000, networkMode: 'always', staleTime: 60000, retry: (n, e) => status(e) !== 401 && n < 2 }, opts.queries)
+        }
+    });
+    client.mount();
+    coreOf.set(client, core);
+    const invalidations = [], invalidate = client.invalidateQueries;
+    return Object.assign(client, { fetched, invalidations, invalidateQueries(filters) { invalidations.push(filters || {}); return invalidate.apply(this, arguments); } });
+}
+// A useQuery with these options mounting on client (useBaseQuery): its observer subscribed, which watches the query and
+// fetches it if it has no answer or a stale one. Returns the unmount.
+const mountQuery = (client, options) => new (coreOf.get(client).QueryObserver)(client, options).subscribe(() => {});
+// The persister restoring saved queries ({ queryKey, state }) into client (PersistQueryClientProvider: hydrate). Each
+// goes in as the persister saved it: with its key's hash, which hydrate looks the cache up by (without it a query
+// already in the cache keeps its own state and the saved one is dropped), and with a whole state, the counts a test
+// leaves out filled as dehydrate writes them for one answer (left out, they come back NaN after the next fetch).
+const SAVED_STATE = { dataUpdateCount: 1, error: null, errorUpdateCount: 0, errorUpdatedAt: 0, fetchFailureCount: 0, fetchFailureReason: null, fetchMeta: null, fetchStatus: 'idle', isInvalidated: false };
+function restoreQueries(client, saved) {
+    const { hashKey, hydrate } = coreOf.get(client);
+    hydrate(client, { queries: saved.map(d => Object.assign({ queryHash: hashKey(d.queryKey) }, d, { state: Object.assign({}, SAVED_STATE, d.state) })) });
+}
+// A component's useQuery on client (useBaseQuery), each render(options) a render of it: the first makes its observer
+// (useState), each asks it for the result to show (getOptimisticResult, which builds that render's query); the effects
+// after it subscribe (once: useSyncExternalStore) and move the observer onto that query (setOptions: observerRemoved
+// from the one before, observerAdded, its fetch if stale and enabled); and the component renders again (rerender)
+// when the observer's result is no longer the one it showed, which the observer tells only when a part of the result
+// the component read changed (trackResult). The methods under whichever names the client's copy has.
+function queryHook(client, rerender) {
+    const core = coreOf.get(client);
+    let observer = null, shown = null;
+    const changed = () => { if (observer.getCurrentResult() !== shown) { rerender(); } };
     return {
-        invalidations,
-        getQueryCache: () => cache,
-        fetchQuery: o => load(o),
-        invalidateQueries(filters = {}) {
-            invalidations.push(filters);
-            cache.findAll(filters).forEach(q => { q.state.isInvalidated = true; });
-            return Promise.resolve(); // the refetch of active queries: none here (fetchQuery's have no observers)
+        observer: () => observer,
+        render(options) {
+            const o = (client.defaultQueryOptions || client.optionsOf).call(client, options), first = !observer;
+            o._optimisticResults = 'optimistic';
+            observer = observer || new core.QueryObserver(client, o);
+            const result = (observer.getOptimisticResult || observer.optimisticResult).call(observer, o);
+            shown = observer.getCurrentResult();
+            if (first) { observer.subscribe(core.notifyManager.batchCalls(changed)); observer.updateResult(); }
+            observer.setOptions(o);
+            return observer.trackResult(result);
         }
     };
 }
@@ -279,6 +338,7 @@ function renderReact(w, client) {
     root.appendChild(w.document.createElement('div'));
 }
 
+// ================================================================ shared: clocks, timers, players and playbackManager
 // A page clock ahead of the real one by by() ms.
 const shiftClock = (win, by) => { const clock = win.Date.now.bind(win.Date); win.Date.now = () => clock() + by(); };
 // A page's timers whose delay hold(ms) picks, kept in held ({ fn, ms }) for the test to run; the others set as usual.
@@ -297,6 +357,434 @@ function fakePm(extra = {}) {
 }
 // One whose current player the test sets (_currentPlayer).
 const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, getCurrentPlayer() { return this._currentPlayer; }, getPlayerState() { return {}; } }, extra);
+
+// ================================================================ fixture: the Chromecast world
+// jellyfin-web 12.z's Chromecast player (plugins/chromecastPlayer/plugin.js), cut down to what the two cast fixes
+// touch: CastPlayer holds the session (initializeCastPlayer, sessionListener, onSessionConnected,
+// sessionUpdateListener, launchApp, sendMessage), ChromecastPlayer is the player playbackManager knows (tryPair, seek,
+// currentTime, getPlayerStateInternal), and initializeChromecast announces it with 'chromecastloaded' before adding
+// its own handlers. chrome.cast is the Android app's bridge (assets/native/chrome.cast.js and ChromecastConnection;
+// the default), whose initialize hands the session it is connected to to the session listener again, as a new
+// Session object, and whose messages reach only the newest one; or, with opts.app false, Chrome's cast library, which
+// hands nothing back. The receiver (jellyfin-chromecast) reports playbackstart as it starts playing (after a pause
+// too) and answers Identify with playbackstop while it has something (IdentifyHandler). playbackManager
+// (playbackmanager.js) as far as players go: trySetActivePlayer pairs, Disconnect is setDefaultPlayerActive (the
+// Chromecast doesn't list EndSession). The playing bar (nowPlayingBar.js) shows what the active player plays from its
+// statechange and playbackstart, and goes on its playbackstop, as Remote Control closes. opts.jellyfin: a Jellyfin
+// without the bug (rejoin: a reconnect taken as the same connection; noReinit: no setting up again on playbackstart;
+// pair 'rejoins' or 'asks': tryPair taking the session back, or asking for a Chromecast, while one is connected).
+// world.noChoice: the device list (requestSession) closes without a Chromecast picked.
+const CAST_NS = 'urn:x-cast:com.connectsdk';
+const EPISODE = { Id: 'ep1', Name: 'Episode 1', Type: 'Episode', MediaType: 'Video' };
+const castWorld = async (fixes, opts = {}) => {
+    const app = opts.app !== false, jf = opts.jellyfin || {};
+    const events = jellyfinEvents();
+    let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
+    const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
+    const receiver = {
+        item: null, position: 0,
+        // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
+        send(type, data) { const s = c.newest; setTimeout(() => s.listeners.forEach(fn => fn(CAST_NS, JSON.stringify({ type, data }))), 0); },
+        state() { return { ItemId: this.item.Id, NowPlayingItem: this.item, PlayState: { PositionTicks: this.position * 1e7, VolumeLevel: 50 } }; },
+        hear(m) {
+            if (m.command === 'Identify' && this.item) { this.send('playbackstop', this.state()); }
+            if (m.command === 'Seek') { this.position = m.options.position || 0; } // an unknown position arrives as null: 0:00
+        },
+        play(item) { this.item = item; this.send('playbackstart', this.state()); },
+        progress(seconds) { this.position = seconds; this.send('playbackprogress', this.state()); }
+    };
+    class Session {
+        constructor(id) {
+            Object.assign(this, { sessionId: id, status: 'connected', media: [], receiver: { friendlyName: 'Living Room TV' }, listeners: [], updates: [] });
+            c.sessions.push(this);
+            c.newest = this;
+        }
+        addMessageListener(ns, fn) { if (ns === CAST_NS) { this.listeners.push(fn); } }
+        addMediaListener() {}
+        addUpdateListener(fn) { this.updates.push(fn); }
+        sendMessage(ns, message, ok) { const m = JSON.parse(message); c.sent.push(m); receiver.hear(m); if (ok) { ok(); } }
+    }
+    const chromeCast = {
+        isAvailable: true,
+        SessionRequest: function (appId) { this.appId = appId; },
+        ApiConfig: function (sessionRequest, sessionListener, receiverListener) { Object.assign(this, { sessionRequest, sessionListener, receiverListener }); },
+        initialize(config, ok) {
+            c.initializes++;
+            setTimeout(() => {
+                ok();
+                config.receiverListener('available');
+                // the app's SESSION_LISTENER, sent again while connected
+                if (app && c.newest && c.newest.status === 'connected') { config.sessionListener(new Session(c.newest.sessionId)); }
+            }, 0);
+        },
+        requestSession(ok, err) {
+            c.requests++;
+            setTimeout(() => (c.noChoice ? err({ code: 'cancel' }) : ok(new Session('s' + (++sessionCount)))), 0);
+        }
+    };
+    const sendConnectionResult = isOk => {
+        const resolve = currentResolve, reject = currentReject;
+        currentResolve = currentReject = null;
+        if (isOk) {
+            if (resolve) { resolve(); }
+        } else if (reject) {
+            reject();
+        } else {
+            pm.removeActivePlayer('Google Cast');
+        }
+    };
+    class CastPlayer {
+        constructor() { Object.assign(this, { deviceState: 0, session: null, hasReceivers: false }); this.initializeCastPlayer(); }
+        initializeCastPlayer() {
+            const chrome = win.chrome;
+            if (!chrome || !chrome.cast || !chrome.cast.isAvailable) { return; }
+            Promise.resolve({ Configuration: { CastReceiverId: 'F007D354' } }).then(user => { // apiClient.getUser(userId)
+                const config = new chrome.cast.ApiConfig(new chrome.cast.SessionRequest(user.Configuration.CastReceiverId), this.sessionListener.bind(this), this.receiverListener.bind(this));
+                chrome.cast.initialize(config, () => { this.isInitialized = true; }, () => {});
+            });
+        }
+        sessionListener(e) { this.session = e; if (this.session) { this.onSessionConnected(e); } }
+        receiverListener(e) { this.hasReceivers = e === 'available'; }
+        messageListener(ns, message) { message = JSON.parse(message); if (message.type) { events.trigger(this, message.type, [message.data]); } }
+        sessionUpdateListener(isAlive) { if (!isAlive) { this.session = null; this.deviceState = 0; sendConnectionResult(false); } }
+        launchApp() { win.chrome.cast.requestSession(this.onRequestSessionSuccess.bind(this), this.onLaunchError.bind(this)); }
+        onRequestSessionSuccess(e) { this.onSessionConnected(e); }
+        onSessionConnected(session) {
+            const again = jf.rejoin && this.deviceState === 1 && this.connectedId === session.sessionId;
+            this.session = session;
+            this.deviceState = 1;
+            this.connectedId = session.sessionId;
+            session.addMessageListener(CAST_NS, this.messageListener.bind(this));
+            session.addMediaListener(() => {});
+            session.addUpdateListener(this.sessionUpdateListener.bind(this));
+            if (again) { return; }
+            events.trigger(this, 'connect');
+            this.sendMessage({ options: {}, command: 'Identify' });
+        }
+        onLaunchError() { this.deviceState = 3; sendConnectionResult(false); }
+        sendMessage(message) { return this.sendMessageInternal(Object.assign(message, { userId: 'u1', accessToken: 'token', serverAddress: 'http://srv' })); }
+        sendMessageInternal(message) { this.session.sendMessage(CAST_NS, JSON.stringify(message), () => {}, () => {}); return Promise.resolve(); }
+    }
+    class ChromecastPlayer {
+        constructor() { Object.assign(this, { name: 'Google Cast', id: 'chromecast', isLocalPlayer: false, lastPlayerData: {} }); }
+        tryPair() {
+            const castPlayer = this._castPlayer;
+            if (jf.pair === 'rejoins' && castPlayer.deviceState === 1) { return Promise.resolve(); }
+            if ((castPlayer.deviceState !== 1 || jf.pair === 'asks') && castPlayer.isInitialized) {
+                return new Promise((resolve, reject) => { currentResolve = resolve; currentReject = reject; castPlayer.launchApp(); });
+            }
+            currentResolve = currentReject = null;
+            return Promise.reject(new Error('tryPair failed'));
+        }
+        getCurrentTargetInfo() {
+            const s = this._castPlayer.session;
+            return { name: 'Google Cast', id: 'Google Cast', playerName: 'Google Cast', isLocalPlayer: false, deviceName: s && s.receiver ? s.receiver.friendlyName : null, deviceType: 'cast',
+                supportedCommands: ['VolumeUp', 'VolumeDown', 'Mute', 'Unmute', 'ToggleMute', 'SetVolume', 'SetAudioStreamIndex', 'SetSubtitleStreamIndex', 'DisplayContent', 'SetRepeatMode'] };
+        }
+        getPlayerStateInternal(data) {
+            const triggerStateChange = !!data && !this.lastPlayerData;
+            data = data || this.lastPlayerData;
+            this.lastPlayerData = data;
+            if (triggerStateChange) { events.trigger(this, 'statechange', [data]); }
+            return data;
+        }
+        seek(position) { this._castPlayer.sendMessage({ options: { position: parseInt(position, 10) / 10000000 }, command: 'Seek' }); }
+        currentTime() { return ((this.lastPlayerData || {}).PlayState || {}).PositionTicks / 10000; }
+    }
+    const player = new ChromecastPlayer();
+    const pm = fakePm({
+        _currentPlayer: null,
+        getCurrentPlayer() { return this._currentPlayer; },
+        setCurrent(p) { pairingId = null; this._currentPlayer = p; events.trigger(this, 'playerchange', [p]); },
+        setActivePlayer(p) {
+            if (p === 'localplayer') {
+                if (!(this._currentPlayer && this._currentPlayer.isLocalPlayer)) { this.setCurrent(null); }
+                return;
+            }
+            c.activations++;
+            this.setCurrent(p === 'Google Cast' ? player : p);
+        },
+        setDefaultPlayerActive() { this.setActivePlayer('localplayer'); },
+        removeActivePlayer(name) { if (this._currentPlayer && this._currentPlayer.name === name) { this.setDefaultPlayerActive(); } },
+        trySetActivePlayer(p, target) {
+            if (pairingId === target.id) { return; }
+            pairingId = target.id;
+            const promise = p.tryPair ? p.tryPair(target) : Promise.resolve();
+            events.trigger(this, 'pairing');
+            promise.then(() => { events.trigger(this, 'paired'); this.setCurrent(p); },
+                () => { c.pairErrors++; events.trigger(this, 'pairerror'); if (pairingId === target.id) { pairingId = null; } });
+        }
+    });
+    const s = await setup(fixes, {
+        before: w => {
+            win = w;
+            Object.defineProperty(w.navigator, 'userAgent', { get: () => (app ? UA.webview : UA.chrome), configurable: true });
+            if (app) { w.NativeInterface = {}; }
+            w.Events = events;
+            w.chrome = { cast: chromeCast };
+            // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
+            if (opts.holdLooks) {
+                const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
+                w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
+                w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
+            }
+        }
+    });
+    if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
+    events.on(pm, 'playerchange', (e, p) => { if (!p) { c.bar = null; } });
+    ['statechange', 'playbackstart'].forEach(type => events.on(player, type, (e, state) => {
+        if (pm.getCurrentPlayer() === player && state && state.NowPlayingItem) { c.bar = state.NowPlayingItem.Name; }
+    }));
+    events.on(player, 'playbackstop', () => { if (pm.getCurrentPlayer() === player) { c.bar = null; c.closed++; } });
+    events.on(player, 'timeupdate', () => { c.timeupdates++; });
+    // initializeChromecast, once the cast library has loaded and a user is signed in
+    player._castPlayer = new CastPlayer();
+    s.doc.dispatchEvent(new s.w.CustomEvent('chromecastloaded', { detail: { player } }));
+    events.on(player._castPlayer, 'connect', () => {
+        if (currentResolve) { sendConnectionResult(true); } else { pm.setActivePlayer('Google Cast', player.getCurrentTargetInfo()); }
+        player.lastPlayerData = null; // so that statechange fires
+    });
+    events.on(player._castPlayer, 'playbackstart', (e, data) => {
+        if (!jf.noReinit) { player._castPlayer.initializeCastPlayer(); }
+        events.trigger(player, 'playbackstart', [player.getPlayerStateInternal(data)]);
+    });
+    events.on(player._castPlayer, 'playbackstop', (e, data) => {
+        events.trigger(player, 'playbackstop', [player.getPlayerStateInternal(data)]);
+        const state = player.lastPlayerData.PlayState || {};
+        player.lastPlayerData = { PlayState: { VolumeLevel: state.VolumeLevel || 0.5, IsMuted: state.IsMuted || false } };
+    });
+    events.on(player._castPlayer, 'playbackprogress', (e, data) => { events.trigger(player, 'timeupdate', [player.getPlayerStateInternal(data)]); });
+    await wait(5);
+    return Object.assign(s, {
+        world: c, receiver, player, pm, cast: player._castPlayer,
+        pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
+        // picked, then the episode plays on the Chromecast (its PLAYING sets the cast player up again)
+        playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); await settle(); },
+        disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
+        // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
+        endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
+        identifies: () => c.sent.filter(m => m.command === 'Identify').length,
+        seeks: () => c.sent.filter(m => m.command === 'Seek').map(m => m.options.position),
+        count: fix => appliedCount(s.w, fix),
+        details: fix => appliedDetails(s.w, fix)
+    });
+};
+
+// ================================================================ fixture: the library page
+// jellyfin-web's query cache (jellyfinQueries) as the modern library page uses it, LibraryProvider's useQuery
+// rendering on it (queryHook).
+// The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
+// observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
+// id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages; '<view type> - livetv' at an opts.hash
+// with collectionType=livetv, Live TV from the menu). The page loads on the home screen (the
+// view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
+// there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
+// has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
+// that reads them in that render): it asks the cache for that query (getOptimisticResult) and useQuery's effect moves
+// the observer onto it; then the saved settings (or the defaults) come and it renders again. sort(changes): the
+// view's settings changed (the sort menu, the pager), saved and rendered. step(fn): fn, then a moment. Each step
+// starts shows (what each render of a library view showed: the item ids, played ones marked *, or 'spinner') and
+// fetches ('X SortName', 'X Random page 2', as asked) afresh. The server: the items a..f by name, f..a by date added,
+// a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
+// (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
+// which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
+// it does at REFRESH_NEEDED (refresh); handlers: those subscribed, in order. opts.jellyfinStatic: a Jellyfin whose
+// library query has a staleTime 'static' of its own when sorted by Random. opts.saved: view settings saved before
+// the page loaded. opts.late: the observer mounting before the script finds the query cache (React running its
+// effects in the task that filled #reactRoot). restore(id, type, settings, ids, ago): an answer saved before the
+// page loaded (ago ms before now), restored by the persister. cancelled(): the views whose fetch was cancelled (its
+// signal aborted, as the last observer leaving a fetch aborts it). opts.renamed: a TanStack whose methods the script
+// doesn't know (jellyfinQueries' renamed); jellyfins: the observer's and the cache's methods as TanStack has them.
+const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
+const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
+const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
+const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
+const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
+async function libraryPage(fixes, opts = {}) {
+    let clock = 5000000, shuffles = 0;
+    const handlers = [], shows = [], fetches = [], played = {};
+    const s = await setup(fixes, {
+        hash: opts.hash,
+        react: true,
+        before: win => {
+            win.Date.now = () => clock;
+            win.Events = jellyfinEvents();
+            win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
+            Object.keys(opts.saved || {}).forEach(k => win.localStorage.setItem(k, JSON.stringify(opts.saved[k])));
+        }
+    });
+    const w = s.w, client = jellyfinQueries(w, { renamed: opts.renamed }), core = coreOf.get(client), cancelled = [];
+    const jellyfins = { getOptimisticResult: core.QueryObserver.prototype.getOptimisticResult, build: client.getQueryCache().build };
+    const items = ids => ({ Items: ids.map(i => ({ Id: i, UserData: { ItemId: i, Played: !!played[i], IsFavorite: false } })), TotalRecordCount: 6 });
+    const ask = (id, settings) => {
+        const by = settings.SortBy.join(',');
+        let ids = by === 'DateCreated' ? LIBRARY_ITEMS.slice().reverse() : LIBRARY_ITEMS.slice();
+        if (by === 'Random') {
+            const n = (shuffles++ % 5) + 1;
+            ids = ids.slice(n).concat(ids.slice(0, n));
+        }
+        fetches.push(id + ' ' + by + (settings.StartIndex ? ' page ' + (settings.StartIndex / 100 + 1) : ''));
+        const answer = items(ids);
+        return new Promise(r => setTimeout(() => r(answer), 1));
+    };
+    const storeKey = (id, type) => (type || 'movies') + ' - ' + (/[?&]collectionType=livetv(&|$)/.test(w.location.hash) ? 'livetv' : id);
+    const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
+    const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
+    let settings = read(page.id, page.type), hook = null;
+    const show = r => (r.data === undefined ? 'spinner' : r.data.Items.map(i => i.Id + (i.UserData && i.UserData.Played ? '*' : '')).join(''));
+    const render = next => {
+        settings = next || settings;
+        const id = page.id, type = page.type, these = settings;
+        const queryFn = ({ signal }) => {
+            signal.addEventListener('abort', () => cancelled.push(id + ' ' + these.SortBy.join(',')));
+            return ask(id, these);
+        };
+        const o = { queryKey: viewKey(id, type, these), queryFn, refetchOnWindowFocus: false, enabled: !!type };
+        if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
+        const result = hook.render(o);
+        if (type) { shows.push(show(result)); }
+    };
+    const mount = () => {
+        hook = queryHook(client, () => render());
+        render(settings);
+    };
+    if (opts.late) {
+        mount();
+    }
+    renderReact(w, client);
+    await wait(20);
+    const jellyfin = () => client.invalidateQueries(opts.skipRandom
+        ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
+    handlers.push(jellyfin);
+    w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
+    if (!opts.late) {
+        mount();
+    }
+    await wait(20);
+    const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
+    return Object.assign(s, {
+        client, shows, fetches, step, page, handlers, jellyfins, observer: () => hook.observer(),
+        go: (id = null, type = undefined) => step(() => {
+            const changed = storeKey(id, type) !== storeKey(page.id, page.type);
+            page.id = id;
+            page.type = type;
+            if (changed && !opts.readsAtOnce) { render(settings); }
+            render(read(id, type));
+        }),
+        sort: changes => step(() => {
+            const next = Object.assign({}, settings, changes);
+            w.localStorage.setItem(storeKey(page.id, page.type), JSON.stringify(next));
+            render(next);
+        }),
+        userData: list => {
+            list.forEach(u => { played[u.ItemId] = u.Played; });
+            const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
+            handlers.slice().forEach(h => h(msg));
+        },
+        refresh: () => w.Events.trigger(w.document, 'REFRESH_NEEDED'),
+        restore: (id, type, these, ids, ago) => restoreQueries(client, [{ queryKey: viewKey(id, type, these), state: { data: items(ids), dataUpdatedAt: clock - ago, status: 'success', isInvalidated: false } }]),
+        cached: (id, type, these) => client.getQueryCache().find({ queryKey: viewKey(id, type, these) }),
+        randomQueries: id => client.getQueryCache().findAll({ queryKey: ['User', 'u1', 'Items', id] }).filter(q => q.queryKey[6] && q.queryKey[6].libraryViewSettings.SortBy.includes('Random')),
+        cancelled: () => cancelled,
+        last: () => shows[shows.length - 1],
+        tick: ms => { clock += ms; }
+    });
+}
+// A library sorted by date added, left for the home screen and entered again: the first render asks for its items
+// by name (the home screen's settings), which it showed when first entered.
+const backToSorted = async p => {
+    await p.go('X', 'movies');
+    await p.sort({ SortBy: ['DateCreated'] });
+    await p.go();
+    await p.go('X', 'movies');
+};
+
+// ================================================================ fixture: the video player
+// jellyfin-web 12.4's video player (htmlVideoPlayer), for stream-speed's and stream-stop's tests (opts.player: its
+// parts changed). play(streamInfo) gives its <video> in .videoPlayerContainer a new source, making a new one if a stop
+// took it away (createMediaElement): the element back at defaultPlaybackRate (the HTML spec's load algorithm; jsdom
+// doesn't, so play does) and at 0 until the new stream plays. It answers a promise that resolves once the new source
+// plays, as the element fires playing (playWithPromise), or rejects when it can't (loads: those still waiting, all:
+// every one). Its position and speed are the element's (none without one). stop pauses, empties the element (a load
+// waiting on it resolves, as playWithPromise swallows the abort; with hls.js, opts.hls, it never settles; opts.early:
+// a load still to set its source carries on, on the element taken away), fires 'stopped' (onEndedInternal), and,
+// destroying, takes the element away.
+function videoPlayer(s, opts) {
+    const doc = s.doc;
+    const box = () => {
+        const div = doc.body.appendChild(doc.createElement('div'));
+        div.className = 'videoPlayerContainer';
+        div.innerHTML = '<video class="htmlvideoplayer"></video>';
+        return div.querySelector('video');
+    };
+    return Object.assign({
+        id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, sets: [], loads: [], all: [], destroyed: 0, ms: 506000, elem: box(),
+        currentTime() { return this.elem ? this.ms : undefined; },
+        play(streamInfo) {
+            this.elem = this.elem || box();
+            this.elem.playbackRate = this.elem.defaultPlaybackRate;
+            this.ms = 0;
+            this.elem.dispatchEvent(new s.w.Event('loadstart'));
+            const load = { streamInfo, elem: this.elem };
+            load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
+            this.loads.push(load);
+            this.all.push(load);
+            return load.promise;
+        },
+        setPlaybackRate(v) { this.sets.push(Number(v)); if (this.elem) { this.elem.playbackRate = v; } },
+        getPlaybackRate() { return this.elem ? this.elem.playbackRate : null; },
+        stop(destroy) {
+            if (this.elem) {
+                this.all.forEach(l => { l.playing = false; });
+                this.loads.filter(l => l.elem === this.elem && !opts.early).forEach(l => {
+                    l.aborted = true;
+                    if (!opts.hls) { l.resolve(); }
+                });
+                s.w.Events.trigger(this, 'stopped', [{ src: 'http://srv/Videos/film1/master.m3u8' }]);
+            }
+            if (destroy) { this.destroy(); }
+            return Promise.resolve();
+        },
+        destroy() {
+            this.destroyed++;
+            this.all.forEach(l => { l.playing = false; });
+            if (this.elem) { this.elem.parentNode.remove(); this.elem = null; }
+        }
+    }, opts.player);
+}
+// playbackManager announces playbackstart with the video player (the video page then sets the speed its
+// setPlaybackRate keeps in sessionStorage), and reloads the same item, whatever the cause (a quality, audio or subtitle
+// change, a seek the stream can't make, the retry after an error), through changeStream: play with
+// resetSubtitleOffset false, the server asked first. Its changes read the position as stream-position's tests' do, for
+// the two fixes together.
+async function speedChanges(fixes, opts = {}) {
+    const s = await setup(fixes, { before: win => {
+        win.Events = jellyfinEvents();
+        if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
+        if (opts.before) { opts.before(win); }
+    } });
+    const player = videoPlayer(s, opts), ownPlay = player.play, video = player.elem;
+    const media = type => video.dispatchEvent(new s.w.Event(type));
+    const pm = fakePm({
+        item: 'film1', reads: [],
+        getCurrentPlayer: () => player,
+        getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
+        setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+        setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
+        setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
+    });
+    s.w.Events.on(pm, 'playerchange', () => {});
+    video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
+    s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
+    // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
+    const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
+    const plays = async (ok = true) => {
+        const load = player.loads.shift();
+        if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
+        await wait(20);
+    };
+    return Object.assign(s, { pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } });
+}
 
 (async () => {
     // ================================================================ set-up and start: nothing switched on, modes, one fix failing, no polling
@@ -388,11 +876,188 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('wrappers: ...and still calls it', names.slice(0, 6).every(n => calls.indexOf(n) >= 0), calls.join()); // (not an AudioContext's: no element)
     });
     test('set-up', async check => {
+        // A marked wrapper that throws when asked for a mark it hasn't (a Proxy's trap): the fix's wrapper on top keeps
+        // its marks all the same, the count of WCF's wrappers read after them.
+        const events = jellyfinEvents(), inner = events.trigger;
+        const marked = function () { return inner.apply(this, arguments); };
+        marked.__otherMark = true;
+        const strict = new Proxy(marked, { get: (f, key) => {
+            if (typeof key === 'string' && key.indexOf('__') === 0 && !Object.prototype.hasOwnProperty.call(f, key)) {
+                throw new Error('no ' + key);
+            }
+            return f[key];
+        } });
+        events.trigger = strict;
+        const { w } = await setup(['nowplaying-stop', 'stream-stop'], { before: win => { win.Events = events; } });
+        await wait(50);
+        check('wrappers: a wrapper that throws at an unknown mark: still wrapped, its mark kept', w.Events.trigger !== strict && w.Events.trigger.__otherMark === true && w.Events.trigger.__wcfWraps === 1,
+            String(w.Events.trigger.__otherMark) + ' ' + w.Events.trigger.__wcfWraps);
+    });
+    test('set-up', async check => {
+        // chainMethod alone, taken from the script with keepMarks: which chain a fix's step joins. An object that
+        // inherits a chained method (a player's play from its class) gets a chain of its own over it, the class's
+        // other objects left as they are. A wrapper another script put over the script's answers for its chain (a
+        // Proxy reads through to it, a copy of its properties carries it): the next fix wraps over that wrapper, as
+        // stacked wrappers did, not inside the chain under it; nor in another method's chain, its wrapper copied to the
+        // method this fix steps into. A mark of the same name another script fixed on its wrapper stops nothing.
+        const source = name => {
+            const start = SCRIPT.indexOf('\n    function ' + name + '(');
+            return SCRIPT.slice(start, SCRIPT.indexOf('\n    }\n', start) + 6);
+        };
+        const chainMethod = new Function('"use strict";' + source('keepMarks') + source('chainMethod') + 'return chainMethod;')();
+        const runs = [];
+        const link = id => method => function () { runs.push(id); return method.apply(this, arguments); };
+        const Player = function () {};
+        Player.prototype.play = function () { runs.push('jellyfin'); };
+        chainMethod(Player.prototype, 'play', link('every player'));
+        const one = new Player(), two = new Player();
+        chainMethod(one, 'play', link('this one'));
+        one.play();
+        two.play();
+        check('chain: an object inheriting a chained method: a chain of its own over it, the others left as they are', runs.join() === 'this one,every player,jellyfin,every player,jellyfin' &&
+            Object.prototype.hasOwnProperty.call(one, 'play') && !Object.prototype.hasOwnProperty.call(two, 'play') && one.play.__wcfWraps === 2, runs.join() + ' ' + one.play.__wcfWraps);
+        const over = (label, cover) => {
+            runs.length = 0;
+            const pm = { stop() { runs.push('jellyfin'); } };
+            chainMethod(pm, 'stop', link('first'));
+            const ours = pm.stop, other = cover(ours);
+            pm.stop = other;
+            chainMethod(pm, 'stop', link('second'), '__wcfSecond');
+            pm.stop();
+            check('chain: another script\'s wrapper over the script\'s (' + label + '): the next fix wraps over it, as stacked wrappers did', pm.stop !== other &&
+                runs.join() === 'second,other,first,jellyfin' && pm.stop.__wcfSecond === true && !Object.prototype.hasOwnProperty.call(ours, '__wcfSecond'), runs.join());
+        };
+        over('a Proxy', ours => new Proxy(ours, { apply: (f, self, args) => { runs.push('other'); return Reflect.apply(f, self, args); } }));
+        over('a copy of its properties', ours => {
+            const copy = function () { runs.push('other'); return ours.apply(this, arguments); };
+            Object.getOwnPropertyNames(ours).filter(key => key.indexOf('__') === 0).forEach(key => Object.defineProperty(copy, key, Object.getOwnPropertyDescriptor(ours, key)));
+            return copy;
+        });
+        runs.length = 0;
+        const shell = { show() { runs.push('show'); } };
+        chainMethod(shell, 'show', link('show fix'));
+        shell.alias = shell.show;
+        chainMethod(shell, 'alias', link('alias fix'));
+        shell.show();
+        check('chain: another method\'s wrapper copied to the one a fix steps into: its own chain, the other method\'s left as it was', runs.join() === 'show fix,show' && shell.alias !== shell.show, runs.join());
+        const storage = { getItem() { return 'saved'; } };
+        Object.defineProperty(storage.getItem, '__wcfSubtitles', { value: true, enumerable: true });
+        let stepped;
+        try {
+            stepped = chainMethod(storage, 'getItem', method => function () { return method.apply(this, arguments) + ', read'; }, '__wcfSubtitles');
+        } catch (e) {
+            stepped = e.message;
+        }
+        check('chain: a mark of the same name, fixed on another script\'s wrapper: the fix steps in all the same', stepped === true && storage.getItem() === 'saved, read' && storage.getItem.__wcfSubtitles === true, String(stepped));
+    });
+    test('set-up', async check => {
+        // The wrapper guard. A function the script wraps is wrapped once, however many fixes step into it (through the
+        // shared hooks: chainMethod, and beforeMethod, afterMethod and onPlay on it, onTrigger, wrapFetch, onXhrOpen),
+        // and the script's wraps are listed here with the fixes each call runs through (a chain's links; 1 for a
+        // wrapper with its own table of handlers): a new wrap, or a fix joining a chain (not a table), changes the
+        // list, and is added to it on purpose. A function jellyfin-web calls often runs through one link at most. Every
+        // fix on, in the Android app, in Chrome on a computer and in Jellyfin Desktop (each has fixes of its own),
+        // playbackManager found and a video player started; not listed: what a fix wraps on objects that come later
+        // (the query cache, the SDK, the cast and audio players, a plugin), or on a player only at a reload or a move.
+        // The count of wraps is of the script's wrappers stacked together: one put on another script's wrapper counts
+        // from 1 (the count isn't a mark, so that wrapper doesn't carry it).
+        const all = SCRIPT_FIXES;
+        const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
+            const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
+            return typeof f === 'function' && f.__wcfWraps ? [label + '.' + name, f.__wcfWraps, f.__wcfChain ? f.__wcfChain.links : 1] : null;
+        }).filter(Boolean);
+        // The page's own properties and every interface's prototype, then jellyfin-web's objects.
+        const prototypes = w => Object.getOwnPropertyNames(w).map(name => {
+            const d = Object.getOwnPropertyDescriptor(w, name);
+            return typeof d.value === 'function' && d.value.prototype && !d.value.__wcfWraps ? [name, d.value.prototype] : null;
+        }).filter(Boolean);
+        // playbackManager and the app's NativeShell with every method the script names on them (pm.<name>, shell.<name>,
+        // a method hooked by name, or each name of a list hooked in turn, written in place or kept in a var): a fix
+        // hooks only a method that is there, so one missing here would leave its wraps out of the list.
+        const quoted = list => (list.match(/'\w+'/g) || []).map(s => s.slice(1, -1));
+        const namedOn = obj => [...new Set([
+            ...[...SCRIPT.matchAll(new RegExp('\\b' + obj + '\\.([a-z]\\w*)', 'g'))].map(m => m[1]),
+            ...[...SCRIPT.matchAll(new RegExp('\\b(?:before|after|chain)Method\\(' + obj + ", '(\\w+)'", 'g'))].map(m => m[1]),
+            ...[...SCRIPT.matchAll(new RegExp('(\\[[^\\]]*\\]|\\b[A-Z_]+)\\.forEach\\(function \\(name\\) \\{\\s*(?:before|after|chain)Method\\(' + obj + ', name', 'g'))]
+                .flatMap(m => quoted(m[1][0] === '[' ? m[1] : (SCRIPT.match(new RegExp('var ' + m[1] + ' = (\\[[^\\]]*\\])')) || ['', ''])[1]))
+        ])];
+        const pmNames = namedOn('pm'), shellNames = namedOn('shell');
+        const methods = names => Object.fromEntries(names.map(n => [n, n === 'getPlayers' ? () => [] : () => {}]));
+        const page = async (ua, app, desktop) => {
+            const events = jellyfinEvents(), pm = fakePm(methods(pmNames.filter(n => !(n in fakePm())))), shell = methods(shellNames);
+            const { w } = await setup(all, { events, ua, app: app && pm, before: win => {
+                win.fetch = () => Promise.resolve({ ok: true, status: 200 });
+                if (app) {
+                    win.NativeShell = shell;
+                    // Chrome on Android's link speed, which bitrate-cap's hooks wait for
+                    win.NetworkInformation = class NetworkInformation { get downlinkMax() { return 100; } };
+                }
+                if (desktop) {
+                    win.jmpInfo = { settings: {} };
+                }
+            } });
+            events.on(pm, 'playbackstart', () => {}); // in a browser, how the script finds playbackManager
+            await wait(50);
+            // jellyfin-web's video player, registered, then starting an item: what the fixes step into on a player (its
+            // methods its class's, as jellyfin-web's players are: each fix's step goes on the player, not the class).
+            const playerClass = methods(['play', 'stop', 'currentTime', 'getDeviceProfile', 'getPlaybackRate', 'setPlaybackRate']);
+            const video = Object.assign(Object.create(playerClass), htmlVideoPlayer());
+            events.trigger({}, 'registered', [video]);
+            events.trigger(pm, 'playbackstart', [video]);
+            await wait(20);
+            return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell], ['player', video], ['playerClass', playerClass]])
+                .flatMap(([label, obj]) => wrapsOf(label, obj));
+        };
+        const pages = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
+        const twice = pages.flat().filter(([, wraps]) => wraps !== 1).map(([name, wraps]) => name + ':' + wraps);
+        check('wrapper guard: each function wrapped once', !twice.length, twice.join());
+        const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
+        const crowded = pages.flat().filter(([name, , links]) => hot.indexOf(name) >= 0 && links !== 1).map(([name, , links]) => name + ':' + links);
+        check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
+        const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
+        const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
+        const player = 'player.play:4,player.getDeviceProfile:1';
+        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
+        check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
+            'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
+        const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), desktop);
+    });
+    test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
         // first, the earlier fix then calling the later one's (audio-route's first draft did that to stale-player's).
         const names = [...SCRIPT.matchAll(/^ {4}(?:function (\w+)|var (\w+)\b)/gm)].map(m => m[1] || m[2]);
         const twice = names.filter((n, i) => names.indexOf(n) !== i);
         check('scope: no function or variable declared twice in the script\'s scope', names.length > 100 && !twice.length, twice.join());
+    });
+    test('set-up', async check => {
+        // This file follows the catalogue (Fixes.cs), whose order the server tests hold fixes.js and the settings page to:
+        // set-up, the reports, then a section per fix in that order, playing-favorite's (on the server, no section in
+        // fixes.js) included. Two fixes that landed the same day once put early-tracks' tests ahead of next-stop's.
+        const catalogue = [...fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Fixes.cs'), 'utf8').matchAll(/new FixInfo\("([^"]+)"/g)].map(m => m[1]);
+        const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
+        const expected = ['set-up', 'reports'].concat(catalogue.filter(id => groups.includes(id)));
+        check('tests: set-up, the reports, then each fix\'s blocks together, in the catalogue\'s order', catalogue.length > 40 && groups.join() === expected.join(), groups.join());
+        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, whose
+        // own list of fixes would otherwise fall behind as fixes are added.
+        const inInit = require('../../tools/live-start-init.js');
+        check('start-up check: tools/live-start-init.js turns on every fix in fixes.js, in its order', SCRIPT_FIXES.length > 40 && inInit.join() === SCRIPT_FIXES.join(), inInit.join());
+        // A fix whose installer throws is only logged by the script's start: the run would time the script without it.
+        const initErrors = logged => {
+            const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
+            w.console.info = () => {};
+            w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
+            w.eval(fs.readFileSync(path.join(__dirname, '../../tools/live-start-init.js'), 'utf8'));
+            logged.forEach(text => w.console.info(text));
+            w.__webClientFixes = { fixes: Object.fromEntries(inInit.map(id => [id, true])), startMs: 1 };
+            w.dispatchEvent(new w.Event('load'));
+            dom.window.close();
+            return errors.join(' | ');
+        };
+        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x']), clean = initErrors(['[Web Client Fixes] something else']);
+        check('start-up check: the set-up fails the run when a fix could not start, and not otherwise', /could not start: next-stop$/.test(threw) && clean === '', threw + ' / ' + clean);
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
@@ -409,14 +1074,14 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const later = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { later.push(JSON.parse(r.data)); return Promise.resolve(); } };
         await wait(2200);
-        check('report: sent once signed in', later.length === 1 && later[0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0].Detail));
+        check('report: sent once signed in', later.length === 1 && later[0].length === 1 && later[0][0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0][0].Detail));
     });
     test('reports', async check => {
         // A clock of our own, and the minute-long report timers held so the test can run them.
         const pm = buggyPm();
         const held = [];
         let offset = 0;
-        const { w, posts } = await setup(['stale-player'], {
+        const { w, posts } = await setup(['stale-player', 'wake-audio'], {
             before: win => {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
@@ -429,13 +1094,21 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             pm._loaded = false; // the leftover again
             await pm.play({ ids: ['x' + i] }); // each play settled before the next (one under way holds the clearing back)
         }
+        // Another fix stepping in that minute: in the same report.
+        const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
+        a.className = 'mediaPlayerAudio hide';
+        ctx.createMediaElementSource(a);
+        ctx.state = 'suspended';
+        a.dispatchEvent(new w.Event('play'));
         await wait(50);
-        check('count: the first step is reported at once, as 1', posts.length === 1 && posts[0].body.Count === 1, JSON.stringify(posts.map(p => p.body)));
-        check('count: the next steps that minute wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
+        const counts = () => posts.map(p => p.body.map(r => r.Fix + ':' + r.Count).join('+')).join();
+        check('count: the first step is reported at once, as 1', posts.length === 1 && counts() === 'stale-player:1', counts());
+        check('count: the next steps that minute, of every fix, wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
         offset = 61000;
         held[0].fn();
         await wait(50);
-        check('count: ...which carries both, with the latest detail', posts.length === 2 && posts[1].body.Count === 2 && /before play/.test(posts[1].body.Detail) && appliedCount(w, 'stale-player') === 3, JSON.stringify(posts.map(p => p.body)));
+        check('count: ...one request, which carries both fixes, each with its count and latest detail', counts() === 'stale-player:1,stale-player:2+wake-audio:1' && /before play/.test(posts[1].body[0].Detail) &&
+            /play \(was suspended\)/.test(posts[1].body[1].Detail) && appliedCount(w, 'stale-player') === 3, counts());
         check('count: nothing left to report: no further timer', held.length === 1);
     });
     test('reports', async check => {
@@ -459,7 +1132,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const sent = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
         looks.splice(0).forEach(f => f());
-        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].Fix === 'wake-audio' && sent[0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
+        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
     });
     function failingServer(fixes) {
         const pm = buggyPm(), held = [], sent = [];
@@ -475,7 +1148,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             }
         });
         t.step = async id => { pm._loaded = false; await pm.play({ ids: [id] }); await wait(50); };
-        t.applied = () => sent.filter(x => /Applied$/.test(x.url)).map(x => x.body.Count);
+        t.applied = () => reported(sent).map(r => r.Count);
         return t;
     }
     test('reports', async check => {
@@ -499,6 +1172,90 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         t.held.shift().fn();
         await wait(50);
         check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+    });
+    test('reports', async check => {
+        // The page hidden (another app, the screen off, a tab closing) while steps wait for their minute: sent then.
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        await t.step('a');
+        await t.step('b');
+        const waited = t.applied().join() === '1' && t.held.length === 1;
+        const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+        hide(true);
+        await wait(50);
+        check('report: the page hidden while a step waits for its minute: sent then', waited && t.applied().join() === '1,1', t.applied().join());
+        await t.step('c'); // still hidden: audio playing in the background, say
+        check('report: ...a step while hidden waits for its minute again', t.applied().join() === '1,1' && t.held.length === 2, t.applied().join() + ' ' + t.held.length);
+        hide(false);
+        await wait(50);
+        const shown = t.applied().join() === '1,1';
+        hide(true);
+        await wait(50);
+        check('report: ...and goes when the page is next hidden, not when it comes back', shown && t.applied().join() === '1,1,1', t.applied().join());
+    });
+    test('reports', async check => {
+        // The page hidden while a report is on its way, a step waiting behind it: that step goes as the report is
+        // answered, not a minute later (Android may have stopped the app by then).
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        let answer = null;
+        t.answer = () => new Promise(resolve => { answer = resolve; });
+        await t.step('a'); // sent at once, its answer held
+        await t.step('b'); // waits behind it
+        Object.defineProperty(w.document, 'hidden', { value: true, configurable: true });
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+        t.answer = () => Promise.resolve();
+        answer();
+        await wait(50);
+        check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+    });
+    test('reports', async check => {
+        // Hidden and back again before the report on its way is answered: what waits behind it keeps its minute.
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        let answer = null;
+        t.answer = () => new Promise(resolve => { answer = resolve; });
+        await t.step('a');
+        await t.step('b');
+        const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+        hide(true);
+        hide(false);
+        t.answer = () => Promise.resolve();
+        answer();
+        await wait(50);
+        check('report: hidden and shown again while a report is on its way: what waits behind it waits for its minute', t.applied().join() === '1' && t.held.length === 1, t.applied().join() + ' ' + t.held.length);
+    });
+    test('reports', async check => {
+        // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited
+        // goes a minute later, not straight after it.
+        const t = failingServer(['stale-player']);
+        let token = null;
+        const { w } = await t.ready;
+        w.ApiClient.accessToken = () => token;
+        await wait(300);
+        await t.step('a'); // on the sign-in page
+        t.offset = 60000;
+        await t.step('b');
+        t.offset = 300000;
+        token = 't'; // signed in five minutes later
+        await wait(2100); // the next look for the sign-in
+        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms > 59000 && t.held[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
+    });
+    test('reports', async check => {
+        // The clock set back after a report (a TV's clock put right): the next report waits a minute at most.
+        const t = failingServer(['stale-player']);
+        await t.ready;
+        await wait(300);
+        t.offset = 3 * 3600000;
+        await t.step('a');
+        t.offset = 0;
+        await t.step('b');
+        check('report: the clock set back three hours after a report: the next waits a minute, not three hours', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
     });
     test('reports', async check => {
         // Checking, the server out of reach (a network error): the check's result is sent again a minute later.
@@ -525,7 +1282,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('stale: leftover cleared before play, so it plays', pm.plays.length === 1 && pm.swallowed === 0);
         check('stale: counted', appliedCount(w, 'stale-player') === 1 && /before play \(Html Audio Player\)/.test(logDetail(w, 0)));
         await wait(50);
-        check('stale: reported to the server', posts.length === 1 && posts[0].url === 'http://srv/WebClientFixes/Applied' && posts[0].body.Fix === 'stale-player');
+        check('stale: reported to the server', posts.length === 1 && reported(posts).length === 1 && reported(posts)[0].Fix === 'stale-player');
         pm._loaded = false; // leftover again
         pm.play({ ids: ['b'] });
         await wait(50);
@@ -907,7 +1664,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         a.dispatchEvent(new w.Event('play')); // media events don't bubble: caught in the capture phase
         await wait(20);
         check('wake: woken when media plays', ctx.state === 'running' && ctx.resumes === 1);
-        check('wake: counted and reported', appliedCount(w, 'wake-audio') === 1 && /play \(was suspended\)/.test(logDetail(w, 0)) && posts.some(p => p.body.Fix === 'wake-audio'));
+        check('wake: counted and reported', appliedCount(w, 'wake-audio') === 1 && /play \(was suspended\)/.test(logDetail(w, 0)) && reported(posts).some(p => p.Fix === 'wake-audio'));
         ctx.sleep(); // Android takes it again while playing
         await wait(20);
         check('0.13 wake: put to sleep while playing: woken at once (its statechange, no polling)', ctx.state === 'running' && ctx.resumes === 2);
@@ -1394,7 +2151,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const s = await bitrateSetup(['bitrate-cap']);
         check('bitrate: 5G (100 Mbps), 40 Mbps measured: 28 Mbps, not Jellyfin\'s 8.75', s.detect(40e6) === 28e6 && appliedCount(s.w, 'bitrate-cap') === 1);
         await wait(30);
-        check('bitrate: reported, with the link speed', s.posts.length === 1 && s.posts[0].body.Fix === 'bitrate-cap' && /100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8\.75/.test(s.posts[0].body.Detail), JSON.stringify(s.posts.map(p => p.body)));
+        check('bitrate: reported, with the link speed', s.posts.length === 1 && reported(s.posts)[0].Fix === 'bitrate-cap' && /100 Mbps link: 28 Mbps, where Jellyfin's cap stops at 8\.75/.test(reported(s.posts)[0].Detail), JSON.stringify(s.posts.map(p => p.body)));
         s.link(2);
         check('bitrate: the link reported as 2 Mbps: capped at 1.4, not 0.175', s.detect(40e6) === 1400000 && appliedCount(s.w, 'bitrate-cap') === 2);
         s.link(100);
@@ -2098,216 +2855,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ cast-rejoin (jellyfin-android #459)
-    // jellyfin-web 12.z's Chromecast player (plugins/chromecastPlayer/plugin.js), cut down to what the two cast fixes
-    // touch: CastPlayer holds the session (initializeCastPlayer, sessionListener, onSessionConnected,
-    // sessionUpdateListener, launchApp, sendMessage), ChromecastPlayer is the player playbackManager knows (tryPair, seek,
-    // currentTime, getPlayerStateInternal), and initializeChromecast announces it with 'chromecastloaded' before adding
-    // its own handlers. chrome.cast is the Android app's bridge (assets/native/chrome.cast.js and ChromecastConnection;
-    // the default), whose initialize hands the session it is connected to to the session listener again, as a new
-    // Session object, and whose messages reach only the newest one; or, with opts.app false, Chrome's cast library, which
-    // hands nothing back. The receiver (jellyfin-chromecast) reports playbackstart as it starts playing (after a pause
-    // too) and answers Identify with playbackstop while it has something (IdentifyHandler). playbackManager
-    // (playbackmanager.js) as far as players go: trySetActivePlayer pairs, Disconnect is setDefaultPlayerActive (the
-    // Chromecast doesn't list EndSession). The playing bar (nowPlayingBar.js) shows what the active player plays from its
-    // statechange and playbackstart, and goes on its playbackstop, as Remote Control closes. opts.jellyfin: a Jellyfin
-    // without the bug (rejoin: a reconnect taken as the same connection; noReinit: no setting up again on playbackstart;
-    // pair 'rejoins' or 'asks': tryPair taking the session back, or asking for a Chromecast, while one is connected).
-    // world.noChoice: the device list (requestSession) closes without a Chromecast picked.
-    const CAST_NS = 'urn:x-cast:com.connectsdk';
-    const EPISODE = { Id: 'ep1', Name: 'Episode 1', Type: 'Episode', MediaType: 'Video' };
-    const castWorld = async (fixes, opts = {}) => {
-        const app = opts.app !== false, jf = opts.jellyfin || {};
-        const events = jellyfinEvents();
-        let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
-        const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
-        const receiver = {
-            item: null, position: 0,
-            // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
-            send(type, data) { const s = c.newest; setTimeout(() => s.listeners.forEach(fn => fn(CAST_NS, JSON.stringify({ type, data }))), 0); },
-            state() { return { ItemId: this.item.Id, NowPlayingItem: this.item, PlayState: { PositionTicks: this.position * 1e7, VolumeLevel: 50 } }; },
-            hear(m) {
-                if (m.command === 'Identify' && this.item) { this.send('playbackstop', this.state()); }
-                if (m.command === 'Seek') { this.position = m.options.position || 0; } // an unknown position arrives as null: 0:00
-            },
-            play(item) { this.item = item; this.send('playbackstart', this.state()); },
-            progress(seconds) { this.position = seconds; this.send('playbackprogress', this.state()); }
-        };
-        class Session {
-            constructor(id) {
-                Object.assign(this, { sessionId: id, status: 'connected', media: [], receiver: { friendlyName: 'Living Room TV' }, listeners: [], updates: [] });
-                c.sessions.push(this);
-                c.newest = this;
-            }
-            addMessageListener(ns, fn) { if (ns === CAST_NS) { this.listeners.push(fn); } }
-            addMediaListener() {}
-            addUpdateListener(fn) { this.updates.push(fn); }
-            sendMessage(ns, message, ok) { const m = JSON.parse(message); c.sent.push(m); receiver.hear(m); if (ok) { ok(); } }
-        }
-        const chromeCast = {
-            isAvailable: true,
-            SessionRequest: function (appId) { this.appId = appId; },
-            ApiConfig: function (sessionRequest, sessionListener, receiverListener) { Object.assign(this, { sessionRequest, sessionListener, receiverListener }); },
-            initialize(config, ok) {
-                c.initializes++;
-                setTimeout(() => {
-                    ok();
-                    config.receiverListener('available');
-                    // the app's SESSION_LISTENER, sent again while connected
-                    if (app && c.newest && c.newest.status === 'connected') { config.sessionListener(new Session(c.newest.sessionId)); }
-                }, 0);
-            },
-            requestSession(ok, err) {
-                c.requests++;
-                setTimeout(() => (c.noChoice ? err({ code: 'cancel' }) : ok(new Session('s' + (++sessionCount)))), 0);
-            }
-        };
-        const sendConnectionResult = isOk => {
-            const resolve = currentResolve, reject = currentReject;
-            currentResolve = currentReject = null;
-            if (isOk) {
-                if (resolve) { resolve(); }
-            } else if (reject) {
-                reject();
-            } else {
-                pm.removeActivePlayer('Google Cast');
-            }
-        };
-        class CastPlayer {
-            constructor() { Object.assign(this, { deviceState: 0, session: null, hasReceivers: false }); this.initializeCastPlayer(); }
-            initializeCastPlayer() {
-                const chrome = win.chrome;
-                if (!chrome || !chrome.cast || !chrome.cast.isAvailable) { return; }
-                Promise.resolve({ Configuration: { CastReceiverId: 'F007D354' } }).then(user => { // apiClient.getUser(userId)
-                    const config = new chrome.cast.ApiConfig(new chrome.cast.SessionRequest(user.Configuration.CastReceiverId), this.sessionListener.bind(this), this.receiverListener.bind(this));
-                    chrome.cast.initialize(config, () => { this.isInitialized = true; }, () => {});
-                });
-            }
-            sessionListener(e) { this.session = e; if (this.session) { this.onSessionConnected(e); } }
-            receiverListener(e) { this.hasReceivers = e === 'available'; }
-            messageListener(ns, message) { message = JSON.parse(message); if (message.type) { events.trigger(this, message.type, [message.data]); } }
-            sessionUpdateListener(isAlive) { if (!isAlive) { this.session = null; this.deviceState = 0; sendConnectionResult(false); } }
-            launchApp() { win.chrome.cast.requestSession(this.onRequestSessionSuccess.bind(this), this.onLaunchError.bind(this)); }
-            onRequestSessionSuccess(e) { this.onSessionConnected(e); }
-            onSessionConnected(session) {
-                const again = jf.rejoin && this.deviceState === 1 && this.connectedId === session.sessionId;
-                this.session = session;
-                this.deviceState = 1;
-                this.connectedId = session.sessionId;
-                session.addMessageListener(CAST_NS, this.messageListener.bind(this));
-                session.addMediaListener(() => {});
-                session.addUpdateListener(this.sessionUpdateListener.bind(this));
-                if (again) { return; }
-                events.trigger(this, 'connect');
-                this.sendMessage({ options: {}, command: 'Identify' });
-            }
-            onLaunchError() { this.deviceState = 3; sendConnectionResult(false); }
-            sendMessage(message) { return this.sendMessageInternal(Object.assign(message, { userId: 'u1', accessToken: 'token', serverAddress: 'http://srv' })); }
-            sendMessageInternal(message) { this.session.sendMessage(CAST_NS, JSON.stringify(message), () => {}, () => {}); return Promise.resolve(); }
-        }
-        class ChromecastPlayer {
-            constructor() { Object.assign(this, { name: 'Google Cast', id: 'chromecast', isLocalPlayer: false, lastPlayerData: {} }); }
-            tryPair() {
-                const castPlayer = this._castPlayer;
-                if (jf.pair === 'rejoins' && castPlayer.deviceState === 1) { return Promise.resolve(); }
-                if ((castPlayer.deviceState !== 1 || jf.pair === 'asks') && castPlayer.isInitialized) {
-                    return new Promise((resolve, reject) => { currentResolve = resolve; currentReject = reject; castPlayer.launchApp(); });
-                }
-                currentResolve = currentReject = null;
-                return Promise.reject(new Error('tryPair failed'));
-            }
-            getCurrentTargetInfo() {
-                const s = this._castPlayer.session;
-                return { name: 'Google Cast', id: 'Google Cast', playerName: 'Google Cast', isLocalPlayer: false, deviceName: s && s.receiver ? s.receiver.friendlyName : null, deviceType: 'cast',
-                    supportedCommands: ['VolumeUp', 'VolumeDown', 'Mute', 'Unmute', 'ToggleMute', 'SetVolume', 'SetAudioStreamIndex', 'SetSubtitleStreamIndex', 'DisplayContent', 'SetRepeatMode'] };
-            }
-            getPlayerStateInternal(data) {
-                const triggerStateChange = !!data && !this.lastPlayerData;
-                data = data || this.lastPlayerData;
-                this.lastPlayerData = data;
-                if (triggerStateChange) { events.trigger(this, 'statechange', [data]); }
-                return data;
-            }
-            seek(position) { this._castPlayer.sendMessage({ options: { position: parseInt(position, 10) / 10000000 }, command: 'Seek' }); }
-            currentTime() { return ((this.lastPlayerData || {}).PlayState || {}).PositionTicks / 10000; }
-        }
-        const player = new ChromecastPlayer();
-        const pm = fakePm({
-            _currentPlayer: null,
-            getCurrentPlayer() { return this._currentPlayer; },
-            setCurrent(p) { pairingId = null; this._currentPlayer = p; events.trigger(this, 'playerchange', [p]); },
-            setActivePlayer(p) {
-                if (p === 'localplayer') {
-                    if (!(this._currentPlayer && this._currentPlayer.isLocalPlayer)) { this.setCurrent(null); }
-                    return;
-                }
-                c.activations++;
-                this.setCurrent(p === 'Google Cast' ? player : p);
-            },
-            setDefaultPlayerActive() { this.setActivePlayer('localplayer'); },
-            removeActivePlayer(name) { if (this._currentPlayer && this._currentPlayer.name === name) { this.setDefaultPlayerActive(); } },
-            trySetActivePlayer(p, target) {
-                if (pairingId === target.id) { return; }
-                pairingId = target.id;
-                const promise = p.tryPair ? p.tryPair(target) : Promise.resolve();
-                events.trigger(this, 'pairing');
-                promise.then(() => { events.trigger(this, 'paired'); this.setCurrent(p); },
-                    () => { c.pairErrors++; events.trigger(this, 'pairerror'); if (pairingId === target.id) { pairingId = null; } });
-            }
-        });
-        const s = await setup(fixes, {
-            before: w => {
-                win = w;
-                Object.defineProperty(w.navigator, 'userAgent', { get: () => (app ? UA.webview : UA.chrome), configurable: true });
-                if (app) { w.NativeInterface = {}; }
-                w.Events = events;
-                w.chrome = { cast: chromeCast };
-                // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
-                if (opts.holdLooks) {
-                    const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
-                    w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
-                    w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
-                }
-            }
-        });
-        if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
-        events.on(pm, 'playerchange', (e, p) => { if (!p) { c.bar = null; } });
-        ['statechange', 'playbackstart'].forEach(type => events.on(player, type, (e, state) => {
-            if (pm.getCurrentPlayer() === player && state && state.NowPlayingItem) { c.bar = state.NowPlayingItem.Name; }
-        }));
-        events.on(player, 'playbackstop', () => { if (pm.getCurrentPlayer() === player) { c.bar = null; c.closed++; } });
-        events.on(player, 'timeupdate', () => { c.timeupdates++; });
-        // initializeChromecast, once the cast library has loaded and a user is signed in
-        player._castPlayer = new CastPlayer();
-        s.doc.dispatchEvent(new s.w.CustomEvent('chromecastloaded', { detail: { player } }));
-        events.on(player._castPlayer, 'connect', () => {
-            if (currentResolve) { sendConnectionResult(true); } else { pm.setActivePlayer('Google Cast', player.getCurrentTargetInfo()); }
-            player.lastPlayerData = null; // so that statechange fires
-        });
-        events.on(player._castPlayer, 'playbackstart', (e, data) => {
-            if (!jf.noReinit) { player._castPlayer.initializeCastPlayer(); }
-            events.trigger(player, 'playbackstart', [player.getPlayerStateInternal(data)]);
-        });
-        events.on(player._castPlayer, 'playbackstop', (e, data) => {
-            events.trigger(player, 'playbackstop', [player.getPlayerStateInternal(data)]);
-            const state = player.lastPlayerData.PlayState || {};
-            player.lastPlayerData = { PlayState: { VolumeLevel: state.VolumeLevel || 0.5, IsMuted: state.IsMuted || false } };
-        });
-        events.on(player._castPlayer, 'playbackprogress', (e, data) => { events.trigger(player, 'timeupdate', [player.getPlayerStateInternal(data)]); });
-        await wait(5);
-        return Object.assign(s, {
-            world: c, receiver, player, pm, cast: player._castPlayer,
-            pick: async () => { pm.trySetActivePlayer(player, player.getCurrentTargetInfo()); await wait(10); },
-            // picked, then the episode plays on the Chromecast (its PLAYING sets the cast player up again)
-            playing: async () => { await s.pick(); receiver.play(EPISODE); await wait(10); await settle(); },
-            disconnect: () => pm.setDefaultPlayerActive(), // disconnectFromPlayer, for a player without EndSession
-            // the cast stopped on the Chromecast: the session's update listeners hear it (the bridge's newest Session's)
-            endOnTv: () => { c.newest.status = 'stopped'; c.newest.updates.forEach(fn => fn(false)); },
-            identifies: () => c.sent.filter(m => m.command === 'Identify').length,
-            seeks: () => c.sent.filter(m => m.command === 'Seek').map(m => m.options.position),
-            count: fix => appliedCount(s.w, fix),
-            details: fix => appliedDetails(s.w, fix)
-        });
-    };
+    // On the Chromecast world (castWorld, in the shared helpers).
     test('cast-rejoin', async check => {
         const c = await castWorld(['cast-rejoin']);
         await c.pick();
@@ -2651,7 +3199,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('stop: Now Playing closed as it meant to', s.backs() === 1);
         check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /closed Now Playing/.test(logDetail(s.w, 0)));
         await wait(50);
-        check('stop: reported', s.posts.some(p => p.body.Fix === 'nowplaying-stop'));
+        check('stop: reported', reported(s.posts).some(p => p.Fix === 'nowplaying-stop'));
     });
     test('nowplaying-stop', async check => {
         const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
@@ -3039,125 +3587,50 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ home-empty (not reported)
-    // TanStack Query 5's query cache (5.91.2, jellyfin-web 12.4; 5.104.5 on master) as far as a cancelled fetch goes.
-    // Query.fetch: a query already fetching hands out the fetch's own promise (joined); otherwise it starts a fetch, whose
-    // request waits in `requests` until the test answers or fails it, and whose own promise, cancelled with revert, gives
-    // the answer the query had (none: the CancelledError). cancel(): the request aborted, the query put back as it was
-    // (fetchStatus idle), then the promise rejected (the retryer's reject and onCancel, at once). removeObserver: the last
-    // watcher going cancels the fetch with revert when the query function read its signal (opts.noSignal: only its
-    // retries stop), then the cache hears 'observerRemoved'. remove(q): a sign-out's removal, a silent cancel.
-    // opts.revertJoined: a TanStack that gives joined calls the reverted answer too (one that fixed the bug).
-    class CancelledError extends Error {
-        constructor(o) { super('CancelledError'); this.revert = o && o.revert; this.silent = o && o.silent; }
-    }
-    function cancelCache(now, opts = {}) {
-        const { queries, notify, cache } = queryCache(), requests = [];
-        const cancelled = e => e instanceof CancelledError;
-        const build = o => {
-            const hash = hashKey(o.queryKey);
-            let q = queries.get(hash);
-            if (!q) {
-                q = { queryKey: o.queryKey, queryHash: hash, observers: [], retryer: null, options: o,
-                    state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle' } };
-                q.getObserversCount = () => q.observers.length;
-                queries.set(hash, q);
-                notify({ type: 'added', query: q });
-            }
-            if (o.queryFn) { q.options = o; }
-            return q;
-        };
-        const fetch = q => {
-            if (q.state.fetchStatus !== 'idle' && q.retryer) {
-                return opts.revertJoined ? q.retryer.promise.catch(e => { if (cancelled(e) && e.revert && q.state.data !== undefined) { return q.state.data; } throw e; }) : q.retryer.promise;
-            }
-            const revertState = q.state;
-            q.state = Object.assign({}, q.state, { fetchStatus: 'fetching' });
-            const retryer = { done: false };
-            retryer.promise = new Promise((resolve, reject) => {
-                const req = { aborted: false, answer: resolve, fail: reject };
-                requests.push(req);
-                retryer.cancel = o => {
-                    if (retryer.done) { return; }
-                    retryer.done = true;
-                    req.aborted = true;
-                    q.state = Object.assign({}, revertState, { fetchStatus: 'idle' });
-                    reject(new CancelledError(o));
-                };
-            });
-            q.retryer = retryer;
-            return (async () => {
-                try {
-                    const data = await retryer.promise;
-                    q.state = { data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle' };
-                    return data;
-                } catch (e) {
-                    if (cancelled(e) && e.silent) { throw e; }
-                    if (cancelled(e) && e.revert) {
-                        if (q.state.data === undefined) { throw e; }
-                        return q.state.data;
-                    }
-                    q.state = Object.assign({}, q.state, { status: 'error', fetchStatus: 'idle' });
-                    throw e;
-                } finally {
-                    retryer.done = true;
-                    if (q.retryer === retryer) { q.retryer = null; }
-                }
-            })();
-        };
-        const stale = (q, staleTime = 60000) => q.state.data === undefined || now() - q.state.dataUpdatedAt >= staleTime;
-        const find = cache.find;
-        Object.assign(cache, { scans: 0, find(filters) { cache.scans++; return find(filters); } });
-        return {
-            requests,
-            getQueryCache: () => cache,
-            defaultQueryOptions: o => Object.assign({}, o, { queryHash: o.queryHash || hashKey(o.queryKey) }),
-            fetchQuery(o) { const q = build(o); return stale(q, o.staleTime) ? fetch(q) : Promise.resolve(q.state.data); },
-            async query(o) {
-                const q = build(o);
-                const data = stale(q, o.staleTime) ? await fetch(q) : q.state.data;
-                return o.select ? o.select(data) : data;
-            },
-            invalidateQueries: () => Promise.resolve(),
-            // useQuery's observer: mounting fetches a stale query (refetchOnMount), leaving takes it off the query.
-            observe(o) {
-                const q = build(o), ob = {};
-                q.observers.push(ob);
-                if (stale(q, o.staleTime)) { fetch(q).catch(() => {}); }
-                return () => {
-                    q.observers.splice(q.observers.indexOf(ob), 1);
-                    if (!q.observers.length && q.retryer && !opts.noSignal) { // noSignal: cancelRetry, the fetch goes on
-                        q.retryer.cancel({ revert: true });
-                    }
-                    notify({ type: 'observerRemoved', query: q, observer: ob });
-                };
-            },
-            remove(o) {
-                const q = build(o);
-                if (q.retryer) { q.retryer.cancel({ silent: true }); }
-                queries.delete(q.queryHash);
-                notify({ type: 'removed', query: q });
-            },
-            seed(o, data, ago) { const q = build(o); q.state = { data, dataUpdatedAt: now() - ago, status: 'success', fetchStatus: 'idle' }; }
-        };
-    }
+    // jellyfin-web's query cache (jellyfinQueries) as far as a cancelled fetch goes: a call joining a query's fetch gets
+    // the fetch's own promise, which, cancelled with revert as the last watcher goes (Query.removeObserver, when the
+    // query function read its signal; without, only its retries stop), rejects with the CancelledError, while the call
+    // that started the fetch gets the answer the query had; a sign-out's removal cancels it silently.
     // The phone back from a landscape video: the user views (['User', <id>, 'Views', ...]) answered 70 s ago and watched
     // by the fixed side menu, which fetches them again as home is rebuilt; home (loadSections) waits on them through
     // opts.via ('fetchQuery', 12.4, or 'query', master); the phone turns upright and the fixed menu goes (opts.swiped:
     // the swiped menu's list mounts at once, fetching too; by default it isn't mounted while closed). The page loads at
-    // 1000 s. load(): home's call, its outcome kept; turn(): the menu swapping; answer(i): the server answering request i.
+    // 1000 s. load(): home's call, its outcome kept; turn(): the menu swapping; requests: the server's, each held
+    // ({ aborted, answer, fail }) until answer(i) answers it; scans(): how often the cache was searched (find, findAll)
+    // rather than looked up by hash, by anyone: TanStack's own invalidate, cancel and remove search it too, and none of
+    // those run here unless a test makes them. opts.views: more of the views query's options; opts.noSignal: a query function
+    // that doesn't read its signal; opts.revertJoined: a TanStack that gives a joined call the answer the query went
+    // back to (one that fixed the bug).
     const USER = 'bbbb2222bbbb2222bbbb2222bbbb2222';
     const VIEWS = ['User', USER, 'Views', { userId: USER }];
     const views = () => ({ Items: [{ Id: 'movies', Name: 'Movies' }] });
     async function homeEmpty(fixes, opts = {}) {
         const clock = 1000000;
         const s = await setup(fixes, { react: true, before: win => { win.Date.now = () => clock; } });
-        const client = cancelCache(() => clock, opts);
+        const client = jellyfinQueries(s.w, { master: opts.via === 'query' }), cache = client.getQueryCache(), requests = [];
+        if (opts.revertJoined) {
+            const own = client.fetchQuery, { isCancelledError } = coreOf.get(client);
+            client.fetchQuery = function (o) {
+                return own.apply(this, arguments).catch(e => {
+                    const data = this.getQueryData(o.queryKey);
+                    if (isCancelledError(e) && e.revert && data !== undefined) { return data; }
+                    throw e;
+                });
+            };
+        }
         const original = { fetchQuery: client.fetchQuery, query: client.query };
-        const viewsOptions = (extra = {}) => Object.assign({ queryKey: VIEWS, queryFn: () => {} }, extra);
-        client.seed(viewsOptions(), { Items: [{ Id: 'old', Name: 'Old' }] }, opts.ago === undefined ? 70000 : opts.ago);
+        let scans = 0;
+        ['find', 'findAll'].forEach(name => { const own = cache[name]; cache[name] = function () { scans++; return own.apply(this, arguments); }; });
+        const request = context => new Promise((answer, fail) => {
+            const req = { aborted: false, answer, fail };
+            if (!opts.noSignal) { context.signal.addEventListener('abort', () => { req.aborted = true; }); }
+            requests.push(req);
+        });
+        const viewsOptions = (extra = {}) => Object.assign({ queryKey: VIEWS, queryFn: request }, opts.views, extra);
+        client.setQueryData(VIEWS, { Items: [{ Id: 'old', Name: 'Old' }] }, { updatedAt: clock - (opts.ago === undefined ? 70000 : opts.ago) });
         renderReact(s.w, client);
         await wait(20);
-        let menu = opts.noMenu ? null : client.observe(viewsOptions());
+        let menu = opts.noMenu ? null : mountQuery(client, viewsOptions());
         const outcome = { settled: false };
         const load = (extra = {}) => {
             const via = opts.via || 'fetchQuery';
@@ -3166,28 +3639,28 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         };
         const turn = () => {
             if (menu) { menu(); }
-            menu = opts.swiped ? client.observe(viewsOptions()) : null;
+            menu = opts.swiped ? mountQuery(client, viewsOptions()) : null;
         };
-        const answer = i => { client.requests[i].answer(views()); };
+        const answer = i => { requests[i].answer(views()); };
         const shown = () => (outcome.data && outcome.data.Items ? outcome.data.Items.map(v => v.Id).join() : outcome.data);
         const count = () => appliedCount(s.w, 'home-empty');
-        return Object.assign(s, { client, original, load, turn, answer, outcome, shown, count, viewsOptions, mount: () => { menu = client.observe(viewsOptions()); } });
+        return Object.assign(s, { client, original, requests, load, turn, answer, outcome, shown, count, scans: () => scans, mount: () => { menu = mountQuery(client, viewsOptions()); } });
     }
     const cancelledAt = o => !!o.error && o.error.message === 'CancelledError';
     test('home-empty', async check => {
         const h = await homeEmpty(['home-empty']);
-        check('0.17.2 home-empty: the query cache found, its events listened to, fetchQuery and query wrapped', h.w.__webClientFixes.found.queryClient === true &&
-            h.client.getQueryCache().listeners.length === 1 && h.client.fetchQuery !== h.original.fetchQuery && h.client.query !== h.original.query);
-        check('0.17.2 home-empty: the menu fetches the stale list as home comes back', h.client.requests.length === 1);
+        check('0.17.2 home-empty: the query cache found, its events listened to, fetchQuery wrapped (12.4\'s client has no query)', h.w.__webClientFixes.found.queryClient === true &&
+            h.client.getQueryCache().listeners.size === 1 && h.client.fetchQuery !== h.original.fetchQuery && h.client.query === undefined);
+        check('0.17.2 home-empty: the menu fetches the stale list as home comes back', h.requests.length === 1);
         h.load();
         h.turn();
         await wait(10);
-        check('0.17.2 home-empty: the menu going cancels the fetch home joined (request aborted): home\'s call made again, a new request', h.client.requests[0].aborted && h.client.requests.length === 2 && !h.outcome.settled);
+        check('0.17.2 home-empty: the menu going cancels the fetch home joined (request aborted): home\'s call made again, a new request', h.requests[0].aborted && h.requests.length === 2 && !h.outcome.settled);
         h.answer(1);
         await wait(10);
         check('0.17.2 home-empty: ...whose answer home gets', h.shown() === 'movies' && !h.outcome.error);
         check('0.17.2 home-empty: counted once, naming the query', h.count() === 1 && /^fetched User Views again/.test(appliedDetails(h.w, 'home-empty')[0]), appliedDetails(h.w, 'home-empty')[0]);
-        check('0.17.2 home-empty: the query looked up by its hash, not by a scan of the cache', h.client.getQueryCache().scans === 0);
+        check('0.17.2 home-empty: the query looked up by its hash, not by a scan of the cache', h.scans() === 0);
         check('0.17.2 home-empty: nothing reported as a check while simply on', !checks(h.posts).length);
     });
     test('home-empty', async check => {
@@ -3195,21 +3668,22 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         h.load();
         h.turn();
         await wait(10);
-        check('0.17.2 home-empty: off: home\'s call rejects with the CancelledError (the bug the fix is for), nothing fetched again', cancelledAt(h.outcome) && h.client.requests.length === 1);
-        check('0.17.2 home-empty: off: nothing wrapped or listened to', h.client.fetchQuery === h.original.fetchQuery && h.client.query === h.original.query && !h.client.getQueryCache().listeners.length);
+        check('0.17.2 home-empty: off: home\'s call rejects with the CancelledError (the bug the fix is for), nothing fetched again', cancelledAt(h.outcome) && h.requests.length === 1);
+        check('0.17.2 home-empty: off: nothing wrapped or listened to', h.client.fetchQuery === h.original.fetchQuery && h.client.query === h.original.query && !h.client.getQueryCache().listeners.size);
     });
     test('home-empty', async check => {
         const h = await homeEmpty(['home-empty'], { swiped: true });
         h.load();
         h.turn();
         await wait(10);
-        check('0.17.2 home-empty: the swiped menu mounting fetches at once: home\'s call made again joins its fetch (no third request)', h.client.requests.length === 2 && h.client.requests[0].aborted && !h.client.requests[1].aborted);
+        check('0.17.2 home-empty: the swiped menu mounting fetches at once: home\'s call made again joins its fetch (no third request)', h.requests.length === 2 && h.requests[0].aborted && !h.requests[1].aborted);
         h.answer(1);
         await wait(10);
         check('0.17.2 home-empty: ...and gets its answer, counted', h.shown() === 'movies' && h.count() === 1);
     });
     test('home-empty', async check => {
         const h = await homeEmpty(['home-empty'], { via: 'query' });
+        check('0.17.2 home-empty: master\'s client: fetchQuery and query both wrapped', h.client.fetchQuery !== h.original.fetchQuery && h.client.query !== h.original.query);
         h.load({ select: d => ({ Items: d.Items.concat([{ Id: 'selected' }]) }) });
         h.turn();
         await wait(10);
@@ -3231,39 +3705,39 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         h.mount();
         h.turn();
         await wait(10);
-        check('0.17.2 home-empty: a call that started the fetch gets the answer the query had: left alone, not counted', h.shown() === 'old' && h.client.requests.length === 1 && h.count() === 0);
+        check('0.17.2 home-empty: a call that started the fetch gets the answer the query had: left alone, not counted', h.shown() === 'old' && h.requests.length === 1 && h.count() === 0);
     });
     test('home-empty', async check => {
         const h = await homeEmpty(['home-empty']);
         h.load();
-        h.client.remove(h.viewsOptions());
+        h.client.removeQueries({ queryKey: VIEWS });
         await wait(10);
-        check('0.17.2 home-empty: a sign-out removing the query (silent cancel, watchers still there): the rejection is Jellyfin\'s', cancelledAt(h.outcome) && h.outcome.error.silent && h.client.requests.length === 1 && h.count() === 0);
+        check('0.17.2 home-empty: a sign-out removing the query (silent cancel, watchers still there): the rejection is Jellyfin\'s', cancelledAt(h.outcome) && h.outcome.error.silent && h.requests.length === 1 && h.count() === 0);
     });
     test('home-empty', async check => {
-        const h = await homeEmpty(['home-empty']);
+        const h = await homeEmpty(['home-empty'], { views: { retry: false } }); // (the failure at once, not after two retries)
         h.load();
-        h.client.requests[0].fail(new Error('Request failed with status code 500'));
+        h.requests[0].fail(new Error('Request failed with status code 500'));
         await wait(10);
-        check('0.17.2 home-empty: any other failure is Jellyfin\'s, not made again', h.outcome.error && h.outcome.error.message.includes('500') && h.client.requests.length === 1 && h.count() === 0);
+        check('0.17.2 home-empty: any other failure is Jellyfin\'s, not made again', h.outcome.error && h.outcome.error.message.includes('500') && h.requests.length === 1 && h.count() === 0);
     });
     test('home-empty', async check => {
         const h = await homeEmpty(['home-empty'], { ago: 10000 });
         h.load();
         await wait(10);
-        check('0.17.2 home-empty: a list under a minute old: answered from the cache, nothing fetched', h.shown() === 'old' && h.client.requests.length === 0);
+        check('0.17.2 home-empty: a list under a minute old: answered from the cache, nothing fetched', h.shown() === 'old' && h.requests.length === 0);
     });
     test('home-empty', async check => {
         const runs = await Promise.all([homeEmpty('f=&c=home-empty'), homeEmpty('f=&c=home-empty', { revertJoined: true }), homeEmpty('f=&w=home-empty'), homeEmpty('f=&c=home-empty', { noSignal: true })]);
         runs.forEach(h => { h.load(); h.turn(); });
         await wait(10);
-        runs.forEach(h => h.answer(h.client.requests.length - 1));
+        runs.forEach(h => h.answer(h.requests.length - 1));
         await wait(10);
         const [bugged, fixed, watched, unsignalled] = runs;
         check('0.17.2 home-empty: checking: the CancelledError reported as the bug, the call made again', checksOf(bugged) === 'home-empty:bug' && bugged.shown() === 'movies' && bugged.count() === 1, checksOf(bugged));
         check('0.17.2 home-empty: checking: a TanStack answering the joined call after the cancel: a clean pass, nothing made again', checksOf(fixed) === 'home-empty:clean' && fixed.shown() === 'old' && fixed.count() === 0, checksOf(fixed));
         check('0.17.2 home-empty: watching: the bug reported, and the call made again from then on', checksOf(watched) === 'home-empty:bug' && watched.shown() === 'movies' && watched.count() === 1, checksOf(watched));
-        check('0.17.2 home-empty: checking: a fetch that goes on when its last watcher goes (query function without the signal): not the situation, nothing reported', !checks(unsignalled.posts).length && unsignalled.shown() === 'movies' && unsignalled.client.requests.length === 1, checksOf(unsignalled));
+        check('0.17.2 home-empty: checking: a fetch that goes on when its last watcher goes (query function without the signal): not the situation, nothing reported', !checks(unsignalled.posts).length && unsignalled.shown() === 'movies' && unsignalled.requests.length === 1, checksOf(unsignalled));
     });
     test('home-empty', async check => {
         // With home-rows on too: both find the cache; home-rows still leaves fetchQuery and query to home-empty.
@@ -3273,7 +3747,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(10);
         h.answer(1);
         await wait(10);
-        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again, through one query cache listener for both', h.shown() === 'movies' && h.count() === 1 && h.client.getQueryCache().listeners.length === 1);
+        check('0.17.2 home-empty: with home-rows on too, home\'s call still made again, through one query cache listener for both', h.shown() === 'movies' && h.count() === 1 && h.client.getQueryCache().listeners.size === 1);
     });
 
     // ================================================================ pause-key (#8484)
@@ -3303,7 +3777,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(20);
         check('pause: the bare Pause key Jellyfin ignored is passed on, and pauses', s.pauses === 1 && appliedCount(s.w, 'pause-key') === 1);
         await wait(30);
-        check('pause: reported to the server', s.posts.length === 1 && s.posts[0].body.Fix === 'pause-key' && /keyCode 19/.test(s.posts[0].body.Detail));
+        check('pause: reported to the server', s.posts.length === 1 && reported(s.posts)[0].Fix === 'pause-key' && /keyCode 19/.test(reported(s.posts)[0].Detail));
         s.press(19, '');
         await wait(20);
         check('pause: every press, not only the first', s.pauses === 2 && appliedCount(s.w, 'pause-key') === 2);
@@ -3429,7 +3903,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await t.save();
         check('0.16 tv-header: Save on Auto: the TV layout stays legacy, so the header stays', t.lm.tv && t.lm.modern === false && t.count() === 1, JSON.stringify(t.lm));
         check('0.16 tv-header: ...put right before any listener saw the outer announcement', t.seen.join() === 'false,false', t.seen.join());
-        check('0.16 tv-header: ...Auto still saved, and reported to the server', t.w.localStorage.getItem('layout') === '' && t.posts.some(p => p.body.Fix === 'tv-header' && /Settings › Display/.test(p.body.Detail)), JSON.stringify(t.posts));
+        check('0.16 tv-header: ...Auto still saved, and reported to the server', t.w.localStorage.getItem('layout') === '' && reported(t.posts).some(p => p.Fix === 'tv-header' && /Settings › Display/.test(p.Detail)), JSON.stringify(t.posts));
         await t.save();
         check('0.16 tv-header: every Save, not only the first', t.lm.modern === false && t.count() === 2);
     });
@@ -3672,8 +4146,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             guideHooked(t.el) && Object.prototype.hasOwnProperty.call(t.el.scroller, 'getPos') && !Object.prototype.hasOwnProperty.call(t.el, 'toCenter') && t.proto.toCenter === t.jellyfinToCenter &&
             Object.keys(scrollerMethods).every(k => scrollerPrototype[k] === scrollerMethods[k] && !Object.prototype.hasOwnProperty.call(t.el.scroller, k)));
         await wait(20);
-        check('tv-guide-scroll: ...reported to the server (the first at once), with where it scrolled', t.posts.length === 1 && t.posts[0].body.Fix === 'tv-guide-scroll' &&
-            t.posts[0].body.Detail === 'centred the focused row (236-295 px) in the guide at 42 px, where Jellyfin would have scrolled to 0 px', JSON.stringify(t.posts.map(p => p.body)));
+        check('tv-guide-scroll: ...reported to the server (the first at once), with where it scrolled', t.posts.length === 1 && reported(t.posts)[0].Fix === 'tv-guide-scroll' &&
+            reported(t.posts)[0].Detail === 'centred the focused row (236-295 px) in the guide at 42 px, where Jellyfin would have scrolled to 0 px', JSON.stringify(t.posts.map(p => p.body)));
         const up = await t.press('up', 10);
         check('tv-guide-scroll: Up: centred too', up.length === 10 && up.every(v => v.inView && v.centred), t.list(up));
         t.focus(0, '.guide-channelHeaderCell');
@@ -3845,7 +4319,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         s.read(); s.read();
         check('subs: counted once per video', appliedCount(s.w, 'native-subtitles') === 1 && /Auto: Jellyfin's subtitle element \(Chrome 157\)/.test(logDetail(s.w, 0)));
         await wait(50);
-        check('subs: reported', s.posts.some(p => p.body.Fix === 'native-subtitles'));
+        check('subs: reported', reported(s.posts).some(p => p.Fix === 'native-subtitles'));
         check('subs: the stored setting is never changed', JSON.parse(s.w.localStorage[KEY]).subtitleStyling === 'Auto');
         player.remove();
         check('subs: player closed: Auto again', s.styling() === 'Auto');
@@ -4727,7 +5201,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const held = s.key('#txtNewPlaylistName', { repeat: true });
         check('queue-space: every press counted once (a held key\'s repeats typed too, not counted again)', s.toggles === 0 && !held.defaultPrevented && s.count() === 2, `${s.toggles} ${s.count()}`);
         await wait(30);
-        check('queue-space: reported to the server', s.posts.length === 1 && s.posts[0].body.Fix === 'queue-space' && s.posts[0].body.Count === 1, JSON.stringify(s.posts));
+        check('queue-space: reported to the server', s.posts.length === 1 && reported(s.posts)[0].Fix === 'queue-space' && reported(s.posts)[0].Count === 1, JSON.stringify(s.posts));
         check('queue-space: switched on, no copy sent and playbackManager not looked for', s.copies() === 0 && !s.w.__webClientFixes.found.playbackManager);
     });
     test('queue-space', async check => {
@@ -5241,7 +5715,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             }
         });
         if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
-        const client = fakeQueryClient(() => Date.now());
+        const client = jellyfinQueries(s.w);
         const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
         await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: the user loaded once
         renderReact(s.w, client);
@@ -5435,10 +5909,9 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     // subscribe(types, fn) keeps each type's handlers in order, sending <type>Start to the server for a type's first
     // (Sessions, ActivityLogEntry) and <type>Stop when its last goes; jellyfin-web's ApiClient.subscribe is that method
     // bound as the ApiClient is made (ServerConnections' apiclientcreated), before window.ApiClient is set, which
-    // happens after this script starts. The query cache (TanStack Query 5): a query tells the cache's listeners of each
-    // change ('added', 'observerAdded', 'observerRemoved', 'updated' with the action: 'fetch' as a fetch starts,
-    // 'success', manual for setQueryData, 'error', 'invalidate'); a watched query without data is fetched;
-    // invalidateQueries marks what its filters pick stale and fetches the watched ones, starting each as it is called.
+    // happens after this script starts. The query cache: jellyfin-web's (jellyfinQueries), the widgets' useQuery hooks
+    // mounting on it (mountQuery); fetches(key): how often a query's fetch was answered; writes(key): how often
+    // setQueryData wrote it (the cache's 'updated' events with a manual 'success').
     // The Devices widget (useLiveSessions): ['Sessions', { activeWithinSeconds: 960 }] fetched (the server's sessions
     // active within 960 s), then each Sessions message's sessions that filterSessions keeps merged in by DeviceId
     // (opts.fixed: a jellyfin-web taking the card list from them, cards in their order, as jellyfin-web #8893 would;
@@ -5452,67 +5925,6 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     const secondsAgo = s => new Date(Date.now() - s * 1000).toISOString().replace('Z', '4567Z');
     const liveSession = (id, device, o = {}) => Object.assign({ Id: id, DeviceId: device, DeviceName: device, Client: 'Jellyfin Web', UserId: o.user || 'u1', LastActivityDate: secondsAgo(o.ago || 2) },
         o.playing ? { NowPlayingItem: { Id: 'i' + id, Name: 'Movie ' + id } } : {});
-    function liveCache() {
-        const { queries, notify, cache } = queryCache(), invalidations = [];
-        const dispatch = (q, action) => {
-            const next = {
-                fetch: { fetchStatus: 'fetching' },
-                success: Object.assign({ data: action.data, dataUpdatedAt: Date.now(), status: 'success', isInvalidated: false }, action.manual ? {} : { fetchStatus: 'idle' }),
-                error: { status: 'error', fetchStatus: 'idle', error: action.error },
-                invalidate: { isInvalidated: true }
-            }[action.type];
-            q.state = Object.assign({}, q.state, next);
-            notify({ type: 'updated', query: q, action });
-        };
-        const build = key => {
-            const hash = hashKey(key);
-            let q = queries.get(hash);
-            if (!q) {
-                q = { queryKey: key, queryHash: hash, observers: [], fetches: 0, writes: 0, state: { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
-                q.getObserversCount = () => q.observers.length;
-                queries.set(hash, q);
-                notify({ type: 'added', query: q });
-            }
-            return q;
-        };
-        const fetch = q => {
-            if (q.state.fetchStatus === 'fetching') { return q.promise; }
-            q.fetches++;
-            dispatch(q, { type: 'fetch' });
-            q.promise = Promise.resolve().then(() => q.queryFn()).then(data => dispatch(q, { type: 'success', data }), error => dispatch(q, { type: 'error', error }));
-            return q.promise;
-        };
-        return {
-            invalidations,
-            getQueryCache: () => cache,
-            fetchQuery: () => Promise.resolve(), // (findQueryClient knows the client by it)
-            getQueryData: key => { const q = queries.get(hashKey(key)); return q && q.state.data; },
-            setQueryData(key, data) {
-                if (typeof data === 'function') { const q = queries.get(hashKey(key)); data = data(q && q.state.data); }
-                if (data === undefined) { return undefined; }
-                const q = build(key);
-                q.writes++;
-                dispatch(q, { type: 'success', data, manual: true });
-                return data;
-            },
-            invalidateQueries(filters = {}) {
-                invalidations.push(filters);
-                const picked = cache.findAll(filters);
-                picked.forEach(q => dispatch(q, { type: 'invalidate' }));
-                return Promise.all(picked.filter(q => q.observers.length && q.queryFn).map(fetch)).then(() => {});
-            },
-            // A useQuery mounting: its query watched, and fetched if it has no data. Returns the unmount.
-            observe(key, queryFn) {
-                const q = build(key), ob = {};
-                q.queryFn = queryFn;
-                q.observers.push(ob);
-                notify({ type: 'observerAdded', query: q, observer: ob });
-                if (q.state.data === undefined) { fetch(q); }
-                return () => { q.observers.splice(q.observers.indexOf(ob), 1); notify({ type: 'observerRemoved', query: q, observer: ob }); };
-            },
-            cached: key => queries.get(hashKey(key))
-        };
-    }
     function sdkApi() {
         const handlers = new Map(), sent = [], STARTS = ['Sessions', 'ActivityLogEntry'];
         class Api {
@@ -5552,7 +5964,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         if (!opts.sdkLater) { sdkLater(); }
         s.w.ApiClient = apiClient;
         if (opts.sdkLater) { sdkLater(); }
-        const client = liveCache();
+        const client = jellyfinQueries(s.w, { queries: opts.queries }), written = [], { hashKey } = coreOf.get(client), same = key => k => hashKey(k) === hashKey(key);
+        client.getQueryCache().subscribe(({ type, query, action }) => { if (type === 'updated' && action.type === 'success' && action.manual) { written.push(query.queryKey); } });
         renderReact(s.w, client);
         await wait(20);
         const copy = list => list.map(x => Object.assign({}, x));
@@ -5573,7 +5986,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         };
         const mounted = [];
         const mountDevices = () => {
-            mounted.push(client.observe(SESSIONS_KEY, () => Promise.resolve(copy(server.sessions.filter(x => Date.now() - Date.parse(x.LastActivityDate) < 960000)))));
+            mounted.push(mountQuery(client, { queryKey: SESSIONS_KEY, queryFn: () => Promise.resolve(copy(server.sessions.filter(x => Date.now() - Date.parse(x.LastActivityDate) < 960000))) }));
             mounted.push(socket.api.subscribe(['Sessions'], ({ Data }) => {
                 client.setQueryData(SESSIONS_KEY, opts.updater ? data => updateSessions(Data ?? [], data) : updateSessions(Data ?? [], client.getQueryData(SESSIONS_KEY)));
             }));
@@ -5582,7 +5995,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const ALERTS = ['ActivityLogEntries', { startIndex: 0, limit: 4, minDate: secondsAgo(604800), hasUserId: false }];
         const logEntries = withUser => () => (server.refuse ? Promise.reject({ response: { status: 403 } }) : Promise.resolve({ Items: copy(server.entries.filter(e => !!e.UserId === withUser)) }));
         const mountActivity = () => {
-            mounted.push(client.observe(ACTIVITY, logEntries(true)), client.observe(ALERTS, logEntries(false)));
+            mounted.push(mountQuery(client, { queryKey: ACTIVITY, queryFn: logEntries(true) }), mountQuery(client, { queryKey: ALERTS, queryFn: logEntries(false) }));
             if (opts.fixedActivity) { mounted.push(socket.api.subscribe(['ActivityLogEntry'], () => client.invalidateQueries({ queryKey: ['ActivityLogEntries'] }))); }
         };
         if (opts.mount !== false) {
@@ -5602,6 +6015,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const ours = () => client.invalidations.filter(f => f.predicate).length; // the fix's own refetches
         return Object.assign(s, {
             server, socket, original, client, apiClient, mountDevices, mountActivity, push, end, newEntry, leave, cards, ours, ACTIVITY, ALERTS,
+            fetches: key => client.fetched.filter(same(key)).length, writes: key => written.filter(same(key)).length,
             activity: () => shown(ACTIVITY), alerts: () => shown(ALERTS), count: () => appliedCount(s.w, 'dashboard-live'), details: () => appliedDetails(s.w, 'dashboard-live')
         });
     }
@@ -5660,7 +6074,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(20);
         check('dashboard-live check: 12.4 keeping an ended session\'s card is the bug (and repaired)', checksOf(buggy) === 'dashboard-live:bug' && buggy.cards() === 's1,s3' && buggy.count() === 1, checksOf(buggy) + ' ' + buggy.cards());
         check('dashboard-live check: jellyfin-web taking it off itself is a clean pass, nothing done', checksOf(fixed) === 'dashboard-live:clean' && fixed.cards() === 's1,s3' && fixed.count() === 0, checksOf(fixed) + ' ' + fixed.cards());
-        check('dashboard-live check: ...jellyfin-web\'s handler run again dry wrote nothing: the list written once a message', fixed.client.cached(SESSIONS_KEY).writes === 2, fixed.client.cached(SESSIONS_KEY).writes);
+        check('dashboard-live check: ...jellyfin-web\'s handler run again dry wrote nothing: the list written once a message', fixed.writes(SESSIONS_KEY) === 2, fixed.writes(SESSIONS_KEY));
     });
     test('dashboard-live', async check => {
         // Another Sessions handler given to the SDK's Api ahead of the widget's (wrapped too): it writes no Devices list,
@@ -5693,8 +6107,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         d.newEntry();
         d.newEntry(false);
         await wait(ACTIVITY_JUDGED);
-        const q = d.client.cached(d.ACTIVITY);
-        check('dashboard-live: ...a second on, the Activity and Alerts lists fetched again, once, those queries only', d.activity() === '4,3,1' && d.alerts() === '5,2' && q.fetches === 2 && d.ours() === 1 && d.count() === 1, `${d.activity()} ${d.alerts()} ${q.fetches} ${d.ours()}`);
+        check('dashboard-live: ...a second on, the Activity and Alerts lists fetched again, once, those queries only', d.activity() === '4,3,1' && d.alerts() === '5,2' && d.fetches(d.ACTIVITY) === 2 && d.ours() === 1 && d.count() === 1, `${d.activity()} ${d.alerts()} ${d.fetches(d.ACTIVITY)} ${d.ours()}`);
         check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Activity: fetched again after a new entry', d.details().join());
         d.leave();
         await wait(20);
@@ -5713,17 +6126,20 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('dashboard-live', async check => {
         // Checking: the page shown again within the second after a new entry, when TanStack fetches the lists shown
-        // again whatever the message (refetchOnWindowFocus): nothing judged (code review). And the fix's own fetch made
-        // through the client's own invalidateQueries, which the other fixes' hooks of it (home-rows' here) don't hear.
-        const [shown, own] = await Promise.all([dashboardHome('f=&c=dashboard-live'), dashboardHome('f=home-rows&c=dashboard-live')]);
+        // again whatever the message (refetchOnWindowFocus, the lists stale by then: staleTime 0 here; the event
+        // bubbles to window, where TanStack's focusManager hears it): nothing judged (code review). And the fix's own
+        // fetch made through the client's own invalidateQueries, which the other fixes' hooks of it (home-rows' here)
+        // don't hear.
+        const [shown, own] = await Promise.all([dashboardHome('f=&c=dashboard-live', { queries: { staleTime: 0 } }), dashboardHome('f=home-rows&c=dashboard-live')]);
+        const before = shown.fetches(shown.ACTIVITY);
         shown.newEntry();
-        shown.w.document.dispatchEvent(new shown.w.Event('visibilitychange'));
+        shown.w.document.dispatchEvent(new shown.w.Event('visibilitychange', { bubbles: true }));
         const hooked = own.client.invalidateQueries;
         let heard = 0;
         own.client.invalidateQueries = function () { heard++; return hooked.apply(this, arguments); };
         own.newEntry();
         await wait(ACTIVITY_JUDGED);
-        check('dashboard-live check: the page shown again within the second: nothing judged, nothing fetched', !checks(shown.posts).length && shown.ours() === 0, checksOf(shown));
+        check('dashboard-live check: the page shown again within the second: TanStack fetches the list itself, nothing judged, the fix fetches nothing', shown.fetches(shown.ACTIVITY) === before + 1 && !checks(shown.posts).length && shown.ours() === 0, `${before} ${shown.fetches(shown.ACTIVITY)} ${checksOf(shown)}`);
         check('dashboard-live check: its own fetch through the client\'s own invalidateQueries, which other fixes don\'t hear', checksOf(own) === 'dashboard-live:bug' && own.ours() === 1 && heard === 0, `${checks(own.posts)} ${own.ours()} ${heard}`);
     });
     test('dashboard-live', async check => {
@@ -5737,13 +6153,15 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('dashboard-live', async check => {
         // The Activity page (its own list, paged) and a user the server doesn't give the activity log to: no messages.
-        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/dashboard/activity' }), dashboardHome(['dashboard-live'], { mount: false })]);
+        // The refusal not retried, so both lists have failed by the time the script looks.
+        const runs = await Promise.all([dashboardHome(['dashboard-live'], { hash: '#/dashboard/activity' }), dashboardHome(['dashboard-live'], { mount: false, queries: { retry: false } })]);
         const [page, refused] = runs;
         refused.server.refuse = true;
         refused.mountActivity();
         await wait(50);
+        const failed = [refused.ACTIVITY, refused.ALERTS].map(key => refused.client.getQueryState(key).status).join();
         check('dashboard-live: the Activity page\'s list: no activity messages asked for', !page.socket.sent.includes('ActivityLogEntryStart'), page.socket.sent.join());
-        check('dashboard-live: the activity log refused (not an admin): no activity messages asked for', !refused.socket.sent.length, refused.socket.sent.join());
+        check('dashboard-live: the activity log refused (not an admin): both lists failed, no activity messages asked for', failed === 'error,error' && !refused.socket.sent.length, failed + ' ' + refused.socket.sent.join());
         page.newEntry();
         await wait(ACTIVITY_JUDGED);
         check('dashboard-live: ...nor anything fetched', page.ours() === 0 && page.count() === 0);
@@ -5792,110 +6210,19 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ home-rows (#8498, #8543)
-    // jellyfin-web 12.x's query cache (TanStack Query 5's query-core) as far as the home rows go. A query keeps its
-    // options as last fetched or watched (the client's defaults, jellyfin-web's staleTime of a minute, under its own)
-    // and tells the cache's listeners of each change: 'added' as it is built, then 'updated' with the action ('fetch'
-    // once its options are set, 'success', 'error', 'invalidate', 'setState'). fetchQuery, and query (5.104, jellyfin-web
-    // master, which doesn't go through fetchQuery; with select, what select makes of the data), fetch a query with no
-    // data, marked stale or older than its staleTime ('static': never stale; none set: 0, stale at once), else answer
-    // from the cache. Filters
-    // (findAll, find, invalidateQueries) match a key prefix, or with exact the whole key, then a predicate; find takes
-    // the whole key unless told otherwise. invalidateQueries marks what its filters pick stale (Query.invalidate) and
-    // refetches those a mounted useQuery watches. hydrate(saved): the persister's restore (persistQueryClientRestore):
-    // a query not cached is built with the saved state, idle; a cached one takes the saved state if it is newer
-    // (setState), keeping its fetchStatus. observe(options): useQuery's observer, which builds its query at once (while
-    // the cache is being restored too) and, mounted, fetches it if it is stale. clear(): every query removed (signing
-    // out, a language change). fetched: the rows fetched, by name; invalidations: what invalidateQueries was called
-    // with. queryDefaults: the client's default query options, jellyfin-web's unless given.
-    function rowsCache(now, queryDefaults) {
-        const { queries, notify, cache } = queryCache(), fetched = [], invalidations = [];
-        const defaults = { queries: queryDefaults || { staleTime: 60000, gcTime: 86400000 } };
-        const dispatch = (q, action) => {
-            const next = {
-                fetch: { fetchStatus: 'fetching' },
-                success: { data: action.data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle', isInvalidated: false },
-                error: { status: 'error', fetchStatus: 'idle', isInvalidated: true },
-                invalidate: { isInvalidated: true },
-                setState: action.state
-            }[action.type];
-            q.state = Object.assign({}, q.state, next);
-            notify({ type: 'updated', query: q, action });
-        };
-        const defaulted = o => Object.assign({}, defaults.queries, o, { queryHash: hashKey(o.queryKey) });
-        const build = (o, state) => {
-            const hash = hashKey(o.queryKey);
-            let q = queries.get(hash);
-            if (!q) {
-                q = { queryKey: o.queryKey, queryHash: hash, options: defaulted(o), observers: [], promise: null,
-                    state: state || { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
-                q.invalidate = () => { if (!q.state.isInvalidated) { dispatch(q, { type: 'invalidate' }); } };
-                q.setState = st => dispatch(q, { type: 'setState', state: st });
-                queries.set(hash, q);
-                notify({ type: 'added', query: q });
-            }
-            return q;
-        };
-        const stale = (q, staleTime = 0) => q.state.data === undefined || (staleTime !== 'static' && (q.state.isInvalidated || now() - q.state.dataUpdatedAt >= staleTime));
-        const fetch = (q, o) => {
-            if (o) { q.options = defaulted(o); }
-            if (q.state.fetchStatus === 'fetching') { return q.promise; }
-            dispatch(q, { type: 'fetch' });
-            q.promise = Promise.resolve(q.options.queryFn()).then(data => {
-                fetched.push(q.queryKey[2]);
-                dispatch(q, { type: 'success', data });
-                return data;
-            }, error => { dispatch(q, { type: 'error', error }); throw error; });
-            return q.promise;
-        };
-        const load = o => { const d = defaulted(o), q = build(d); return stale(q, d.staleTime) ? fetch(q, o) : Promise.resolve(q.state.data); };
-        return {
-            fetched, invalidations,
-            getQueryCache: () => cache,
-            getDefaultOptions: () => defaults,
-            fetchQuery: load,
-            async query(o) {
-                const data = await load(o);
-                return o.select ? o.select(data) : data;
-            },
-            invalidateQueries(filters = {}) {
-                invalidations.push(filters);
-                const picked = cache.findAll(filters);
-                picked.forEach(q => q.invalidate());
-                return Promise.all(picked.filter(q => q.observers.some(ob => ob.mounted)).map(q => fetch(q).catch(() => {}))).then(() => {});
-            },
-            clear() {
-                [...queries.values()].forEach(q => { queries.delete(q.queryHash); notify({ type: 'removed', query: q }); });
-            },
-            observe(o) {
-                const q = build(o);
-                q.options = defaulted(o);
-                const ob = { mounted: false, mount() { ob.mounted = true; return stale(q, q.options.staleTime) ? fetch(q) : Promise.resolve(q.state.data); } };
-                q.observers.push(ob);
-                return ob;
-            },
-            hydrate(saved) {
-                saved.forEach(d => {
-                    const q = queries.get(hashKey(d.queryKey));
-                    if (!q) {
-                        build({ queryKey: d.queryKey }, Object.assign({}, d.state, { fetchStatus: 'idle' }));
-                    } else if (d.state.dataUpdatedAt > q.state.dataUpdatedAt) {
-                        const st = Object.assign({}, d.state);
-                        delete st.fetchStatus;
-                        q.setState(st);
-                    }
-                });
-            }
-        };
-    }
+    // jellyfin-web's query cache (jellyfinQueries), where master's query doesn't go through fetchQuery, and the
+    // persister's restore gives a query already cached the saved state only if it is newer (setState).
     // The home screen's rows through that cache: Continue Watching fetched, the episode finished (the server's answer
     // changes), Jellyfin's UserDataChanged handler marks only ['User', id, 'Items'] stale, then the home screen
     // refreshes within the minute. The page loads (this script starts) at 1000 s. opts.via: how the row is loaded,
     // 'fetchQuery' (12.4), 'query' (master) or 'useQuery' (a useQuery mounting, as useResumeItems would). opts.saved:
     // Continue Watching's items as saved before the page loaded (opts.savedAgo before it, 20 s by default; savedState:
     // more of the saved state), which the persister restores after React's first render (an effect, then IndexedDB),
-    // or before it with restoreFirst. opts.observedFirst: a useQuery built while the cache was being restored;
-    // opts.loadFirst: the row's load begun before the restore, its answer held until release(). opts.resume: what the
-    // server has in Continue Watching (e1 being watched, by default). opts.defaults: the client's default query options.
+    // or before it with restoreFirst (hydrate(saved): the persister restoring those). opts.observedFirst: a useQuery built
+    // while the cache was being restored; opts.loadFirst: the row's load begun before the restore, its answer held until
+    // release(). opts.resume: what the server has in Continue Watching (e1 being watched, by default). opts.queries: more
+    // of the client's default query options; opts.queryOnly: a client without fetchQuery (only query, which master's
+    // TanStack keeps).
     // userData(list): a UserDataChanged message for u1 as the server sends it, to the handlers subscribed through
     // apiClient.subscribe (this script's, once it found the query cache) and jellyfin-web's QueryClientEventHandler,
     // which marks ['User', id, 'Items'] stale (and `also` more, in a Jellyfin that fixed the bug); that one subscribes as
@@ -5914,25 +6241,28 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
                 win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
             }
         });
-        const client = rowsCache(() => clock, opts.defaults);
+        const client = jellyfinQueries(s.w, { master: opts.via === 'query' || opts.queryOnly, queries: opts.queries }), core = coreOf.get(client);
         const original = { fetchQuery: client.fetchQuery, query: client.query, invalidateQueries: client.invalidateQueries };
-        if (opts.queryOnly) { delete client.fetchQuery; }
+        if (opts.queryOnly) { client.fetchQuery = undefined; }
         const via = opts.via || (client.fetchQuery ? 'fetchQuery' : 'query');
         const resumeOptions = (extra = {}) => Object.assign({ queryKey: RESUME, queryFn: () => Promise.resolve({ Items: server.resume.slice() }) }, extra);
         const saved = opts.saved && [{ queryKey: RESUME, state: Object.assign({ data: { Items: opts.saved }, dataUpdatedAt: clock - (opts.savedAgo || 20000), status: 'success', isInvalidated: false }, opts.savedState) }];
-        let observer = opts.observedFirst ? client.observe(resumeOptions()) : null, release = null;
+        const hydrate = list => restoreQueries(client, list);
+        let observer = opts.observedFirst ? new core.QueryObserver(client, resumeOptions()) : null, release = null;
         const first = opts.loadFirst ? client[via](resumeOptions({ queryFn: () => new Promise(r => { release = () => r({ Items: server.resume.slice() }); }) })) : null;
-        if (saved && opts.restoreFirst) { client.hydrate(saved); }
+        if (saved && opts.restoreFirst) { hydrate(saved); }
         if (opts.renderLater) { await wait(50); }
         renderReact(s.w, client);
         await wait(20);
-        if (saved && !opts.restoreFirst) { client.hydrate(saved); }
-        // What the row shows once loaded (a useQuery: mounting, the one built early first).
+        if (saved && !opts.restoreFirst) { hydrate(saved); }
+        // What the row shows once loaded (a useQuery: mounting, the one built early first, and its fetch if any).
         const row = async extra => {
             if (via === 'useQuery') {
-                const ob = observer || client.observe(resumeOptions(extra));
+                const ob = observer || new core.QueryObserver(client, resumeOptions(extra));
                 observer = null;
-                return rowIds(await ob.mount());
+                ob.subscribe(() => {});
+                const q = ob.getCurrentQuery();
+                return rowIds(q.state.fetchStatus === 'fetching' ? await q.promise : q.state.data);
             }
             return rowIds(await client[via](resumeOptions(extra)));
         };
@@ -5943,7 +6273,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         };
         const resumeQuery = () => client.getQueryCache().find({ queryKey: RESUME });
         return Object.assign(s, {
-            client, original, server, row, userData, handlers, first, resumeQuery, release: () => release(),
+            client, original, server, row, userData, handlers, first, resumeQuery, hydrate, release: () => release(),
             tick: ms => { clock += ms; }, statusChanged: () => client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] })
         });
     }
@@ -5964,7 +6294,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('home-rows', async check => {
         const h = await homeRows(['home-rows']);
-        check('0.15 home-rows: the query cache is found from the React root once React renders, and its events listened to', h.w.__webClientFixes.found.queryClient === true && h.client.getQueryCache().listeners.length === 1);
+        check('0.15 home-rows: the query cache is found from the React root once React renders, and its events listened to', h.w.__webClientFixes.found.queryClient === true && h.client.getQueryCache().listeners.size === 1);
         check('0.15 home-rows: ...fetchQuery and query left as Jellyfin has them, only invalidateQueries wrapped', h.client.fetchQuery === h.original.fetchQuery && h.client.query === h.original.query && h.client.invalidateQueries !== h.original.invalidateQueries);
         check('0.15 home-rows: first load fetched', await h.row() === 'e1' && h.client.fetched.length === 1);
         h.server.resume = []; // the episode was finished
@@ -5988,7 +6318,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const other = { queryKey: ['User', 'u1', 'Items', 'x'], queryFn: () => Promise.resolve({ Items: [] }) };
         await h.client.fetchQuery(other);
         await h.client.fetchQuery(other);
-        check('0.15 home-rows: other queries keep Jellyfin\'s cache', h.client.fetched.filter(k => k === 'Items').length === 1);
+        check('0.15 home-rows: other queries keep Jellyfin\'s cache', h.client.fetched.filter(k => k[2] === 'Items').length === 1);
         h.server.resume = watchingE1();
         await h.statusChanged();
         h.tick(70000); // past the minute: Jellyfin would have fetched it anyway
@@ -6015,7 +6345,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         h.server.resume = [];
         h.tick(5000);
         check('0.15 home-rows: off: the saved answer is shown after a reload (the bug the fix is for)', await h.row() === 'e1' && h.client.fetched.length === 0);
-        check('0.15 home-rows: off: the query cache isn\'t listened to, nothing wrapped', h.client.getQueryCache().listeners.length === 0 && h.client.invalidateQueries === h.original.invalidateQueries);
+        check('0.15 home-rows: off: the query cache isn\'t listened to, nothing wrapped', h.client.getQueryCache().listeners.size === 0 && h.client.invalidateQueries === h.original.invalidateQueries);
     });
     test('home-rows', async check => {
         // The persister restored the cache before React rendered into #reactRoot (where the cache is found from).
@@ -6032,7 +6362,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         h.server.resume = [];
         await h.statusChanged();
         h.tick(10000);
-        check('0.15 home-rows: off: Jellyfin\'s cache shows the finished episode (the bug the fix is for)', await h.row() === 'e1' && h.client.getQueryCache().listeners.length === 0);
+        check('0.15 home-rows: off: Jellyfin\'s cache shows the finished episode (the bug the fix is for)', await h.row() === 'e1' && h.client.getQueryCache().listeners.size === 0);
     });
     test('home-rows', async check => {
         // Every saved home row (Recently Added once per library, another user's too) is marked stale as it is restored;
@@ -6041,7 +6371,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         const at = 980000, answer = queryKey => ({ queryKey, state: { data: { Items: [{ Id: 'x' }] }, dataUpdatedAt: at, status: 'success', isInvalidated: false } });
         const rows = [RESUME, ['User', 'u1', 'NextUp', { limit: 24 }], ['User', 'u1', 'LatestMedia', { parentId: 'films' }], ['User', 'u1', 'LatestMedia', { parentId: 'shows' }], ['User', 'u2', 'ResumeItems', { limit: 12 }]];
         const others = [['User', 'u1', 'Items', 'x'], ['User', 'u1', 'Views'], ['SystemInfo']];
-        h.client.hydrate(rows.concat(others).map(answer));
+        h.hydrate(rows.concat(others).map(answer));
         const stale = queryKey => h.client.getQueryCache().find({ queryKey }).state.isInvalidated;
         check('0.15 home-rows: every restored home row marked stale', rows.every(stale) && !h.client.fetched.length);
         check('0.15 home-rows: ...and nothing else', !others.some(stale));
@@ -6240,7 +6570,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     test('home-rows', async check => {
         // TanStack Query's next major drops fetchQuery: a client with query only is still found and hooked.
         const h = await homeRows(['home-rows'], { queryOnly: true });
-        check('home-rows: a client without fetchQuery: found, its events listened to', h.client.fetchQuery === undefined && h.client.getQueryCache().listeners.length === 1);
+        check('home-rows: a client without fetchQuery: found, its events listened to', h.client.fetchQuery === undefined && h.client.getQueryCache().listeners.size === 1);
         await h.row();
         h.server.resume = [];
         await h.statusChanged();
@@ -6291,8 +6621,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     test('home-rows', async check => {
         // A Jellyfin whose client sets no staleTime: TanStack Query counts every answer stale at once, so the rows are
         // fetched anew on every load (bug review: taken for a minute's).
-        const noStaleTime = { gcTime: 86400000 };
-        const runs = await Promise.all([homeRows('f=&c=home-rows', { defaults: noStaleTime }), homeRows(['home-rows'], { defaults: noStaleTime })]);
+        const noStaleTime = { staleTime: undefined };
+        const runs = await Promise.all([homeRows('f=&c=home-rows', { queries: noStaleTime }), homeRows(['home-rows'], { queries: noStaleTime })]);
         const [checked, on] = runs;
         await checked.row();
         checked.userData(finished);
@@ -6384,284 +6714,25 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await wait(20);
         check('0.15 shuffle watch: ...while Shuffle\'s call still is (and the fix is back on)', checks(posts).join() === 'shuffle-order:bug' && modeOf(w, 'shuffle-order') === 'fix', checks(posts).join());
     });
+    test('shuffle-order', async check => {
+        // Two fixes in one playbackManager method run in turn, the one hooked last first, as stacked wrappers would: in
+        // the Android app, a Shuffle's play goes through shuffle-order (hooked after stale-player), whose shuffled queue
+        // then goes through stale-player, which clears the leftover before it plays.
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player', 'shuffle-order'], { app: pm });
+        await wait(300);
+        pm.play(filteredShuffle(viewItems(3)));
+        const order = w.__webClientFixes.log.map(e => e.fix).join();
+        check('shuffle with stale-player: the fix hooked last steps in first (the queue shuffled, then the leftover cleared before it plays)',
+            order === 'shuffle-order,stale-player' && pm.plays.length === 1 && pm.plays[0].items.length === 3 && !pm.swallowed, order);
+    });
 
-    // ================================================================ library-flash (#8489), random-sort (#8892)
-    // jellyfin-web 12.x's query cache (TanStack Query 5's query-core) as the modern library page uses it.
-    // defaultQueryOptions makes a new options object (the client's defaults under the query's own, with its hash, marked
-    // made), or hands back one made already. QueryCache.build(client, options, state) finds the query by its hash or
-    // makes it (with state: hydrate's saved state), telling the cache's listeners 'added'; remove(query) cancels its fetch
-    // and tells 'removed'. A query's observers come with 'observerAdded' and go with 'observerRemoved'; the last leaving
-    // while it fetches cancels the fetch (the query function took the abort signal), the query going back to its state
-    // from before. A query is stale with no data, or marked stale or older than its staleTime, unless that is 'static' (a
-    // function: called with the query). setData puts an answer in (setQueryData: now, valid). invalidateQueries marks
-    // what its filters pick stale and fetches again those an enabled observer watches, unless an observer's staleTime is
-    // 'static' (isStatic). hydrate(saved): the persister's restore, building each query not cached with its saved state.
-    // observe(render): useQuery's observer, made once: at each render optimistic(observer, options) makes the options and
-    // asks it for the result to show (getOptimisticResult, which builds that render's query and keeps what it shows:
-    // getCurrentResult); in the effect after it, setOptions makes the options, builds the query, moves onto it if it is
-    // another (getCurrentQuery: the one it is on; observerRemoved from the one before, observerAdded; the first:
-    // mounting) and fetches it there if stale and enabled; each change of its query renders again (render). shape
-    // 'other': a cache whose methods the script doesn't know (build, defaultQueryOptions and the observer's
-    // getOptimisticResult and getCurrentQuery under other names). invalidations: what invalidateQueries was called with;
-    // cancelled: the queries whose fetch was cancelled.
-    function libraryQueries(now, shape) {
-        const { queries, notify, cache } = queryCache(), invalidations = [], cancelled = [];
-        const defaults = { queries: { staleTime: 60000, gcTime: 86400000 } };
-        const resolve = (t, q) => (typeof t === 'function' ? t(q) : t);
-        const isStale = (q, staleTime) => q.state.data === undefined || (resolve(staleTime, q) !== 'static' &&
-            (q.state.isInvalidated || !(now() - q.state.dataUpdatedAt < resolve(staleTime, q))));
-        const defaulted = o => (o._defaulted ? o : Object.assign({}, defaults.queries, o, { queryHash: hashKey(o.queryKey), _defaulted: true }));
-        const dispatch = (q, changes, action) => {
-            q.state = Object.assign({}, q.state, changes);
-            if (action.type !== 'fetch') { q.observers.slice().forEach(ob => ob.updated(q)); } // a fetch starting: React renders it with the render in progress
-            notify({ type: 'updated', query: q, action });
-        };
-        const makeQuery = (options, state) => {
-            const q = {
-                queryKey: options.queryKey, queryHash: options.queryHash, options, observers: [], run: null,
-                state: state || { data: undefined, dataUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false },
-                getObserversCount: () => q.observers.length,
-                isDisabled: () => !q.observers.some(ob => ob.options.enabled !== false),
-                isStatic: () => q.observers.some(ob => resolve(ob.options.staleTime, q) === 'static'),
-                addObserver(ob) {
-                    if (!q.observers.includes(ob)) { q.observers.push(ob); notify({ type: 'observerAdded', query: q, observer: ob }); }
-                },
-                removeObserver(ob) {
-                    if (!q.observers.includes(ob)) { return; }
-                    q.observers = q.observers.filter(o => o !== ob);
-                    if (!q.observers.length) { q.cancel(); }
-                    notify({ type: 'observerRemoved', query: q, observer: ob });
-                },
-                invalidate() { if (!q.state.isInvalidated) { dispatch(q, { isInvalidated: true }, { type: 'invalidate' }); } },
-                setData(data, o = {}) {
-                    dispatch(q, Object.assign({ data, dataUpdatedAt: now(), status: 'success', isInvalidated: false }, o.manual ? {} : { fetchStatus: 'idle' }), { type: 'success', manual: o.manual });
-                    return data;
-                },
-                fetch() {
-                    if (q.run) { return; }
-                    const run = q.run = { revert: q.state };
-                    dispatch(q, { fetchStatus: 'fetching' }, { type: 'fetch' });
-                    Promise.resolve(q.options.queryFn({ signal: {} })).then(data => {
-                        if (q.run === run) {
-                            q.run = null;
-                            dispatch(q, { data, dataUpdatedAt: now(), status: 'success', fetchStatus: 'idle', isInvalidated: false }, { type: 'success' });
-                        }
-                    });
-                },
-                cancel() {
-                    if (!q.run) { return; }
-                    const revert = q.run.revert;
-                    q.run = null;
-                    cancelled.push(q);
-                    dispatch(q, Object.assign({}, revert, { fetchStatus: 'idle' }), { type: 'setState' });
-                }
-            };
-            return q;
-        };
-        Object.assign(cache, {
-            cancelled,
-            build(c, options, state) {
-                let q = queries.get(options.queryHash || hashKey(options.queryKey));
-                if (!q) {
-                    q = makeQuery(defaulted(options), state);
-                    queries.set(q.queryHash, q);
-                    notify({ type: 'added', query: q });
-                }
-                return q;
-            },
-            remove(q) {
-                if (queries.get(q.queryHash) === q) { q.cancel(); queries.delete(q.queryHash); notify({ type: 'removed', query: q }); }
-            }
-        });
-        const client = {
-            invalidations,
-            getQueryCache: () => cache,
-            getDefaultOptions: () => defaults,
-            defaultQueryOptions: defaulted,
-            fetchQuery: () => Promise.reject(new Error('not used by the library page')),
-            invalidateQueries(filters = {}) {
-                invalidations.push(filters);
-                const picked = cache.findAll(filters);
-                picked.forEach(q => q.invalidate());
-                picked.filter(q => q.observers.length && !q.isDisabled() && !q.isStatic()).forEach(q => q.fetch());
-                return Promise.resolve();
-            }
-        };
-        if (shape === 'other') {
-            cache.make = cache.build;
-            delete cache.build;
-            client.optionsOf = client.defaultQueryOptions;
-            delete client.defaultQueryOptions;
-        }
-        cache.jellyfinBuild = cache.build;
-        const make = o => (client.defaultQueryOptions || client.optionsOf).call(client, o);
-        const build = (o, state) => (cache.build || cache.make).call(cache, client, o, state);
-        client.hydrate = saved => saved.forEach(d => {
-            if (!queries.get(hashKey(d.queryKey))) { build({ queryKey: d.queryKey, queryHash: hashKey(d.queryKey) }, d.state); }
-        });
-        client.optimistic = (ob, o) => (ob.getOptimisticResult || ob.optimisticResult).call(ob, make(o));
-        client.observe = render => {
-            const ob = { options: {}, query: null, result: undefined };
-            ob.getOptimisticResult = o => {
-                const q = build(o);
-                ob.result = { data: q.state.data };
-                return q;
-            };
-            ob.getCurrentQuery = () => ob.query;
-            ob.getCurrentResult = () => ob.result;
-            ob.jellyfins = { getOptimisticResult: ob.getOptimisticResult };
-            if (shape === 'other') {
-                ob.optimisticResult = ob.getOptimisticResult;
-                ob.currentQuery = ob.getCurrentQuery;
-                delete ob.getOptimisticResult;
-                delete ob.getCurrentQuery;
-            }
-            ob.setOptions = o => {
-                ob.options = make(o);
-                const q = build(ob.options), prev = ob.query;
-                if (q !== prev) {
-                    ob.query = q;
-                    if (prev) { prev.removeObserver(ob); }
-                    q.addObserver(ob);
-                }
-                q.options = ob.options;
-                if (q !== prev && ob.options.enabled !== false && isStale(q, ob.options.staleTime)) { q.fetch(); }
-            };
-            ob.updated = q => { if (q === ob.query) { render(); } };
-            return ob;
-        };
-        return client;
-    }
-    // The modern library page (12.x): LibraryProvider (useLibrary.tsx), mounted once for the modern app, with one query
-    // observer (useGetItemsViewByType) for the view shown and its settings in localStorage under '<view type> - <library
-    // id>' (usehooks-ts' useLocalStorage; 'movies - null' off the library pages; '<view type> - livetv' at an opts.hash
-    // with collectionType=livetv, Live TV from the menu). The page loads on the home screen (the
-    // view type undefined, the query disabled), or with opts.start ([id, type]) on that view (the observer mounting
-    // there: a reload). go(id, type): to a library's view (go(): the home screen). The first render after the key changed
-    // has the settings of the page before (useLocalStorage reads the new key's in an effect; opts.readsAtOnce: a Jellyfin
-    // that reads them in that render): it asks the cache for that query (getOptimisticResult) and useQuery's effect moves
-    // the observer onto it; then the saved settings (or the defaults) come and it renders again. sort(changes): the
-    // view's settings changed (the sort menu, the pager), saved and rendered. step(fn): fn, then a moment. Each step
-    // starts shows (what each render of a library view showed: the item ids, played ones marked *, or 'spinner') and
-    // fetches ('X SortName', 'X Random page 2', as asked) afresh. The server: the items a..f by name, f..a by date added,
-    // a new shuffle at each Random fetch. userData(list): a UserDataChanged message for u1, to this script's handlers
-    // (subscribed through apiClient.subscribe as it found the query cache) and then Jellyfin's QueryClientEventHandler,
-    // which marks ['User', id, 'Items'] stale (opts.skipRandom: a Jellyfin whose handler leaves Random views alone), as
-    // it does at REFRESH_NEEDED (refresh); handlers: those subscribed, in order. opts.jellyfinStatic: a Jellyfin whose
-    // library query has a staleTime 'static' of its own when sorted by Random. opts.saved: view settings saved before
-    // the page loaded. opts.late: the observer mounting before the script finds the query cache (React running its
-    // effects in the task that filled #reactRoot). restore(id, type, settings, ids, ago): an answer saved before the
-    // page loaded (ago ms before now), restored by the persister.
-    const LIBRARY_ITEMS = ['a', 'b', 'c', 'd', 'e', 'f'];
-    const viewDefaults = () => ({ SortBy: ['SortName'], SortOrder: 'Ascending', StartIndex: 0, ViewMode: 'Grid' });
-    const byDate = Object.assign(viewDefaults(), { SortBy: ['DateCreated'] });
-    const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
-    const viewKey = (id, type, settings) => ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }];
-    const playedC = [{ ItemId: 'c', Played: true, PlaybackPositionTicks: 0, IsFavorite: false, Key: 'c' }];
-    async function libraryPage(fixes, opts = {}) {
-        let clock = 5000000, shuffles = 0;
-        const handlers = [], shows = [], fetches = [], played = {};
-        const s = await setup(fixes, {
-            hash: opts.hash,
-            react: true,
-            before: win => {
-                win.Date.now = () => clock;
-                win.Events = jellyfinEvents();
-                win.ApiClient.subscribe = (types, fn) => { if (types.includes('UserDataChanged')) { handlers.push(fn); } return () => {}; };
-                Object.keys(opts.saved || {}).forEach(k => win.localStorage.setItem(k, JSON.stringify(opts.saved[k])));
-            }
-        });
-        const w = s.w, client = libraryQueries(() => clock, opts.shape);
-        const items = ids => ({ Items: ids.map(i => ({ Id: i, UserData: { ItemId: i, Played: !!played[i], IsFavorite: false } })), TotalRecordCount: 6 });
-        const ask = (id, settings) => {
-            const by = settings.SortBy.join(',');
-            let ids = by === 'DateCreated' ? LIBRARY_ITEMS.slice().reverse() : LIBRARY_ITEMS.slice();
-            if (by === 'Random') {
-                const n = (shuffles++ % 5) + 1;
-                ids = ids.slice(n).concat(ids.slice(0, n));
-            }
-            fetches.push(id + ' ' + by + (settings.StartIndex ? ' page ' + (settings.StartIndex / 100 + 1) : ''));
-            const answer = items(ids);
-            return new Promise(r => setTimeout(() => r(answer), 1));
-        };
-        const storeKey = (id, type) => (type || 'movies') + ' - ' + (/[?&]collectionType=livetv(&|$)/.test(w.location.hash) ? 'livetv' : id);
-        const read = (id, type) => { const v = w.localStorage.getItem(storeKey(id, type)); return v ? JSON.parse(v) : viewDefaults(); };
-        const page = { id: opts.start ? opts.start[0] : null, type: opts.start ? opts.start[1] : undefined };
-        let settings = read(page.id, page.type), observer = null;
-        const show = q => (q.state.data === undefined ? 'spinner' : q.state.data.Items.map(i => i.Id + (i.UserData && i.UserData.Played ? '*' : '')).join(''));
-        const render = next => {
-            settings = next || settings;
-            const id = page.id, type = page.type, these = settings;
-            const o = { queryKey: viewKey(id, type, these), queryFn: () => ask(id, these), refetchOnWindowFocus: false, enabled: !!type };
-            if (opts.jellyfinStatic && these.SortBy.includes('Random')) { o.staleTime = 'static'; }
-            const q = client.optimistic(observer, o);
-            if (type) { shows.push(show(q)); }
-            observer.setOptions(o);
-        };
-        const mount = () => {
-            observer = client.observe(() => render());
-            render(settings);
-        };
-        if (opts.late) {
-            mount();
-        }
-        renderReact(w, client);
-        await wait(20);
-        const jellyfin = () => client.invalidateQueries(opts.skipRandom
-            ? { queryKey: ['User', 'u1', 'Items'], predicate: q => !JSON.stringify(q.queryKey).includes('Random') } : { queryKey: ['User', 'u1', 'Items'] });
-        handlers.push(jellyfin);
-        w.Events.on(w.document, 'REFRESH_NEEDED', jellyfin);
-        if (!opts.late) {
-            mount();
-        }
-        await wait(20);
-        const step = async fn => { shows.length = 0; fetches.length = 0; fn(); await wait(20); };
-        const label = q => q.queryKey[3] + ' ' + q.queryKey[6].libraryViewSettings.SortBy.join(',');
-        return Object.assign(s, {
-            client, shows, fetches, step, page, handlers, observer: () => observer,
-            go: (id = null, type = undefined) => step(() => {
-                const changed = storeKey(id, type) !== storeKey(page.id, page.type);
-                page.id = id;
-                page.type = type;
-                if (changed && !opts.readsAtOnce) { render(settings); }
-                render(read(id, type));
-            }),
-            sort: changes => step(() => {
-                const next = Object.assign({}, settings, changes);
-                w.localStorage.setItem(storeKey(page.id, page.type), JSON.stringify(next));
-                render(next);
-            }),
-            userData: list => {
-                list.forEach(u => { played[u.ItemId] = u.Played; });
-                const msg = { MessageType: 'UserDataChanged', Data: { UserId: 'u1', UserDataList: list } };
-                handlers.slice().forEach(h => h(msg));
-            },
-            refresh: () => w.Events.trigger(w.document, 'REFRESH_NEEDED'),
-            restore: (id, type, these, ids, ago) => client.hydrate([{ queryKey: viewKey(id, type, these), state: { data: items(ids), dataUpdatedAt: clock - ago, status: 'success', fetchStatus: 'idle', isInvalidated: false } }]),
-            cached: (id, type, these) => client.getQueryCache().find({ queryKey: viewKey(id, type, these) }),
-            randomQueries: id => client.getQueryCache().findAll({ queryKey: ['User', 'u1', 'Items', id] }).filter(q => q.queryKey[6] && q.queryKey[6].libraryViewSettings.SortBy.includes('Random')),
-            cancelled: () => client.getQueryCache().cancelled.map(label),
-            last: () => shows[shows.length - 1],
-            tick: ms => { clock += ms; }
-        });
-    }
-    // A library sorted by date added, left for the home screen and entered again: the first render asks for its items
-    // by name (the home screen's settings), which it showed when first entered.
-    const backToSorted = async p => {
-        await p.go('X', 'movies');
-        await p.sort({ SortBy: ['DateCreated'] });
-        await p.go();
-        await p.go('X', 'movies');
-    };
-    // Each page to library X's movies, sorted by Random there.
-    const toRandom = (...pages) => Promise.all(pages.map(async p => {
-        await p.go('X', 'movies');
-        await p.sort({ SortBy: ['Random'] });
-    }));
+    // ================================================================ library-flash (#8489)
+    // On the library page (libraryPage, in the shared helpers).
     test('library-flash', async check => {
         const p = await libraryPage(['library-flash']);
         check('0.19 library-flash: the query cache found from the React root; LibraryProvider\'s observer found, its getOptimisticResult hooked, the cache\'s build Jellyfin\'s',
-            p.w.__webClientFixes.found.queryClient === true && p.observer().getOptimisticResult !== p.observer().jellyfins.getOptimisticResult && p.client.getQueryCache().build === p.client.getQueryCache().jellyfinBuild);
+            p.w.__webClientFixes.found.queryClient === true && p.observer().getOptimisticResult !== p.jellyfins.getOptimisticResult && p.client.getQueryCache().build === p.jellyfins.build);
         await p.go('X', 'movies');
         check('0.19 library-flash: a library entered with nothing saved: the spinner, then its items by name, nothing dropped', p.shows.join() === 'spinner,spinner,abcdef' && p.fetches.join() === 'X SortName' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
         await p.sort({ SortBy: ['DateCreated'] });
@@ -6729,15 +6800,20 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('0.19 library-flash: Live TV\'s Channels, its settings saved under \'channels - livetv\': repaired', p.shows.join() === 'spinner,spinner,fedcba' && appliedCount(p.w, 'library-flash') === 1, p.shows.join());
     });
     test('library-flash', async check => {
-        // A query cache whose methods the script doesn't know: both fixes stand aside, the page works as Jellyfin's.
-        const p = await libraryPage(['library-flash', 'random-sort'], { shape: 'other' });
+        // A query cache whose methods the script doesn't know: the fix stands aside, the page works as Jellyfin's.
+        const p = await libraryPage(['library-flash'], { renamed: true });
         await backToSorted(p);
         check('0.19 library-flash: a query cache of another shape: nothing done, the page as Jellyfin shows it', p.w.__webClientFixes.found.queryClient === true && p.shows.join() === 'abcdef,fedcba' && appliedCount(p.w, 'library-flash') === 0, p.shows.join());
-        await p.sort({ SortBy: ['Random'] });
-        const first = p.last();
-        await p.step(() => p.userData(playedC));
-        check('0.19 random-sort: ...and a library sorted by Random fetched again as Jellyfin does', p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*') && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
     });
+
+    // ================================================================ random-sort (#8892)
+    // On the library page (libraryPage, in the shared helpers).
+    const byRandom = Object.assign(viewDefaults(), { SortBy: ['Random'] });
+    // Each page to library X's movies, sorted by Random there.
+    const toRandom = (...pages) => Promise.all(pages.map(async p => {
+        await p.go('X', 'movies');
+        await p.sort({ SortBy: ['Random'] });
+    }));
     test('random-sort', async check => {
         const p = await libraryPage(['random-sort']);
         await toRandom(p);
@@ -6837,19 +6913,21 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('random-sort', async check => {
         // Until a Random view has been seen, a UserDataChanged message and Jellyfin's invalidateQueries leave the query
-        // cache to Jellyfin: its own invalidateQueries is the only one to look through it.
+        // cache to Jellyfin: its own invalidateQueries is the only one to look through it (twice: marking queries stale,
+        // then fetching the watched ones again).
         const p = await libraryPage(['random-sort']);
         await p.go('X', 'movies');
         const cache = p.client.getQueryCache(), findAll = cache.findAll;
         let looks = 0;
-        cache.findAll = filters => { looks++; return findAll(filters); };
+        cache.findAll = filters => { looks++; return findAll.call(cache, filters); };
         await p.step(() => p.userData(playedC));
-        check('0.19 random-sort: before a Random view, the cache is looked through by Jellyfin only', looks === 1 && p.fetches.join() === 'X SortName', `${looks} ${p.fetches}`);
+        check('0.19 random-sort: before a Random view, the cache is looked through by Jellyfin only', looks === 2 && p.fetches.join() === 'X SortName', `${looks} ${p.fetches}`);
+        const jellyfins = looks;
         await p.sort({ SortBy: ['Random'] });
         looks = 0;
         p.tick(2000);
         await p.step(() => p.userData(playedC));
-        check('0.19 random-sort: ...then by the fix too, and the Random order kept', looks > 1 && !p.fetches.length && appliedCount(p.w, 'random-sort') === 1, `${looks} ${p.fetches}`);
+        check('0.19 random-sort: ...then by the fix too, and the Random order kept', looks > jellyfins && !p.fetches.length && appliedCount(p.w, 'random-sort') === 1, `${looks} ${p.fetches}`);
         const both = await libraryPage('f=random-sort&c=home-rows');
         check('0.19 random-sort: with home-rows (checking) hearing UserDataChanged too, one subscription for both', both.handlers.length === 2, String(both.handlers.length));
     });
@@ -6883,6 +6961,14 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         await p.step(() => { other.forEach(h => h(msg)); p.client.invalidateQueries({ queryKey: ['User', 'u1', 'Items'] }); });
         const a = p.randomQueries('X')[0].state.data.Items.find(i => i.Id === 'a').UserData;
         check('0.19 random-sort: another server\'s ApiClient: subscribed to as the Random view shows again, its messages kept in the answer', other.length === 1 && a.Played === true && a.IsFavorite === true && !p.fetches.length, `${other.length} ${JSON.stringify(a)} ${p.fetches}`);
+    });
+    test('random-sort', async check => {
+        // A query cache whose methods the script doesn't know: the fix stands aside, the page works as Jellyfin's.
+        const p = await libraryPage(['random-sort'], { renamed: true });
+        await toRandom(p);
+        const first = p.last();
+        await p.step(() => p.userData(playedC));
+        check('0.19 random-sort: a query cache of another shape: a library sorted by Random fetched again as Jellyfin does', p.w.__webClientFixes.found.queryClient === true && p.fetches.join() === 'X Random' && p.last() !== first.replace('c', 'c*') && appliedCount(p.w, 'random-sort') === 0, `${p.fetches} ${p.shows}`);
     });
 
     // ================================================================ stream-position (#8725)
@@ -7103,91 +7189,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ stream-speed (not reported; jellyfin-android #1023 is the app's own player's)
-    // jellyfin-web 12.4's video player (htmlVideoPlayer), for stream-speed's and stream-stop's tests (opts.player: its
-    // parts changed). play(streamInfo) gives its <video> in .videoPlayerContainer a new source, making a new one if a stop
-    // took it away (createMediaElement): the element back at defaultPlaybackRate (the HTML spec's load algorithm; jsdom
-    // doesn't, so play does) and at 0 until the new stream plays. It answers a promise that resolves once the new source
-    // plays, as the element fires playing (playWithPromise), or rejects when it can't (loads: those still waiting, all:
-    // every one). Its position and speed are the element's (none without one). stop pauses, empties the element (a load
-    // waiting on it resolves, as playWithPromise swallows the abort; with hls.js, opts.hls, it never settles; opts.early:
-    // a load still to set its source carries on, on the element taken away), fires 'stopped' (onEndedInternal), and,
-    // destroying, takes the element away.
-    function videoPlayer(s, opts) {
-        const doc = s.doc;
-        const box = () => {
-            const div = doc.body.appendChild(doc.createElement('div'));
-            div.className = 'videoPlayerContainer';
-            div.innerHTML = '<video class="htmlvideoplayer"></video>';
-            return div.querySelector('video');
-        };
-        return Object.assign({
-            id: 'htmlvideoplayer', name: 'Html Video Player', isLocalPlayer: true, sets: [], loads: [], all: [], destroyed: 0, ms: 506000, elem: box(),
-            currentTime() { return this.elem ? this.ms : undefined; },
-            play(streamInfo) {
-                this.elem = this.elem || box();
-                this.elem.playbackRate = this.elem.defaultPlaybackRate;
-                this.ms = 0;
-                this.elem.dispatchEvent(new s.w.Event('loadstart'));
-                const load = { streamInfo, elem: this.elem };
-                load.promise = new Promise((resolve, reject) => Object.assign(load, { resolve, reject }));
-                this.loads.push(load);
-                this.all.push(load);
-                return load.promise;
-            },
-            setPlaybackRate(v) { this.sets.push(Number(v)); if (this.elem) { this.elem.playbackRate = v; } },
-            getPlaybackRate() { return this.elem ? this.elem.playbackRate : null; },
-            stop(destroy) {
-                if (this.elem) {
-                    this.all.forEach(l => { l.playing = false; });
-                    this.loads.filter(l => l.elem === this.elem && !opts.early).forEach(l => {
-                        l.aborted = true;
-                        if (!opts.hls) { l.resolve(); }
-                    });
-                    s.w.Events.trigger(this, 'stopped', [{ src: 'http://srv/Videos/film1/master.m3u8' }]);
-                }
-                if (destroy) { this.destroy(); }
-                return Promise.resolve();
-            },
-            destroy() {
-                this.destroyed++;
-                this.all.forEach(l => { l.playing = false; });
-                if (this.elem) { this.elem.parentNode.remove(); this.elem = null; }
-            }
-        }, opts.player);
-    }
-    // playbackManager announces playbackstart with the video player (the video page then sets the speed its
-    // setPlaybackRate keeps in sessionStorage), and reloads the same item, whatever the cause (a quality, audio or subtitle
-    // change, a seek the stream can't make, the retry after an error), through changeStream: play with
-    // resetSubtitleOffset false, the server asked first. Its changes read the position as stream-position's tests' do, for
-    // the two fixes together.
-    async function speedChanges(fixes, opts = {}) {
-        const s = await setup(fixes, { before: win => {
-            win.Events = jellyfinEvents();
-            if (opts.speed !== null) { win.sessionStorage.setItem('playbackRateSpeed', opts.speed || '1.5'); }
-            if (opts.before) { opts.before(win); }
-        } });
-        const player = videoPlayer(s, opts), ownPlay = player.play, video = player.elem;
-        const media = type => video.dispatchEvent(new s.w.Event(type));
-        const pm = fakePm({
-            item: 'film1', reads: [],
-            getCurrentPlayer: () => player,
-            getPlayerState(p) { return { NowPlayingItem: { Id: this.item }, PlayState: { PositionTicks: Math.floor(10000 * p.currentTime()) } }; },
-            setMaxStreamingBitrate(o, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-            setAudioStreamIndex(i, p) { this.reads.push(this.getPlayerState(p || player).PlayState.PositionTicks); },
-            setPlaybackRate(v, p) { (p || player).setPlaybackRate(v); s.w.sessionStorage.setItem('playbackRateSpeed', v); }
-        });
-        s.w.Events.on(pm, 'playerchange', () => {});
-        video.playbackRate = Number(s.w.sessionStorage.getItem('playbackRateSpeed')) || 1;
-        s.w.Events.trigger(pm, 'playbackstart', [player, {}]);
-        // reload(): changeStream's new stream into the player; plays(): the oldest load still waiting plays (false: fails).
-        const reload = () => player.play({ item: { Id: 'film1' }, resetSubtitleOffset: false });
-        const plays = async (ok = true) => {
-            const load = player.loads.shift();
-            if (ok) { media('playing'); load.resolve(); } else { load.reject(new Error('MEDIA_ERR_DECODE')); }
-            await wait(20);
-        };
-        return Object.assign(s, { pm, player, ownPlay, video, media, reload, plays, reloads: async () => { reload(); await plays(); } });
-    }
+    // On jellyfin-web's video player and its changes (videoPlayer, speedChanges: in the shared helpers).
     test('stream-speed', async check => {
         const t = await speedChanges(['stream-speed']);
         const answer = t.reload();
@@ -7322,8 +7324,9 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     // (and reporting progress). stop(player) is player.stop(true, true). The player's 'stopped' goes to onPlaybackStopped,
     // which returns at once while the flag is set (opts.handles: a Jellyfin that doesn't, and drops a change stopped
     // before its play), and otherwise reports the stop (stopReports: its position), fires playbackstop on the player and
-    // on playbackManager, resets the queue and destroys the player. The video player is videoPlayer's (plays(): the
-    // oldest load still waiting plays, unless a stop emptied it; opts.speed: playing at that speed, the user's).
+    // on playbackManager, resets the queue and destroys the player. The video player is videoPlayer's, in the shared
+    // helpers (plays(): the oldest load still waiting plays, unless a stop emptied it; opts.speed: playing at that speed,
+    // the user's).
     // Its position: the element's time (0 while a new stream loads) plus the stream's offset (0, HLS).
     async function streamStops(fixes, opts = {}) {
         const s = await setup(fixes, { before: win => {
@@ -7611,7 +7614,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
     test('stream-stop', async check => {
         // With stream-position and stream-speed, which wrap playbackManager's changes, the player's currentTime and (the
-        // video player's) play: the three share the play's wrapper, each doing its part.
+        // video player's) play: the three share the play's wrapper, each doing its part (speedChanges, in the shared
+        // helpers).
         const t = await speedChanges(['stream-position', 'stream-speed', 'stream-stop']);
         t.pm.setMaxStreamingBitrate({ maxBitrate: 3e6 });
         t.reload();
@@ -7887,93 +7891,6 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('stream-early: off: the first stream and its default tracks kept over the change that plays (the bug the fix is for)', off.player.streamInfo === off.first && tracks(off) === '1 -1 3000000' && off.reported.join() === 'p1', `${tracks(off)} ${off.reported}`);
         check('stream-early: a change that asked for no tracks: the defaults Jellyfin set kept, its bitrate put back', unasked.player.streamInfo === unasked.change && tracks(unasked) === '1 -1 3000000', tracks(unasked));
         check('stream-early: another plugin\'s player: its play left as it is', !Object.prototype.hasOwnProperty.call(other.player, '__wcfEarlyPlay') && other.player.streamInfo === other.first && !appliedCount(other.w, 'stream-early'));
-    });
-
-    // ================================================================ early-tracks (not reported)
-    // playbackManager 12.4 as a new item opens on a player that played another, the player registered first
-    // (pluginManager's 'registered', playbackManager's listener making it local): playAfterBitrateDetect makes the item's
-    // first stream (its media source's defaults: the tracks that play asked for) the player's and hands it to
-    // player.play; once that play settles, onPlaybackStarted sets the player's tracks from that media source. A
-    // changeStream meanwhile calls player.getDeviceProfile(item, { isRetry }) and, as it answers, asks the server for the
-    // player's audio and subtitle tracks (asked) unless it was given one, keeping them, with the secondary subtitles, as
-    // the player's. Alpha: audio 2, subtitles 4. opts.first: the player's first item (no tracks before), its tracks
-    // chosen on the item page (audio 3, subtitles 5); opts.same: the new item's tracks are Alpha's; opts.picked: an audio
-    // track picked as it loads (setAudioStreamIndex: changeStream given it, the player's set right after); opts.set:
-    // Jellyfin sets the new item's tracks before the change; opts.late: the change made once it has started;
-    // opts.player: another plugin's player.
-    async function earlyTrackChanges(fixes, opts = {}) {
-        const s = await setup(fixes, { events: jellyfinEvents() });
-        const ev = s.w.Events, pm = fakePm(), pluginManager = {}, loads = [], asked = [];
-        ev.on(pluginManager, 'registered', (e, plugin) => { if (plugin.isLocalPlayer !== false) { plugin.isLocalPlayer = true; } });
-        const player = Object.assign({
-            id: 'htmlvideoplayer', name: 'Html Video Player', profiles: 0,
-            getDeviceProfile() { this.profiles++; return Promise.resolve({}); },
-            play() { return new Promise(resolve => loads.push(resolve)); }
-        }, opts.player);
-        ev.trigger(pluginManager, 'registered', [player]);
-        const source = (audio, sub) => ({ DefaultAudioStreamIndex: audio, DefaultSubtitleStreamIndex: sub, DefaultSecondarySubtitleStreamIndex: -1 });
-        const giveTracks = ms => Object.assign(player, { audioStreamIndex: ms.DefaultAudioStreamIndex, subtitleStreamIndex: ms.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: ms.DefaultSecondarySubtitleStreamIndex });
-        const open = (id, mediaSource) => {
-            const si = { item: { Id: id }, mediaSource, url: 'http://srv/Videos/' + id + '/master.m3u8' };
-            player.streamInfo = si;
-            const played = player.play(si).then(() => {
-                player.streamInfo = si;
-                giveTracks(mediaSource);
-                si.started = true;
-                ev.trigger(pm, 'playbackstart', [player, {}]);
-            });
-            return played;
-        };
-        if (!opts.first) {
-            const alpha = open('alpha', source(2, 4));
-            loads.shift()();
-            await alpha;
-        }
-        const want = opts.first ? source(3, 5) : opts.same ? source(2, 4) : source(1, -1);
-        const delta = open('delta', want);
-        const atOpen = [player.audioStreamIndex, player.subtitleStreamIndex, player.secondarySubtitleStreamIndex].join(' ');
-        if (opts.set) { giveTracks(want); }
-        if (opts.late) { loads.shift()(); await delta; }
-        const params = opts.picked ? { AudioStreamIndex: 7 } : {};
-        const changed = player.getDeviceProfile(player.streamInfo.item, { isRetry: false }).then(() => {
-            const audio = params.AudioStreamIndex == null ? player.audioStreamIndex : params.AudioStreamIndex;
-            asked.push(audio + ' ' + player.subtitleStreamIndex);
-            player.audioStreamIndex = audio;
-        });
-        if (opts.picked) { player.audioStreamIndex = 7; }
-        await changed;
-        if (!opts.late) { loads.shift()(); await delta; }
-        await wait(10);
-        return Object.assign(s, { player, atOpen, asked: asked.join() });
-    }
-    test('early-tracks', async check => {
-        // A change as Delta opens after Alpha: fixed, it asks for Delta's tracks (Delta given them as its play began);
-        // checking and watching, Jellyfin's tracks are the bug, put right before the change reads them; off, the change
-        // asks for Alpha's (the bug the fix is for). The player's first item, its tracks chosen on the item page: the
-        // change asks for them, not the server's defaults (none asked).
-        const runs = await Promise.all([['f=early-tracks'], ['f=&c=early-tracks'], ['f=&w=early-tracks'], ['f='], ['f=early-tracks', { first: true }], ['f=', { first: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
-        const [fixed, asked, watched, off, first, firstOff] = runs;
-        check('early-tracks: a change as an item opens asks for its tracks, not the previous item\'s, counted once', fixed.asked === '1 -1' && appliedCount(fixed.w, 'early-tracks') === 1 &&
-            /previous item's audio and subtitle tracks/.test(appliedDetails(fixed.w, 'early-tracks')[0]), `${fixed.asked} ${appliedCount(fixed.w, 'early-tracks')}`);
-        check('early-tracks: ...given them as its play began (before onPlaybackStarted, which sets the same); checking and off, the player keeps the previous item\'s until then', fixed.atOpen === '1 -1 -1' && asked.atOpen === '2 4 -1' && off.atOpen === '2 4 -1',
-            `${fixed.atOpen} | ${asked.atOpen} | ${off.atOpen}`);
-        check('early-tracks check: the bug, once, and the change asks for the item\'s tracks', checksOf(asked) === 'early-tracks:bug' && asked.asked === '1 -1' && appliedCount(asked.w, 'early-tracks') === 1, `${checks(asked.posts)} ${asked.asked}`);
-        check('early-tracks watch: the bug reported, the fix back on, and that change put right', checksOf(watched) === 'early-tracks:bug' && watched.asked === '1 -1' && modeOf(watched.w, 'early-tracks') === 'fix', `${checks(watched.posts)} ${watched.asked}`);
-        check('early-tracks: off: the change asks for the previous item\'s tracks (the bug the fix is for)', off.asked === '2 4' && !checks(off.posts).length, off.asked);
-        check('early-tracks: the player\'s first item: the change asks for the tracks chosen for it, not none', first.asked === '3 5' && firstOff.asked === 'undefined undefined', `${first.asked} | ${firstOff.asked}`);
-    });
-    test('early-tracks', async check => {
-        // Left alone: the same tracks on both items; a track picked as it loads (the change given it, the subtitles the
-        // item's); a change once it has started; another plugin's player. Checking, Jellyfin setting the item's tracks
-        // before the change: a clean pass.
-        const runs = await Promise.all([['f=&c=early-tracks', { same: true }], ['f=early-tracks', { picked: true }], ['f=&c=early-tracks', { late: true }], ['f=early-tracks', { player: { id: 'otherplayer', name: 'Other Player' } }],
-            ['f=&c=early-tracks', { set: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
-        const [same, picked, late, other, set] = runs;
-        check('early-tracks: the same tracks on both items, or a change once the item has started: nothing counted or judged', [same, late].every(t => !appliedCount(t.w, 'early-tracks') && !checks(t.posts).length) && same.asked === '2 4' && late.asked === '1 -1',
-            [same, late].map(t => `${t.asked} ${checks(t.posts)}`).join(' | '));
-        check('early-tracks: a track picked as the item loads: the change asks for it, with the item\'s subtitles', picked.asked === '7 -1', picked.asked);
-        check('early-tracks: another plugin\'s player: its play and getDeviceProfile left as they are', !Object.prototype.hasOwnProperty.call(other.player, '__wcfTracksPlay') && other.asked === '2 4' && !appliedCount(other.w, 'early-tracks'), other.asked);
-        check('early-tracks check: Jellyfin giving the item its tracks before the change: a clean pass, nothing counted', checksOf(set) === 'early-tracks:clean' && set.asked === '1 -1' && !appliedCount(set.w, 'early-tracks'), checksOf(set));
     });
 
     // ================================================================ next-stop (not reported)
@@ -8459,6 +8376,93 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             `played ${played} ${nextStopDetail(t)} ${checks(t.posts)}`);
         await moved.pick(FILM); await moved.stop(); await moved.precheck(); await moved.fetch();
         check('next-stop: ...a Stop just after the film is picked: carried out, the list the app\'s player is handed after not played, counted once', moved.stopped() && moved.video.plays === 0 && appliedCount(moved.w, 'next-stop') === 1, nextStopDetail(moved));
+    });
+
+    // ================================================================ early-tracks (not reported)
+    // playbackManager 12.4 as a new item opens on a player that played another, the player registered first
+    // (pluginManager's 'registered', playbackManager's listener making it local): playAfterBitrateDetect makes the item's
+    // first stream (its media source's defaults: the tracks that play asked for) the player's and hands it to
+    // player.play; once that play settles, onPlaybackStarted sets the player's tracks from that media source. A
+    // changeStream meanwhile calls player.getDeviceProfile(item, { isRetry }) and, as it answers, asks the server for the
+    // player's audio and subtitle tracks (asked) unless it was given one, keeping them, with the secondary subtitles, as
+    // the player's. Alpha: audio 2, subtitles 4. opts.first: the player's first item (no tracks before), its tracks
+    // chosen on the item page (audio 3, subtitles 5); opts.same: the new item's tracks are Alpha's; opts.picked: an audio
+    // track picked as it loads (setAudioStreamIndex: changeStream given it, the player's set right after); opts.set:
+    // Jellyfin sets the new item's tracks before the change; opts.late: the change made once it has started;
+    // opts.player: another plugin's player.
+    async function earlyTrackChanges(fixes, opts = {}) {
+        const s = await setup(fixes, { events: jellyfinEvents() });
+        const ev = s.w.Events, pm = fakePm(), pluginManager = {}, loads = [], asked = [];
+        ev.on(pluginManager, 'registered', (e, plugin) => { if (plugin.isLocalPlayer !== false) { plugin.isLocalPlayer = true; } });
+        const player = Object.assign({
+            id: 'htmlvideoplayer', name: 'Html Video Player', profiles: 0,
+            getDeviceProfile() { this.profiles++; return Promise.resolve({}); },
+            play() { return new Promise(resolve => loads.push(resolve)); }
+        }, opts.player);
+        ev.trigger(pluginManager, 'registered', [player]);
+        const source = (audio, sub) => ({ DefaultAudioStreamIndex: audio, DefaultSubtitleStreamIndex: sub, DefaultSecondarySubtitleStreamIndex: -1 });
+        const giveTracks = ms => Object.assign(player, { audioStreamIndex: ms.DefaultAudioStreamIndex, subtitleStreamIndex: ms.DefaultSubtitleStreamIndex, secondarySubtitleStreamIndex: ms.DefaultSecondarySubtitleStreamIndex });
+        const open = (id, mediaSource) => {
+            const si = { item: { Id: id }, mediaSource, url: 'http://srv/Videos/' + id + '/master.m3u8' };
+            player.streamInfo = si;
+            const played = player.play(si).then(() => {
+                player.streamInfo = si;
+                giveTracks(mediaSource);
+                si.started = true;
+                ev.trigger(pm, 'playbackstart', [player, {}]);
+            });
+            return played;
+        };
+        if (!opts.first) {
+            const alpha = open('alpha', source(2, 4));
+            loads.shift()();
+            await alpha;
+        }
+        const want = opts.first ? source(3, 5) : opts.same ? source(2, 4) : source(1, -1);
+        const delta = open('delta', want);
+        const atOpen = [player.audioStreamIndex, player.subtitleStreamIndex, player.secondarySubtitleStreamIndex].join(' ');
+        if (opts.set) { giveTracks(want); }
+        if (opts.late) { loads.shift()(); await delta; }
+        const params = opts.picked ? { AudioStreamIndex: 7 } : {};
+        const changed = player.getDeviceProfile(player.streamInfo.item, { isRetry: false }).then(() => {
+            const audio = params.AudioStreamIndex == null ? player.audioStreamIndex : params.AudioStreamIndex;
+            asked.push(audio + ' ' + player.subtitleStreamIndex);
+            player.audioStreamIndex = audio;
+        });
+        if (opts.picked) { player.audioStreamIndex = 7; }
+        await changed;
+        if (!opts.late) { loads.shift()(); await delta; }
+        await wait(10);
+        return Object.assign(s, { player, atOpen, asked: asked.join() });
+    }
+    test('early-tracks', async check => {
+        // A change as Delta opens after Alpha: fixed, it asks for Delta's tracks (Delta given them as its play began);
+        // checking and watching, Jellyfin's tracks are the bug, put right before the change reads them; off, the change
+        // asks for Alpha's (the bug the fix is for). The player's first item, its tracks chosen on the item page: the
+        // change asks for them, not the server's defaults (none asked).
+        const runs = await Promise.all([['f=early-tracks'], ['f=&c=early-tracks'], ['f=&w=early-tracks'], ['f='], ['f=early-tracks', { first: true }], ['f=', { first: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
+        const [fixed, asked, watched, off, first, firstOff] = runs;
+        check('early-tracks: a change as an item opens asks for its tracks, not the previous item\'s, counted once', fixed.asked === '1 -1' && appliedCount(fixed.w, 'early-tracks') === 1 &&
+            /previous item's audio and subtitle tracks/.test(appliedDetails(fixed.w, 'early-tracks')[0]), `${fixed.asked} ${appliedCount(fixed.w, 'early-tracks')}`);
+        check('early-tracks: ...given them as its play began (before onPlaybackStarted, which sets the same); checking and off, the player keeps the previous item\'s until then', fixed.atOpen === '1 -1 -1' && asked.atOpen === '2 4 -1' && off.atOpen === '2 4 -1',
+            `${fixed.atOpen} | ${asked.atOpen} | ${off.atOpen}`);
+        check('early-tracks check: the bug, once, and the change asks for the item\'s tracks', checksOf(asked) === 'early-tracks:bug' && asked.asked === '1 -1' && appliedCount(asked.w, 'early-tracks') === 1, `${checks(asked.posts)} ${asked.asked}`);
+        check('early-tracks watch: the bug reported, the fix back on, and that change put right', checksOf(watched) === 'early-tracks:bug' && watched.asked === '1 -1' && modeOf(watched.w, 'early-tracks') === 'fix', `${checks(watched.posts)} ${watched.asked}`);
+        check('early-tracks: off: the change asks for the previous item\'s tracks (the bug the fix is for)', off.asked === '2 4' && !checks(off.posts).length, off.asked);
+        check('early-tracks: the player\'s first item: the change asks for the tracks chosen for it, not none', first.asked === '3 5' && firstOff.asked === 'undefined undefined', `${first.asked} | ${firstOff.asked}`);
+    });
+    test('early-tracks', async check => {
+        // Left alone: the same tracks on both items; a track picked as it loads (the change given it, the subtitles the
+        // item's); a change once it has started; another plugin's player. Checking, Jellyfin setting the item's tracks
+        // before the change: a clean pass.
+        const runs = await Promise.all([['f=&c=early-tracks', { same: true }], ['f=early-tracks', { picked: true }], ['f=&c=early-tracks', { late: true }], ['f=early-tracks', { player: { id: 'otherplayer', name: 'Other Player' } }],
+            ['f=&c=early-tracks', { set: true }]].map(([f, o]) => earlyTrackChanges(f, o)));
+        const [same, picked, late, other, set] = runs;
+        check('early-tracks: the same tracks on both items, or a change once the item has started: nothing counted or judged', [same, late].every(t => !appliedCount(t.w, 'early-tracks') && !checks(t.posts).length) && same.asked === '2 4' && late.asked === '1 -1',
+            [same, late].map(t => `${t.asked} ${checks(t.posts)}`).join(' | '));
+        check('early-tracks: a track picked as the item loads: the change asks for it, with the item\'s subtitles', picked.asked === '7 -1', picked.asked);
+        check('early-tracks: another plugin\'s player: its play and getDeviceProfile left as they are', !Object.prototype.hasOwnProperty.call(other.player, '__wcfTracksPlay') && other.asked === '2 4' && !appliedCount(other.w, 'early-tracks'), other.asked);
+        check('early-tracks check: Jellyfin giving the item its tracks before the change: a clean pass, nothing counted', checksOf(set) === 'early-tracks:clean' && set.asked === '1 -1' && !appliedCount(set.w, 'early-tracks'), checksOf(set));
     });
 
     // ================================================================ playing-favorite (jellyfin #14981)
@@ -8962,74 +8966,10 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ server-name (jellyfin-web #8753)
-    // jellyfin-web 12.4's query cache (TanStack Query 5.91) as far as a refused request goes. A fetch that fails
-    // dispatches 'error' (status 'error', marked stale), tells the cache's listeners, then calls the cache's onError:
-    // jellyfin-web's (utils/query/queryClient.ts) answers a 401 with cancelQueries and setQueryData(key, null), a manual
-    // 'success' stamped now and no longer marked stale (opts.jellyfin(client, key): what a Jellyfin with another handler
-    // does instead). saved(): what the persister writes to IndexedDB (successes, state as it is, isInvalidated
-    // included), which hydrate() restores after a reload.
-    function jellyfin12Cache(now, opts = {}) {
-        const { queries, notify, cache } = queryCache(), hashKey = key => JSON.stringify(key);
-        const dispatch = (q, action) => {
-            const s = q.state;
-            if (action.type === 'fetch') { q.state = Object.assign({}, s, { fetchStatus: 'fetching' }); }
-            if (action.type === 'success') { q.state = Object.assign({}, s, { data: action.data, dataUpdatedAt: action.dataUpdatedAt !== undefined ? action.dataUpdatedAt : now(), error: null, isInvalidated: false, status: 'success' }, action.manual ? {} : { fetchStatus: 'idle' }); }
-            if (action.type === 'error') { q.state = Object.assign({}, s, { error: action.error, errorUpdatedAt: now(), fetchStatus: 'idle', status: 'error', isInvalidated: true }); }
-            if (action.type === 'invalidate') { q.state = Object.assign({}, s, { isInvalidated: true }); }
-            notify({ type: 'updated', query: q, action });
-        };
-        const build = key => {
-            let q = queries.get(hashKey(key));
-            if (!q) {
-                q = { queryKey: key, queryHash: hashKey(key), state: { data: undefined, dataUpdatedAt: 0, error: null, errorUpdatedAt: 0, status: 'pending', fetchStatus: 'idle', isInvalidated: false } };
-                q.invalidate = () => { if (!q.state.isInvalidated) { dispatch(q, { type: 'invalidate' }); } };
-                queries.set(q.queryHash, q);
-                notify({ type: 'added', query: q });
-            }
-            return q;
-        };
-        const remove = q => { if (queries.get(q.queryHash) === q) { queries.delete(q.queryHash); notify({ type: 'removed', query: q }); } };
-        Object.assign(cache, { find: f => queries.get(hashKey(f.queryKey)), findAll: () => [...queries.values()] }); // (keys unsorted, no filters)
-        const client = {
-            getQueryCache: () => cache,
-            fetchQuery: () => Promise.resolve(null), // (findQueryClient knows the client by these)
-            invalidateQueries: () => Promise.resolve(),
-            cancelQueries: () => Promise.resolve(),
-            setQueryData(key, data, o = {}) {
-                if (data === undefined) { return undefined; }
-                dispatch(build(key), { type: 'success', data, manual: true, dataUpdatedAt: o.updatedAt });
-                return data;
-            },
-            removeQueries(f) { const q = queries.get(hashKey(f.queryKey)); if (q) { remove(q); } },
-            clear() { [...queries.values()].forEach(remove); },
-            // How an observer (useQuery) or fetchQuery decides to fetch: no data, marked stale, or older than the minute.
-            stale(key) { const q = queries.get(hashKey(key)); return !q || q.state.data === undefined || q.state.isInvalidated || now() - q.state.dataUpdatedAt >= 60000; },
-            async fetch(key, queryFn) {
-                const q = build(key);
-                dispatch(q, { type: 'fetch' });
-                let data;
-                try {
-                    data = await queryFn();
-                } catch (error) {
-                    dispatch(q, { type: 'error', error });
-                    onError(error, q);
-                    throw error;
-                }
-                dispatch(q, { type: 'success', data });
-                return data;
-            },
-            saved: () => [...queries.values()].filter(q => q.state.status === 'success').map(q => ({ queryKey: q.queryKey, state: Object.assign({}, q.state) })),
-            hydrate(saved) { saved.forEach(d => { build(d.queryKey).state = Object.assign({}, d.state, { fetchStatus: 'idle' }); }); }
-        };
-        const onError = (error, q) => {
-            const status = (error && error.response && error.response.status) || (error && error.status) || (error && error.statusCode);
-            if (status !== 401) { return; }
-            if (opts.jellyfin) { opts.jellyfin(client, q.queryKey); return; }
-            void client.cancelQueries({ queryKey: q.queryKey });
-            client.setQueryData(q.queryKey, null);
-        };
-        return client;
-    }
+    // jellyfin-web 12.4's query cache (jellyfinQueries): a refused fetch marks its query stale, then the 401 handler's
+    // setQueryData(key, null) stores a manual 'success' stamped now and no longer marked stale (opts.unauthorized: what a
+    // Jellyfin with another handler does instead; opts.queries: more default query options). saved(): what the persister
+    // writes to IndexedDB (dehydrate: the successes, state as it is, isInvalidated included), which reload() restores.
     // Signing out and back in with the modern layout's toolbar mounted throughout. show(): ServerButton.tsx with
     // useSystemInfo, enabled while there's an api (its token), fetching ['SystemInfo'] when stale, showing
     // `systemInfo?.ServerName || 'Jellyfin'`; the server answers GET /System/Info for the token it holds, and refuses
@@ -9039,7 +8979,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     async function signInAgain(fixes, opts = {}) {
         let clock = 5000000;
         const s = await setup(fixes, { react: true, before: win => { win.Date.now = () => clock; } });
-        const client = jellyfin12Cache(() => clock, opts);
+        const client = jellyfinQueries(s.w, { unauthorized: opts.unauthorized, queries: opts.queries }), { dehydrate } = coreOf.get(client);
         const original = { setQueryData: client.setQueryData, fetchQuery: client.fetchQuery, invalidateQueries: client.invalidateQueries, cancelQueries: client.cancelQueries };
         renderReact(s.w, client);
         await wait(20);
@@ -9050,7 +8990,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             return token === server.token ? Promise.resolve({ ServerName: 'Living Room', Version: '12.4.0' }) : Promise.reject({ response: { status: opts.refusal || 401 } });
         };
         const show = async (c = client, token = api) => {
-            if (token && c.stale(SYSTEM_INFO)) { await c.fetch(SYSTEM_INFO, getInfo(token)).catch(() => {}); }
+            if (token) { await c.fetchQuery({ queryKey: SYSTEM_INFO, queryFn: getInfo(token) }).catch(() => {}); }
             await wait(0);
             const q = c.getQueryCache().find({ queryKey: SYSTEM_INFO });
             return (q && q.state.data && q.state.data.ServerName) || 'Jellyfin';
@@ -9063,9 +9003,10 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             api = null;
         };
         const systemInfo = () => client.getQueryCache().find({ queryKey: SYSTEM_INFO });
+        const saved = () => dehydrate(client).queries;
         const reload = token => { // the page reloaded: the cache as saved, the toolbar mounting signed in
-            const c = jellyfin12Cache(() => clock);
-            c.hydrate(client.saved());
+            const c = jellyfinQueries(s.w);
+            restoreQueries(c, saved());
             server.token = token;
             return show(c, token);
         };
@@ -9077,15 +9018,18 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             clock += 5000;
             return signIn('t2');
         };
-        return Object.assign(s, { client, original, server, signIn, signOut, show, reload, systemInfo, cycle, tick: ms => { clock += ms; } });
+        // A fetch however fresh the answer (an observer refetching).
+        const fetch = (key, queryFn) => client.fetchQuery({ queryKey: key, queryFn, staleTime: 0 });
+        return Object.assign(s, { client, original, server, signIn, signOut, show, saved, reload, systemInfo, cycle, fetch, tick: ms => { clock += ms; } });
     }
-    // Jellyfins that handle a refused query their own way, and another refusal than 401.
+    // Jellyfins that handle a refused query their own way, and another refusal than 401 (retried twice, as jellyfin-web
+    // retries it, but at once rather than 1 s and 2 s apart).
     const REFUSALS = {
-        'left failed': { jellyfin: () => {} },
-        'null marked stale by Jellyfin': { jellyfin: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
-        'null stamped old': { jellyfin: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) },
-        'removed': { jellyfin: (c, key) => c.removeQueries({ queryKey: key }) },
-        'refused with 500': { refusal: 500 }
+        'left failed': { unauthorized: () => {} },
+        'null marked stale by Jellyfin': { unauthorized: (c, key) => { c.setQueryData(key, null); c.getQueryCache().find({ queryKey: key }).invalidate(); } },
+        'null stamped old': { unauthorized: (c, key) => c.setQueryData(key, null, { updatedAt: 0 }) },
+        'removed': { unauthorized: (c, key) => c.removeQueries({ queryKey: key }) },
+        'refused with 500': { refusal: 500, queries: { retryDelay: 0 } }
     };
     test('server-name', async check => {
         const n = await signInAgain(['server-name']);
@@ -9097,10 +9041,10 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('0.16 server-name: signing out: the toolbar\'s fetch with the revoked token is refused (401)', n.server.requests === 2 && q.state.errorUpdatedAt > 0);
         check('0.16 server-name: ...Jellyfin\'s null stays, marked stale', q.state.status === 'success' && q.state.data === null && q.state.isInvalidated === true, JSON.stringify(q.state));
         check('0.16 server-name: ...counted, naming the query', appliedCount(n.w, 'server-name') === 1 && /^SystemInfo: /.test(logDetail(n.w, 0)), JSON.stringify(n.w.__webClientFixes.log));
-        check('0.16 server-name: ...saved stale, so a reload within the minute fetches it', n.client.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && d.state.isInvalidated) && await n.reload('t2') === 'Living Room');
+        check('0.16 server-name: ...saved stale, so a reload within the minute fetches it', n.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && d.state.isInvalidated) && await n.reload('t2') === 'Living Room');
         n.tick(5000);
         check('0.16 server-name: signing back in within the minute fetches the server\'s name again', await n.signIn('t3') === 'Living Room' && n.server.requests === 4, String(n.server.requests));
-        check('0.16 server-name: nothing of jellyfin-web\'s wrapped: the query cache\'s events are listened to', Object.keys(n.original).every(k => n.client[k] === n.original[k]) && n.client.getQueryCache().listeners.length === 1);
+        check('0.16 server-name: nothing of jellyfin-web\'s wrapped: the query cache\'s events are listened to', Object.keys(n.original).every(k => n.client[k] === n.original[k]) && n.client.getQueryCache().listeners.size === 1);
     });
     test('server-name', async check => {
         const n = await signInAgain([]);
@@ -9108,8 +9052,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         n.tick(1000);
         await n.signOut();
         await wait(0);
-        check('0.16 server-name: off: the query cache isn\'t listened to', n.client.getQueryCache().listeners.length === 0);
-        check('0.16 server-name: off: the null is saved as a fresh answer, and a reload within the minute shows "Jellyfin" (the bug the fix is for)', n.client.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && !d.state.isInvalidated) && await n.reload('t2') === 'Jellyfin');
+        check('0.16 server-name: off: the query cache isn\'t listened to', n.client.getQueryCache().listeners.size === 0);
+        check('0.16 server-name: off: the null is saved as a fresh answer, and a reload within the minute shows "Jellyfin" (the bug the fix is for)', n.saved().some(d => d.queryKey[0] === 'SystemInfo' && d.state.data === null && !d.state.isInvalidated) && await n.reload('t2') === 'Jellyfin');
         n.tick(5000);
         check('0.16 server-name: off: signing back in shows "Jellyfin", nothing fetched (the bug)', await n.signIn('t3') === 'Jellyfin' && n.server.requests === 2, String(n.server.requests));
     });
@@ -9129,8 +9073,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // fetch, and a malformed event, are let be.
         const n = await signInAgain(['server-name']);
         const views = ['User', 'f00d0000-0000-0000-0000-000000000001', 'Views'];
-        await n.client.fetch(views, () => Promise.resolve({ Items: [{ Id: 'films' }] }));
-        await n.client.fetch(views, () => Promise.reject({ status: 401 })).catch(() => {});
+        await n.fetch(views, () => Promise.resolve({ Items: [{ Id: 'films' }] }));
+        await n.fetch(views, () => Promise.reject({ status: 401 })).catch(() => {});
         await wait(0);
         const q = n.client.getQueryCache().find({ queryKey: views });
         check('0.16 server-name: a user-scoped query refused (401 in .status): marked stale too, named without the id', q.state.data === null && q.state.isInvalidated && /^User Views: /.test(logDetail(n.w, 0)), JSON.stringify(n.w.__webClientFixes.log));
@@ -9165,7 +9109,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('0.16 server-name check: a query refused after leaving the cache tells nothing', checksOf(gone) === '', checksOf(gone));
     });
     test('server-name', async check => {
-        const runs = await Promise.all([signInAgain('f=&w=server-name', { jellyfin: () => {} }), signInAgain('f=&w=server-name')]);
+        const runs = await Promise.all([signInAgain('f=&w=server-name', { unauthorized: () => {} }), signInAgain('f=&w=server-name')]);
         const [fixed, buggy] = runs;
         for (const n of runs) {
             n.name = await n.cycle();
@@ -9415,10 +9359,10 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ movie-posters (jellyfin-web #8485)
-    // The modern layout's library page (ItemsView.tsx) with LibraryProvider's one observer (libraryQueries, above):
-    // go(id, type, image) renders the provider on a library's view, as a tab, a library or the view's settings change
-    // (view type 'movies': a movies library's Movies tab; image: the image type in its settings, none by default; go():
-    // off the library pages). opts.view: its first render's view (the provider mounting; lib1's Movies tab by default);
+    // The modern layout's library page (ItemsView.tsx) with LibraryProvider's one observer (queryHook): go(id, type,
+    // image) renders the provider on a library's view, as a tab, a library or the view's settings change (view type
+    // 'movies': a movies library's Movies tab; image: the image type in its settings, none by default; go(): off the
+    // library pages). opts.view: its first render's view (the provider mounting; lib1's Movies tab by default);
     // opts.noProvider: no LibraryProvider (Jellyfin's legacy app: the legacy and TV layouts). draw(shape, ratios) gives
     // the provider those items as its query's answer (it renders them; o.noAnswer: it doesn't) and puts in the cards
     // setCardData gave that shape (one per item, its id in data-id), sending each the animationstart the script's style
@@ -9436,19 +9380,17 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             }
         });
         const { w, doc } = s;
-        const client = libraryQueries(() => Date.now());
+        const client = jellyfinQueries(w);
         renderReact(w, client);
         await wait(20);
-        let view = opts.view || ['lib1', 'movies'], observer = null;
+        let view = opts.view || ['lib1', 'movies'], hook = null;
         const render = () => {
             const [id, type, image] = view;
             const settings = Object.assign(viewDefaults(), image ? { ImageType: image } : {});
-            const o = { queryKey: ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }], queryFn: () => new Promise(() => {}), enabled: !!type };
-            client.optimistic(observer, o);
-            observer.setOptions(o);
+            hook.render({ queryKey: ['User', 'u1', 'Items', id, 'ViewByType', type, { itemType: ['Movie'], libraryViewSettings: settings }], queryFn: () => new Promise(() => {}), enabled: !!type });
         };
         if (!opts.noProvider) {
-            observer = client.observe(render);
+            hook = queryHook(client, render);
             render();
         }
         const grid = doc.querySelector('.itemsContainer');
@@ -9463,8 +9405,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         };
         const draw = async (shape, ratios, o = {}) => {
             const items = ratios.map((r, i) => ({ Id: 'm' + (i + 1), Type: 'Movie', PrimaryImageAspectRatio: r || undefined }));
-            if (observer && !o.noAnswer) {
-                observer.getCurrentQuery().setData({ Items: items, TotalRecordCount: items.length });
+            if (hook && !o.noAnswer) {
+                hook.observer().getCurrentQuery().setData({ Items: items, TotalRecordCount: items.length });
             }
             grid.innerHTML = items.map(it => '<div class="card ' + shape + 'Card card-hoverable card-withuserdata" data-id="' + it.Id + '" data-type="' + (o.type || 'Movie') + '">' +
                 '<div class="cardBox cardBox-bottompadded"><div class="cardScalable"><div class="cardPadder cardPadder-' + shape + '"></div></div></div></div>').join('');
@@ -9544,7 +9486,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('movie-posters: ...square cards there left alone', m.padding() === '100%' && m.count() === 0, m.padding());
     });
     test('movie-posters', async check => {
-        // With library-flash on too: one hook on LibraryProvider's renders serves both.
+        // With library-flash on too, on the library page (libraryPage, in the shared helpers): one hook on
+        // LibraryProvider's renders serves both.
         const p = await libraryPage(['library-flash', 'movie-posters']);
         await backToSorted(p);
         const tab = () => p.w.document.documentElement.classList.contains('wcf-movies-tab');
@@ -9611,7 +9554,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     });
 
     // ================================================================ cast-repair (jellyfin-android #1842, jellyfin-web #35)
-    // castWorld (cast-rejoin, above), in Chrome on a computer unless opts.app: picked, then something plays on
+    // castWorld (the shared helpers), in Chrome on a computer unless opts.app: picked, then something plays on
     // it; then Disconnect, and the Chromecast plays on (its progress still reaches Jellyfin's cast player).
     const castDisconnected = async (fixes, opts = {}) => {
         const c = await castWorld(fixes, Object.assign({ app: false }, opts));

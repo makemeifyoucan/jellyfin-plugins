@@ -9,7 +9,8 @@ differently.
 Each plugin has its own conversation, and a conversation works only on its own plugin. Work you find outside it is not
 yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to, and tell the user you added it. A bug
 in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
-Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`.
+Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`. The
+plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface.
 
 The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
 bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
@@ -150,15 +151,32 @@ README): read those.
 - One concern per section. A script over 500 lines opens with a map of its sections, kept in step with the headers; a
   section over 300 lines gets sub-section headers the map lists. Not one concern per file: Web Client Fixes ships one
   script on purpose, so each device makes a single cached request.
-- A function over 80 lines (other than a closure that holds sections), and a test file whose order has drifted from its
-  code's sections, are put right by a simplify the next time that code changes: the tool can't prove either.
+- Headers are comment lines of their own: `// `, four or more `=` or `-`, then a title. They rank by their rule: `=`
+  above `-`, and a longer rule above a shorter one. A header's name, the one the map gives it, is its title up to the
+  first `: ` or ` (`. The map names, in their order, every top-level header and every header in a section of over 300
+  lines; headers of one name in a row share one mention (Web Client Fixes' `fix: <id>`, one section per fix), so what
+  follows the name isn't checked. A map keeps that list together, ahead of any other prose that uses the same words:
+  the check finds a name as words anywhere after the one before it, so later prose can stand in for a name left out.
+- A function over 80 lines (other than a closure that holds sections of its own, or the one a script runs in), and a
+  test file whose order has drifted from its code's sections, are put right by a simplify the next time that code
+  changes: `tools/check-moves.sh` can't prove either. `tools/check-organization.js` (below) keeps new long functions
+  out; a test file's order is checked only where a plugin's own suite does it.
+- `tools/check-organization.js <Folder>`, which `./build.sh` runs for each plugin (not with `--no-tests`), checks the
+  plugin's shipped `.js` files (a page's inline script isn't checked): the maps, no more than 300 lines without a header
+  (in a script over 500 lines), and no function over 80 lines. The plugin's `tests/organization.json` lists the long
+  stretches and functions it still carries, each with its length as a ceiling: anything else fails the build, and so
+  does a listed one past its ceiling or no longer there (the list only shrinks). Until a plugin has that file, the
+  findings are only printed. Raise a ceiling only on purpose, and say why in the commit.
 - A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
 - C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
   exception).
 - Comments say why (often a Jellyfin bug, with its file and line or its issue in a code span); names say what.
-- The build stays at 0 warnings, with unused usings as warnings (IDE0005: `GenerateDocumentationFile` and
-  `EnforceCodeStyleInBuild` in the project, the severity in an `.editorconfig` beside it). Removing some can make others
-  unneeded: build again until none is left.
+- The build stays at 0 warnings, with unused usings as warnings (IDE0005), for every plugin from the repository's root:
+  `Directory.Build.targets` turns the check on in each plugin's own project (`Jellyfin.Plugin.*`, not its tests) and
+  makes every compiler, analyzer or NuGet restore warning there an error (NuGet's audit warnings stay warnings: an
+  advisory on a package Jellyfin pulls in is no plugin's to fix), and the root `.editorconfig` makes IDE0005 a warning.
+  A plugin needs nothing of its own for it. Removing some usings can make others unneeded: build again until none is
+  left.
 - After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.
 
 **Scripts every device loads:** a script a plugin adds to Jellyfin's web page is loaded and run on every page load by
@@ -169,7 +187,8 @@ every phone, TV, browser and app that opens Jellyfin, whether or not anyone uses
   off or the page isn't its own, and reads no layout (`getBoundingClientRect`, `offsetParent`, `getComputedStyle`)
   before that; a timer that runs all the time does nothing while the page is hidden.
 - A device script over 500 lines also has budgets a test enforces: its size as devices get it (compressed), which every
-  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live. A
+  build prints, and the list of shared functions it wraps. Over 2,000 lines, also its start-up time, checked live with
+  the plugin alone (`tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> --android`). A
   smaller script (Home Load Probe's) needs no budgets. Raise a budget, or add a wrap to the list, only on purpose, and
   say why in the commit.
 
@@ -194,16 +213,25 @@ Server code that runs on every request returns after one switch or path check wh
   that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
   lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines, and when
-  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, also
-  reorganize what is due and simplify the whole plugin.
+  the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, in
+  this order, so the review comes after every change it covers: the batch's last review round, a reorganize of what is
+  due, a simplify of the whole plugin, the whole plugin's review, then the version commit. After a 1,000-line batch, the
+  same order without the simplify, before the next version commit.
 - **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
   300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
-  plugin's first release, a batch of more than 1,000 lines (above). A reorganize is a batch of its own, right after a
-  review round, so the next batch's diff starts after it. Only once every lane's work is stacked on your branch and no
-  other open branch changes the same files (`git fetch`, then `git diff --stat origin/main...<branch> -- <files>` for
-  each branch in `git branch -r --no-merged origin/main`): a reorganization conflicts with every parallel edit to them.
-  Never between a version commit and its manifest. A reorganization the tool passes with nothing not checked needs no
-  `/code-review`.
+  plugin's first release, a batch of more than 1,000 lines (above). Only those last two hold a release: their
+  reorganize comes before the next version commit. The others are due the next time a batch changes that file, in the
+  reorganize right after that batch, and a release doesn't wait for it: a file nobody changes keeps its debt
+  harmlessly; one that changes gets it paid. A
+  reorganize is a batch of its own, right after a batch's last review round, so the next batch's diff starts after it.
+  Only once every lane's work is stacked on your branch and no other open branch changes the same files (`git fetch`,
+  then `git diff --stat origin/main...<branch> -- <files>` for each branch in `git branch -r --no-merged origin/main`):
+  a reorganization conflicts with every parallel edit to them. When such a branch holds up a release, merge it first if
+  it is yours; if it is another conversation's, tell the user, who chooses between waiting for it and releasing without
+  the reorganize (it then comes before the following version commit). A first release always waits for its
+  reorganize.
+  Never between a version commit and its manifest. A reorganization the tool checks in full needs no `/code-review`;
+  files it can't check (CSS, HTML, a moved shell script) take a `medium` review.
 
 ## The cloud environment
 
@@ -296,12 +324,12 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 
 - **At the start of a conversation**, read your plugin's open items: `query` with `where`
   `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`. `plugin` is
-  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe` or `All plugins`.
-- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the
-  plugin it is for (`wcf-`, `dogear-`, `hlp-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
-  `kind` (`release`, `device`, `known`, `idea` or `upstream`), `status` `open`, today's date as `added` and `updated`,
-  and your branch as `by`, and write `details` so another conversation can pick it up without this one. Batch several
-  items into one `batch` call (one approval for the user).
+  exactly `Web Client Fixes`, `DogEar`, `Home Load Probe`, `Server Control Interface` or `All plugins`.
+- **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the plugin
+  it is for (`wcf-`, `dogear-`, `hlp-`, `sci-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
+  `kind` (`release`, `device`, `known`, `idea`, `upstream` or `waiting`: below), `status` `open`, today's date as
+  `added` and `updated`, and your branch as `by`, and write `details` so another conversation can pick it up without
+  this one. Batch several items into one `batch` call (one approval for the user).
 - **Change or close an item** with `update` (or `str_replace` for a small change to a long `details`), passing the
   `version` you read as `if_version`. Other conversations write the same documents: when a write is refused because
   the version moved, read the item again and redo the change on what is there now, never over it.
