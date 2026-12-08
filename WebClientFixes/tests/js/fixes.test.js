@@ -1692,6 +1692,17 @@ async function speedChanges(fixes, opts = {}) {
     // normalization on.
     const playerAudio = (w, opts) => { const a = addMedia(w, 'audio', opts); a.className = 'mediaPlayerAudio hide'; return a; };
     test('wake-audio', async check => {
+        // A fix failing as Jellyfin routes its audio through Web Audio (here a context that can't take a listener): the
+        // route made all the same, nothing thrown, the failure listed as the audio route's.
+        const { w } = await setup(['wake-audio']);
+        const ctx = new w.AudioContext();
+        ctx.addEventListener = () => { throw new Error('no listener'); };
+        let source = null;
+        const threw = throws(() => { source = ctx.createMediaElementSource(playerAudio(w)); });
+        const failed = w.__webClientFixes.failed;
+        check('wake: the fix failing as the audio is routed: routed all the same, nothing thrown, listed as the audio route\'s', !threw && !!source && failed.includes('could not hook an audio route: no listener'), threw + ' ' + failed.join(' | '));
+    });
+    test('wake-audio', async check => {
         const { w, posts } = await setup(['wake-audio']);
         const a = playerAudio(w);
         const ctx = new w.AudioContext(); // what jellyfin-web's player does with normalization on
@@ -7526,6 +7537,31 @@ async function speedChanges(fixes, opts = {}) {
         check('stream-stop: the fix failing after the change\'s play went on: it plays, no error from Jellyfin\'s play, the failure listed', t.loaded() === 1 && t.pm.errors === 0 && t.pm.progress.length === 1 && failed.includes('could not hook a player\'s play: no reload'), t.loaded() + ' ' + t.pm.errors + ' ' + t.pm.progress.join() + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
+        // A fix's playback event listener failing (here stream-stop's playbackstop, with a player that can't be read):
+        // Jellyfin's listeners after it still hear the event, nothing thrown into the code that fired it, the failure
+        // listed (jellyfin-web's trigger runs the listeners without a try).
+        const t = await streamStops(['stream-stop']);
+        let heard = 0;
+        t.ev.on(t.pm, 'playbackstop', () => { heard++; });
+        const threw = throws(() => t.ev.trigger(t.pm, 'playbackstop', [{ get player() { throw new Error('no player'); } }]));
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: its playbackstop listener failing: the listeners after it still run, nothing thrown, the failure listed', !threw && heard === 1 && failed.includes('could not hook the event playbackstop: no player'), threw + ' ' + heard + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // The player failing to be torn down after a stop, as an abandoned load plays after all: nothing for Jellyfin,
+        // which has stopped (no error from the play), the failure listed.
+        const t = await streamStops(['stream-stop'], { early: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.stop();
+        t.player.destroy = () => { throw new Error('no destroy'); };
+        await t.plays();
+        await wait(20);
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: the player failing to be torn down after the stop: no error for Jellyfin, the failure listed', t.pm.errors === 0 && failed.includes('could not hook a player\'s play: no destroy'), t.pm.errors + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
         // Stop while the change's play loads its new stream: the load the stop empties resolves (a plain source), or
         // never settles (hls.js destroyed), or carries on and plays on the element taken away (its source still to set).
         const runs = await Promise.all([{}, { hls: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
@@ -7902,6 +7938,18 @@ async function speedChanges(fixes, opts = {}) {
         const threw = throws(() => ev.trigger(pluginManager, 'registered', [player]));
         const failed = s.w.__webClientFixes.failed;
         check('stream-early: a fix failing on a player as it is registered: Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && failed.includes('could not hook the event registered: no id'), threw + ' ' + failed.join(' | '));
+    });
+    test('stream-early', async check => {
+        // Two fixes stepping into a player as it is registered, the later one's step (stream-early's) failing after it
+        // handed on (a player refusing its mark): the other (early-tracks) still steps in, nothing thrown, it's listed.
+        const s = await setup(['stream-early', 'early-tracks'], { events: jellyfinEvents() });
+        const ev = s.w.Events, pluginManager = {};
+        ev.on(pluginManager, 'registered', (e, plugin) => { plugin.isLocalPlayer = true; });
+        const player = { id: 'htmlaudioplayer', play() { return Promise.resolve(); }, getDeviceProfile() {} };
+        Object.defineProperty(player, '__wcfEarlyPlay', { get: () => undefined, set() { throw new Error('refused'); } });
+        const threw = throws(() => ev.trigger(pluginManager, 'registered', [player]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stream-early: one fix failing on a player as it is registered: the other still steps in, Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && player.__wcfTracksPlay === true && failed.includes('could not hook the event registered: refused'), threw + ' ' + player.__wcfTracksPlay + ' ' + failed.join(' | '));
     });
     test('stream-early', async check => {
         const runs = await Promise.all(['f=stream-early', 'f=&c=stream-early', 'f=&w=stream-early', 'f='].map(f => earlyChange(f)));

@@ -592,7 +592,7 @@
                 return value; // as it came
             }
         };
-        Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), set: desc.set, configurable: true, enumerable: desc.enumerable });
+        Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
         return true;
     }
 
@@ -921,11 +921,20 @@
     });
 
     // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the API client, the document), through
-    // window.Events once jellyfin-web has set it.
+    // window.Events once jellyfin-web has set it. fn failing is listed and stops nothing: jellyfin-web's trigger runs the
+    // listeners without a try (src/utils/events.ts), so a throw would skip Jellyfin's listeners after it and reach the
+    // code that fired the event.
     function onPlaybackEvent(pm, type, fn) {
         whenSet('Events', function (ev) {
             if (typeof ev.on === 'function') {
-                ev.on(pm, type, fn);
+                ev.on(pm, type, function () {
+                    try {
+                        return fn.apply(this, arguments);
+                    } catch (e) {
+                        hookFailed('the event ' + type, e);
+                        return undefined;
+                    }
+                });
             }
         });
     }
@@ -1064,13 +1073,42 @@
         }
     }
 
+    // run(step) (a fix's handler), step() handing on to next() (Jellyfin's own, or the handler before): the handler
+    // failing goes on as if that fix weren't there, listed as what: before it calls step(), next() then; after, step()'s
+    // answer. Only next()'s own error reaches the caller. For onPlay and onTrigger.
+    function handOver(what, run, next) {
+        var called = false, threw = false, error, result;
+        var step = function () {
+            called = true;
+            threw = false;
+            try {
+                return (result = next());
+            } catch (x) {
+                threw = true;
+                error = x;
+                throw x;
+            }
+        };
+        try {
+            return run(step);
+        } catch (e) {
+            if (threw && Object.is(e, error)) {
+                throw e; // next()'s own
+            }
+            hookFailed(what, e);
+            if (threw) {
+                throw error;
+            }
+            return called ? result : step();
+        }
+    }
+
     // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the
     // items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
     // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
     // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
     // earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
-    // handler failing lets the play go on as if that fix weren't there: before it calls play(), play() then; after,
-    // play()'s answer. Only play()'s own error reaches the caller. Whether it stepped in now.
+    // handler failing lets the play go on as if that fix weren't there (handOver). Whether it stepped in now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
             return false;
@@ -1078,29 +1116,12 @@
         player[mark] = true;
         return chainMethod(player, 'play', function (before) {
             return function () {
-                var self = this, args = arguments, called = false, threw = false, error, result;
-                var play = function () {
-                    called = true;
-                    try {
-                        return (result = before.apply(self, args));
-                    } catch (x) {
-                        threw = true;
-                        error = x;
-                        throw x;
-                    }
-                };
-                try {
+                var self = this, args = arguments;
+                return handOver('a player\'s play', function (play) {
                     return handler(args[0], play, player);
-                } catch (e) {
-                    if (threw && e === error) {
-                        throw e; // the play's own
-                    }
-                    hookFailed('a player\'s play', e);
-                    if (threw) {
-                        throw error;
-                    }
-                    return called ? result : play();
-                }
+                }, function () {
+                    return before.apply(self, args);
+                });
             };
         });
     }
@@ -1119,10 +1140,9 @@
     // second handler for a type runs first, its dispatch() going on to the one before.
     // A handler's own failure must never reach the code that fired the event: Jellyfin fires some of these inside its
     // own promise chains (playbackManager moving to the next episode), where a throw rejects the play and shows "There
-    // was an error processing the request". So when a handler throws before dispatching, the event goes to Jellyfin's
-    // own trigger as if no fix were there, and after, the call answers as dispatch() did; only an error out of
-    // dispatch() (Jellyfin's own listeners) goes on as it would. Either way the handler's failure is listed. A handler
-    // that runs the listeners itself, without dispatch(), must not throw after that.
+    // was an error processing the request". So each handler fails as if it weren't there (handOver): the event goes
+    // on to the handler before it, or Jellyfin's own trigger, and only an error out of Jellyfin's own listeners goes on
+    // as it would. A handler that runs the listeners itself, without dispatch(), must not throw after that.
     var triggerHandlers = Object.create(null), triggerWrapper = null;
 
     function onTrigger(type, handler) {
@@ -1142,34 +1162,19 @@
                 if (!handle) {
                     return original.apply(this, arguments);
                 }
-                var self = this, call = arguments, dispatched = false, threw = false, error, result;
-                var dispatch = function () {
-                    dispatched = true;
-                    try {
-                        return (result = original.apply(self, call));
-                    } catch (x) {
-                        threw = true;
-                        error = x;
-                        throw x;
-                    }
-                };
-                try {
-                    return handle(obj, args, dispatch);
-                } catch (e) { // as onPlay's
-                    if (threw && e === error) {
-                        throw e; // Jellyfin's listeners' own
-                    }
-                    hookFailed('the event ' + eventType, e);
-                    if (threw) {
-                        throw error;
-                    }
-                    return dispatched ? result : dispatch(); // passed on to Jellyfin
-                }
+                var self = this, call = arguments;
+                return handle(obj, args, function () {
+                    return original.apply(self, call);
+                });
             }, original);
         }
-        var before = triggerHandlers[type];
-        triggerHandlers[type] = !before ? handler : function (obj, args, dispatch) {
-            return handler(obj, args, function () { return before(obj, args, dispatch); });
+        var before = triggerHandlers[type], what = 'the event ' + type;
+        triggerHandlers[type] = function (obj, args, dispatch) { // each handler on its own (handOver)
+            return handOver(what, function (next) {
+                return handler(obj, args, next);
+            }, !before ? dispatch : function () {
+                return before(obj, args, dispatch);
+            });
         };
     }
 
@@ -5852,7 +5857,11 @@
                 return v;
             }
             if (player.__wcfPlays === n && typeof player.destroy === 'function') {
-                player.destroy();
+                try {
+                    player.destroy();
+                } catch (e) {
+                    hookFailed('a player\'s play', e); // Jellyfin has stopped: no error for it after that
+                }
             }
             return new Promise(noop);
         }, function (e) {
@@ -5995,7 +6004,7 @@
         if (early && result && typeof result.then === 'function') {
             result.then(function () {
                 if (player.__wcfEarly === early) {
-                    keepEarlyChange(player, true);
+                    attempt('a player\'s play', keepEarlyChange, [player, true]);
                 }
             }, noop);
         }
