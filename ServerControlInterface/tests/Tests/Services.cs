@@ -361,6 +361,31 @@ static class Services
         check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
         restart.Cancel();
 
+        // Two checks at once as the server becomes ready (a first one slow on its disk runs past the next): the second
+        // runs whole while the first asks whether Jellyfin has started. The start is noted once: a restart, not a crash
+        // too (the second to take the stop record would find it gone).
+        var readyRoot = Path.Combine(root, "ready");
+        Directory.CreateDirectory(Path.Combine(readyRoot, "plugins", "configurations", "ServerControlInterface"));
+        File.WriteAllText(Path.Combine(readyRoot, "plugins", "configurations", "ServerControlInterface", "history.json"), "[]");
+        Action? whileAsked = null;
+        var host = Fake<IServerApplicationHost>.Of((m, _) =>
+        {
+            if (m.Name != "get_CoreStartupHasCompleted")
+            {
+                return null;
+            }
+
+            Interlocked.Exchange(ref whileAsked, null)?.Invoke();
+            return true;
+        });
+        var starting = Restart(TwoCopies.PathsIn(readyRoot), NoPlugins, true, host: host);
+        starting.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow, Kind = "restart", By = "admin", How = "now" });
+        var startingTick = Private(starting, "OnTick");
+        whileAsked = startingTick;
+        startingTick();
+        var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
+        check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
+
         // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over:
         // right after, it is on. A check that found the old end time passed has turned it off before (and the TurnOn
         // turned it on again), or finds nothing to do after.
@@ -430,9 +455,9 @@ static class Services
     private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager sessions, IActivityManager activity) =>
         new(sessions, Fake<IUserManager>.Of((_, _) => null), activity, paths, NullLogger<MaintenanceService>.Instance);
 
-    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null) => new(
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, IServerApplicationHost? host = null) => new(
         Fake<ISystemManager>.Of((_, _) => null),
-        Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
+        host ?? Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         sessions ?? Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         plugins,

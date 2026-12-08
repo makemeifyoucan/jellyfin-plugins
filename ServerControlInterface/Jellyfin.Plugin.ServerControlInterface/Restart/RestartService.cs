@@ -39,6 +39,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private StopRecord? _asked;
     private RestartEntry? _unnoted;
     private int _restarting;
+    private int _readyTaken;
 
     public RestartService(
         ISystemManager system,
@@ -236,7 +237,9 @@ public sealed class RestartService : IHostedService, IDisposable
                 return;
             }
 
-            if (ReadyUtc is null && _host.CoreStartupHasCompleted)
+            // Once: the timer's checks overlap when one runs past the next (the first, slow on its disk), and a second
+            // OnReady would find the stop record taken and note a crash besides the restart.
+            if (ReadyUtc is null && _host.CoreStartupHasCompleted && Interlocked.Exchange(ref _readyTaken, 1) == 0)
             {
                 OnReady();
             }
