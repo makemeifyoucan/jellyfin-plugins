@@ -375,7 +375,7 @@
             videoClosingFns = [];
             document.addEventListener('viewbeforehide', function (e) {
                 if (e.target && e.target.id === 'videoOsdPage') {
-                    callEach(videoClosingFns, [], 'the video page closing');
+                    videoPageClosing();
                 }
             }, true);
             document.addEventListener('viewbeforeshow', function (e) {
@@ -395,8 +395,12 @@
 
     function videoPageClosingOutside(e) {
         if (!document.documentElement.contains(e.currentTarget)) {
-            callEach(videoClosingFns, [], 'the video page closing');
+            videoPageClosing();
         }
+    }
+
+    function videoPageClosing() {
+        callEach(videoClosingFns, [], 'the video page closing');
     }
 
     // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
