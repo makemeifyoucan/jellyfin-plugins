@@ -120,15 +120,27 @@
         return c;
     }
 
-    // Calls each of fns with args, one failing stopping neither the others nor the page: what it hooks is named in the
-    // console and W.failed when one fails.
+    // A fix's handler that threw in a hook of jellyfin-web's or the browser's: what it hooks named in the console and
+    // W.failed.
+    function hookFailed(what, e) {
+        noteFailure('could not hook ' + what + ': ' + message(e));
+    }
+
+    // f(args...)'s answer, or undefined when it throws (hookFailed: what it hooks named), so a fix failing stops neither
+    // the others nor the page.
+    function attempt(what, f, args) {
+        try {
+            return f.apply(null, args);
+        } catch (e) {
+            hookFailed(what, e);
+            return undefined;
+        }
+    }
+
+    // Calls each of fns with args (attempt).
     function callEach(fns, args, what) {
         fns.forEach(function (f) {
-            try {
-                f.apply(null, args);
-            } catch (e) {
-                noteFailure('could not hook ' + what + ': ' + message(e));
-            }
+            attempt(what, f, args);
         });
     }
 
@@ -536,15 +548,8 @@
         return chainMethod(obj, name, function (method) {
             return function () {
                 var result = method.apply(this, arguments);
-                try {
-                    var answer = after(this, arguments, result);
-                    if (answer !== undefined) {
-                        return answer;
-                    }
-                } catch (e) {
-                    noteFailure('could not hook ' + name + ': ' + message(e)); // as the method answered
-                }
-                return result;
+                var answer = attempt(name, after, [this, arguments, result]); // undefined when it failed: as the method answered
+                return answer !== undefined ? answer : result;
             };
         }, mark);
     }
@@ -554,11 +559,7 @@
     function beforeMethod(obj, name, before) {
         return chainMethod(obj, name, function (method) {
             return function () {
-                try {
-                    before(this, arguments);
-                } catch (e) {
-                    noteFailure('could not hook ' + name + ': ' + message(e)); // the method runs all the same
-                }
+                attempt(name, before, [this, arguments]); // failing, the method runs all the same
                 return method.apply(this, arguments);
             };
         });
@@ -640,13 +641,9 @@
     function notedBy(method, url) {
         var noted = null;
         for (var i = 0; i < responseFns.length; i++) {
-            try {
-                var value = responseFns[i].match(method, url);
-                if (value) {
-                    (noted = noted || []).push({ done: responseFns[i].done, value: value });
-                }
-            } catch (e) {
-                noteFailure('could not hook a request: ' + message(e)); // not noted
+            var value = attempt('a request', responseFns[i].match, [method, url]);
+            if (value) {
+                (noted = noted || []).push({ done: responseFns[i].done, value: value });
             }
         }
         return noted;
@@ -654,11 +651,7 @@
 
     function answered(noted, status, header, method, url) {
         for (var i = 0; i < noted.length; i++) {
-            try {
-                noted[i].done(noted[i].value, status, header, method, url);
-            } catch (e) {
-                noteFailure('could not hook a request\'s answer: ' + message(e)); // the other fixes still hear of it
-            }
+            attempt('a request\'s answer', noted[i].done, [noted[i].value, status, header, method, url]);
         }
     }
 
@@ -691,14 +684,10 @@
         window.fetch = keepMarks(function (input, init) {
             var args = arguments;
             for (var i = 0; i < fetchSendFns.length; i++) {
-                try {
-                    var changed = fetchSendFns[i](input, init);
-                    if (changed) {
-                        init = changed;
-                        args = [input, init];
-                    }
-                } catch (e) {
-                    noteFailure('could not hook a fetch: ' + message(e)); // sent as it was
+                var changed = attempt('a fetch', fetchSendFns[i], [input, init]); // failing: sent as it was
+                if (changed) {
+                    init = changed;
+                    args = [input, init];
                 }
             }
             var send = function () {
@@ -718,11 +707,7 @@
             };
             var result = send();
             for (var j = 0; j < fetchResultFns.length; j++) {
-                try {
-                    result = fetchResultFns[j](input, init, result, send) || result;
-                } catch (e) {
-                    noteFailure('could not hook a fetch\'s answer: ' + message(e)); // the caller gets it as it was
-                }
+                result = attempt('a fetch\'s answer', fetchResultFns[j], [input, init, result, send]) || result;
             }
             return result;
         }, f);
@@ -1080,7 +1065,7 @@
                     if (called) {
                         throw e;
                     }
-                    noteFailure('could not hook a player\'s play: ' + message(e));
+                    hookFailed('a player\'s play', e);
                     return play();
                 }
             };
@@ -1134,7 +1119,7 @@
                     if (dispatched) {
                         throw e;
                     }
-                    noteFailure('could not hook the event ' + eventType + ': ' + message(e)); // passed on to Jellyfin
+                    hookFailed('the event ' + eventType, e); // passed on to Jellyfin
                     return dispatch();
                 }
             }, original);
@@ -1235,16 +1220,12 @@
             invalidateFns = [];
             clientInvalidate = client.invalidateQueries;
             client.invalidateQueries = keepMarks(function (filters) {
-                var afters = [];
-                invalidateFns.forEach(function (f) {
-                    try {
-                        afters.push(f(filters));
-                    } catch (e) {
-                        noteFailure('could not hook the query cache refreshing: ' + message(e)); // that fix hears nothing of this call
-                    }
+                var what = 'the query cache refreshing';
+                var afters = invalidateFns.map(function (f) {
+                    return attempt(what, f, [filters]); // failing, that fix hears nothing of this call
                 });
                 var result = clientInvalidate.apply(this, arguments);
-                callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], 'the query cache refreshing');
+                callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], what);
                 return result;
             }, clientInvalidate);
         }

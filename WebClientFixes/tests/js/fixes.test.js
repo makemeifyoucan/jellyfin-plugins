@@ -3410,27 +3410,24 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('nowplaying-stop', async check => {
         // The shared Events.trigger wrapper: a fix's handler throwing before it dispatched hands the event to Jellyfin's
-        // own trigger (here: reading the listeners off the player throws once, for the fix's read only).
-        const s = await npRun('f=nowplaying-stop');
-        const player = {}, ran = [];
-        s.events.on(player, 'playbackstop', () => ran.push('bar'));
-        const list = player._callbacks;
-        let reads = 0;
-        Object.defineProperty(player, '_callbacks', { get() { if (reads++ === 0) { throw new TypeError('not now'); } return list; }, set() { } });
-        let threw = null;
-        try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = e; }
-        const failed = s.w.__webClientFixes.failed;
-        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown, the failure listed', !threw && ran.join() === 'bar' && failed.includes('could not hook the event playbackstop: not now'), (threw && threw.message) + ' ' + ran.join() + ' ' + failed.join(' | '));
+        // own trigger (here: reading the listeners off the player throws `thrown` once, for the fix's read only).
+        const failOnce = async thrown => {
+            const s = await npRun('f=nowplaying-stop');
+            const player = {}, ran = [];
+            s.events.on(player, 'playbackstop', () => ran.push('bar'));
+            const list = player._callbacks;
+            let reads = 0;
+            Object.defineProperty(player, '_callbacks', { get() { if (reads++ === 0) { throw thrown; } return list; }, set() { } });
+            const threw = throws(() => s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]));
+            const failed = s.w.__webClientFixes.failed;
+            s.w.close();
+            return { threw, ran: ran.join(), failed, says: threw + ' ' + ran.join() + ' ' + failed.join(' | ') };
+        };
+        const plain = await failOnce(new TypeError('not now'));
+        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown, the failure listed', !plain.threw && plain.ran === 'bar' && plain.failed.includes('could not hook the event playbackstop: not now'), plain.says);
         // ...and when what it throws can't even be turned into text (an object with no prototype)
-        const odd = await npRun('f=nowplaying-stop');
-        const oddPlayer = {}, oddRan = [];
-        odd.events.on(oddPlayer, 'playbackstop', () => oddRan.push('bar'));
-        const oddList = oddPlayer._callbacks;
-        let oddReads = 0;
-        Object.defineProperty(oddPlayer, '_callbacks', { get() { if (oddReads++ === 0) { throw Object.create(null); } return oddList; }, set() { } });
-        const oddThrew = throws(() => odd.events.trigger(oddPlayer, 'playbackstop', [{ NextMediaType: null }]));
-        const oddFailed = odd.w.__webClientFixes.failed;
-        check('onTrigger: ...a throw that can\'t be read: the event still runs, nothing thrown, listed as unreadable', !oddThrew && oddRan.join() === 'bar' && oddFailed.includes('could not hook the event playbackstop: an error that can\'t be read'), String(oddThrew) + ' ' + oddRan.join() + ' ' + oddFailed.join(' | '));
+        const odd = await failOnce(Object.create(null));
+        check('onTrigger: ...a throw that can\'t be read: the event still runs, nothing thrown, listed as unreadable', !odd.threw && odd.ran === 'bar' && odd.failed.includes('could not hook the event playbackstop: an error that can\'t be read'), odd.says);
     });
     test('nowplaying-stop', async check => {
         // Another playbackstop listener failing (any page, any layout) isn't Now Playing's failure: only a TypeError in
@@ -5733,8 +5730,7 @@ async function speedChanges(fixes, opts = {}) {
     });
 
     // ================================================================ user-policy
-    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page loads the user once into the query cache
-    // (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
+    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page holds the user in the query cache (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
     // (fetch, 12.4) or the SDK (XMLHttpRequest, master), and don't mark the cached user stale. Profile saves the cached
     // user's policy through the SDK, Jellyfin's own mutations marking the user stale after each request (useUpdateUser,
     // useUpdateUserPolicy). The page holds the user through one observer for as long as it is open, whatever the tab
@@ -5744,8 +5740,6 @@ async function speedChanges(fixes, opts = {}) {
     async function userPage(fixes, opts = {}) {
         const server = { policy: { EnableAllDevices: true, MaxParentalRating: null, IsAdministrator: false }, saves: 0, refuse: false };
         const getUser = () => Promise.resolve({ Id: 'u1', Name: 'bob', Policy: JSON.parse(JSON.stringify(server.policy)) });
-        let pageFetches = 0;
-        const pageUser = () => { pageFetches++; return getUser(); };
         const answer = (method, url, body) => {
             if (method === 'POST' && /\/Users\/[^/]+\/Policy$/.test(url)) {
                 if (server.refuse) { return { ok: false, status: 500 }; }
@@ -5766,7 +5760,7 @@ async function speedChanges(fixes, opts = {}) {
         if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
         const client = jellyfinQueries(s.w);
         const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
-        mountQuery(client, { queryKey: ['User', 'u1'], queryFn: pageUser }); // the page opens: its useUser, the user loaded once
+        mountQuery(client, { queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: its useUser, the user loaded once
         renderReact(s.w, client);
         await wait(20);
         const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
@@ -5803,7 +5797,7 @@ async function speedChanges(fixes, opts = {}) {
         // The fix's own marks: that query only (exact).
         const marked = () => client.invalidations.filter(f => f.exact && JSON.stringify(f.queryKey) === '["User","u1"]').length;
         const untouched = () => [client.fetchQuery, client.invalidateQueries, client.getQueryCache].every((f, i) => f === jellyfins[i]);
-        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, pageFetches: () => pageFetches, count: () => appliedCount(s.w, 'user-policy') });
+        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, pageFetches: () => client.fetched.filter(k => JSON.stringify(k) === '["User","u1"]').length, count: () => appliedCount(s.w, 'user-policy') });
     }
     const POLICY_JUDGED = 600; // judged half a second after the server's answer
     test('user-policy', async check => {
