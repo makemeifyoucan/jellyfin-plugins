@@ -111,10 +111,11 @@ function parseArgs(argv) {
     return options;
 }
 
-// The set-up to run in each page before anything else, as a script: an --init file as it is, or an --init-module's
-// page function called with its arg (worked out here, once). Throws with what is wrong with a module.
-function initScript(file, asModule) {
-    if (!asModule) return fs.readFileSync(file, 'utf8');
+// An --init-module's set-up, as the script each page runs before anything else: its page function called with its arg
+// (worked out here, once). Throws with what is wrong with the module. Not Playwright's addInitScript(fn, arg), which
+// builds the same call: its script has no name (pageError tells --init's errors by INIT_URL), it can't send a method,
+// and it would find a bad module only in the page.
+function moduleScript(file) {
     const { page, arg } = require(file);
     const usage = 'module.exports = { page: function (arg) { … }, arg }';
     if (typeof page !== 'function') throw new Error(`--init-module ${file} exports no page function: ${usage}`);
@@ -125,11 +126,11 @@ function initScript(file, asModule) {
     let json;
     try {
         json = JSON.stringify(value);
-    } catch (e) {
-        json = undefined;
+    } catch {
+        // a BigInt or a cycle: not JSON, as below
     }
     if (value !== undefined && json === undefined) throw new Error(`--init-module ${file}: arg isn't JSON, so it can't be sent to the page`);
-    return `(${source})(${json === undefined ? '' : json});`;
+    return `(${source})(${json ?? ''});`;
 }
 
 function isExpression(source) {
@@ -289,7 +290,7 @@ function appFile(name) {
     return appFiles.get(name);
 }
 
-// A new context and page for the device, slowed, with the --init set-up (initScript's) before anything else.
+// A new context and page for the device, slowed, with the --init set-up (main's) before anything else.
 async function slowPage(browser, device, errors, init) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
     if (device.init) await context.addInitScript(device.init);
@@ -369,7 +370,7 @@ async function main() {
             process.exit(2);
         }
         try {
-            options.setUp = initScript(file, !options.init);
+            options.setUp = options.init ? fs.readFileSync(file, 'utf8') : moduleScript(file);
         } catch (e) {
             console.error(e.message);
             process.exit(2);
@@ -420,4 +421,4 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, initScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, moduleScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };
