@@ -597,5 +597,5 @@ element's `play`, the request functions, `Events.trigger`) runs through one link
 computer's browser and as the Android app, and fails when compiling and running the script takes more than its budget
 (80 ms on first visits, 25 ms on reloads, the medians; with every fix on, 0.24 took 20-40 ms and 8 ms in the cloud
 container). `tools/live-start-init.js` sets each page up for it: every fix on, whatever the server has saved, and the
-run fails when a fix in the script isn't on or the script didn't time its own start (`__webClientFixes.startMs`); a
-set-up test keeps its list of fixes equal to `fixes.js`'s.
+run fails when a fix in the script isn't on, a fix could not start (the script's start only logs that) or the script
+didn't time its own start (`__webClientFixes.startMs`); a set-up test keeps its list of fixes equal to `fixes.js`'s.
