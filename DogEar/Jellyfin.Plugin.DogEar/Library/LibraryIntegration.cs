@@ -66,20 +66,25 @@ public sealed class LibraryIntegration : IHostedService
     /// stands aside (a new user's, say): it would save its own settings, as they were when it started, over the file.
     /// </summary>
     public Task ApplyAsync() =>
-        Plugin.Instance is { } plugin && !Plugin.StandsAside ? ApplyAsync(plugin.Configuration, plugin.SaveConfiguration, removeAll: false) : Task.CompletedTask;
+        Plugin.Instance is { } plugin && !Plugin.StandsAside ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: false) : Task.CompletedTask;
 
     /// <summary>
     /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled).
     /// </summary>
     public Task RemoveAllAsync() =>
-        Plugin.Instance is { } plugin ? ApplyAsync(plugin.Configuration, plugin.SaveConfiguration, removeAll: true) : Task.CompletedTask;
+        Plugin.Instance is { } plugin ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: true) : Task.CompletedTask;
 
-    /// <summary>The work itself, on the given settings; <paramref name="save"/> stores them (tests pass their own).</summary>
-    public async Task ApplyAsync(PluginConfiguration config, Action save, bool removeAll)
+    /// <summary>
+    /// The work itself, on the settings as they are once it has its turn (a pass that waited for another sees what
+    /// changed meanwhile); <paramref name="save"/> puts the new record on the settings as they are when it ends, which
+    /// may have been changed while it ran (tests pass their own).
+    /// </summary>
+    public async Task ApplyAsync(Func<PluginConfiguration> settings, Action<UserExclusions[]> save, bool removeAll)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            var config = settings();
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
@@ -142,10 +147,9 @@ public sealed class LibraryIntegration : IHostedService
 
             if (!SameRecord(record, next))
             {
-                config.ExcludedForUsers = next.OrderBy(kv => kv.Key)
+                save(next.OrderBy(kv => kv.Key)
                     .Select(kv => new UserExclusions { UserId = kv.Key, LibraryIds = kv.Value.OrderBy(id => id).ToArray() })
-                    .ToArray();
-                save();
+                    .ToArray());
             }
         }
         finally

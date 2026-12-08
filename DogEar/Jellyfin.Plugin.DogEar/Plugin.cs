@@ -216,9 +216,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     /// <summary>
-    /// Saves the settings the plugin has (Recently Added's pass saves this way), in turn with the changes. Jellyfin's
-    /// reads them before its save takes its lock (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:157-160`), so a change
-    /// made in between was saved, then written over with the settings from before it.
+    /// Saves the settings the plugin has, in turn with the changes. Jellyfin's reads them before its save takes its
+    /// lock (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:157-160`), so a change made in between was saved, then written
+    /// over with the settings from before it.
     /// </summary>
     public override void SaveConfiguration()
     {
@@ -229,16 +229,36 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     /// <summary>
+    /// Puts Recently Added's record of the exclusions it added on the settings the plugin has now, and saves them, in
+    /// turn with the changes: settings changed while its pass ran keep what the pass added on record.
+    /// </summary>
+    /// <param name="record">The exclusions the plugin added, per user.</param>
+    public void SaveExcludedForUsers(UserExclusions[] record)
+    {
+        lock (_saveLock)
+        {
+            Configuration.ExcludedForUsers = record;
+            SaveConfiguration(Configuration);
+        }
+    }
+
+    /// <summary>
     /// Sets and saves new settings (Jellyfin's settings API), in turn with the saves:
     /// <see cref="SaveConfiguration(PluginConfiguration)"/>. Jellyfin sets them outside its own save lock
     /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, the lock at `:145`), so two changes at once could leave
-    /// the file with one and the plugin with the other.
+    /// the file with one and the plugin with the other. Recently Added's record stays the plugin's: the settings page
+    /// sends back the record it read, which a pass may have changed since (a page read during a pass).
     /// </summary>
     /// <param name="configuration">The settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         lock (_saveLock)
         {
+            if (configuration is PluginConfiguration settings)
+            {
+                settings.ExcludedForUsers = Configuration.ExcludedForUsers;
+            }
+
             base.UpdateConfiguration(configuration);
         }
     }
