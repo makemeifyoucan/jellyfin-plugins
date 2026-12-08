@@ -6388,6 +6388,19 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('0.15 shuffle watch: ...while Shuffle\'s call still is (and the fix is back on)', checks(posts).join() === 'shuffle-order:bug' && modeOf(w, 'shuffle-order') === 'fix', checks(posts).join());
     });
 
+    test('shuffle-order', async check => {
+        // Two fixes in one playbackManager method run in turn, the one hooked last first, as stacked wrappers would: in
+        // the Android app, a Shuffle's play goes through shuffle-order (hooked after stale-player), whose shuffled queue
+        // then goes through stale-player, which clears the leftover before it plays.
+        const pm = buggyPm();
+        const { w } = await setup(['stale-player', 'shuffle-order'], { app: pm });
+        await wait(300);
+        pm.play(filteredShuffle(viewItems(3)));
+        const order = w.__webClientFixes.log.map(e => e.fix).join();
+        check('shuffle with stale-player: the fix hooked last steps in first (the queue shuffled, then the leftover cleared before it plays)',
+            order === 'shuffle-order,stale-player' && pm.plays.length === 1 && pm.plays[0].items.length === 3 && !pm.swallowed, order);
+    });
+
     // ================================================================ library-flash (#8489), random-sort (#8892)
     // jellyfin-web's query cache (jellyfinQueries) as the modern library page uses it, LibraryProvider's useQuery
     // rendering on it (queryHook).
