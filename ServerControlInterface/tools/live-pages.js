@@ -117,7 +117,7 @@ function getPage(headers) {
     const reload = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd', 'If-None-Match': etag });
     check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
     const gz = await getPage({ 'Accept-Encoding': 'gzip' });
-    check('page: gzip for a device without Brotli, the same page and ETag', gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
+    check('page: gzip for a device without Brotli, the same page and ETag', gz.status === 200 && gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
     const browser = await chromium.launch();
     try {
         for (const [device, options] of DEVICES) {

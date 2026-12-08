@@ -52,6 +52,19 @@ static class IndexPage
         File.WriteAllText(Path.Combine(web, "index.html"), Page);
         var (app, baseUrl) = await TwoCopies.Host(web, TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((_, _) => null), [typeof(Plugin).Assembly],
             services => services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>());
+        try
+        {
+            await PageChecks(check, app, baseUrl);
+        }
+        finally
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+    }
+
+    private static async Task PageChecks(Action<string, bool, string?> check, WebApplication app, string baseUrl)
+    {
         var maintenance = app.Services.GetRequiredService<MaintenanceService>();
         var url = baseUrl + "/web/";
 
@@ -125,8 +138,6 @@ static class IndexPage
 
         var asset = await http.GetAsync(baseUrl + "/web/index.html?x");
         check("page: index.html by name is the same page", Encoding.UTF8.GetString(await asset.Content.ReadAsByteArrayAsync()) == edited, null);
-        await app.StopAsync();
-        await app.DisposeAsync();
     }
 
     private static string Unbrotli(byte[] b) => new StreamReader(new BrotliStream(new MemoryStream(b), CompressionMode.Decompress)).ReadToEnd();
