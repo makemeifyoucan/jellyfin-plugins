@@ -1059,6 +1059,10 @@ async function speedChanges(fixes, opts = {}) {
         await wait(10);
         const hookFailed = hookless.w.__webClientFixes.failed;
         check('start-up check: a hook that threw is listed in __webClientFixes.failed', hookFailed.length > 0 && hookFailed.every(text => /^could not hook playbackManager: /.test(text)), hookFailed.join(' | '));
+        // Every hook names what it hooks: jellyfin-web setting window.Events, here to an object that throws when read.
+        const eventsBroken = await setup(['keep-sign-in'], { after: w => { w.Events = new Proxy({}, { get() { throw new Error('no events'); } }); } });
+        const eventsFailed = eventsBroken.w.__webClientFixes.failed;
+        check('start-up check: a hook on a global jellyfin-web sets is listed in __webClientFixes.failed too', eventsFailed.some(text => /^could not hook window\.Events: no events$/.test(text)), eventsFailed.join(' | '));
         const initErrors = failed => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });

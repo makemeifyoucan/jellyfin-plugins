@@ -112,16 +112,14 @@
         return c;
     }
 
-    // Calls each of fns with args, one failing stopping neither the others nor the page (what: named in the console when
-    // one fails).
+    // Calls each of fns with args, one failing stopping neither the others nor the page: what it hooks is named in the
+    // console and W.failed when one fails.
     function callEach(fns, args, what) {
         fns.forEach(function (f) {
             try {
                 f.apply(null, args);
             } catch (e) {
-                if (what) {
-                    noteFailure('could not hook ' + what + ': ' + message(e));
-                }
+                noteFailure('could not hook ' + what + ': ' + message(e));
             }
         });
     }
@@ -351,7 +349,7 @@
             visibleFns = [];
             document.addEventListener('visibilitychange', function () {
                 if (!document.hidden) {
-                    callEach(visibleFns, []);
+                    callEach(visibleFns, [], 'the page shown again');
                 }
             });
         }
@@ -375,7 +373,7 @@
             videoClosingFns = [];
             document.addEventListener('viewbeforehide', function (e) {
                 if (e.target && e.target.id === 'videoOsdPage') {
-                    callEach(videoClosingFns, []);
+                    callEach(videoClosingFns, [], 'the video page closing');
                 }
             }, true);
             document.addEventListener('viewbeforeshow', function (e) {
@@ -395,7 +393,7 @@
 
     function videoPageClosingOutside(e) {
         if (!document.documentElement.contains(e.currentTarget)) {
-            callEach(videoClosingFns, []);
+            callEach(videoClosingFns, [], 'the video page closing');
         }
     }
 
@@ -609,7 +607,7 @@
             beforeMethod(proto, 'open', function (self, args) {
                 // as open() itself turns them into strings (one that can't be fails there the same way)
                 var m = String(args[0]).toUpperCase(), u = String(args[1]);
-                callEach(fns, [self, m, u]);
+                callEach(fns, [self, m, u], 'a request');
             });
         }
         xhrOpenFns.push(fn);
@@ -815,7 +813,7 @@
                 Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
                 var fns = waiting[name];
                 delete waiting[name];
-                callEach(fns, [value]);
+                callEach(fns, [value], 'window.' + name);
             }
         });
     }
@@ -906,7 +904,7 @@
             playerStartFns = [];
             withPlaybackManager(function (pm) {
                 onPlaybackEvent(pm, 'playbackstart', function (e, player) {
-                    callEach(playerStartFns, [player]);
+                    callEach(playerStartFns, [player], 'a player starting');
                 });
             });
         }
@@ -1221,7 +1219,7 @@
                     } catch (e) { /* that fix hears nothing of this call */ }
                 });
                 var result = clientInvalidate.apply(this, arguments);
-                callEach(afters.filter(function (after) { return typeof after === 'function'; }), []);
+                callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], 'the query cache refreshing');
                 return result;
             }, clientInvalidate);
         }
@@ -1272,7 +1270,7 @@
                         byId[idOf(u.ItemId)] = u;
                     }
                 });
-                callEach(userDataFns, [data.UserId, list, byId]);
+                callEach(userDataFns, [data.UserId, list, byId], 'user data changing');
             });
             userDataStop = typeof unsubscribe === 'function' ? unsubscribe : null;
         } catch (e) { /* no messages heard */ }
@@ -1349,7 +1347,7 @@
             cacheEventFns = [];
             cache.subscribe(function (event) {
                 if (event) {
-                    callEach(cacheEventFns, [event]);
+                    callEach(cacheEventFns, [event], 'the query cache');
                 }
             });
         }
@@ -1373,7 +1371,7 @@
                     return; // another query's, or the same observer subscribing again
                 }
                 observer.__wcfLibraryQuery = event.query;
-                callEach(viewMoveFns, [event.query, view, before && libraryView(before.queryKey), observer]);
+                callEach(viewMoveFns, [event.query, view, before && libraryView(before.queryKey), observer], 'a library view moving');
             });
         }
         viewMoveFns.push(fn);
@@ -1402,11 +1400,11 @@
                     var options = args[0], shown = self.getCurrentQuery();
                     var next = shown && options && options.queryHash !== shown.queryHash ? libraryView(options.queryKey) : null;
                     if (next) {
-                        callEach(viewRenderFns, [next, libraryView(shown.queryKey), self, options]);
+                        callEach(viewRenderFns, [next, libraryView(shown.queryKey), self, options], 'a library view');
                     }
                 });
                 libraryObserver = observer;
-                callEach(viewRenderFns, [view, null, observer, observer.options]);
+                callEach(viewRenderFns, [view, null, observer, observer.options], 'a library view');
             };
             onLibraryViewMove(client, found);
             client.getQueryCache().findAll({ queryKey: ['User'] }).forEach(function (q) {
@@ -1418,7 +1416,7 @@
         }
         viewRenderFns.push(fn);
         if (libraryObserver) {
-            callEach([fn], [libraryView(libraryObserver.getCurrentQuery().queryKey), null, libraryObserver, libraryObserver.options]);
+            callEach([fn], [libraryView(libraryObserver.getCurrentQuery().queryKey), null, libraryObserver, libraryObserver.options], 'a library view');
         }
     }
 
@@ -1486,7 +1484,7 @@
                 if (routes[i].indexOf(el) < 0) {
                     routes[i].push(el);
                 }
-                callEach(routeFns, [context, el, first]);
+                callEach(routeFns, [context, el, first], 'a page');
             });
         });
     }
