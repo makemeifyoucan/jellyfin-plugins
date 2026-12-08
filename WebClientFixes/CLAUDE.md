@@ -37,8 +37,8 @@ then Brotli), to the nearest KB: the server tests print it on every build.
 
 - `Web/fixes.js` is one script on purpose: each device makes one cached request, and the server strips its comments.
   Its header gives the layout: set-up; shared helpers; one section per fix in the settings page's order, each ending
-  with `FIXES['<id>']`; the start. Keep the header, and README's paragraph that starts "The code:", in step with the
-  sections.
+  with `FIXES['<id>']`; the start. Keep the header in step with the sections (README points to it rather than listing
+  them), and `tests/js/fixes.test.js` in the same order, a section per fix.
 - `Fixes.cs` lists every fix once; the switches, the server log, the settings page and retirement read it.
 - C#: `Retirement/` holds the checks after upgrades, `Api/` the endpoints and the counts, `Web/` the page injection and
   the fixes' parts on the server.

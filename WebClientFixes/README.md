@@ -426,14 +426,13 @@ only).
 The code: `Fixes.cs` lists every fix once (id, name, log wording, switch, how it's checked, what a check one look
 settles waits for, the Jellyfin release that fixed it), in the settings page's order (Android, phones, TVs, computers,
 every device); the switches, the server log, the settings page and retirement all read it. `Web/fixes.js` has shared
-helpers (modes and the console, telling the server, the page, requests, waiting for jellyfin-web's objects, playback,
-the query cache, the Chromecast player, Web Audio), then one section per fix in the same order, each ending with
-`FIXES['<id>']`, the function that installs its hooks. `evidence` sends what a check saw: a clean pass at most once an
-hour per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this
-device (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has
-the fix stand down on this page as the server retires it. Comments are for people: the server drops whole-line ones
-before sending the script, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the
-endpoints and the counts, `Web/` the page injection and the fixes' parts on the server.
+helpers, then one section per fix in the same order, each ending with `FIXES['<id>']`, the function that installs its
+hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
+per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this device
+(`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has the fix
+stand down on this page as the server retires it. Comments are for people: the server drops whole-line ones before
+sending the script, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
+and the counts, `Web/` the page injection and the fixes' parts on the server.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
 the Android app's `NavigationHelper` (waited for only in the app), or in browsers from the first
