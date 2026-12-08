@@ -42,6 +42,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class Services
 {
+    // A plugin that failed to load.
+    private static readonly LocalPlugin Broken = new("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned });
+
     private static readonly IPluginManager NoPlugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? Array.Empty<LocalPlugin>() : null);
 
     private static readonly ISystemManager NoStorage = Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? Storage() : null);
@@ -147,7 +150,7 @@ static class Services
         // it can't be read (noted then, "none failed" would stay in the history for good), and once it can. The server is
         // ready all the same: Ping, the plan's checks and the start's ready time don't wait on the list.
         TwoCopies.StateFile(root, "history.json", "[]");
-        var list = new ChangingList(new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned }));
+        var list = new ChangingList(Broken);
         var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
         var pingApi = new ServerControlController(restart, Maintenance(paths), Health(paths, NoPlugins, NoStorage))
         {
@@ -221,8 +224,7 @@ static class Services
         // The health alerts' check, every few minutes: the quick parts, not the log (tens of MB). What it finds is what
         // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
         // /Status sends none.
-        var broken = new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned });
-        var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { broken } : null);
+        var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Broken } : null);
         var watcher = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
         var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
         {

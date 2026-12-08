@@ -88,6 +88,11 @@ function changedSince(w) {
     }).sort();
 }
 
+// How many times the page asked the server for its state (/Status).
+function statusReads(server) {
+    return server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
+}
+
 function statusOf(server) {
     return {
         BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
@@ -810,7 +815,6 @@ async function restartThrough(t, opts = {}) {
         // The tab shown while a look is out sends another: only the latest look's answer counts, so the server back is
         // seen once (one report asked for, one sound), and an older answer can't undo it.
         const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
-        const statusReads = () => t.server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
         announce(t);
         await until(() => t.card());
         t.server.state = 'down';
@@ -819,12 +823,12 @@ async function restartThrough(t, opts = {}) {
         t.server.pingDelay = 150;
         t.server.state = 'up';
         await wait(40);
-        const before = statusReads();
+        const before = statusReads(t.server);
         t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
         await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
         await wait(300);
-        check('looks: two out at once (the tab shown meanwhile): back is seen once', /Jellyfin is back/.test(t.card().textContent) && statusReads() - before === 1,
-            (statusReads() - before) + ' ' + t.card().textContent);
+        check('looks: two out at once (the tab shown meanwhile): back is seen once', /Jellyfin is back/.test(t.card().textContent) && statusReads(t.server) - before === 1,
+            (statusReads(t.server) - before) + ' ' + t.card().textContent);
         await shut(t);
     }
     {
@@ -1439,7 +1443,7 @@ async function restartThrough(t, opts = {}) {
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         const t = await open({ server, hash: '#/home', prefs: { alertsSeen: ['ffmpeg'] } });
         t.w.location.hash = '#/dashboard';
-        await until(() => server.requests.some(r => /\/Status/.test(r.url)));
+        await until(() => statusReads(server) > 0);
         await wait(60);
         check('alerts: dismissed on an earlier page load: still dismissed', !t.card() && t.w.localStorage.getItem('sci-prefs') === '{"alertsSeen":["ffmpeg"]}',
             t.w.localStorage.getItem('sci-prefs'));
@@ -1451,16 +1455,16 @@ async function restartThrough(t, opts = {}) {
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         const t = await open({ server });
         await wait(60);
-        check('alerts: not for someone who isn\'t an administrator', !t.card() && !server.requests.some(r => /\/Status/.test(r.url)));
+        check('alerts: not for someone who isn\'t an administrator', !t.card() && statusReads(server) === 0);
         await shut(t);
     }
     {
         // Switched off (not in the script's address, as the server adds it): no look every few minutes for them.
         const server = makeServer();
         const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 60 } });
-        await until(() => server.requests.some(r => /\/Status/.test(r.url)));
+        await until(() => statusReads(server) > 0);
         await wait(200);
-        const looks = server.requests.filter(r => /\/Status/.test(r.url)).length;
+        const looks = statusReads(server);
         check('alerts: switched off: no card, and no look for them', !t.card() && looks === 1, looks);
         await shut(t);
     }
@@ -1469,12 +1473,12 @@ async function restartThrough(t, opts = {}) {
         // not more often; also while the server has none to send yet (before its first check).
         const server = makeServer();
         const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&alerts=1', timing: { statusEvery: 20, alertsEvery: 150 } });
-        await until(() => server.requests.some(r => /\/Status/.test(r.url)));
+        await until(() => statusReads(server) > 0);
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         const from = Date.now();
         await until(() => t.card() && /Server health/.test(t.card().textContent), 2000);
         const took = Date.now() - from;
-        const looks = server.requests.filter(r => /\/Status/.test(r.url)).length;
+        const looks = statusReads(server);
         check('alerts: a new one shows on the next look, every few minutes', took >= 100 && looks === 2, took + ' ms, ' + looks + ' looks');
         await shut(t);
     }
@@ -1823,13 +1827,12 @@ async function restartThrough(t, opts = {}) {
         await until(() => t.card(), 500);
         check('start: a page the router goes to (pushState) is looked at with its next request: the dashboard gets its card',
             noneAtHome && !!t.card() && /Restart scheduled/.test(t.card().textContent), noneAtHome + ' ' + (t.card() && t.card().textContent));
-        const statusReads = () => server.requests.filter(r => /ServerControlInterface\/Status/.test(r.url)).length;
-        const before = statusReads();
+        const before = statusReads(server);
         t.w.history.replaceState(null, '', '#/dashboard/plugins');
         t.w.dispatchEvent(new t.w.PopStateEvent('popstate'));
         t.w.dispatchEvent(new t.w.HashChangeEvent('hashchange'));
         await wait(50);
-        check('start: going back (popstate, then hashchange) looks once', statusReads() === before + 1, statusReads() - before);
+        check('start: going back (popstate, then hashchange) looks once', statusReads(server) === before + 1, statusReads(server) - before);
         server.userId = 'u2';
         server.token = 'tok2';
         server.admin = false;

@@ -53,22 +53,9 @@ using (var reader = new StreamReader(resource))
 }
 
 var served = PageScript.Get()!;
-byte[] Decoded(byte[] data, Func<Stream, Stream> decompressor)
-{
-    using var output = new MemoryStream();
-    using (var z = decompressor(new MemoryStream(data)))
-    {
-        z.CopyTo(output);
-    }
-
-    return output.ToArray();
-}
-
 var stripped = Encoding.UTF8.GetString(served.Plain);
 Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
-Check("script: its Brotli and gzip decode to it",
-    Decoded(served.Brotli, s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionMode.Decompress)).SequenceEqual(served.Plain)
-    && Decoded(served.Gzip, s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionMode.Decompress)).SequenceEqual(served.Plain));
+Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
 
 // The same code: acorn finds the source's tokens in it, with a line break between the same neighbours.
 // tests/js/same-code.js, found from the suite's build folder up (the build maps source paths, so CallerFilePath can't).
@@ -125,14 +112,15 @@ Check("coding: plain for no header, identity, a refusal, or a header that doesn'
     Coding() is null && Coding("") is null && Coding("identity") is null && Coding("gzip;q=0, *") is null && Coding("*;q=0") is null && Coding("br;q=x") is null);
 Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
 
-var scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController ScriptApi() => new(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+var scriptApi = ScriptApi();
 scriptApi.Request.Headers.AcceptEncoding = "gzip, deflate, br";
 scriptApi.Request.QueryString = new QueryString("?v=0.1.0.0");
 var sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
 Check("endpoint: Brotli, with Vary and a year's cache", sent?.FileContents == served.Brotli && scriptApi.Response.Headers.ContentEncoding == "br"
     && scriptApi.Response.Headers.Vary == "Accept-Encoding" && scriptApi.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
     && sent.ContentType == "application/javascript; charset=utf-8", $"{scriptApi.Response.Headers.ContentEncoding} {scriptApi.Response.Headers.Vary}");
-scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+scriptApi = ScriptApi();
 sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
 Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
     && scriptApi.Response.Headers.CacheControl == "no-cache");
@@ -383,14 +371,15 @@ Check("alerts: a key for each finding that alerts, none for a plugin waiting for
     found.Where(f => f.Key is null).Select(f => f.Area).OrderBy(a => a).SequenceEqual(new[] { "Log", "Plugins" }) && KeyOf(found, "New 2.0") == "none",
     string.Join(" | ", found.Select(f => $"{f.Area}: {f.Key}")));
 Check("alerts: no key for a restart waiting or maintenance mode", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Key is null && MaintenanceKey() is null);
-string? MaintenanceKey() => HealthService.Findings(new HealthReport { FfmpegPath = "/ffmpeg", MaintenanceSinceUtc = DateTime.UtcNow }, Array.Empty<(string, string, PluginStatus)>(), false).Single().Key;
+string? KeyAlone(HealthReport r, params (string, string, PluginStatus)[] withPlugins) => HealthService.Findings(r, withPlugins, false).Single().Key;
+string? MaintenanceKey() => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", MaintenanceSinceUtc = DateTime.UtcNow });
 HealthReport Disk(long free, Level level) => new() { FfmpegPath = "/ffmpeg", Disks = { new DiskLine { Id = "d1", FreeBytes = free, TotalBytes = 100 * G, Level = level, Folders = { new FolderLine { Label = "Movies" } } } } };
-string DiskKey(long free, Level level) => HealthService.Findings(Disk(free, level), Array.Empty<(string, string, PluginStatus)>(), false).Single().Key!;
+string DiskKey(long free, Level level) => KeyAlone(Disk(free, level))!;
 Check("alerts: a disk's key stays as its free space changes, and changes with its level",
     DiskKey(G, Level.Error) == DiskKey(G / 2, Level.Error) && DiskKey(G, Level.Error) != DiskKey(4 * G, Level.Warning), DiskKey(G, Level.Error) + " " + DiskKey(4 * G, Level.Warning));
-string TaskKey(DateTime end) => HealthService.Findings(new HealthReport { FfmpegPath = "/ffmpeg", FailedTasks = { new TaskFailure { Name = "Scan", EndUtc = end } } }, Array.Empty<(string, string, PluginStatus)>(), false).Single().Key!;
-string UncleanKey(int count, DateTime last) => HealthService.Findings(new HealthReport { FfmpegPath = "/ffmpeg", UncleanStarts = count, LastUncleanStartUtc = last }, Array.Empty<(string, string, PluginStatus)>(), false).Single().Key!;
-string PluginKey(string version) => HealthService.Findings(fine, new[] { ("Broken", version, PluginStatus.Malfunctioned) }, false).Single().Key!;
+string TaskKey(DateTime end) => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", FailedTasks = { new TaskFailure { Name = "Scan", EndUtc = end } } })!;
+string UncleanKey(int count, DateTime last) => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", UncleanStarts = count, LastUncleanStartUtc = last })!;
+string PluginKey(string version) => KeyAlone(fine, ("Broken", version, PluginStatus.Malfunctioned))!;
 Check("alerts: another failure of a task, another unclean start or another version failing to load is told again",
     TaskKey(t0) != TaskKey(t0.AddDays(1)) && TaskKey(t0) == TaskKey(t0) && UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
     && PluginKey("1.0") != PluginKey("1.1"), $"{TaskKey(t0)} {UncleanKey(2, t0)} {PluginKey("1.0")}");

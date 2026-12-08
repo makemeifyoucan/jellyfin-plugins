@@ -62,7 +62,9 @@
     var PREFS = 'sci-prefs';
     var MAINT_RETURN = 'sci-maintenance-return';
     var MARK = 'X-Sci-Maintenance';
-    var HEALTH_PAGE = '#/configurationpage?name=ServerControlHealth';
+    var HEALTH = 'ServerControlHealth'; // the Server health page's name
+    var HEALTH_PAGE = '#/configurationpage?name=' + HEALTH;
+    var ON_HEALTH = new RegExp('[?&]name=' + HEALTH + '(&|$)');
     var ACTIVE = { stopping: 1, offline: 1, starting: 1 };
     var OUR_TITLE = /^[↻✓⚠] /; // the tab's title while it follows a restart
 
@@ -1277,7 +1279,7 @@
     // The health alerts not dismissed on this device, but not on the health page, which shows them.
     function alertsToShow() {
         var all = status && status.Alerts;
-        if (!all || /[?&]name=ServerControlHealth(&|$)/.test(location.hash)) {
+        if (!all || ON_HEALTH.test(location.hash)) {
             return [];
         }
         var seen = prefs().alertsSeen || [];
@@ -1328,7 +1330,7 @@
         }
         var plan = status && status.Plan;
         var m = maintenanceOn();
-        var alerts = alertsToShow();
+        var alerts = admin === true && onAdminPage() ? alertsToShow() : [];
         if ((!plan && !m && !alerts.length) || admin !== true || !onAdminPage()) {
             var shown = document.querySelector('#sciCard:not([data-notice])'); // the sign-in page's notice stays
             if (shown) {

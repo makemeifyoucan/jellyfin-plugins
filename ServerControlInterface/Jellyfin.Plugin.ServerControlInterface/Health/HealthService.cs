@@ -283,6 +283,7 @@ public sealed class HealthService : IHostedService, IDisposable
     public async Task<HealthReport> CheckAsync(bool readLog = true)
     {
         var now = DateTime.UtcNow;
+        var unclean = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Select(e => e.ReadyUtc).ToList();
         var report = new HealthReport
         {
             CheckedUtc = now,
@@ -291,8 +292,8 @@ public sealed class HealthService : IHostedService, IDisposable
             HardwareAcceleration = HardwareAcceleration(),
             ServerVersion = _host.ApplicationVersionString,
             StartedUtc = _restart.StartedUtc,
-            UncleanStarts = _restart.History.Entries.Count(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)),
-            LastUncleanStartUtc = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Max(e => (DateTime?)e.ReadyUtc),
+            UncleanStarts = unclean.Count,
+            LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
             MaintenanceSinceUtc = _maintenance.IsOn ? _maintenance.Line().SinceUtc ?? now : null,
             FailedTasks = _tasks.ScheduledTasks
                 .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
