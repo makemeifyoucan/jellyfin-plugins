@@ -2478,6 +2478,16 @@ async function speedChanges(fixes, opts = {}) {
         check('fullscreen: given back by Jellyfin: nothing more done', s.calls.join() === 'on,off,on,off,on,off' && appliedCount(s.w, 'app-fullscreen') === 2, s.calls.join());
     });
     test('app-fullscreen', async check => {
+        // The fix's step before the app's enableFullscreen failing (the page unreadable): the app still goes fullscreen,
+        // the failure listed.
+        const s = await shellSetup(['app-fullscreen']);
+        s.doc.querySelector = () => { throw new Error('no page'); };
+        const threw = throws(() => s.w.NativeShell.enableFullscreen());
+        delete s.doc.querySelector;
+        const failed = s.w.__webClientFixes.failed;
+        check('fullscreen: the fix failing before enableFullscreen: the app still goes fullscreen, nothing thrown, the failure listed', !threw && s.calls.join() === 'on' && failed.includes('could not hook enableFullscreen: no page'), threw + ' ' + s.calls.join() + ' ' + failed.join(' | '));
+    });
+    test('app-fullscreen', async check => {
         const s = await shellSetup(['app-fullscreen'], { shellLater: true });
         await s.openVideo();
         await wait(1100);
@@ -3378,9 +3388,7 @@ async function speedChanges(fixes, opts = {}) {
             const s = await npRun(query);
             const pm = fakePm({ isPlayingVideo() { const streamInfo = null; return streamInfo.mediaType === 'Video'; } });
             s.events.on(pm, 'playbackstart', () => {});
-            const player = {}, heard = [], errors = [];
-            const err = s.w.console.error;
-            s.w.console.error = (...x) => { errors.push(x.join(' ')); };
+            const player = {}, heard = [];
             s.events.on(pm, 'playbackstop', (e, info) => heard.push('pm:' + info.nextMediaType));
             nowPlaying(s.events, player, false);
             s.events.on(player, 'playbackstop', () => heard.push('player'));
@@ -3391,9 +3399,9 @@ async function speedChanges(fixes, opts = {}) {
             let threw = null;
             try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null, NowPlayingItem: { MediaType: 'Audio' } }]); } catch (e) { threw = e; }
             await wait(30);
-            s.w.console.error = err;
+            const fellBack = s.w.__webClientFixes.failed.some(t => /^could not hook the event /.test(t));
             s.w.close();
-            return Object.assign(s, { played, heard, threw, fellBack: errors.some(t => /a fix failed/.test(t)) });
+            return Object.assign(s, { played, heard, threw, fellBack });
         };
         const [fix, chk] = [await run('f=nowplaying-stop'), await run('f=&c=nowplaying-stop')];
         check('0.16.1 next episode: playbackManager\'s stop while it moves on (isPlayingVideo throwing) doesn\'t stop the play', fix.played === 'next episode' && chk.played === 'next episode', fix.played + ' / ' + chk.played);
@@ -3404,17 +3412,25 @@ async function speedChanges(fixes, opts = {}) {
         // The shared Events.trigger wrapper: a fix's handler throwing before it dispatched hands the event to Jellyfin's
         // own trigger (here: reading the listeners off the player throws once, for the fix's read only).
         const s = await npRun('f=nowplaying-stop');
-        const player = {}, ran = [], errors = [];
+        const player = {}, ran = [];
         s.events.on(player, 'playbackstop', () => ran.push('bar'));
         const list = player._callbacks;
         let reads = 0;
         Object.defineProperty(player, '_callbacks', { get() { if (reads++ === 0) { throw new TypeError('not now'); } return list; }, set() { } });
-        const err = s.w.console.error;
-        s.w.console.error = (...a) => errors.push(a.join(' '));
         let threw = null;
         try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = e; }
-        s.w.console.error = err;
-        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown', !threw && ran.join() === 'bar' && errors.some(t => /a fix failed on "playbackstop"/.test(t)), (threw && threw.message) + ' ' + ran.join() + ' ' + errors.join(' | '));
+        const failed = s.w.__webClientFixes.failed;
+        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown, the failure listed', !threw && ran.join() === 'bar' && failed.includes('could not hook the event playbackstop: not now'), (threw && threw.message) + ' ' + ran.join() + ' ' + failed.join(' | '));
+        // ...and when what it throws can't even be turned into text (an object with no prototype)
+        const odd = await npRun('f=nowplaying-stop');
+        const oddPlayer = {}, oddRan = [];
+        odd.events.on(oddPlayer, 'playbackstop', () => oddRan.push('bar'));
+        const oddList = oddPlayer._callbacks;
+        let oddReads = 0;
+        Object.defineProperty(oddPlayer, '_callbacks', { get() { if (oddReads++ === 0) { throw Object.create(null); } return oddList; }, set() { } });
+        const oddThrew = throws(() => odd.events.trigger(oddPlayer, 'playbackstop', [{ NextMediaType: null }]));
+        const oddFailed = odd.w.__webClientFixes.failed;
+        check('onTrigger: ...a throw that can\'t be read: the event still runs, nothing thrown, listed as unreadable', !oddThrew && oddRan.join() === 'bar' && oddFailed.includes('could not hook the event playbackstop: an error that can\'t be read'), String(oddThrew) + ' ' + oddRan.join() + ' ' + oddFailed.join(' | '));
     });
     test('nowplaying-stop', async check => {
         // Another playbackstop listener failing (any page, any layout) isn't Now Playing's failure: only a TypeError in
@@ -9386,6 +9402,19 @@ async function speedChanges(fixes, opts = {}) {
         await p.apiFetch('/Users/Me');
         await wait(20);
         check('0.17 ui-language: one fetch wrapper: parental-refusal still hears the refusal, sent in the display language', appliedCount(p.w, 'parental-refusal') === 1 && p.requests.length === 1 && p.sentLanguage(p.requests[0]) === 'fr', `${appliedCount(p.w, 'parental-refusal')} ${p.requests.map(r => r.input).join(' | ')}`);
+    });
+    test('ui-language', async check => {
+        // A fix failing on a fetch (ui-language reading a request that throws when read) or on its answer
+        // (parental-refusal reading ApiClient, here throwing): the request still goes and is answered, each failure listed.
+        const p = await uiPage(['ui-language', 'parental-refusal'], { server: 'http://srv', status: url => (/\/Users\/Me$/.test(url) ? 403 : 200) });
+        p.w.Events = jellyfinEvents();
+        const odd = { get href() { throw new Error('no href'); }, toString() { return 'http://srv/System/Info'; } };
+        const sent = await p.w.fetch(odd).then(() => 'answered', e => 'failed: ' + e.message);
+        Object.defineProperty(p.w, 'ApiClient', { get() { throw new Error('no client'); }, configurable: true });
+        await p.apiFetch('/Users/Me');
+        await wait(20);
+        const failed = p.w.__webClientFixes.failed;
+        check('ui-language: a fix failing on a fetch or on its answer: the requests still sent and answered, each failure listed', sent === 'answered' && p.requests.length === 2 && failed.includes('could not hook a fetch: no href') && failed.includes('could not hook a request\'s answer: no client'), sent + ' ' + p.requests.length + ' ' + failed.join(' | '));
     });
 
     // ================================================================ movie-posters (jellyfin-web #8485)

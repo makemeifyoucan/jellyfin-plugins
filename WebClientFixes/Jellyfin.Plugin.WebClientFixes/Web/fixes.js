@@ -94,8 +94,14 @@
         }
     }
 
+    // Never throws: the hooks call it on their way back to Jellyfin's own code (a play, an event's dispatch), where a
+    // throw would reach the caller.
     function message(e) {
-        return String((e && e.message) || e).slice(0, 120);
+        try {
+            return String((e && e.message) || e).slice(0, 120);
+        } catch (x) {
+            return 'an error that can\'t be read';
+        }
     }
 
     // For a callback that has nothing to do, or a promise whose failure doesn't matter (failed: nothing changed).
@@ -535,7 +541,9 @@
                     if (answer !== undefined) {
                         return answer;
                     }
-                } catch (e) { /* as the method answered */ }
+                } catch (e) {
+                    noteFailure('could not hook ' + name + ': ' + message(e)); // as the method answered
+                }
                 return result;
             };
         }, mark);
@@ -548,7 +556,9 @@
             return function () {
                 try {
                     before(this, arguments);
-                } catch (e) { /* the method runs all the same */ }
+                } catch (e) {
+                    noteFailure('could not hook ' + name + ': ' + message(e)); // the method runs all the same
+                }
                 return method.apply(this, arguments);
             };
         });
@@ -635,7 +645,9 @@
                 if (value) {
                     (noted = noted || []).push({ done: responseFns[i].done, value: value });
                 }
-            } catch (e) { /* not noted */ }
+            } catch (e) {
+                noteFailure('could not hook a request: ' + message(e)); // not noted
+            }
         }
         return noted;
     }
@@ -644,7 +656,9 @@
         for (var i = 0; i < noted.length; i++) {
             try {
                 noted[i].done(noted[i].value, status, header, method, url);
-            } catch (e) { /* the other fixes still hear of it */ }
+            } catch (e) {
+                noteFailure('could not hook a request\'s answer: ' + message(e)); // the other fixes still hear of it
+            }
         }
     }
 
@@ -683,7 +697,9 @@
                         init = changed;
                         args = [input, init];
                     }
-                } catch (e) { /* sent as it was */ }
+                } catch (e) {
+                    noteFailure('could not hook a fetch: ' + message(e)); // sent as it was
+                }
             }
             var send = function () {
                 var sent;
@@ -704,7 +720,9 @@
             for (var j = 0; j < fetchResultFns.length; j++) {
                 try {
                     result = fetchResultFns[j](input, init, result, send) || result;
-                } catch (e) { /* the caller gets it as it was */ }
+                } catch (e) {
+                    noteFailure('could not hook a fetch\'s answer: ' + message(e)); // the caller gets it as it was
+                }
             }
             return result;
         }, f);
@@ -1062,6 +1080,7 @@
                     if (called) {
                         throw e;
                     }
+                    noteFailure('could not hook a player\'s play: ' + message(e));
                     return play();
                 }
             };
@@ -1115,9 +1134,7 @@
                     if (dispatched) {
                         throw e;
                     }
-                    try {
-                        console.error('[Web Client Fixes] a fix failed on "' + eventType + '"; passed on to Jellyfin:', e);
-                    } catch (x) { /* no console */ }
+                    noteFailure('could not hook the event ' + eventType + ': ' + message(e)); // passed on to Jellyfin
                     return dispatch();
                 }
             }, original);
@@ -1222,7 +1239,9 @@
                 invalidateFns.forEach(function (f) {
                     try {
                         afters.push(f(filters));
-                    } catch (e) { /* that fix hears nothing of this call */ }
+                    } catch (e) {
+                        noteFailure('could not hook the query cache refreshing: ' + message(e)); // that fix hears nothing of this call
+                    }
                 });
                 var result = clientInvalidate.apply(this, arguments);
                 callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], 'the query cache refreshing');
