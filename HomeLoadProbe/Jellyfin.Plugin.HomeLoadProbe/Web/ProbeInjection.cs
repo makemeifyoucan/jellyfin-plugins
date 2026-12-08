@@ -176,28 +176,33 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
                 return;
             }
 
-            // Jellyfin's Cache-Control (no-cache) stays: devices ask on every load, and get a 304 while the page is the
-            // one they have.
-            var headers = context.Response.Headers;
-            var etag = EntityTag(edited);
-            headers.Remove("Last-Modified");
-            headers.Remove("Accept-Ranges");
-            headers.ETag = etag;
-            if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
-            {
-                headers.Append("Vary", "Accept-Encoding");
-            }
-
-            if (NoneMatchHas(ifNoneMatch, etag))
-            {
-                context.Response.StatusCode = StatusCodes.Status304NotModified;
-                context.Response.ContentLength = null;
-                context.Response.ContentType = null;
-                return;
-            }
-
-            context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
-            await original.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
+            await AnswerAsync(context, original, edited, ifNoneMatch).ConfigureAwait(false);
         }
+    }
+
+    // The edited page, with its own ETag, or a 304 when the device has it already. Jellyfin's Cache-Control (no-cache)
+    // stays: devices ask on every load, and get a 304 while the page is the one they have.
+    private static async Task AnswerAsync(HttpContext context, Stream body, byte[] edited, string ifNoneMatch)
+    {
+        var headers = context.Response.Headers;
+        var etag = EntityTag(edited);
+        headers.Remove("Last-Modified");
+        headers.Remove("Accept-Ranges");
+        headers.ETag = etag;
+        if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
+        {
+            headers.Append("Vary", "Accept-Encoding");
+        }
+
+        if (NoneMatchHas(ifNoneMatch, etag))
+        {
+            context.Response.StatusCode = StatusCodes.Status304NotModified;
+            context.Response.ContentLength = null;
+            context.Response.ContentType = null;
+            return;
+        }
+
+        context.Response.ContentLength = edited.Length; // dropped by Jellyfin's compression if it compresses
+        await body.WriteAsync(edited, context.RequestAborted).ConfigureAwait(false);
     }
 }
