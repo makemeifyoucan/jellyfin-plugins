@@ -1285,6 +1285,36 @@
                         : 'Restart at ' + timeOfDay(when);
     }
 
+    // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
+    function fillDialog(d) {
+        loadStatus().then(function (s) {
+            if (dialog !== d) {
+                return;
+            }
+            d.part.now.innerHTML = nowSummary(s);
+            if (!d.part.minutes.matches(':focus')) {
+                d.part.minutes.value = s.CountdownMinutes || 5;
+            }
+            if (!d.part.message.value) {
+                d.part.message.value = s.ViewerMessage || '';
+            }
+            // Nobody watching: now is the sensible default. Someone watching: a warning first.
+            if (!d.mode) {
+                d.mode = (s.Streams || []).length ? 'countdown' : 'now';
+            }
+            updateDialog(d);
+        }, function (e) {
+            if (dialog !== d) {
+                return;
+            }
+            d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
+            if (!d.mode) {
+                d.mode = 'now';
+            }
+            updateDialog(d);
+        });
+    }
+
     // -------------------------------- opening it, choosing, sending
 
     function openDialog(held, preset) {
@@ -1520,36 +1550,6 @@
         el.textContent = message;
         el.hidden = false;
         updateDialog(d);
-    }
-
-    // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
-    function fillDialog(d) {
-        loadStatus().then(function (s) {
-            if (dialog !== d) {
-                return;
-            }
-            d.part.now.innerHTML = nowSummary(s);
-            if (!d.part.minutes.matches(':focus')) {
-                d.part.minutes.value = s.CountdownMinutes || 5;
-            }
-            if (!d.part.message.value) {
-                d.part.message.value = s.ViewerMessage || '';
-            }
-            // Nobody watching: now is the sensible default. Someone watching: a warning first.
-            if (!d.mode) {
-                d.mode = (s.Streams || []).length ? 'countdown' : 'now';
-            }
-            updateDialog(d);
-        }, function (e) {
-            if (dialog !== d) {
-                return;
-            }
-            d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
-            if (!d.mode) {
-                d.mode = 'now';
-            }
-            updateDialog(d);
-        });
     }
 
     // ---------------------------------------------------------------- start
