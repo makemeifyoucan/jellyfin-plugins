@@ -54,7 +54,7 @@
         maint: params.get('m') === '1'
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = Object.assign({ poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 },
+    var T = Object.assign({ poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 },
         window.SCI_TEST_TIMING || {});
     var at = src.indexOf('ServerControlInterface/');
     var base = at > 0 ? src.slice(0, at) : location.origin + '/';
@@ -1232,9 +1232,10 @@
             location.hash = HEALTH_PAGE;
         } else if (what === 'alertsSeen') {
             var p = prefs();
-            p.alertsSeen = (p.alertsSeen || []).concat(alertsToShow().map(function (a) {
-                return a.Key;
-            }));
+            p.alertsSeen = p.alertsSeen || {};
+            alertsToShow().forEach(function (a) {
+                p.alertsSeen[a.Key] = Date.now();
+            });
             savePrefs(p);
             renderPlan();
         } else if (what === 'maintOff') {
@@ -1282,29 +1283,33 @@
         if (!all || ON_HEALTH.test(location.hash)) {
             return [];
         }
-        var seen = prefs().alertsSeen || [];
+        var seen = prefs().alertsSeen || {};
         return all.filter(function (a) {
-            return seen.indexOf(a.Key) < 0;
+            return !seen[a.Key];
         });
     }
 
-    // A dismissed key the server no longer sends is forgotten, so the same finding coming back shows again. The server's
-    // list is whole, or null (with the alerts off, or before its first check): only a list is gone through.
+    // The dismissed keys, each with when the server last sent it. One it hasn't sent for a day is forgotten, so the same
+    // finding coming back then shows again; not sooner, so a list without it for a while (a disk on its limit, a check
+    // that couldn't reach a share) doesn't bring back what was dismissed. Null (the alerts off, or the server's first check
+    // not done yet) says nothing.
     function forgetAlerts(all) {
-        if (!all) {
+        var p = prefs();
+        var seen = p.alertsSeen;
+        if (!all || !seen) {
             return;
         }
-        var p = prefs();
-        var seen = p.alertsSeen || [];
-        var kept = seen.filter(function (k) {
-            return all.some(function (a) {
+        var now = Date.now();
+        Object.keys(seen).forEach(function (k) {
+            if (all.some(function (a) {
                 return a.Key === k;
-            });
+            })) {
+                seen[k] = now;
+            } else if (now - seen[k] > T.forgetAfter) {
+                delete seen[k];
+            }
         });
-        if (kept.length !== seen.length) {
-            p.alertsSeen = kept;
-            savePrefs(p);
-        }
+        savePrefs(p);
     }
 
     function alertsHtml(alerts, second) {
@@ -1869,8 +1874,8 @@
     window.addEventListener('popstate', moved);
     // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes.
     setInterval(function () {
-        if (!document.hidden && admin === true && onAdminPage() && !mon && status
-            && (status.Plan || maintenanceOn() || (OPT.alerts && Date.now() - statusAt >= T.alertsEvery))) {
+        if (!document.hidden && admin === true && onAdminPage() && !mon
+            && ((status && (status.Plan || maintenanceOn())) || (OPT.alerts && Date.now() - statusAt >= T.alertsEvery))) {
             loadStatus().catch(function () { /* next time */ });
         }
     }, T.statusEvery);

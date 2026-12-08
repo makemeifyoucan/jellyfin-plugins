@@ -232,6 +232,10 @@ static class Services
         };
         check("alerts: none in /Status before the first check (a device would take an empty list as whole, and forget what it dismissed)",
             watcher.Alerts is null && statusApi.Status().Value is { Alerts: null }, null);
+        var starting = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, started: false);
+        await starting.WatchAsync();
+        check("alerts: no check before Jellyfin has finished starting (it adds its tasks and finds ffmpeg after its hosted services start)",
+            starting.Alerts is null, string.Join(" | ", (starting.Alerts ?? new()).Select(a => a.Key)));
         var quick = await watcher.CheckAsync(false);
         await watcher.WatchAsync();
         var watched = string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}"));
@@ -248,8 +252,9 @@ static class Services
         try
         {
             await unwatched.WatchAsync();
-            check("alerts: switched off: no check every few minutes, and none in /Status",
-                unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null }, string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
+            await watcher.WatchAsync();
+            check("alerts: switched off: no check every few minutes, none in /Status, and none kept to send once on again",
+                unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null } && watcher.Alerts is null, string.Join(" | ", (watcher.Alerts ?? new()).Select(a => a.Key)));
         }
         finally
         {
@@ -646,9 +651,10 @@ static class Services
         Fake<IHostApplicationLifetime>.Of((_, _) => null),
         NullLogger<RestartService>.Instance);
 
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system) => new(
+    // Jellyfin started (core startup completed) unless said otherwise.
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true) => new(
         system,
-        Fake<IServerApplicationHost>.Of((_, _) => null),
+        Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         Fake<IMediaEncoder>.Of((_, _) => null),

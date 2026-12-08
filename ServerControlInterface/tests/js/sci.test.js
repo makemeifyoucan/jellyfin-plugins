@@ -154,6 +154,10 @@ function fakeFetch(server) {
             return respond(200, { Id: 'x' });
         }
         if (/\/ServerControlInterface\/Status/.test(url)) {
+            if (server.statusFails > 0) {
+                server.statusFails--;
+                return Promise.reject(new TypeError('Failed to fetch'));
+            }
             if (server.statusStatus) {
                 return respond(server.statusStatus, {});
             }
@@ -1388,8 +1392,8 @@ async function restartThrough(t, opts = {}) {
         const folder = { Key: 'missing:Movies:/media/movies', Problem: true, Text: 'Movies: /media/movies is missing.' };
         const task = { Key: 'task:Scan:1', Problem: false, Text: 'Scan media library failed at 03:00.' };
         server.alerts = [disk, folder, task];
-        const t = await open({ server });
-        const seen = () => (JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || []).join();
+        const t = await open({ server, timing: { forgetAfter: 400 } });
+        const seen = () => Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}).join();
         await until(() => t.card() && /Server health/.test(t.card().textContent));
         const texts = () => Array.from(t.card().querySelectorAll('.sciDetail p')).map(p => p.textContent);
         check('alerts: the card on a dashboard page, with what is wrong',
@@ -1414,9 +1418,19 @@ async function restartThrough(t, opts = {}) {
         server.alerts = null;
         await t.w.ServerControlInterface.refresh();
         check('alerts: none from the server (restarted, before its first check): what was dismissed is kept', seen() === 'disk:media:Error,task:Scan:1' && !t.card(), seen());
+        // A list without it for a while (a disk on its limit, a check that couldn't reach a share): still dismissed; gone
+        // longer than forgetAfter (a day), it is forgotten, and shows again when it comes back.
         server.alerts = [task, folder];
         await t.w.ServerControlInterface.refresh();
-        check('alerts: one the server no longer sends is forgotten', seen() === 'task:Scan:1', seen());
+        server.alerts = [disk, task, folder];
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: one the server leaves out for a while stays dismissed', seen() === 'disk:media:Error,task:Scan:1' && texts().join('|') === folder.Text,
+            seen() + ' / ' + texts().join('|'));
+        server.alerts = [task, folder];
+        await t.w.ServerControlInterface.refresh();
+        await wait(450);
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: one the server hasn\'t sent for a day is forgotten', seen() === 'task:Scan:1', seen());
         server.alerts = [disk, task, folder];
         await t.w.ServerControlInterface.refresh();
         check('alerts: and shows again when it comes back', texts().join('|') === [disk.Text, folder.Text].join('|'), texts().join('|'));
@@ -1441,11 +1455,11 @@ async function restartThrough(t, opts = {}) {
         // before it (jellyfin-web opens on its home page or a route of its own before the dashboard).
         const server = makeServer();
         server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
-        const t = await open({ server, hash: '#/home', prefs: { alertsSeen: ['ffmpeg'] } });
+        const t = await open({ server, hash: '#/home', prefs: { alertsSeen: { ffmpeg: Date.now() } } });
         t.w.location.hash = '#/dashboard';
         await until(() => statusReads(server) > 0);
         await wait(60);
-        check('alerts: dismissed on an earlier page load: still dismissed', !t.card() && t.w.localStorage.getItem('sci-prefs') === '{"alertsSeen":["ffmpeg"]}',
+        check('alerts: dismissed on an earlier page load: still dismissed', !t.card() && Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs')).alertsSeen).join() === 'ffmpeg',
             t.w.localStorage.getItem('sci-prefs'));
         await shut(t);
     }
@@ -1480,6 +1494,15 @@ async function restartThrough(t, opts = {}) {
         const took = Date.now() - from;
         const looks = statusReads(server);
         check('alerts: a new one shows on the next look, every few minutes', took >= 100 && looks === 2, took + ' ms, ' + looks + ' looks');
+        await shut(t);
+    }
+    {
+        // The page's first look failed (a moment without the network): it looks again, and the alerts show.
+        const server = makeServer();
+        server.statusFails = 1;
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&alerts=1', timing: { statusEvery: 20, alertsEvery: 100 } });
+        check('alerts: a first look that failed is made again', await until(() => t.card() && /Server health/.test(t.card().textContent), 2000), statusReads(server) + ' looks');
         await shut(t);
     }
 

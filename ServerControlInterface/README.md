@@ -83,7 +83,7 @@ While Jellyfin is down:
 | Ask when and how to restart (the dialog) | On |
 | Follow restarts in a corner card | On |
 | Reload the page when Jellyfin is back | On |
-| Say when a health check turns bad (the health alerts) | On |
+| Say when a health check turns bad (the health alerts) | On (off when updating from 0.1.0.0 with the dialog and the card both off, so nothing is added to the page unasked) |
 | Minutes of warning the dialog offers | 5 |
 | Message on viewers' screens | "Jellyfin is restarting for maintenance and will be back in a minute or two." |
 
@@ -131,11 +131,12 @@ worst first, each with what to do about it; then the detail:
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
 **Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes (the first a minute
-after it starts): the disks, the library folders, the plugins that failed to load, the scheduled tasks that failed,
+after it starts, once Jellyfin has finished starting): the disks, the library folders, the plugins that failed to load, the scheduled tasks that failed,
 ffmpeg and the starts without a clean stop; not the log, which can be tens of MB. When something is found, the
 dashboard's pages say so to administrators, in a card in the corner: *Server health: 1 problem*, the first three
 findings, **Dismiss** and **Open Server health**. Dismissed, a finding stays quiet on that device until it changes (a
-disk from low to full, a task failing again, another unclean start) or goes away and comes back. Not in it: a plugin
+disk from low to full, a task failing again, another unclean start), or until it has been gone for a day and comes back
+(a disk on its limit, back and forth, stays quiet). Not in it: a plugin
 waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own) and
 the log's errors (only on the page). Turned off in the settings: no check in the background, and no card.
 

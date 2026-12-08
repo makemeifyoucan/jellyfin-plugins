@@ -118,7 +118,10 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    /// <summary>The alerts' check: the quick parts, one check at a time, and none while the alerts are off.</summary>
+    /// <summary>
+    /// The alerts' check: the quick parts, one check at a time; none while the alerts are off, or before Jellyfin has
+    /// finished starting.
+    /// </summary>
     public async Task WatchAsync()
     {
         if (Plugin.StandsAside)
@@ -127,7 +130,16 @@ public sealed class HealthService : IHostedService, IDisposable
             return;
         }
 
-        if (!Plugin.Config.HealthAlerts || Interlocked.Exchange(ref _watching, 1) == 1)
+        if (!Plugin.Config.HealthAlerts)
+        {
+            _alerts = null; // turned on again, nothing from before is sent until the next check
+            return;
+        }
+
+        // Jellyfin starts its hosted services, this one's timer among them, before it adds its scheduled tasks and finds
+        // ffmpeg (Jellyfin.Server/Program.cs:235 and 253, ApplicationHost.cs:424-438): a check before then would say
+        // ffmpeg is missing and leave the tasks out.
+        if (!_host.CoreStartupHasCompleted || Interlocked.Exchange(ref _watching, 1) == 1)
         {
             return;
         }
