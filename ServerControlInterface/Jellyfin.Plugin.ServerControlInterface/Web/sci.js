@@ -25,7 +25,7 @@
  * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
  * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
- * - the card: the corner card for a restart, a scheduled restart and maintenance mode.
+ * - the card: the corner card for a restart, a scheduled restart and maintenance mode; sci-status for the settings page.
  * - the dialog: the Restart dialog.
  *   - what it shows: what is happening on the server, the choices and what each would do.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
@@ -1175,8 +1175,22 @@
         return lines;
     }
 
+    // The settings page refreshes on sci-status: sent when what this script knows of the plan or maintenance mode changes,
+    // and only then, so that can't go round.
+    var told = 'null';
+    function tell() {
+        var now = JSON.stringify(status && [status.Plan, status.Maintenance]);
+        if (now !== told) {
+            told = now;
+            try {
+                window.dispatchEvent(new Event('sci-status'));
+            } catch (e) { /* an old browser */ }
+        }
+    }
+
     // A scheduled restart and maintenance mode, in the corner of the dashboard's pages while nothing else is there.
     function renderPlan() {
+        tell();
         if (mon || cardHidden) {
             return;
         }

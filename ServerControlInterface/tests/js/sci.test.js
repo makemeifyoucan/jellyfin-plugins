@@ -979,6 +979,40 @@ async function restartThrough(t, opts = {}) {
         check('card: ...and a plan already gone (404) counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
         await shut(t);
     }
+    {
+        // The settings page hears (sci-status on window) when the plan or maintenance mode this script knows of changes:
+        // a status read, a plan made or cancelled from the dialog or the card, maintenance turned off from the card. Only
+        // then: a page that refreshes on it can't go round.
+        const server = makeServer();
+        const t = await open({ server });
+        let heard = 0;
+        t.w.addEventListener('sci-status', () => { heard++; });
+        const heardAt = [];
+        await t.w.ServerControlInterface.refresh();
+        heardAt.push(heard);
+        server.plan = { Mode: 'idle', By: 'admin' };
+        await t.w.ServerControlInterface.refresh();
+        heardAt.push(heard);
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card());
+        heardAt.push(heard);
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        heardAt.push(heard);
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent));
+        heardAt.push(heard);
+        server.plan = null;
+        server.maint = Object.assign({}, maintOn);
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="maintOff"]'));
+        await until(() => !t.card());
+        heardAt.push(heard);
+        check('card: sci-status on window when the plan or maintenance mode it knows changes, and only then',
+            heardAt.join() === '0,1,2,2,3,5', heardAt.join());
+        await shut(t);
+    }
 
     // ---------------- the dialog
     {
