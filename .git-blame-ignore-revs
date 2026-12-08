@@ -24,3 +24,6 @@ f7cd46de1088fe04e4b3c3071dc70eac8c9a1255
 
 # Server Control Interface: sub-sections for the Restart dialog in sci.js
 a534fb95902149718ac6239b4883ff2c89c56f5b
+
+# Server Control Interface: fillDialog under the dialog's "what it shows"
+069e6832d558dce2c69ea7ac3696c0b2e76c68be
