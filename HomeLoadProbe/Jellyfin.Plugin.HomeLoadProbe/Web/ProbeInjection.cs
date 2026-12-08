@@ -71,7 +71,7 @@ public sealed class ProbeInjectionStartupFilter : IStartupFilter
 
     private async Task InjectAsync(HttpContext context, Func<Task> next)
     {
-        if (!Plugin.Config.Enabled || !IsIndex(context.Request))
+        if (!IsIndex(context.Request) || !Plugin.Config.Enabled)
         {
             await next().ConfigureAwait(false);
             return;

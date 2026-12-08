@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.HomeLoadProbe.Api;
 /// ambiguous (a 500); a copy that stands aside has its actions left out when the request's endpoint is chosen, and out
 /// of Jellyfin's API description, whose generator would refuse the same routes twice (the API docs, a 500).
 /// </summary>
-[AttributeUsage(AttributeTargets.Class, Inherited = true)]
+[AttributeUsage(AttributeTargets.Class)]
 public sealed class CurrentCopyAttribute : ActionMethodSelectorAttribute, IControllerModelConvention
 {
     public override bool IsValidForRequest(RouteContext routeContext, ActionDescriptor action) => !Plugin.StandsAside;

@@ -1,10 +1,13 @@
 using System.Net;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json.Nodes;
+using System.Xml;
+using System.Xml.Serialization;
 using Jellyfin.Plugin.HomeLoadProbe;
 using Jellyfin.Plugin.HomeLoadProbe.Api;
 using Jellyfin.Plugin.HomeLoadProbe.Configuration;
@@ -12,6 +15,7 @@ using Jellyfin.Plugin.HomeLoadProbe.Storage;
 using Jellyfin.Plugin.HomeLoadProbe.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -184,13 +188,13 @@ var samplesFile = Path.Combine(copiesDir, "plugins", "configurations", "HomeLoad
 Directory.CreateDirectory(Path.GetDirectoryName(samplesFile)!);
 File.WriteAllText(samplesFile, "[{\"t\":{\"homeDone\":1234},\"user\":\"earlier\"}]");
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
-Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
+Type In(Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
 object LoggerFor(Type category, List<string> lines) => Activator.CreateInstance(typeof(Lines<>).MakeGenericType(category), lines)!;
-IPlugin NewPlugin(System.Reflection.Assembly copy, IApplicationPaths paths, IXmlSerializer serializer, IPluginManager manager, List<string> lines) =>
+IPlugin NewPlugin(Assembly copy, IApplicationPaths paths, IXmlSerializer serializer, IPluginManager manager, List<string> lines) =>
     (IPlugin)Activator.CreateInstance(In(copy, typeof(Plugin)), paths, serializer, manager, LoggerFor(In(copy, typeof(Plugin)), lines))!;
-bool StandsAsideIn(System.Reflection.Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
+bool StandsAsideIn(Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
 // A copy's Plugin.Config, as "Enabled,MaxSamples".
-string ConfigIn(System.Reflection.Assembly copy)
+string ConfigIn(Assembly copy)
 {
     var config = In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!.GetValue(null)!;
     return config.GetType().GetProperty(nameof(PluginConfiguration.Enabled))!.GetValue(config) + "," + config.GetType().GetProperty(nameof(PluginConfiguration.MaxSamples))!.GetValue(config);
@@ -215,14 +219,14 @@ Check("copies: the copy that acts reads the settings (the probe on)", ConfigIn(c
 Check("copies: the copy that stands aside has the probe off", ConfigIn(copyB) == "False,1000", ConfigIn(copyB));
 Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);
 Check("copies: only the copy that acts offers its settings page (the dashboard lists every copy's)",
-    ((MediaBrowser.Model.Plugins.IHasWebPages)pluginA).GetPages().Count() == 1 && !((MediaBrowser.Model.Plugins.IHasWebPages)pluginB).GetPages().Any());
+    ((IHasWebPages)pluginA).GetPages().Count() == 1 && !((IHasWebPages)pluginB).GetPages().Any());
 
 // In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator): B first, so its middleware is
 // outermost and sees every request first. Only the plugins' own controllers, not the tests' copy's. Every request is
 // signed in as an administrator.
 var copiesWeb = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(copiesWeb, "index.html"), Page);
-async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, params System.Reflection.Assembly[] copies)
+async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, params Assembly[] copies)
 {
     var hostBuilder = WebApplication.CreateBuilder();
     hostBuilder.Logging.ClearProviders();
@@ -300,11 +304,11 @@ using (var copiesHttp = new HttpClient())
 var asideSettings = In(copyB, typeof(Plugin)).GetProperty(nameof(Plugin.Configuration))!.GetValue(pluginB)!;
 var asideChanged = Activator.CreateInstance(asideSettings.GetType())!;
 asideChanged.GetType().GetProperty(nameof(PluginConfiguration.ShowResultOnDevice))!.SetValue(asideChanged, false);
-((IHasPluginConfiguration)pluginB).UpdateConfiguration((MediaBrowser.Model.Plugins.BasePluginConfiguration)asideChanged);
+((IHasPluginConfiguration)pluginB).UpdateConfiguration((BasePluginConfiguration)asideChanged);
 PluginConfiguration? asideSaved;
 using (var saved = File.OpenRead(settingsFile))
 {
-    asideSaved = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration)).Deserialize(saved) as PluginConfiguration;
+    asideSaved = new XmlSerializer(typeof(PluginConfiguration)).Deserialize(saved) as PluginConfiguration;
 }
 
 Check("copies: the copy that stood aside has the file's settings, and saves new ones the file then has, without Jellyfin's serializer",
@@ -312,17 +316,17 @@ Check("copies: the copy that stood aside has the file's settings, and saves new 
     && asideSaved is { Enabled: false, ShowResultOnDevice: false, MaxSamples: 1000 } && jellyfinSerializer.Uses == 0);
 
 // A copy that acts, with a settings file it can't read (broken, or another program holding it): the defaults (the probe
-// off), logged once, the file left as it is; no file yet: the defaults, nothing written. Jellyfin's serializer failing
-// changes nothing.
+// off), logged once, the file left as it is; no file yet: the defaults, nothing written. Neither uses Jellyfin's
+// serializer.
 var copyC = new PluginCopy("Home Load Probe C").LoadPlugin(pluginDll);
 var linesC = new List<string>();
 IPlugin? runningC = null;
-var brokenSerializer = new JellyfinXmlSerializer { Broken = true };
-IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), brokenSerializer, Manager(() => runningC), linesC);
+var serializerC = new JellyfinXmlSerializer();
+IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), serializerC, Manager(() => runningC), linesC);
 var readableDir = Directory.CreateTempSubdirectory().FullName;
 SettingsIn(readableDir);
 NewC(readableDir);
-Check("copies: Jellyfin's serializer failing: the file read all the same, nothing logged", ConfigIn(copyC) == "True,50" && linesC.Count == 0, string.Join(" | ", linesC));
+Check("copies: the file read with the plugin's own serializer, nothing logged", ConfigIn(copyC) == "True,50" && linesC.Count == 0 && serializerC.Uses == 0, string.Join(" | ", linesC));
 
 var unreadableDir = Directory.CreateTempSubdirectory().FullName;
 var unreadableFile = SettingsIn(unreadableDir);
@@ -337,7 +341,7 @@ var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();
 NewC(noFileDir);
 Check("copies: no settings file yet: the defaults, nothing logged or written",
-    ConfigIn(copyC) == "False,1000" && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0);
+    ConfigIn(copyC) == "False,1000" && linesC.Count == 0 && Directory.GetFileSystemEntries(noFileDir, "*", SearchOption.AllDirectories).Length == 0 && serializerC.Uses == 0);
 
 // ---------------- The DLL
 var dllPath = typeof(Plugin).Assembly.Location;
@@ -419,19 +423,19 @@ Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
 // A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
-class Fake<T> : System.Reflection.DispatchProxy
+class Fake<T> : DispatchProxy
     where T : class
 {
-    private Func<System.Reflection.MethodInfo, object?[]?, object?> _answer = (_, _) => null;
+    private Func<MethodInfo, object?[]?, object?> _answer = (_, _) => null;
 
-    public static T Of(Func<System.Reflection.MethodInfo, object?[]?, object?> answer)
+    public static T Of(Func<MethodInfo, object?[]?, object?> answer)
     {
         var proxy = Create<T, Fake<T>>();
         ((Fake<T>)(object)proxy)._answer = answer;
         return proxy;
     }
 
-    protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) => _answer(targetMethod!, args);
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => _answer(targetMethod!, args);
 }
 
 // Two copies: every request signed in, as an administrator on one device, with the claims Jellyfin's sign-in gives.
@@ -455,57 +459,49 @@ sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
 // the plugin's assembly its own, Jellyfin's and ASP.NET Core's shared with the server.
 sealed class PluginCopy : System.Runtime.Loader.AssemblyLoadContext
 {
-    private System.Reflection.Assembly? _own;
+    private Assembly? _own;
 
     public PluginCopy(string name)
         : base(name)
     {
     }
 
-    public System.Reflection.Assembly LoadPlugin(string path) => _own = LoadFromAssemblyPath(path);
+    public Assembly LoadPlugin(string path) => _own = LoadFromAssemblyPath(path);
 
-    protected override System.Reflection.Assembly? Load(System.Reflection.AssemblyName name) => name.Name == _own?.GetName().Name ? _own : null;
+    protected override Assembly? Load(AssemblyName name) => name.Name == _own?.GetName().Name ? _own : null;
 }
 
 // Two copies: Jellyfin's settings serializer as 12.4 has it (MyXmlSerializer): one for the server, an XmlSerializer per type
-// name, made at its first use; a file opened with FileMode.Create, so emptied, before it is written. Broken: every read
-// and write fails before it opens the file (a file Jellyfin can't open). Uses: the files it was asked to read or write.
+// name, made at its first use; a file opened with FileMode.Create, so emptied, before it is written. Uses: the reads and
+// writes it was asked for.
 sealed class JellyfinXmlSerializer : IXmlSerializer
 {
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Xml.Serialization.XmlSerializer> _serializers = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, XmlSerializer> _serializers = new();
     private int _uses;
-
-    public bool Broken { get; init; }
 
     public int Uses => _uses;
 
     public object? DeserializeFromStream(Type type, Stream stream)
     {
-        ThrowIfBroken();
-        using var reader = System.Xml.XmlReader.Create(stream);
+        using var reader = XmlReader.Create(stream);
         return For(type).Deserialize(reader);
     }
 
     public void SerializeToStream(object obj, Stream stream)
     {
-        ThrowIfBroken();
         using var writer = new StreamWriter(stream, null, -1, true);
-        using var xml = new System.Xml.XmlTextWriter(writer) { Formatting = System.Xml.Formatting.Indented };
+        using var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented };
         For(obj.GetType()).Serialize(xml, obj);
     }
 
     public void SerializeToFile(object obj, string file)
     {
-        Interlocked.Increment(ref _uses);
-        ThrowIfBroken();
         using var stream = new FileStream(file, FileMode.Create, FileAccess.Write);
         SerializeToStream(obj, stream);
     }
 
     public object? DeserializeFromFile(Type type, string file)
     {
-        Interlocked.Increment(ref _uses);
-        ThrowIfBroken();
         using var stream = File.OpenRead(file);
         return DeserializeFromStream(type, stream);
     }
@@ -516,14 +512,10 @@ sealed class JellyfinXmlSerializer : IXmlSerializer
         return DeserializeFromStream(type, stream);
     }
 
-    private System.Xml.Serialization.XmlSerializer For(Type type) => _serializers.GetOrAdd(type.FullName!, _ => new System.Xml.Serialization.XmlSerializer(type));
-
-    private void ThrowIfBroken()
+    private XmlSerializer For(Type type)
     {
-        if (Broken)
-        {
-            throw new IOException("The process cannot access the file because it is being used by another process.");
-        }
+        Interlocked.Increment(ref _uses);
+        return _serializers.GetOrAdd(type.FullName!, _ => new XmlSerializer(type));
     }
 }
 
