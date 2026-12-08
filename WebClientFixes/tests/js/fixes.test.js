@@ -456,7 +456,10 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
     test('set-up', async check => {
         // chainMethod alone, taken from the script with keepMarks: which chain a fix's step joins. An object that
         // inherits a chained method (a player's play from its class) gets a chain of its own over it, the class's
-        // other objects left as they are.
+        // other objects left as they are. A wrapper another script put over the script's answers for its chain (a
+        // Proxy reads through to it, a copy of its properties carries it): the next fix wraps over that wrapper, as
+        // stacked wrappers did, not inside the chain under it. A mark of the same name another script fixed on its
+        // wrapper stops nothing.
         const source = name => {
             const start = SCRIPT.indexOf('\n    function ' + name + '(');
             return SCRIPT.slice(start, SCRIPT.indexOf('\n    }\n', start) + 6);
@@ -473,18 +476,44 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         two.play();
         check('chain: an object inheriting a chained method: a chain of its own over it, the others left as they are', runs.join() === 'this one,every player,jellyfin,every player,jellyfin' &&
             Object.prototype.hasOwnProperty.call(one, 'play') && !Object.prototype.hasOwnProperty.call(two, 'play') && one.play.__wcfWraps === 2, runs.join() + ' ' + one.play.__wcfWraps);
+        const over = (label, cover) => {
+            runs.length = 0;
+            const pm = { stop() { runs.push('jellyfin'); } };
+            chainMethod(pm, 'stop', link('first'));
+            const ours = pm.stop, other = cover(ours);
+            pm.stop = other;
+            chainMethod(pm, 'stop', link('second'), '__wcfSecond');
+            pm.stop();
+            check('chain: another script\'s wrapper over the script\'s (' + label + '): the next fix wraps over it, as stacked wrappers did', pm.stop !== other &&
+                runs.join() === 'second,other,first,jellyfin' && pm.stop.__wcfSecond === true && !Object.prototype.hasOwnProperty.call(ours, '__wcfSecond'), runs.join());
+        };
+        over('a Proxy', ours => new Proxy(ours, { apply: (f, self, args) => { runs.push('other'); return Reflect.apply(f, self, args); } }));
+        over('a copy of its properties', ours => {
+            const copy = function () { runs.push('other'); return ours.apply(this, arguments); };
+            Object.getOwnPropertyNames(ours).filter(key => key.indexOf('__') === 0).forEach(key => Object.defineProperty(copy, key, Object.getOwnPropertyDescriptor(ours, key)));
+            return copy;
+        });
+        const storage = { getItem() { return 'saved'; } };
+        Object.defineProperty(storage.getItem, '__wcfSubtitles', { value: true, enumerable: true });
+        let stepped;
+        try {
+            stepped = chainMethod(storage, 'getItem', method => function () { return method.apply(this, arguments) + ', read'; }, '__wcfSubtitles');
+        } catch (e) {
+            stepped = e.message;
+        }
+        check('chain: a mark of the same name, fixed on another script\'s wrapper: the fix steps in all the same', stepped === true && storage.getItem() === 'saved, read' && storage.getItem.__wcfSubtitles === true, String(stepped));
     });
     test('set-up', async check => {
         // The wrapper guard. A function the script wraps is wrapped once, however many fixes step into it (through the
         // shared hooks: chainMethod, and beforeMethod, afterMethod and onPlay on it, onTrigger, wrapFetch, onXhrOpen),
         // and the script's wraps are listed here with the fixes each call runs through (a chain's links; 1 for a
-        // wrapper with its own table of handlers): a new wrap, or a fix joining one, changes the list, and is added to
-        // it on purpose. A function jellyfin-web calls often runs through one fix at most. Every fix on, in the Android
-        // app, in Chrome on a computer and in Jellyfin Desktop (each has fixes of its own), playbackManager found and a
-        // video player started; not listed: what a fix wraps on objects that come later (the query cache, the SDK, the
-        // cast and audio players, a plugin), or on a player only at a reload or a move. The count of wraps is of the
-        // script's wrappers stacked together: one put on another script's wrapper counts from 1 (the count isn't a
-        // mark, so that wrapper doesn't carry it).
+        // wrapper with its own table of handlers): a new wrap, or a fix joining a chain (not a table), changes the
+        // list, and is added to it on purpose. A function jellyfin-web calls often runs through one link at most. Every
+        // fix on, in the Android app, in Chrome on a computer and in Jellyfin Desktop (each has fixes of its own),
+        // playbackManager found and a video player started; not listed: what a fix wraps on objects that come later
+        // (the query cache, the SDK, the cast and audio players, a plugin), or on a player only at a reload or a move.
+        // The count of wraps is of the script's wrappers stacked together: one put on another script's wrapper counts
+        // from 1 (the count isn't a mark, so that wrapper doesn't carry it).
         const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
         const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
             const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
@@ -537,7 +566,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('wrapper guard: each function wrapped once', !twice.length, twice.join());
         const hot = ['Events.trigger', 'window.fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.responseText', 'Storage.getItem', 'Storage.setItem', 'HTMLMediaElement.play'];
         const crowded = pages.flat().filter(([name, , links]) => hot.indexOf(name) >= 0 && links !== 1).map(([name, , links]) => name + ':' + links);
-        check('wrapper guard: a function jellyfin-web calls often runs through one fix at most', !crowded.length, crowded.join());
+        check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
         const player = 'player.play:3,player.getDeviceProfile:1';

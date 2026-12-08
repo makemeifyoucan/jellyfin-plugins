@@ -488,7 +488,10 @@
         try {
             chain = current.__wcfChain;
         } catch (e) { /* another script's wrapper that won't say: not the script's */ }
-        if (!chain || chain.obj !== obj) { // none yet, or one obj inherits (wrapped on its own, over it)
+        // Joined only while the chain's own wrapper is obj's: not one obj inherits (wrapped on its own, over it), nor one
+        // another script's wrapper over it answers for (a Proxy reads through, a copy of its properties carries it),
+        // wrapped over as stacked wrappers were.
+        if (!chain || chain.obj !== obj || chain.wrapper !== current) {
             var wrapper = function () {
                 return chain.top.apply(this, arguments);
             };
@@ -499,7 +502,9 @@
         chain.top = make(chain.top);
         chain.links++;
         if (mark) {
-            chain.wrapper[mark] = true;
+            try {
+                chain.wrapper[mark] = true;
+            } catch (e) { /* that mark copied from another script's wrapper, fixed there: as it is */ }
         }
         return true;
     }

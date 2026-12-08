@@ -451,22 +451,22 @@ dispatch (`nowplaying-stop` for `playbackstop`, `tv-header` for `modechange`, `c
 `stream-early` for a player's `playbackstart`) share one wrapper of `Events.trigger` (`onTrigger`), whichever is on;
 every other event goes to Jellyfin's own trigger unchanged. A fix failing there before it passed the event on hands it
 to Jellyfin's own trigger: Jellyfin fires some of these events inside its own promise chains, where a throw would stop
-playback. The fixes that step into one of playbackManager's methods, like those that step into any other method, share
+playback. The fixes that step into one of playbackManager's methods, like those that step into most other methods, share
 one wrapper of it (`chainMethod`), which runs each one's part in turn, the fix hooked last first, as stacked wrappers
 would. Every wrapper a fix puts in place (`keepMarks`) is given the wrapped function's marks (its own enumerable
-properties holding a plain value: a flag, a name): a mark another script
-left on its wrapper of a shared method (DogEar marks its `playbackManager.seekMs` and `Events.trigger` wrappers) stays
-on top, whichever of the two wrapped first. An object or function kept there (the function it wrapped, for taking its
-wrapper off) isn't copied: on WCF's wrapper, taking that off would take WCF's with it. The fixes that step into a player
-as it first plays (`stream-speed`, `stream-stop`, `audio-fade`) hear `playbackstart` through one listener
-(`onPlayerStart`), and those that watch jellyfin-web's query cache share one subscription to it (`onCacheEvent`). The
-fixes that watch the server's answers share one wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open`
-(`onResponse`): each request is shown to the fixes listening as it goes (its method and URL read once), and only one
-that some fix wants is followed to its answer. `user-policy` hears the policy saves the server accepted,
-`parental-refusal` every request it refused with 403. `ui-language` adds its header in that same `fetch` wrapper
-(`onFetchSend`), before the request goes. `keep-sign-in` hands jellyfin-web another promise for one request
-(`onFetchResult`), asking again meanwhile through the same wrapper. On a browser without `fetch` (old TVs' Chrome),
-jellyfin-web's polyfill is wrapped once it is set, and the `XMLHttpRequest` it sends through isn't heard a second time.
+properties holding a plain value: a flag, a name): a mark another script left on its wrapper of a shared method (DogEar
+marks its `playbackManager.seekMs` and `Events.trigger` wrappers) stays on top, whichever of the two wrapped first. An
+object or function kept there (the function it wrapped, for taking its wrapper off) isn't copied: on WCF's wrapper,
+taking that off would take WCF's with it. The fixes that step into a player as it first plays (`stream-speed`,
+`stream-stop`, `audio-fade`) hear `playbackstart` through one listener (`onPlayerStart`), and those that watch
+jellyfin-web's query cache share one subscription to it (`onCacheEvent`). The fixes that watch the server's answers
+share one wrapper of `fetch` and one listener on `XMLHttpRequest`'s `open` (`onResponse`): each request is shown to the
+fixes listening as it goes (its method and URL read once), and only one that some fix wants is followed to its answer.
+`user-policy` hears the policy saves the server accepted, `parental-refusal` every request it refused with 403.
+`ui-language` adds its header in that same `fetch` wrapper (`onFetchSend`), before the request goes. `keep-sign-in`
+hands jellyfin-web another promise for one request (`onFetchResult`), asking again meanwhile through the same wrapper.
+On a browser without `fetch` (old TVs' Chrome), jellyfin-web's polyfill is wrapped once it is set, and the
+`XMLHttpRequest` it sends through isn't heard a second time.
 `app-fullscreen` and `episode-end` hear the video page start to close through one `viewbeforehide` listener captured on
 `document` (`onVideoPageClosing`), which jellyfin-web's view manager fires on `#videoOsdPage` however the page is left;
 captured, it is heard ahead of the page's own handlers. A page in a layout of its own (the dashboard's) takes the video
@@ -585,10 +585,10 @@ Three guards keep the script cheap for devices as fixes are added. The server te
 60 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are
 on and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step
 into it (`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), and list its
-wraps with the fixes each call runs through, so a new wrap, or a fix joining one, is seen; a function jellyfin-web calls
-often (`Storage`'s `getItem` and `setItem`, a media element's `play`, the request functions) runs through one fix at
-most. `tools/live-start.js` loads the web client in Chromium with the CPU slowed four times, as a phone, as a
-computer's browser and as the Android app, and fails when compiling and running the script takes more than its
-budget, on first visits or reloads, or when a fix in the script
-isn't on; every fix is on in the pages it loads, whatever the server has saved (the script times its own start too:
-`__webClientFixes.startMs`).
+wraps with the links each call runs through (a fix's own step, or one table of the fixes that want it, as for `fetch`
+and `Events.trigger`), so a new wrap, or a fix joining a chain, is seen; a function jellyfin-web calls often
+(`Storage`'s `getItem` and `setItem`, a media element's `play`, the request functions, `Events.trigger`) runs through
+one link at most. `tools/live-start.js` loads the web client in Chromium with the CPU slowed four times, as a phone, as
+a computer's browser and as the Android app, and fails when compiling and running the script takes more than its budget,
+on first visits or reloads, or when a fix in the script isn't on; every fix is on in the pages it loads, whatever the
+server has saved (the script times its own start too: `__webClientFixes.startMs`).

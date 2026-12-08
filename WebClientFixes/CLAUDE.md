@@ -44,10 +44,10 @@ then Brotli), to the nearest KB: the server tests print it on every build.
 ## The guards
 
 The script's size (the server tests: 60 KB with Brotli), its start-up time (`tools/live-start.js`, in a real Jellyfin)
-and its wraps, each function once and the fixes in each counted (the browser tests); README *Build and test* has the
-details. When one fails, make the change cheaper first. Raise a budget, or add a wrap (or a fix in one) to the recorded
-list, only on purpose, and say why in the commit. These are the root `CLAUDE.md`'s *Scripts every device loads* budgets
-for `fixes.js`.
+and its wraps, each function once and the fixes in each chain counted (the browser tests); README *Build and test* has
+the details. When one fails, make the change cheaper first. Raise a budget, or add a wrap (or a fix in one) to the
+recorded list, only on purpose, and say why in the commit. These are the root `CLAUDE.md`'s *Scripts every device loads*
+budgets for `fixes.js`.
 
 ## Review levels
 
