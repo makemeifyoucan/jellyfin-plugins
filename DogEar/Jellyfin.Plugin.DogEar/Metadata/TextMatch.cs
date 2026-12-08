@@ -14,6 +14,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public static partial class TextMatch
 {
+    private const int MaxCompare = 200;
+
     private static readonly HashSet<string> StopWords = new(StringComparer.Ordinal) { "the", "a", "an", "of", "and", "unabridged", "abridged", "novel", "audiobook", "edition" };
 
     // What marks the start of a subtitle in a title as written: "Dune: Book One", "Dune (Book One)", "Dune – Book One".
@@ -25,6 +27,8 @@ public static partial class TextMatch
         "a", "an", "the", "novel", "book", "bk", "volume", "vol", "part", "series", "saga", "trilogy", "edition", "unabridged", "abridged",
         "audiobook", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "first", "second", "third"
     };
+
+    private static readonly SearchValues<char> Dashes = SearchValues.Create("-\u2013\u2014");
 
     [GeneratedRegex(@"[\(\[].*?[\)\]]", RegexOptions.CultureInvariant)]
     private static partial Regex BracketRegex();
@@ -229,8 +233,6 @@ public static partial class TextMatch
         return (t * 0.7) + (au * 0.3);
     }
 
-    private static readonly SearchValues<char> Dashes = SearchValues.Create("-\u2013\u2014");
-
     // The first dash with a space on each side ("Red Rising - Golden Son"), not a hyphen inside a word ("Spider-Man").
     private static int SpacedDash(string title)
     {
@@ -301,8 +303,6 @@ public static partial class TextMatch
 
         return set;
     }
-
-    private const int MaxCompare = 200;
 
     private static int Levenshtein(string a, string b)
     {

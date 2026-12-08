@@ -19,6 +19,8 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// </summary>
 public sealed partial class M4bCombiner
 {
+    private readonly object _pendingLock = new();
+
     private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
         var m = new PendingMigration
@@ -48,6 +50,18 @@ public sealed partial class M4bCombiner
             _pending.RemoveAll(p => p.Paths.Any(newPaths.Contains));
             _pending.Add(m);
             SavePending();
+        }
+    }
+
+    // A change that failed after recording its migration: there will be no new files to move anything to.
+    private void ForgetMigration(IReadOnlyList<string> newPaths)
+    {
+        lock (_pendingLock)
+        {
+            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
+            {
+                SavePending();
+            }
         }
     }
 
@@ -194,18 +208,6 @@ public sealed partial class M4bCombiner
         else
         {
             _pendingFile.Write(JsonSerializer.Serialize(_pending));
-        }
-    }
-
-    // A change that failed after recording its migration: there will be no new files to move anything to.
-    private void ForgetMigration(IReadOnlyList<string> newPaths)
-    {
-        lock (_pendingLock)
-        {
-            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
-            {
-                SavePending();
-            }
         }
     }
 

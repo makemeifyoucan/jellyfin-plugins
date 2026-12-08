@@ -583,6 +583,11 @@ svc.MarkFinished(index.FindByAnyId(hp[1].Id)!, user);
 Check("next skips finished books", svc.ToDetail(saga1, user).NextBook?.Id == hp[2].Id);
 Check("last book has no next", svc.ToDetail(index.FindByAnyId(hp[2].Id)!, user).NextBook is null);
 Check("standalone has no next", svc.ToDetail(index.GetBooks().First(b => b.Series is null), user).NextBook is null);
+// The book's page lists the user's libraries once: the list its access check made also picks the series' next book.
+var listings = TestRoot.CountListings();
+var sagaPage = (controller.GetBook(saga1.Id).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as BookDetailDto;
+TestRoot.StopCounting();
+Check("book page: the user's libraries listed once, the next book still found", sagaPage?.NextBook?.Id == hp[2].Id && listings.Value == 1, $"{listings.Value} listings");
 
 // ---------- smart rewind
 Check("smart rewind steps", SmartRewind.Seconds(TimeSpan.FromSeconds(5), true, 5) == 0 && SmartRewind.Seconds(TimeSpan.FromSeconds(30), true, 5) == 2
@@ -2042,6 +2047,29 @@ index.Invalidate();
 mbBook = index.FindByAnyId(mbFiles[0].Id)!;
 Check("chapter editor: a file added since: the edit no longer fits the book", Chs(mbBook) == "0:0:Part 1|1:0:Part 2|2:0:Part 3", Chs(mbBook));
 
+// ---------- listening again to a book finished in Jellyfin only (no record of DogEar's): the later parts reopen, heard
+// when Jellyfin says (a part played with no date: as long ago as can be)
+var jfFolder = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Ann Leckie/Ancillary Sword", Name = "Ancillary Sword" };
+var jfFiles = Enumerable.Range(1, 3).Select(n => { var x = Ab($"{jfFolder.Path}/0{n} Part {n}.mp3", 30, name: "Part " + n); x.Size = 34_000_000 + n; return x; }).ToList();
+folders.Add(jfFolder);
+allItems.AddRange(jfFiles);
+index.Invalidate();
+var jfBook = index.FindByAnyId(jfFiles[0].Id)!;
+var jfHeard = new DateTime(2026, 3, 1, 20, 0, 0, DateTimeKind.Utc);
+userData[(user.Id, jfFiles[0].Id)] = new UserItemData { Key = "k", Played = true, LastPlayedDate = jfHeard.AddHours(-2) };
+userData[(user.Id, jfFiles[1].Id)] = new UserItemData { Key = "k", Played = true, LastPlayedDate = jfHeard };
+userData[(user.Id, jfFiles[2].Id)] = new UserItemData { Key = "k", Played = true };
+Check("finished in Jellyfin only: the book reads as finished", svc.GetResume(jfBook, user).IsFinished && jfFiles.All(f => store.Get(user.Id, f.Id) is null));
+Raise("PlaybackProgress", Prog(jfFiles[0], 12));
+var jfPart2 = store.Get(user.Id, jfFiles[1].Id);
+var jfPart3 = store.Get(user.Id, jfFiles[2].Id);
+Check("finished in Jellyfin only, listened to again: the later parts reopen, heard when Jellyfin says",
+    jfPart2 is { F: false, P: 0 } && jfPart2.T == jfHeard && jfPart3 is { F: false, P: 0 } && jfPart3.T == DateTime.MinValue.AddDays(1)
+    && svc.GetResume(jfBook, user) is { IsFinished: false, FileIndex: 0 },
+    $"{jfPart2?.F} {jfPart2?.T:o} / {jfPart3?.F} {jfPart3?.T:o}");
+Check("finished in Jellyfin only, listened to again: that listen counts, when it was last heard", listening.TimesFinished(user.Id, jfBook.Id) == 1
+    && listening.Snapshot(user.Id).Finished.TryGetValue(jfBook.Id, out var jfFinishes) && jfFinishes.SequenceEqual(new[] { jfHeard }));
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
@@ -2109,6 +2137,25 @@ public class TestRoot : Folder
     public TestRoot(BaseItem lib) { _lib = lib; }
     // Users that can open no library.
     public static HashSet<Guid> NoAccess { get; } = new();
-    public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery query = null) =>
-        NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };
+    // Counts the listings of a user's libraries that the test's own code makes from CountListings to StopCounting (the
+    // count flows with that code, into the tasks it starts), so a save or timer from an earlier step that lists them
+    // meanwhile doesn't count.
+    private static readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<int>?> _listings = new();
+    public static System.Runtime.CompilerServices.StrongBox<int> CountListings()
+    {
+        var listings = new System.Runtime.CompilerServices.StrongBox<int>();
+        _listings.Value = listings;
+        return listings;
+    }
+
+    public static void StopCounting() => _listings.Value = null;
+    public override IReadOnlyList<BaseItem> GetChildren(User user, bool includeLinkedChildren, InternalItemsQuery query = null)
+    {
+        if (_listings.Value is { } listings)
+        {
+            Interlocked.Increment(ref listings.Value);
+        }
+
+        return NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };
+    }
 }

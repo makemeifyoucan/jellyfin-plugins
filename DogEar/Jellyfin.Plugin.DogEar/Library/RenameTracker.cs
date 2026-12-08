@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 

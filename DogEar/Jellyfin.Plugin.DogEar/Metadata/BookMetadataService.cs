@@ -82,9 +82,9 @@ public sealed class BookMetadataService
     }
 
     /// <summary>
-    /// Finds the best automatic match, or null when nothing scores above the threshold.
+    /// Finds the best automatic match, or null when nothing scores above the threshold. <paramref name="ranked"/> is
+    /// the results of a search the caller already ran for the same title and author.
     /// </summary>
-    /// <param name="ranked">Results of a search the caller already ran for the same title and author.</param>
     public async Task<BookCandidate?> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
     {
         if (providerIds is not null)
