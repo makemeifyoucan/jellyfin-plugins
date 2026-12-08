@@ -5737,12 +5737,15 @@ async function speedChanges(fixes, opts = {}) {
     // (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
     // (fetch, 12.4) or the SDK (XMLHttpRequest, master), and don't mark the cached user stale. Profile saves the cached
     // user's policy through the SDK, Jellyfin's own mutations marking the user stale after each request (useUpdateUser,
-    // useUpdateUserPolicy). The page's observer fetches a user marked stale at once: here as Profile reads it.
+    // useUpdateUserPolicy). The page holds the user through one observer for as long as it is open, whatever the tab
+    // (users/edit.tsx's useUser), so a user marked stale is fetched again at once, and Profile shows what it has.
     // opts.fixed: a Jellyfin whose Access and Parental Control tabs mark the user stale themselves, that many ms after
     // the server's answer.
     async function userPage(fixes, opts = {}) {
         const server = { policy: { EnableAllDevices: true, MaxParentalRating: null, IsAdministrator: false }, saves: 0, refuse: false };
         const getUser = () => Promise.resolve({ Id: 'u1', Name: 'bob', Policy: JSON.parse(JSON.stringify(server.policy)) });
+        let pageFetches = 0;
+        const pageUser = () => { pageFetches++; return getUser(); };
         const answer = (method, url, body) => {
             if (method === 'POST' && /\/Users\/[^/]+\/Policy$/.test(url)) {
                 if (server.refuse) { return { ok: false, status: 500 }; }
@@ -5763,7 +5766,7 @@ async function speedChanges(fixes, opts = {}) {
         if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
         const client = jellyfinQueries(s.w);
         const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
-        await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: the user loaded once
+        mountQuery(client, { queryKey: ['User', 'u1'], queryFn: pageUser }); // the page opens: its useUser, the user loaded once
         renderReact(s.w, client);
         await wait(20);
         const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
@@ -5787,10 +5790,10 @@ async function speedChanges(fixes, opts = {}) {
             if (await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy)) === 204) { refreshed(); }
         };
         const userQuery = () => client.getQueryCache().find({ queryKey: ['User', 'u1'] });
-        // Profile: the cached user (fetched anew first if marked stale, as the page's observer does at once).
+        // Profile: the user the page holds, saved back with the changes made there (none here).
         const profileSave = async () => {
             tab('profile');
-            if (userQuery().state.isInvalidated) { await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); }
+            await wait(10);
             const u = userQuery().state.data;
             await sdkPost('http://srv/Users/u1', JSON.stringify(u));
             client.invalidateQueries({ queryKey: ['User', 'u1'] }); // useUpdateUser
@@ -5800,7 +5803,7 @@ async function speedChanges(fixes, opts = {}) {
         // The fix's own marks: that query only (exact).
         const marked = () => client.invalidations.filter(f => f.exact && JSON.stringify(f.queryKey) === '["User","u1"]').length;
         const untouched = () => [client.fetchQuery, client.invalidateQueries, client.getQueryCache].every((f, i) => f === jellyfins[i]);
-        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, count: () => appliedCount(s.w, 'user-policy') });
+        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, pageFetches: () => pageFetches, count: () => appliedCount(s.w, 'user-policy') });
     }
     const POLICY_JUDGED = 600; // judged half a second after the server's answer
     test('user-policy', async check => {
@@ -5808,7 +5811,7 @@ async function speedChanges(fixes, opts = {}) {
         await p.accessSave();
         check('user-policy: 12.4\'s Access tab (the API client, fetch) saved to the server', p.server.policy.EnableAllDevices === false);
         await wait(POLICY_JUDGED);
-        check('user-policy: ...and left the user cached as before: marked stale, that query only', p.marked() === 1 && p.userQuery().state.isInvalidated, JSON.stringify(p.client.invalidations));
+        check('user-policy: ...and left the user cached as before: marked stale, that query only, and the page fetched it again at once', p.marked() === 1 && p.pageFetches() === 2 && p.userQuery().state.data.Policy.EnableAllDevices === false, JSON.stringify(p.client.invalidations) + ' ' + p.pageFetches());
         await p.profileSave();
         check('user-policy: ...so saving Profile afterwards keeps the Access change', p.server.policy.EnableAllDevices === false && p.server.saves === 2);
         check('user-policy: counted, naming the tab', p.count() === 1 && /^Access tab saved: /.test(logDetail(p.w, 0)), JSON.stringify(p.w.__webClientFixes.log));
