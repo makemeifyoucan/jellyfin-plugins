@@ -1414,6 +1414,24 @@
 
     // ------------------------------------------------------------------ starting a book
 
+    // The Play request's query: where in the book, and who starts it.
+    function playQuery(opts, here) {
+        var q = {};
+        if (opts.chapterIndex != null) {
+            q.chapterIndex = opts.chapterIndex;
+        }
+        if (opts.bookPositionTicks != null) {
+            q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
+        }
+        if (opts.fromStart) {
+            q.fromStart = true;
+        }
+        if (here) {
+            q.deliver = false; // we start it here; the server only works out where
+        }
+        return q;
+    }
+
     function playBook(bookId, opts) {
         opts = opts || {};
         if (remoteDogEar()) {
@@ -1443,20 +1461,8 @@
             state.pos = there.pos;
             planned.placed = true;
         }
-        var q = {};
-        if (opts.chapterIndex != null) {
-            q.chapterIndex = opts.chapterIndex;
-        }
-        if (opts.bookPositionTicks != null) {
-            q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
-        }
-        if (opts.fromStart) {
-            q.fromStart = true;
-        }
         var pm = localPlayer();
-        if (pm) {
-            q.deliver = false; // we start it here; the server only works out where
-        }
+        var q = playQuery(opts, !!pm);
         // The player's sound path, wherever Android put it to sleep: woken while the tap still counts (the book plays
         // only once the server has answered). The player wakes it at every play too.
         hub.wake('play pressed');
@@ -6653,60 +6659,68 @@
             return true;
         };
         api.get('Client/Config').then(function (conf) {
-            if (stale()) {
-                return;
+            if (!stale()) {
+                settingsLoaded(conf);
             }
-            configLoading = false;
-            clearTimeout(configRetry.timer);
-            configRetry.ms = 1000; // a later failure waits 1 s again
-            cfg = conf;
-            // What waited for the settings, first, so that nothing failing below keeps it waiting: a look at the player
-            // (a book that started before they came: its events found no settings to act on).
-            tickSoon();
-            store('homeRows', homeRowsOn(conf) ? '1' : '0');
-            window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
-            applySizes();
-            nativeStopCss();
-            nativeRowsCss();
-            hookLiveUpdates();
-            hookRemote();
-            if (!watchEnvironment.done) {
-                watchEnvironment.done = true;
-                watchEnvironment();
-                watchAudioElement();
-            }
-            // The page's own work, which an error on the page (another script's) can break: that error stays out of what
-            // follows, reported a turn later.
-            safely('page after settings', function () {
-                takeOver();
-                onRoute();
-            });
-            // What else waited for the settings: the Android app's hooks, and the device controlled from here (its
-            // answer to the hello comes through hookRemote's subscription, above).
-            hookAndroid();
-            safely('device after settings', watchRemote);
         }, function () {
-            if (stale()) {
-                return;
+            if (!stale()) {
+                settingsFailed();
             }
-            configLoading = false;
-            userId = null; // retry later (plugin disabled or not logged in yet)
-            var retryIn = 1000;
-            if (document.hidden) {
-                retryIn = configRetry.ms;
-                configRetry.at = Date.now() + retryIn;
-                configRetry.ms = Math.min(retryIn * 2, 60000);
-            } else {
-                configRetry.at = 0; // asked again each time: should the page hide, its first wait is 1 s
-                configRetry.ms = 1000;
-            }
-            clearTimeout(configRetry.timer);
-            configRetry.timer = setTimeout(function () {
-                configRetry.at = 0; // its wait is over, whatever the clock says
-                start();
-            }, retryIn);
         });
         return true;
+    }
+
+    // The settings came (start()): what waited for them.
+    function settingsLoaded(conf) {
+        configLoading = false;
+        clearTimeout(configRetry.timer);
+        configRetry.ms = 1000; // a later failure waits 1 s again
+        cfg = conf;
+        // What waited for the settings, first, so that nothing failing below keeps it waiting: a look at the player
+        // (a book that started before they came: its events found no settings to act on).
+        tickSoon();
+        store('homeRows', homeRowsOn(conf) ? '1' : '0');
+        window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
+        applySizes();
+        nativeStopCss();
+        nativeRowsCss();
+        hookLiveUpdates();
+        hookRemote();
+        if (!watchEnvironment.done) {
+            watchEnvironment.done = true;
+            watchEnvironment();
+            watchAudioElement();
+        }
+        // The page's own work, which an error on the page (another script's) can break: that error stays out of what
+        // follows, reported a turn later.
+        safely('page after settings', function () {
+            takeOver();
+            onRoute();
+        });
+        // What else waited for the settings: the Android app's hooks, and the device controlled from here (its
+        // answer to the hello comes through hookRemote's subscription, above).
+        hookAndroid();
+        safely('device after settings', watchRemote);
+    }
+
+    // The settings didn't come (start()): asked for again later.
+    function settingsFailed() {
+        configLoading = false;
+        userId = null; // retry later (plugin disabled or not logged in yet)
+        var retryIn = 1000;
+        if (document.hidden) {
+            retryIn = configRetry.ms;
+            configRetry.at = Date.now() + retryIn;
+            configRetry.ms = Math.min(retryIn * 2, 60000);
+        } else {
+            configRetry.at = 0; // asked again each time: should the page hide, its first wait is 1 s
+            configRetry.ms = 1000;
+        }
+        clearTimeout(configRetry.timer);
+        configRetry.timer = setTimeout(function () {
+            configRetry.at = 0; // its wait is over, whatever the clock says
+            start();
+        }, retryIn);
     }
 
     // ---- boot: the styles, the hooks, the page watcher and the 1 s timer
