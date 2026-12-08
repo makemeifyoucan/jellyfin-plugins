@@ -27,3 +27,14 @@ a534fb95902149718ac6239b4883ff2c89c56f5b
 
 # Server Control Interface: fillDialog under the dialog's "what it shows"
 069e6832d558dce2c69ea7ac3696c0b2e76c68be
+
+# Server Control Interface: reorganize: a type per C# file, a shape's types together
+# Not checked by check-moves.sh (exit 2 on HealthRules.cs's Variable() regex); read: Health/HealthReport.cs,
+# HealthRules.cs, HealthService.cs; Logs/LogFileLine.cs, LogPage.cs, LogReader.cs; Maintenance/MaintenanceLine.cs,
+# MaintenanceRules.cs, MaintenanceService.cs, MaintenanceState.cs, PublicMaintenanceLine.cs; Restart/PlanStep.cs,
+# RestartEntry.cs, RestartHistory.cs, RestartPlan.cs, StopRecord.cs; Sessions/ServerLoad.cs, SessionsService.cs,
+# SessionsSnapshot.cs. check-moves-cs.py passed on copies with that literal replaced the same way in both.
+474b4a26052c5791464a4437c5e63091a01c2db7
+
+# Server Control Interface: reorganize: sub-sections in sci.js's card section
+087507fad2fc584814d508d881bdb923290556e0
