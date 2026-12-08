@@ -652,13 +652,20 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             return (await c.getJSON(c.getUrl('Users/' + c.getCurrentUserId() + '/Views'))).Items[0].Id;
         });
         const videoInfo = new RegExp('/Items/' + viewId.replace(/-/g, '') + '/PlaybackInfo', 'i');
+        await page.evaluate(() => {
+            const hub = window.__dogearPlayer, pm = hub.deps.playbackManager, events = hub.deps.events;
+            const id = p => p ? p.id || p.name : null;
+            // into the record of the case under way (window.__letGo, made afresh as its video is picked)
+            events.on(pm, 'playerchange', (e, now, target, before) => window.__letGo && window.__letGo.changes.push([id(now), id(before)]));
+            events.on(pm, 'playbackstop', (e, info) => window.__letGo && window.__letGo.stops.push(info && info.nextItem ? info.nextItem.Id || 'entry' : null));
+        });
         for (const how of ['refused', 'Stop', 'bar Stop']) {
-            const logFrom = playerLog.length;
+            const logFrom = playerLog.length, stopping = how !== 'refused';
             let release, reached;
             const held = new Promise(r => { release = r; }), askedFor = new Promise(r => { reached = r; });
             const refuse = async route => {
                 reached();
-                if (how !== 'refused') {
+                if (stopping) {
                     await held;
                 }
                 await route.fulfill({ status: 500, body: '' });
@@ -671,27 +678,28 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // after the refused video, the bar comes back only if playbackManager announces the book's player again
             check(`the book before the ${how} case plays with the bar shown`, barShown);
             await page.evaluate(async viewId => {
-                const hub = window.__dogearPlayer, pm = hub.deps.playbackManager, events = hub.deps.events, c = window.ApiClient;
-                const lg = window.__letGo = { changes: [], stops: [] };
-                const id = p => p ? p.id || p.name : null;
-                events.on(pm, 'playerchange', (e, now, target, before) => lg.changes.push([id(now), id(before)]));
-                events.on(pm, 'playbackstop', (e, info) => lg.stops.push(info && info.nextItem ? info.nextItem.Id || 'entry' : null));
+                const pm = window.__dogearPlayer.deps.playbackManager, c = window.ApiClient;
+                window.__letGo = { changes: [], stops: [] };
                 const view = await c.getItem(c.getCurrentUserId(), viewId);
                 const video = Object.assign({}, view, { Type: 'Movie', MediaType: 'Video', IsFolder: false });
                 pm.play({ items: [video], fullscreen: false }).catch(() => {});
             }, viewId);
             await Promise.race([askedFor, wait(10000)]);
             const between = await look();
-            if (how !== 'refused') {
+            if (stopping) {
                 await wait(300);
                 await page.evaluate(bar => {
                     const hub = window.__dogearPlayer, pm = hub.deps.playbackManager;
                     return bar ? pm.stop(hub.player) : pm.stop();
                 }, how === 'bar Stop');
-                await wait(1000);
+                // its stop, saying nothing comes next, before the video's PlaybackInfo is answered
+                await until(() => window.__letGo.stops.slice(-1)[0] === null, null, 5000).catch(() => {});
                 release();
             }
-            await wait(2500);
+            // jellyfin-web's message for the refused video comes once it has given up on it (onPlaybackRejection, after
+            // cancelPlayback), then the player's lines
+            await until(() => document.querySelector('.dialog .btnOption'), null, 10000).catch(() => {});
+            await wait(300);
             await page.unroute(videoInfo, refuse);
             const r = await page.evaluate(async () => {
                 const pm = window.__dogearPlayer.deps.playbackManager, current = pm.getCurrentPlayer();
@@ -707,7 +715,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             await wait(500);
             const lines = playerLog.slice(logFrom), letGo = lines.some(l => /let go of the leftover player "stopped for another player"/.test(l));
             const announced = lines.filter(l => /player change announced after a cancelled play/.test(l)).length;
-            if (how === 'refused') {
+            if (!stopping) {
                 check('a video the server refuses, picked while a book plays: DogEar lets go, then announces the player change Jellyfin\'s cancel would have, and the bar goes',
                     letGo && !between.player && announced === 1 && r.changes.length === 1 && r.changes[0][0] === null && r.changes[0][1] === 'dogearplayer'
                     && !r.current && r.barHidden, { between, r, lines });

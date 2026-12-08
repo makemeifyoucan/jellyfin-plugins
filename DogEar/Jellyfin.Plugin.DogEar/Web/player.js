@@ -1121,7 +1121,7 @@
         // not been let go, is announced here. The target it would have cleared with it is cleared first: playbackManager
         // keeps the current player's target apart from _currentPlayer, and announces no change to a player whose target
         // is the one it still holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 944
-        // and 72), so the next book in this player would bring the bar back to nothing. setActivePlayer('localplayer')
+        // and 68), so the next book in this player would bring the bar back to nothing. setActivePlayer('localplayer')
         // with no player current clears it and announces nothing (line 796).
         function leftover(pm) {
             try {
@@ -1140,20 +1140,17 @@
             return true;
         }
 
-        var letGoFor = 0; // the change of item (its changeAt) that began with this player let go at its stop
+        var letGoChange = false; // the change of item noted last (changeAt) began with this player let go at its stop
 
-        // playbackManager's 'playbackstop' (after the change of item it names is noted): this player stopped for an item
-        // another player plays.
+        // playbackManager's 'playbackstop' naming a next item (as the change of item is noted): whether this player
+        // stopped for an item another player plays, and was let go.
         function stoppedForAnother(pm, info) {
-            if (info && info.player === self && info.nextItem && !self.canPlayItem(info.nextItem)
-                && letGo(pm, 'stopped for another player')) {
-                letGoFor = changeAt;
-            }
+            return info.player === self && !self.canPlayItem(info.nextItem) && letGo(pm, 'stopped for another player');
         }
 
         // The change of item under way began with this player let go at its stop, and no player is current yet.
         function letGoUnderWay(pm) {
-            return changeUnderWay() > 0 && letGoFor > 0 && letGoFor === changeAt && !pm._currentPlayer;
+            return letGoChange && !pm._currentPlayer && changeUnderWay() > 0 && changeAt > 0;
         }
 
         // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
@@ -1237,8 +1234,8 @@
             events.on(pm, 'playbackstop', function (e, info) {
                 if (info && info.nextItem) {
                     changeAt = Date.now();
+                    letGoChange = stoppedForAnother(pm, info);
                 }
-                stoppedForAnother(pm, info);
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function () {
@@ -1375,7 +1372,7 @@
                 var letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
                 try {
-                    return letGoStop && !player ? stop.call(this, self) : stop.apply(this, arguments);
+                    return letGoStop ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
                 }

@@ -389,6 +389,21 @@
         return !(player && player.isLocalPlayer === false);
     }
 
+    // Jellyfin's queue on this device, as a promise of {list, at: the index of the entry playing}, or of null without
+    // one. jellyfin-web keeps the queue of DogEar's player itself, and hands over a copy of it (getPlaylist), settled at
+    // once.
+    function queueOf(pm) {
+        if (!pm || typeof pm.getPlaylist !== 'function' || typeof pm.getCurrentPlaylistIndex !== 'function') {
+            return Promise.resolve(null);
+        }
+        var at = pm.getCurrentPlaylistIndex();
+        return Promise.resolve(pm.getPlaylist()).then(function (list) {
+            return list ? { list: list, at: at } : null;
+        }, function () {
+            return null;
+        });
+    }
+
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
 
     // The player's audio element. Its events are caught at the document (media events don't bubble, but capture sees
@@ -1133,27 +1148,20 @@
     // What Jellyfin's queue on this device plays after the book, once the book's files still to come have played: the
     // first entry after the one playing that isn't one of them (queuedAfter), in the order its queue goes on
     // (playqueuemanager.js, getNextItemInfo: the queue's order, shuffled or not, round to its start on repeat all;
-    // repeat one plays the file again), or null. jellyfin-web keeps the queue of DogEar's player itself, and hands over
-    // a copy of it as a promise (getPlaylist), settled at once. Read only at the moments it matters (upNextFree,
-    // creditsEnd).
+    // repeat one plays the file again), or null. Read only at the moments it matters (upNextFree, creditsEnd).
     function queuedAfterBook() {
         var pm = localPlayer();
-        if (!pm || typeof pm.getPlaylist !== 'function' || typeof pm.getCurrentPlaylistIndex !== 'function') {
-            return Promise.resolve(null);
-        }
-        var at = pm.getCurrentPlaylistIndex();
-        var repeat = typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
-        return Promise.resolve(pm.getPlaylist()).then(function (list) {
-            if (!list || repeat === 'RepeatOne') {
+        var repeat = pm && typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
+        return queueOf(pm).then(function (q) {
+            if (!q || repeat === 'RepeatOne') {
                 return null;
             }
+            var list = q.list, at = q.at;
             for (var i = at + 1, end = repeat === 'RepeatAll' ? at + list.length : list.length - 1; i <= end; i++) {
                 if (queuedAfter(list[i % list.length])) {
                     return list[i % list.length];
                 }
             }
-            return null;
-        }, function () {
             return null;
         });
     }
@@ -1461,7 +1469,8 @@
     // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
     // bugs" there), which also wraps playbackManager's play, stop, nextTrack, previousTrack and setCurrentPlaylistItem.
     function startLocally(pm, plan) {
-        var queued = queuedWithBook(pm, plan); // read before the play replaces Jellyfin's queue
+        var files = (plan.ItemIds || []).map(normId);
+        var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             if (r && r.catch) {
@@ -1469,8 +1478,8 @@
             }
             if (queued) {
                 Promise.all([queued, r]).then(function (done) {
-                    return done[0] && putBackQueued(pm, plan, done[0]);
-                }).then(null, function (e) { diag('queue not put back', String(e && e.message || e)); });
+                    return done[0] && putBackQueued(pm, files, done[0]);
+                }, function () {}).then(null, function (e) { diag('queue not put back', String(e && e.message || e)); }); // a failed play: told above
             }
         } catch (e) {
             diag('local play failed', String(e && e.message || e));
@@ -1491,37 +1500,37 @@
     // them all if it came before. Only while Jellyfin's queue here holds the book (the entry playing is one of its
     // files): a start of another book, or one with nothing queued beside the book, replaces the queue as before. (On a
     // device controlled from here, the queue is that device's.)
-    // Resolves with [{entry, after: the index of the book's file it goes after, -1 before them}], or null.
-    function queuedWithBook(pm, plan) {
-        if (!playingHere() || typeof pm.getPlaylist !== 'function' || typeof pm.getCurrentPlaylistIndex !== 'function'
-            || typeof pm.queue !== 'function') {
+    // files: the book's (normalized ids), as the start plays them. Resolves with [{entry, after: the index of the book's
+    // file it goes after, -1 before them}], or null.
+    function queuedWithBook(pm, files) {
+        if (!playingHere() || typeof pm.queue !== 'function') {
             return null;
         }
-        var files = (plan.ItemIds || []).map(normId), at = pm.getCurrentPlaylistIndex();
-        return Promise.resolve(pm.getPlaylist()).then(function (list) {
-            var playing = list && list[at];
-            if (!playing || files.indexOf(normId(playing.Id)) < 0) {
+        return queueOf(pm).then(function (q) {
+            if (!holdsBook(q, files)) {
                 return null;
             }
-            var after = -1, kept = [], tail = [];
-            list.forEach(function (e) {
+            var after = -1, kept = [], tailFrom = 0;
+            q.list.forEach(function (e) {
                 var file = files.indexOf(normId(e.Id));
                 if (file >= 0) {
                     after = file;
-                    tail = [];
+                    tailFrom = kept.length;
                 } else if (e.PlaylistItemId) {
-                    var k = { entry: e, after: after };
-                    kept.push(k);
-                    tail.push(k);
+                    kept.push({ entry: e, after: after });
                 }
             });
-            tail.forEach(function (k) {
+            kept.slice(tailFrom).forEach(function (k) {
                 k.after = files.length - 1; // after every file of the book in the queue: after the book
             });
             return kept.length ? kept : null;
-        }, function () {
-            return null;
         });
+    }
+
+    // The entry Jellyfin's queue plays is one of the book's files.
+    function holdsBook(q, files) {
+        var playing = q && q.list[q.at];
+        return !!playing && files.indexOf(normId(playing.Id)) >= 0;
     }
 
     // The entries kept go back once the play has replaced the queue: none of them is in it, and the entry playing is one
@@ -1530,13 +1539,11 @@
     // moved among the book's files (movePlaylistItem, `playbackmanager.js:3160`). Where jellyfin-web queued something
     // else (a lone episode becomes the series' episodes from it on: getEpisodePlaybackPromise, `playbackmanager.js:2068`),
     // they stay at the end.
-    function putBackQueued(pm, plan, kept) {
-        var files = plan.ItemIds.map(normId);
+    function putBackQueued(pm, files, kept) {
         var ids = kept.map(function (k) { return k.entry.PlaylistItemId; });
         var idOf = function (e) { return e.PlaylistItemId; };
-        return Promise.resolve(pm.getPlaylist()).then(function (list) {
-            var playing = list && list[pm.getCurrentPlaylistIndex()];
-            if (!playing || files.indexOf(normId(playing.Id)) < 0 || list.some(function (e) { return ids.indexOf(idOf(e)) >= 0; })) {
+        return queueOf(pm).then(function (q) {
+            if (!holdsBook(q, files) || q.list.some(function (e) { return ids.indexOf(idOf(e)) >= 0; })) {
                 return null;
             }
             diag('queue put back', { n: kept.length });
@@ -1547,34 +1554,26 @@
                 if (now.slice(rest.length).map(idOf).join() !== ids.join() || typeof pm.movePlaylistItem !== 'function') {
                     return;
                 }
-                // The order wanted: each entry kept after the book's file it goes after (at the end if that file is no
-                // longer in the queue). Moved into place from the front, the entries still to move stay behind the
-                // rest, so each move lands where it should.
-                var byFile = {};
+                // Each entry kept goes after the book's file it goes after (at the end if that file is no longer in the
+                // queue), placed from the front: the rest keep their order, so each of them is in place when reached,
+                // and an entry kept is moved to the next place (a move to where it is already does nothing:
+                // playqueuemanager.js movePlaylistItem, 'noop').
+                var byFile = {}, i = 0;
                 kept.forEach(function (k) {
                     (byFile[k.after] = byFile[k.after] || []).push(k.entry);
                 });
-                var take = function (after) {
-                    var entries = byFile[after] || [];
+                var place = function (after) {
+                    (byFile[after] || []).forEach(function (e) {
+                        pm.movePlaylistItem(idOf(e), i++);
+                    });
                     delete byFile[after];
-                    return entries;
                 };
-                var order = take(-1);
+                place(-1);
                 rest.forEach(function (e) {
-                    order.push(e);
-                    order.push.apply(order, take(files.indexOf(normId(e.Id))));
+                    i++;
+                    place(files.indexOf(normId(e.Id)));
                 });
-                Object.keys(byFile).forEach(function (after) {
-                    order.push.apply(order, byFile[after]);
-                });
-                var queue = now.map(idOf);
-                order.map(idOf).forEach(function (id, i) {
-                    var from = queue.indexOf(id);
-                    if (ids.indexOf(id) >= 0 && from !== i) {
-                        pm.movePlaylistItem(id, i);
-                        queue.splice(i, 0, queue.splice(from, 1)[0]);
-                    }
-                });
+                Object.keys(byFile).forEach(place);
             });
         });
     }

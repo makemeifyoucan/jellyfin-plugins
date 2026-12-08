@@ -44,6 +44,7 @@ const single = {
     Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}
 };
 const multiFiles = ['bbbb0001', 'bbbb0002', 'bbbb0003'].map((p, i) => ({ Index: i, ItemId: p + '000000000000000000000000', Name: 'Part ' + (i + 1), RuntimeTicks: 5 * MIN, BookStartTicks: i * 5 * MIN }));
+const MULTI_IDS = multiFiles.map(f => f.ItemId);
 const multi = {
     Book: { Id: 'book2', Title: 'The Final Empire', Author: 'Brandon Sanderson', Series: 'Mistborn', SeriesIndex: 1, DurationTicks: 15 * MIN, FileCount: 3, Progress: { IsStarted: false } },
     Overview: null, Genres: [], People: [], Files: multiFiles,
@@ -3608,7 +3609,7 @@ function jellyfinBar(w, pm, player) {
     // bookmark, start over, a resume): a new play of the book's files, which jellyfin-web makes its whole queue. What was
     // queued beside the book's files goes back where it was among them, in its order, so an item queued after the book
     // still follows it. The server's plan starts at the chapter asked for (atChapter).
-    const atChapter = d => (plan, q) => (q.chapterIndex != null
+    const atChapter = d => (plan, q) => (d.Chapters[q.chapterIndex]
         ? Object.assign(plan, { StartIndex: d.Chapters[q.chapterIndex].FileIndex, StartPositionTicks: d.Chapters[q.chapterIndex].StartTicks }) : plan);
     const queueIds = t => t.pm.playlist.map(i => i.Id).join();
     const playingItem = t => t.hub.item() && t.hub.item().Id;
@@ -3635,7 +3636,7 @@ function jellyfinBar(w, pm, player) {
         // Part 3 and one in Part 1: each start puts them back (the same entries), the first between Part 1 and Part 2,
         // the others after the book in their order. From Part 1 the song plays next, as Jellyfin's queue had it.
         const SONG2 = 'ffff0000ffff0000ffff0000ffff0002', SONG3 = 'ffff0000ffff0000ffff0000ffff0003';
-        const ids = multiFiles.map(f => f.ItemId);
+        const ids = MULTI_IDS;
         const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
         await addAudio(t.w, ids[0], 60);
         await wait(300);
@@ -3661,7 +3662,7 @@ function jellyfinBar(w, pm, player) {
     {
         // The book's first file played on its own in Jellyfin (its queue holds none of the others), a song queued after
         // it, then Next into Part 2: the queue now holds the whole book, and the song comes after it, not after Part 1.
-        const ids = multiFiles.map(f => f.ItemId);
+        const ids = MULTI_IDS;
         const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
         await t.pm.play({ items: [t.itemFor(ids[0])], startPositionTicks: 60 * TICKS });
         await turns();
@@ -3678,7 +3679,7 @@ function jellyfinBar(w, pm, player) {
     {
         // Kept: with nothing queued beside the book, a start within it plays as before: its files alone in the queue,
         // nothing queued or moved.
-        const ids = multiFiles.map(f => f.ItemId);
+        const ids = MULTI_IDS;
         const t = await setup('#/home', { __play: atChapter(multi) });
         await addAudio(t.w, ids[0], 60);
         await wait(300);
@@ -3713,7 +3714,7 @@ function jellyfinBar(w, pm, player) {
     {
         // A start within the book whose play never replaces the queue (jellyfin-web gave up on it): nothing is queued
         // again, the song once in the queue.
-        const ids = multiFiles.map(f => f.ItemId);
+        const ids = MULTI_IDS;
         const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
         await addAudio(t.w, ids[0], 60);
         await wait(300);
@@ -3836,7 +3837,7 @@ function jellyfinBar(w, pm, player) {
             Overview: null, Genres: [], People: [], Files: parts, Chapters: chapters, Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}, Settings: { Speed: 1.5 }
         };
         // The server's plan for a chapter: its file, from its place.
-        const routes = { 'Audiobooks/Books/book7': book, __play: (plan, q) => (chapters[q.chapterIndex] ? Object.assign(plan, { StartIndex: chapters[q.chapterIndex].FileIndex, StartPositionTicks: chapters[q.chapterIndex].StartTicks }) : plan) };
+        const routes = { 'Audiobooks/Books/book7': book, __play: atChapter(book) };
         parts.forEach(f => { routes['Audiobooks/Resolve/' + f.ItemId] = book.Book; });
         const t = await setup('#/home', routes);
         const plays = () => posted(t.calls, 'Audiobooks/Books/book7/Play');

@@ -2078,13 +2078,14 @@ function done(t, name) {
     // player after a video") and no player is current: a Stop naming none, or this player (the now-playing bar's), goes
     // to this player all the same, and Jellyfin stops as for any Stop: its queue reset, a stop with nothing next. Once
     // the video plays, a stop naming this player isn't a Stop of what plays.
-    for (const when of ['just after a video is picked', 'while the video waits for its PlaybackInfo', 'from the bar while the video waits for its PlaybackInfo']) {
+    for (const { when, after, bar } of [{ when: 'just after a video is picked', after: false, bar: false },
+        { when: 'while the video waits for its PlaybackInfo', after: true, bar: false },
+        { when: 'from the bar while the video waits for its PlaybackInfo', after: true, bar: true }]) {
         const A = book('a1', 30), V = { Id: 'v1', Name: 'Video', Type: 'Movie', MediaType: 'Video', ServerId: 'srv1' }, g = gatedNext('v1');
         const t = await setup({ items: { a1: A }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
         await turns();
         t.pm.play({ items: [V] });
-        const after = when !== 'just after a video is picked', bar = when.startsWith('from the bar');
         if (after) {
             await turns();
         }
