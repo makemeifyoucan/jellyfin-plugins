@@ -17,6 +17,16 @@
  * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
  * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
  * gets (bootId).
+ *
+ * Sections:
+ * - helpers: escaping, words for times and counts, the server's API, stored preferences, the latest /Status.
+ * - styles: the card's, the dialog's and the maintenance screen's.
+ * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
+ * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
+ * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
+ * - the card: the corner card for a restart, a scheduled restart and maintenance mode.
+ * - the dialog: the Restart dialog.
+ * - start: who is signed in, picking up a restart in progress, waiting for jellyfin-web.
  */
 (function () {
     'use strict';
@@ -66,13 +76,6 @@
         });
     }
 
-    function clock(ms) {
-        var s = Math.max(0, Math.floor(ms / 1000));
-        var m = Math.floor(s / 60);
-        s = s % 60;
-        return m + ':' + (s < 10 ? '0' : '') + s;
-    }
-
     function duration(seconds) {
         var s = Math.round(seconds);
         if (s < 1) {
@@ -92,6 +95,29 @@
 
     function plural(n, one, many) {
         return n + ' ' + (n === 1 ? one : many);
+    }
+
+    // A scheduled restart in words, for the card and the dialog.
+    function planWords(plan) {
+        if (!plan) {
+            return '';
+        }
+        if (plan.Mode === 'idle') {
+            var watching = status && status.Streams ? status.Streams.length : 0;
+            var tasks = status && status.Tasks ? status.Tasks.length : 0;
+            var waiting = [];
+            if (watching) {
+                waiting.push(plural(watching, 'stream', 'streams'));
+            }
+            if (tasks) {
+                waiting.push(plural(tasks, 'task', 'tasks'));
+            }
+            return 'When nobody is watching' + (waiting.length ? ' (waiting for ' + waiting.join(' and ') + ')' : ' (about to restart)');
+        }
+        var when = new Date(plan.AtUtc);
+        var minutes = Math.max(0, Math.round((when - Date.now()) / 60000));
+        return (plan.Mode === 'countdown' ? 'In ' + plural(minutes, 'minute', 'minutes') + ', at ' : 'At ') + timeOfDay(when) +
+            (when.toDateString() !== new Date().toDateString() ? ' tomorrow' : '');
     }
 
     function client() {
@@ -148,25 +174,6 @@
         } catch (e) { /* private mode: not kept */ }
     }
 
-    // Administrators only. Asked before it is needed: once a restart begins, the server can't answer.
-    function checkAdmin() {
-        var c = client();
-        if (!c || typeof c.getCurrentUserId !== 'function' || !token()) {
-            return Promise.resolve(admin);
-        }
-        var user = c.getCurrentUserId();
-        if (user && user === adminFor && admin !== null) {
-            return Promise.resolve(admin);
-        }
-        return Promise.resolve(c.getCurrentUser()).then(function (u) {
-            adminFor = user;
-            admin = !!(u && u.Policy && u.Policy.IsAdministrator);
-            return admin;
-        }, function () {
-            return admin;
-        });
-    }
-
     function onAdminPage() {
         return /dashboard|configurationpage|plugins|scheduledtasks|activity|users|libraries|playback|networking|logs/i
             .test(location.hash + location.pathname);
@@ -181,6 +188,65 @@
             renderPlan();
             return s;
         });
+    }
+
+    // ---------------------------------------------------------------- styles
+
+    // The card, the dialog and the maintenance screen.
+    function addStyle() {
+        if (document.getElementById('sciStyle')) {
+            return;
+        }
+        var style = document.createElement('style');
+        style.id = 'sciStyle';
+        style.textContent = [
+            '.sciCard{position:fixed;right:1em;bottom:calc(1em + env(safe-area-inset-bottom,0px));z-index:1250;width:22em;max-width:calc(100vw - 2em);box-sizing:border-box;padding:.9em 1em;border-radius:8px;',
+            'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));box-shadow:0 4px 18px rgba(0,0,0,.35);font-size:.95em;line-height:1.4}',
+            '.sciCard.sciAbovePlayer{bottom:calc(6.5em + env(safe-area-inset-bottom,0px))}',
+            '.sciHead{display:flex;align-items:center;gap:.5em}',
+            '.sciHead b{flex:1;font-weight:600}',
+            '.sciTime{font-variant-numeric:tabular-nums;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciDot{width:.55em;height:.55em;border-radius:50%;flex:none;background:var(--jf-palette-warning-main,#f2b01e)}',
+            '.sciDot.sciOk{background:var(--jf-palette-success-main,#4caf50)}.sciDot.sciBad{background:var(--jf-palette-error-light,#f44336)}',
+            '.sciClose{background:none;border:0;color:inherit;font-size:1.3em;line-height:1;cursor:pointer;padding:0 .2em;opacity:.7}',
+            '.sciSteps{display:flex;gap:.3em;list-style:none;margin:.7em 0 .2em;padding:0;font-size:.85em}',
+            '.sciSteps li{flex:1;padding-top:.35em;border-top:3px solid var(--jf-palette-divider,rgba(255,255,255,.12));color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciSteps li.sciDone{border-color:var(--jf-palette-primary-main,#00a4dc)}',
+            '.sciSteps li.sciNow{border-color:var(--jf-palette-warning-main,#f2b01e);color:var(--jf-palette-text-primary,#fff);font-weight:600}',
+            '.sciDetail{margin-top:.5em}.sciDetail p{margin:.35em 0}.sciDetail ul{margin:.3em 0;padding-left:1.2em}',
+            '.sciMuted{color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciError{color:var(--jf-palette-error-light,#f44336)}',
+            '.sciActions{display:flex;flex-wrap:wrap;gap:.5em;margin-top:.7em;justify-content:flex-end}',
+            '.sciButton{font:inherit;cursor:pointer;border-radius:4px;padding:.45em .9em;border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));background:transparent;color:inherit}',
+            '.sciButton.sciPrimary{background:var(--jf-palette-primary-main,#00a4dc);border-color:transparent;color:var(--jf-palette-primary-contrastText,#fff)}',
+            '.sciButton:disabled{opacity:.6;cursor:default}',
+            '.sciBackdrop{position:fixed;inset:0;z-index:1300;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
+            '.sciDialog{width:34em;max-width:100%;max-height:calc(100vh - 2em);overflow:auto;box-sizing:border-box;padding:1.2em 1.4em;border-radius:8px;',
+            'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);line-height:1.4}',
+            '.sciDialog h2{margin:0 0 .6em;font-size:1.4em;font-weight:600}',
+            '.sciDialog h3{margin:1em 0 .4em;font-size:1em;font-weight:600}',
+            '.sciNow ul{margin:.2em 0;padding-left:1.2em}',
+            '.sciOptions{margin:0;padding:0}',
+            '.sciOption{display:flex;gap:.7em;align-items:flex-start;padding:.55em .4em;border-radius:4px;cursor:pointer}',
+            '.sciOption:hover,.sciOption:focus-visible{background:var(--jf-palette-action-hover,rgba(255,255,255,.08));outline:none}',
+            '.sciOption .material-icons{flex:none;font-size:1.4em;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciOption[aria-checked="true"] .material-icons{color:var(--jf-palette-primary-main,#00a4dc)}',
+            '.sciOption .sciOptionText{flex:1}',
+            '.sciOption .sciMuted{font-size:.9em}',
+            '.sciField{display:block;margin:.4em 0 0}',
+            '.sciDialog [hidden]{display:none!important}',
+            '.sciField input,.sciField textarea{font:inherit;color:inherit;background:var(--jf-palette-background-default,#101010);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));border-radius:4px;padding:.35em .5em;box-sizing:border-box}',
+            '.sciField textarea{width:100%;min-height:3.5em;resize:vertical}',
+            '.sciField input[type=number]{width:5em}',
+            '.sciCheck{display:flex;gap:.5em;align-items:flex-start;margin-top:1em;cursor:pointer}',
+            '.sciSecond{margin-top:.9em}',
+            '.sciMaintaining .docspinner{display:none!important}',
+            '.sciMaintenance{z-index:10000000;background:var(--jf-palette-background-default,#101010)}',
+            '.sciMaintenance .sciDialog{border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12))}',
+            '.sciMaintenance .sciDialog:focus{outline:none}',
+            '@media (max-width:40em){.sciCard{right:.5em;left:.5em;width:auto;max-width:none}}'
+        ].join('');
+        (document.head || document.documentElement).appendChild(style);
     }
 
     // ---------------------------------------------------------------- restart requests
@@ -733,60 +799,11 @@
 
     var STEPS = [['stopping', 'Shutting down'], ['offline', 'Offline'], ['starting', 'Starting'], ['back', 'Back']];
 
-    function addStyle() {
-        if (document.getElementById('sciStyle')) {
-            return;
-        }
-        var style = document.createElement('style');
-        style.id = 'sciStyle';
-        style.textContent = [
-            '.sciCard{position:fixed;right:1em;bottom:calc(1em + env(safe-area-inset-bottom,0px));z-index:1250;width:22em;max-width:calc(100vw - 2em);box-sizing:border-box;padding:.9em 1em;border-radius:8px;',
-            'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));box-shadow:0 4px 18px rgba(0,0,0,.35);font-size:.95em;line-height:1.4}',
-            '.sciCard.sciAbovePlayer{bottom:calc(6.5em + env(safe-area-inset-bottom,0px))}',
-            '.sciHead{display:flex;align-items:center;gap:.5em}',
-            '.sciHead b{flex:1;font-weight:600}',
-            '.sciTime{font-variant-numeric:tabular-nums;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
-            '.sciDot{width:.55em;height:.55em;border-radius:50%;flex:none;background:var(--jf-palette-warning-main,#f2b01e)}',
-            '.sciDot.sciOk{background:var(--jf-palette-success-main,#4caf50)}.sciDot.sciBad{background:var(--jf-palette-error-light,#f44336)}',
-            '.sciClose{background:none;border:0;color:inherit;font-size:1.3em;line-height:1;cursor:pointer;padding:0 .2em;opacity:.7}',
-            '.sciSteps{display:flex;gap:.3em;list-style:none;margin:.7em 0 .2em;padding:0;font-size:.85em}',
-            '.sciSteps li{flex:1;padding-top:.35em;border-top:3px solid var(--jf-palette-divider,rgba(255,255,255,.12));color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
-            '.sciSteps li.sciDone{border-color:var(--jf-palette-primary-main,#00a4dc)}',
-            '.sciSteps li.sciNow{border-color:var(--jf-palette-warning-main,#f2b01e);color:var(--jf-palette-text-primary,#fff);font-weight:600}',
-            '.sciDetail{margin-top:.5em}.sciDetail p{margin:.35em 0}.sciDetail ul{margin:.3em 0;padding-left:1.2em}',
-            '.sciMuted{color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
-            '.sciError{color:var(--jf-palette-error-light,#f44336)}',
-            '.sciActions{display:flex;flex-wrap:wrap;gap:.5em;margin-top:.7em;justify-content:flex-end}',
-            '.sciButton{font:inherit;cursor:pointer;border-radius:4px;padding:.45em .9em;border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));background:transparent;color:inherit}',
-            '.sciButton.sciPrimary{background:var(--jf-palette-primary-main,#00a4dc);border-color:transparent;color:var(--jf-palette-primary-contrastText,#fff)}',
-            '.sciButton:disabled{opacity:.6;cursor:default}',
-            '.sciBackdrop{position:fixed;inset:0;z-index:1300;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
-            '.sciDialog{width:34em;max-width:100%;max-height:calc(100vh - 2em);overflow:auto;box-sizing:border-box;padding:1.2em 1.4em;border-radius:8px;',
-            'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);line-height:1.4}',
-            '.sciDialog h2{margin:0 0 .6em;font-size:1.4em;font-weight:600}',
-            '.sciDialog h3{margin:1em 0 .4em;font-size:1em;font-weight:600}',
-            '.sciNow ul{margin:.2em 0;padding-left:1.2em}',
-            '.sciOptions{margin:0;padding:0}',
-            '.sciOption{display:flex;gap:.7em;align-items:flex-start;padding:.55em .4em;border-radius:4px;cursor:pointer}',
-            '.sciOption:hover,.sciOption:focus-visible{background:var(--jf-palette-action-hover,rgba(255,255,255,.08));outline:none}',
-            '.sciOption .material-icons{flex:none;font-size:1.4em;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
-            '.sciOption[aria-checked="true"] .material-icons{color:var(--jf-palette-primary-main,#00a4dc)}',
-            '.sciOption .sciOptionText{flex:1}',
-            '.sciOption .sciMuted{font-size:.9em}',
-            '.sciField{display:block;margin:.4em 0 0}',
-            '.sciDialog [hidden]{display:none!important}',
-            '.sciField input,.sciField textarea{font:inherit;color:inherit;background:var(--jf-palette-background-default,#101010);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));border-radius:4px;padding:.35em .5em;box-sizing:border-box}',
-            '.sciField textarea{width:100%;min-height:3.5em;resize:vertical}',
-            '.sciField input[type=number]{width:5em}',
-            '.sciCheck{display:flex;gap:.5em;align-items:flex-start;margin-top:1em;cursor:pointer}',
-            '.sciSecond{margin-top:.9em}',
-            '.sciMaintaining .docspinner{display:none!important}',
-            '.sciMaintenance{z-index:10000000;background:var(--jf-palette-background-default,#101010)}',
-            '.sciMaintenance .sciDialog{border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12))}',
-            '.sciMaintenance .sciDialog:focus{outline:none}',
-            '@media (max-width:40em){.sciCard{right:.5em;left:.5em;width:auto;max-width:none}}'
-        ].join('');
-        (document.head || document.documentElement).appendChild(style);
+    function clock(ms) {
+        var s = Math.max(0, Math.floor(ms / 1000));
+        var m = Math.floor(s / 60);
+        s = s % 60;
+        return m + ':' + (s < 10 ? '0' : '') + s;
     }
 
     function cardEl() {
@@ -1001,29 +1018,6 @@
                 }, 10000);
             }
         }
-    }
-
-    // A scheduled restart, in the same corner while nothing else is there.
-    function planWords(plan) {
-        if (!plan) {
-            return '';
-        }
-        if (plan.Mode === 'idle') {
-            var watching = status && status.Streams ? status.Streams.length : 0;
-            var tasks = status && status.Tasks ? status.Tasks.length : 0;
-            var waiting = [];
-            if (watching) {
-                waiting.push(plural(watching, 'stream', 'streams'));
-            }
-            if (tasks) {
-                waiting.push(plural(tasks, 'task', 'tasks'));
-            }
-            return 'When nobody is watching' + (waiting.length ? ' (waiting for ' + waiting.join(' and ') + ')' : ' (about to restart)');
-        }
-        var when = new Date(plan.AtUtc);
-        var minutes = Math.max(0, Math.round((when - Date.now()) / 60000));
-        return (plan.Mode === 'countdown' ? 'In ' + plural(minutes, 'minute', 'minutes') + ', at ' : 'At ') + timeOfDay(when) +
-            (when.toDateString() !== new Date().toDateString() ? ' tomorrow' : '');
     }
 
     function maintenanceOn() {
@@ -1406,6 +1400,25 @@
             mon = null;
             save();
         }
+    }
+
+    // Administrators only. Asked before it is needed: once a restart begins, the server can't answer.
+    function checkAdmin() {
+        var c = client();
+        if (!c || typeof c.getCurrentUserId !== 'function' || !token()) {
+            return Promise.resolve(admin);
+        }
+        var user = c.getCurrentUserId();
+        if (user && user === adminFor && admin !== null) {
+            return Promise.resolve(admin);
+        }
+        return Promise.resolve(c.getCurrentUser()).then(function (u) {
+            adminFor = user;
+            admin = !!(u && u.Policy && u.Policy.IsAdministrator);
+            return admin;
+        }, function () {
+            return admin;
+        });
     }
 
     function prepare() {
