@@ -55,6 +55,30 @@ const refusingConfig = (refusals = 1) => {
     return r;
 };
 
+// The page's timers from now on, each with when it is due by the page's clock (w.Date.now, which a test may shift):
+// dueIn(from, to) gives one still waiting (neither run nor cleared) that is due between those times, and its run() runs
+// it now; runDue() runs, soonest first, those due by now (and those they set that are due too), as when that much time
+// has passed.
+const captureTimers = w => {
+    const setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w), waiting = new Map();
+    w.setTimeout = (fn, ms, ...args) => {
+        const id = setT((...a) => { waiting.delete(id); fn(...a); }, ms, ...args);
+        waiting.set(id, { due: w.Date.now() + (ms || 0), run: () => { clearT(id); waiting.delete(id); fn(...args); } });
+        return id;
+    };
+    w.clearTimeout = id => { waiting.delete(id); return clearT(id); };
+    const runDue = () => {
+        for (let i = 0; i < 100; i++) {
+            const due = [...waiting.values()].filter(x => x.due <= w.Date.now()).sort((x, y) => x.due - y.due)[0];
+            if (!due) {
+                return;
+            }
+            due.run();
+        }
+    };
+    return { dueIn: (from, to) => [...waiting.values()].find(x => x.due >= from && x.due <= to), runDue };
+};
+
 // ---- fake library: one big m4b with embedded chapters, one multi-file book
 const single = {
     Book: { Id: 'book1', Title: 'Project Hail Mary', Author: 'Andy Weir', DurationTicks: 30 * MIN, FileCount: 1, ImageItemId: 'book1', Progress: { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 12 * MIN, BookPositionTicks: 12 * MIN, Percent: 40, ChapterIndex: 1 } },
@@ -1573,7 +1597,7 @@ function jellyfinBar(w, pm, player) {
 
     // ---------------- a moment a check waits for comes while the player is being looked at: still woken for
     // (a busy machine's timer fires a little early, and the clock has passed the moment by the time the next wake is
-    // set): the book of a playing file that couldn't be loaded is asked for again 5 s on, not at the next safety net.
+    // set): the book of a playing file that couldn't be loaded is asked for again 5 s on, not at some later look.
     {
         const { w, calls } = await setup('#/home');
         const realNow = w.Date.now.bind(w.Date), setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w);
@@ -2416,10 +2440,11 @@ function jellyfinBar(w, pm, player) {
         send('playpause');
         await wait(500);
         check('cast there: pause', a.paused && reports().pop().paused === true);
-        // No heartbeat: nothing changes for a minute, nothing is sent (the safety-net look comes meanwhile).
+        // No heartbeat: nothing changes for a minute, nothing is sent (the player is looked at meanwhile: an element event).
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 60000;
         n = reports().length;
+        a.dispatchEvent(new w.Event('ratechange'));
         await wait(1500);
         check('cast there: nothing changes for a minute: no report', reports().length === n, reports().length - n);
         send('bye');
@@ -3198,25 +3223,33 @@ function jellyfinBar(w, pm, player) {
         const realNow = w.Date.now.bind(w.Date);
         let shift = 0;
         w.Date.now = () => realNow() + shift;
+        const timers = captureTimers(w);
         const setTimer = minutes => setSleep(doc, String(minutes));
         await setTimer(5);
         shift = 5 * 60000 - 5000; // 5 s left: fading out
+        timers.runDue();
         await wait(1100);
         check('sleep timer fades out', a.volume < 0.9 && a.volume > 0, String(a.volume));
         await setTimer(10);
         check('a new timer during the fade gives the volume back', a.volume === 1, String(a.volume));
         shift += 10 * 60000 - 5000;
+        timers.runDue();
         await wait(1100);
         check('fading out again', a.volume < 0.9, String(a.volume));
         a.pause(); // the listener pauses during the fade
+        const pausedAt = w.Date.now();
         await wait(100);
         shift += 60000;
         await wait(1100);
         const frozen = player.querySelector('.abp-sleep-label').textContent;
         check('paused during the fade: the timer waits with the book, the volume back meanwhile', a.volume === 1 && /^0:0\d$/.test(frozen), String(a.volume) + ' ' + frozen);
-        shift += 16 * 60000; // paused past a break
-        await wait(1100);
-        check('paused past a break: the timer is over', !player.querySelector('.abp-sleep-label').textContent, player.querySelector('.abp-sleep-label').textContent);
+        shift += 16 * 60000; // paused past a break: the moment it ends, 15 minutes after the pause, is woken for
+        const wake = timers.dueIn(pausedAt + 15 * 60000, pausedAt + 15 * 60000 + 150);
+        if (wake) {
+            wake.run();
+        }
+        await wait(50);
+        check('paused past a break: the timer is over, woken for 15 minutes after the pause', !!wake && !player.querySelector('.abp-sleep-label').textContent, !!wake + ' ' + player.querySelector('.abp-sleep-label').textContent);
         check('the fades never touched the listener\'s saved volume', deps.appSettings.get('volume') === null, deps.appSettings.get('volume'));
         const paused = pauses(w, a);
         a.play();
@@ -3598,9 +3631,11 @@ function jellyfinBar(w, pm, player) {
         const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1300);
         await openQueue(w);
+        const timers = captureTimers(w);
         await setSleep(doc, '5');
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 7 * 60000;
+        timers.runDue(); // the page's timers, all held back until now
         await wait(1300);
         check('a timer found 2 minutes overdue while playing: pauses', pauses(w, a) >= 1 && a.paused, String(pauses(w, a)));
         w.close();
@@ -4423,7 +4458,7 @@ function jellyfinBar(w, pm, player) {
         };
         pm.stop();
         await wait(300);
-        check('an unannounced stop: found by the next look (the safety net)', !bar() && pm.stops.length === 1, bar());
+        check('an unannounced stop: found by the next look (the player emptied)', !bar() && pm.stops.length === 1, bar());
         w.close();
     }
 
