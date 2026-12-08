@@ -584,11 +584,13 @@ server restart, an app's start counts from its next start (the app signs in just
 Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes
 60 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are
 on and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step
-into it (`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), and list its
-wraps with the links each call runs through (a fix's own step, or one table of the fixes that want it, as for `fetch`
-and `Events.trigger`), so a new wrap, or a fix joining a chain, is seen; a function jellyfin-web calls often
-(`Storage`'s `getItem` and `setItem`, a media element's `play`, the request functions, `Events.trigger`) runs through
-one link at most. `tools/live-start.js` loads the web client in Chromium with the CPU slowed four times, as a phone, as
-a computer's browser and as the Android app, and fails when compiling and running the script takes more than its budget,
-on first visits or reloads, or when a fix in the script isn't on; every fix is on in the pages it loads, whatever the
-server has saved (the script times its own start too: `__webClientFixes.startMs`).
+into it (`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), on the page,
+jellyfin-web's `Events`, playbackManager, the app's `NativeShell` and a video player as it starts (not on objects that
+come later, such as the query cache or the cast and audio players), and list those wraps with the links each call runs
+through (a fix's own step, or one table of the fixes that want it, as for `fetch` and `Events.trigger`), so a new wrap,
+or a fix joining a chain, is seen; a function jellyfin-web calls often (`Storage`'s `getItem` and `setItem`, a media
+element's `play`, the request functions, `Events.trigger`) runs through one link at most. `tools/live-start.js` loads
+the web client in Chromium with the CPU slowed four times, as a phone, as a computer's browser and as the Android app,
+and fails when compiling and running the script takes more than its budget, on first visits or reloads, or when a fix in
+the script isn't on; every fix is on in the pages it loads, whatever the server has saved (the script times its own
+start too: `__webClientFixes.startMs`).

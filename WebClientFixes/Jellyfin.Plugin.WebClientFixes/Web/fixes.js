@@ -478,7 +478,7 @@
     // loads"): that wrapper calls the last fix's function, so the last fix runs first, as stacked wrappers would. Its
     // chain hangs on the wrapper itself, not in a list here, so an object that goes (a query observer) takes its chain
     // with it, and counts the fixes in it (links) for the tests' wrapper guard. mark: set (true) on the wrapper, where
-    // tests look for it. Whether obj has that method.
+    // tests look for it, and a fix may, not to step in twice. Whether obj has that method.
     function chainMethod(obj, name, make, mark) {
         var current = obj && obj[name];
         if (typeof current !== 'function') {
@@ -488,14 +488,14 @@
         try {
             chain = current.__wcfChain;
         } catch (e) { /* another script's wrapper that won't say: not the script's */ }
-        // Joined only while the chain's own wrapper is obj's: not one obj inherits (wrapped on its own, over it), nor one
-        // another script's wrapper over it answers for (a Proxy reads through, a copy of its properties carries it),
-        // wrapped over as stacked wrappers were.
-        if (!chain || chain.obj !== obj || chain.wrapper !== current) {
+        // Joined only while the chain's own wrapper is obj[name] itself: not one obj inherits (wrapped on its own, over
+        // it), nor one another script's wrapper over it answers for (a Proxy reads through, a copy of its properties
+        // carries it), wrapped over as stacked wrappers were, nor another method's that obj[name] holds too.
+        if (!chain || chain.obj !== obj || chain.name !== name || chain.wrapper !== current) {
             var wrapper = function () {
                 return chain.top.apply(this, arguments);
             };
-            chain = { obj: obj, top: current, wrapper: wrapper, links: 0 };
+            chain = { obj: obj, name: name, top: current, wrapper: wrapper, links: 0 };
             Object.defineProperty(wrapper, '__wcfChain', { value: chain }); // not enumerable: no wrapper keeps it as a mark
             obj[name] = keepMarks(wrapper, current);
         }

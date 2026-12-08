@@ -458,8 +458,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // inherits a chained method (a player's play from its class) gets a chain of its own over it, the class's
         // other objects left as they are. A wrapper another script put over the script's answers for its chain (a
         // Proxy reads through to it, a copy of its properties carries it): the next fix wraps over that wrapper, as
-        // stacked wrappers did, not inside the chain under it. A mark of the same name another script fixed on its
-        // wrapper stops nothing.
+        // stacked wrappers did, not inside the chain under it; nor in another method's chain, its wrapper copied to the
+        // method this fix steps into. A mark of the same name another script fixed on its wrapper stops nothing.
         const source = name => {
             const start = SCRIPT.indexOf('\n    function ' + name + '(');
             return SCRIPT.slice(start, SCRIPT.indexOf('\n    }\n', start) + 6);
@@ -493,6 +493,13 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             Object.getOwnPropertyNames(ours).filter(key => key.indexOf('__') === 0).forEach(key => Object.defineProperty(copy, key, Object.getOwnPropertyDescriptor(ours, key)));
             return copy;
         });
+        runs.length = 0;
+        const shell = { show() { runs.push('show'); } };
+        chainMethod(shell, 'show', link('show fix'));
+        shell.alias = shell.show;
+        chainMethod(shell, 'alias', link('alias fix'));
+        shell.show();
+        check('chain: another method\'s wrapper copied to the one a fix steps into: its own chain, the other method\'s left as it was', runs.join() === 'show fix,show' && shell.alias !== shell.show, runs.join());
         const storage = { getItem() { return 'saved'; } };
         Object.defineProperty(storage.getItem, '__wcfSubtitles', { value: true, enumerable: true });
         let stepped;
@@ -553,7 +560,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
             await wait(50);
             // jellyfin-web's video player, registered, then starting an item: what the fixes step into on a player (its
             // methods its class's, as jellyfin-web's players are: each fix's step goes on the player, not the class).
-            const playerClass = methods(['play', 'stop', 'currentTime', 'getDeviceProfile']);
+            const playerClass = methods(['play', 'stop', 'currentTime', 'getDeviceProfile', 'getPlaybackRate', 'setPlaybackRate']);
             const video = Object.assign(Object.create(playerClass), htmlVideoPlayer());
             events.trigger({}, 'registered', [video]);
             events.trigger(pm, 'playbackstart', [video]);
@@ -569,7 +576,7 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:3,player.getDeviceProfile:1';
+        const player = 'player.play:4,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
