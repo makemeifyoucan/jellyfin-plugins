@@ -101,11 +101,19 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
+                // Both load for this start only: loading a copy saves its manifest as active, its version being its
+                // assembly's as after any install (Emby.Server.Implementations/Plugins/PluginManager.cs:635-652), and
+                // the next start keeps the newest active copy and deletes the older one's folder (812-850). The dashboard's Plugins page shows only the
+                // copy that runs (one card per plugin, the first: jellyfin-web's pluginInfo.ts:8-25), so keeping the
+                // older version is done by hand.
+                var own = OwnVersion();
+                var ownNewer = own >= running!.Version;
                 _logger.LogWarning(
-                    "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed, and the dashboard's Plugins page shows and uninstalls only the copy that runs: to keep this version, uninstall that one there and restart Jellyfin; to keep the other, stop Jellyfin, delete this copy's folder ({Folder}) and start it again",
-                    OwnVersion(),
-                    running!.Version,
-                    Path.GetDirectoryName(AssemblyFilePath));
+                    "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. At its next start Jellyfin deletes the older copy and runs {Newer} alone. To keep the older version instead, stop Jellyfin and delete the newer copy's folder ({Folder}) before it starts again: the dashboard's Plugins page shows only the copy that runs",
+                    own,
+                    running.Version,
+                    ownNewer ? own : running.Version,
+                    ownNewer ? Path.GetDirectoryName(AssemblyFilePath) : running.Path);
             }
 
             return current;

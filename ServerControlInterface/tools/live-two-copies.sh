@@ -1,11 +1,12 @@
 #!/bin/bash
 # Two copies of the plugin in one real Jellyfin, as after an older version is installed over a newer one: Jellyfin 12.4
-# keeps the newer one superseded, then loads both at every start. Starts Jellyfin with this build, adds a second copy of
-# it that says it is newer (the build's version, its last part one higher) and superseded, restarts, and checks that one copy acts and the other stands aside:
-# one script tag, each page listed once, the plugin's API and Jellyfin's API docs answering, the settings file whole. The
-# settings file is a link to a file elsewhere: a save through Jellyfin's settings API writes through it, in place. Then
-# the way back the warning gives: the dashboard's Plugins page uninstalls the copy that runs, and after a restart only
-# the newer copy loads.
+# keeps the newer one superseded and loads both, for one start. Starts Jellyfin with this build, adds a second copy
+# built as a newer version (the build's version, its last part one higher) and marked superseded, restarts, and checks
+# that one copy acts and the other stands aside, with the warning naming the newer copy and its folder: one script tag,
+# each page listed once, the plugin's API and Jellyfin's API docs answering, the settings file whole. The settings file
+# is a link to a file elsewhere: a save through Jellyfin's settings API writes through it, in place. Then what the
+# warning says: the dashboard's Plugins page shows only the copy that runs, and a plain restart deletes the older copy
+# and loads the newer one alone.
 #   ./build.sh --plugin ServerControlInterface
 #   ServerControlInterface/tools/live-two-copies.sh      (starts and stops the server itself)
 set -euo pipefail
@@ -19,13 +20,20 @@ installed="$D/data/plugins/servercontrolinterface_$version"
 copy="$D/data/plugins/servercontrolinterface_$newer"
 settings="$D/data/plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml"
 elsewhere="$D/sci-settings-elsewhere.xml"
+newer_build=$(mktemp -d)
 # However it ends: the server stopped, the second copy removed and the settings a plain file again, so the next live
 # check runs with one copy as before.
-trap './tools/live-server.sh stop >/dev/null; rm -rf "$copy"; if [ -L "$settings" ]; then rm -f "$settings"; [ ! -f "$elsewhere" ] || cp "$elsewhere" "$settings"; fi; rm -f "$elsewhere"' EXIT
+trap './tools/live-server.sh stop >/dev/null; rm -rf "$copy" "$newer_build"; if [ -L "$settings" ]; then rm -f "$settings"; [ ! -f "$elsewhere" ] || cp "$elsewhere" "$settings"; fi; rm -f "$elsewhere"' EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh >/dev/null
 ./tools/live-server.sh stop >/dev/null
 rm -rf "$copy"
 cp -r "$installed" "$copy"
+# A real newer build, its assembly's version the manifest's: Jellyfin saves a loaded copy's manifest as active only when
+# the two match (PluginManager.cs:635-652), and only then deletes the older copy at the next start, as it does after a
+# real install. Built into folders of its own, so the build's own output stays as it is.
+dotnet build ServerControlInterface/Jellyfin.Plugin.ServerControlInterface -c Release -v quiet -nologo -p:AssemblyVersion="$newer" \
+    -p:FileVersion="$newer" -o "$newer_build/out" -p:IntermediateOutputPath="$newer_build/obj/" >/dev/null
+cp "$newer_build/out/Jellyfin.Plugin.ServerControlInterface.dll" "$copy/"
 python3 - "$copy/meta.json" "$newer" <<'P'
 import json, sys
 m = json.load(open(sys.argv[1])); m['version'] = sys.argv[2]; m['status'] = 'Superseded'
@@ -70,6 +78,9 @@ loaded=$(grep -c "Loaded plugin: Server Control Interface" "$D/server.log" || tr
 check "Jellyfin loads both copies" "$(is "$loaded" 2)" "$loaded"
 aside=$(grep -c "stands aside: Jellyfin runs Server Control Interface" "$D/server.log" || true)
 check "one copy stands aside, and says so once" "$(is "$aside" 1)" "$aside"
+warning=$(grep "stands aside: Jellyfin runs Server Control Interface" "$D/server.log" | tr -d '"' || true)
+check "the warning names the newer copy as the one the next start keeps, and its folder" \
+    "$(grep -qF "runs $newer alone" <<<"$warning" && grep -qF "delete the newer copy's folder ($copy)" <<<"$warning" && echo true || echo false)" "$warning"
 # Each answer read so that a failure is a FAIL line, not the end of the script (set -e).
 tags=$(curl -fs "$BASE/web/index.html" | grep -o 'ServerControlInterface/sci.js' | wc -l || true)
 check "the page has one script tag" "$(is "$tags" 1)" "$tags"
@@ -97,18 +108,17 @@ check "the save wrote through the link, in place" "$([ -L "$settings" ] && [ "$(
 beside=$(find "$(dirname "$settings")" -maxdepth 1 -name 'Jellyfin.Plugin.ServerControlInterface.xml?*' | wc -l)
 check "nothing left beside the settings file" "$(is "$beside" 0)" "$beside"
 
-# The way back the warning gives, to keep the newer version: uninstall the copy the dashboard's Plugins page shows (the
-# first of the plugin's entries, jellyfin-web's pluginInfo.ts:8-25), then restart.
-shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(next(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == "cbf53e642d6248839b0cd1e8e0991e94"))' || true)
-check "the dashboard shows the copy that runs (the older)" "$(is "$shown" "$version")" "$shown"
-removed=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/$shown" -H "$H" || true)
-check "uninstalling it there answers 204" "$(is "$removed" 204)" "$removed"
+# What the warning says: the dashboard's Plugins page shows only the copy that runs (the first of the plugin's entries,
+# jellyfin-web's pluginInfo.ts:8-25), and the next start keeps the newer copy and deletes the older one's folder
+# (PluginManager.cs:812-850): a plain restart, nothing uninstalled.
+shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == "cbf53e642d6248839b0cd1e8e0991e94"))' || true)
+check "the dashboard's first entry is the copy that runs (the older)" "$(is "${shown%%,*}" "$version")" "$shown"
 mark=$(wc -l < "$D/server.log")
 starts=$(grep -c "Startup complete" "$D/server.log" || true)
 curl -s -o /dev/null -X POST "$BASE/System/Restart" -H "$H" || true
 back() { [ "$(grep -c "Startup complete" "$D/server.log" || true)" -gt "$starts" ] && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
 for _ in $(seq 1 360); do back && break; sleep 0.5; done
-check "Jellyfin restarts" "$(back && echo true || echo false)" "see $D/server.log"
+check "Jellyfin restarts (nothing uninstalled)" "$(back && echo true || echo false)" "see $D/server.log"
 after=$(tail -n +"$((mark + 1))" "$D/server.log")
 loaded=$(grep -c "Loaded plugin: Server Control Interface" <<<"$after" || true)
 check "after the restart one copy loads" "$(is "$loaded" 1)" "$loaded"

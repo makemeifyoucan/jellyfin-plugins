@@ -110,11 +110,22 @@ static class TwoCopies
         Listed.Add(new LocalPlugin("/plugins/Server Control Interface_0.1.0.1", true,
             new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.1.0.1" }) { Instance = pluginB });
         var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
-        // The way back names this copy's folder: the dashboard's Plugins page can only uninstall the copy that runs (one card
-        // per plugin, the first entry: jellyfin-web's pluginInfo.ts:8-25; the older copy is listed first).
-        check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and its own folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
+        // The way back names the newer copy's folder, here this one's: the next start keeps the newer copy and deletes the
+        // older (PluginManager.cs:812-850), and the dashboard's Plugins page shows only the copy that runs (one card per
+        // plugin, the first entry: jellyfin-web's pluginInfo.ts:8-25; the older copy is listed first).
+        check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions, the one the next start keeps, and its folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
             && linesB[0].StartsWith("Warning: Server Control Interface 0.1.0.1 stands aside: Jellyfin runs Server Control Interface 0.1.0.0 as well", StringComparison.Ordinal)
-            && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal), string.Join(" | ", linesB));
+            && linesB[0].Contains("At its next start Jellyfin deletes the older copy and runs 0.1.0.1 alone", StringComparison.Ordinal)
+            && linesB[0].Contains("delete the newer copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal), string.Join(" | ", linesB));
+        // Should the older copy stand aside instead, the newer one is still the one kept: the warning names it, and its folder.
+        var copyOlder = new PluginCopy("SCI older").LoadPlugin(pluginDll);
+        var linesOlder = new List<string>();
+        var pluginOlder = NewPlugin(copyOlder, PathsIn(NewDir()), new JellyfinXmlSerializer(), manager, linesOlder);
+        Listed.Add(new LocalPlugin("/plugins/Server Control Interface_0.0.9.0", true,
+            new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.0.9.0" }) { Instance = pluginOlder });
+        check("copies: an older copy standing aside names the newer one as the one the next start keeps, and the newer one's folder", StandsAsideIn(copyOlder) && linesOlder.Count == 1
+            && linesOlder[0].Contains("At its next start Jellyfin deletes the older copy and runs 0.1.0.0 alone", StringComparison.Ordinal)
+            && linesOlder[0].Contains("delete the newer copy's folder (/plugins/Server Control Interface_0.1.0.0)", StringComparison.Ordinal), string.Join(" | ", linesOlder));
         check("copies: both read the settings file (countdown 9 minutes), neither through Jellyfin's serializer; the file as it was",
             CountdownIn(copyA) == 9 && CountdownIn(copyB) == 9 && jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved, CountdownIn(copyA) + "/" + CountdownIn(copyB));
         check("copies: only the copy that acts offers its pages (the dashboard lists every copy's)",
