@@ -26,6 +26,9 @@
  * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
  * - the card: the corner card for a restart, a scheduled restart and maintenance mode; sci-status for the settings page.
+ *   - the restart card: a restart's stages, what it says, the clock, and the tab's title.
+ *   - its buttons: reload, stay, done, hide, cancel a scheduled restart, turn maintenance mode off.
+ *   - a scheduled restart and maintenance mode: their card on the dashboard's pages, and sci-status.
  * - the dialog: the Restart dialog.
  *   - what it shows: what is happening on the server, the choices and what each would do.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
@@ -935,6 +938,8 @@
 
     // ---------------------------------------------------------------- the card
 
+    // -------------------------------- the restart card
+
     var STEPS = ['Shutting down', 'Offline', 'Starting', 'Back'];
 
     function clock(ms) {
@@ -1097,6 +1102,38 @@
         }
     }
 
+    // The tab's title follows the restart, for an administrator who switched to another tab, then is the page's again.
+    function updateTitle() {
+        if (!mon) {
+            return;
+        }
+        if (ACTIVE[mon.phase]) {
+            var word = mon.kind === 'shutdown' ? 'Stopped' : mon.phase === 'starting' ? 'Starting' : mon.kind === 'lost' ? 'Offline' : 'Restarting';
+            document.title = '↻ ' + word + ' ' + clock(Date.now() - mon.startedAt) + ' · Jellyfin';
+        } else if (mon.phase === 'back' || mon.phase === 'report') {
+            document.title = (mon.failed && mon.failed.length ? '⚠ Jellyfin is back, a plugin failed' : '✓ Jellyfin is back');
+            if (mon.phase === 'report') {
+                var which = mon;
+                setTimeout(function () {
+                    if (which.title && document.title.indexOf('Jellyfin is back') >= 0) {
+                        document.title = which.title;
+                    }
+                }, 10000);
+            }
+        } else {
+            restoreTitle(mon); // connected again, or it didn't restart
+        }
+    }
+
+    // Unless the page changed it since.
+    function restoreTitle(which) {
+        if (which.title && OUR_TITLE.test(document.title)) {
+            document.title = which.title;
+        }
+    }
+
+    // -------------------------------- its buttons
+
     function onCardClick(e) {
         var b = e.target.closest('[data-sci]');
         if (!b) {
@@ -1147,35 +1184,7 @@
         }
     }
 
-    // The tab's title follows the restart, for an administrator who switched to another tab, then is the page's again.
-    function updateTitle() {
-        if (!mon) {
-            return;
-        }
-        if (ACTIVE[mon.phase]) {
-            var word = mon.kind === 'shutdown' ? 'Stopped' : mon.phase === 'starting' ? 'Starting' : mon.kind === 'lost' ? 'Offline' : 'Restarting';
-            document.title = '↻ ' + word + ' ' + clock(Date.now() - mon.startedAt) + ' · Jellyfin';
-        } else if (mon.phase === 'back' || mon.phase === 'report') {
-            document.title = (mon.failed && mon.failed.length ? '⚠ Jellyfin is back, a plugin failed' : '✓ Jellyfin is back');
-            if (mon.phase === 'report') {
-                var which = mon;
-                setTimeout(function () {
-                    if (which.title && document.title.indexOf('Jellyfin is back') >= 0) {
-                        document.title = which.title;
-                    }
-                }, 10000);
-            }
-        } else {
-            restoreTitle(mon); // connected again, or it didn't restart
-        }
-    }
-
-    // Unless the page changed it since.
-    function restoreTitle(which) {
-        if (which.title && OUR_TITLE.test(document.title)) {
-            document.title = which.title;
-        }
-    }
+    // -------------------------------- a scheduled restart and maintenance mode
 
     function maintenanceOn() {
         return status && status.Maintenance && status.Maintenance.On ? status.Maintenance : null;
