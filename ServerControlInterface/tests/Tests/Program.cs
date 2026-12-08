@@ -299,6 +299,14 @@ var atomicDir = Directory.CreateTempSubdirectory("sci-atomic-").FullName;
 var atomicPath = Path.Combine(atomicDir, "sub", "state.json");
 Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("one"));
 Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("two"));
+var leftover = atomicPath + ".0123.tmp"; // an interrupted write's, from an hour ago; a recent one may be another copy's
+var recent = atomicPath + ".4567.tmp";
+File.WriteAllText(leftover, "old");
+File.SetLastWriteTimeUtc(leftover, DateTime.UtcNow.AddHours(-1));
+File.WriteAllText(recent, "new");
+Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(atomicPath, Encoding.UTF8.GetBytes("two"));
+Check("atomic file: an old leftover removed, a recent one left", !File.Exists(leftover) && File.Exists(recent));
+File.Delete(recent);
 Directory.CreateDirectory(Path.Combine(atomicDir, "taken")); // a folder where the file would go: the move fails
 var atomicFailed = false;
 try { Jellyfin.Plugin.ServerControlInterface.AtomicFile.Write(Path.Combine(atomicDir, "taken"), Encoding.UTF8.GetBytes("x")); } catch (IOException) { atomicFailed = true; } catch (UnauthorizedAccessException) { atomicFailed = true; }

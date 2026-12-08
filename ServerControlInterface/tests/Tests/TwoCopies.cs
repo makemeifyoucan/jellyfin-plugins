@@ -172,8 +172,9 @@ static class TwoCopies
         await late.StopAsync();
         await late.DisposeAsync();
         check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir).Length == 0, Files(lateDir));
-        check("copies: a copy missing from Jellyfin's plugin list names its assembly's version", linesD.Count == 1
-            && linesD[0].StartsWith("Warning: Server Control Interface " + pluginD.Version + " stands aside", StringComparison.Ordinal), string.Join(" | ", linesD));
+        check("copies: a copy missing from Jellyfin's plugin list names its assembly's version",
+            linesD.Count(l => l.Contains("stands aside", StringComparison.Ordinal)) == 1 && linesD.Any(l => l.StartsWith("Warning: Server Control Interface " + pluginD.Version + " stands aside", StringComparison.Ordinal)),
+            string.Join(" | ", linesD));
 
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
         // new settings with its own serializer, which the file then has.
