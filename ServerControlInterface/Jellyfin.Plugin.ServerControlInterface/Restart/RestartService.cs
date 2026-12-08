@@ -39,6 +39,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private StopRecord? _asked;
     private RestartEntry? _unnoted;
     private bool _restarting;
+    private bool _stopping;
     private int _readyTaken;
 
     public RestartService(
@@ -160,6 +161,16 @@ public sealed class RestartService : IHostedService, IDisposable
         _ = Task.Run(async () =>
         {
             await Task.Delay(500).ConfigureAwait(false);
+            lock (_lock)
+            {
+                if (_stopping)
+                {
+                    // Jellyfin stopping meanwhile another way: a shutdown, which a Restart now would undo (it sets
+                    // ShouldRestart, read once the host has stopped: SystemManager.cs:131-138, Program.cs:267).
+                    return;
+                }
+            }
+
             _system.Restart();
         });
     }
@@ -361,6 +372,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 // meanwhile would take a due restart (a shutdown made a restart) or warn viewers. Taken, as a restart
                 // asked here takes it.
                 _restarting = true;
+                _stopping = true;
                 _plan = null;
                 record = _asked ?? new StopRecord();
             }

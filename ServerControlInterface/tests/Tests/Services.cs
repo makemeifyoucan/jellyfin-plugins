@@ -500,6 +500,16 @@ static class Services
         check("restart: ...and a restart now asked for then restarts nothing: 409 from the API, saying why",
             now is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && restarts() == 0,
             $"answer: {now.GetType().Name}, {restarts()} restarts");
+
+        // A shutdown asked just after a restart now was taken: Jellyfin starts stopping within the restart's 500 ms,
+        // and the restart doesn't follow (its Restart would make the shutdown a restart).
+        var (later, laterRestarts) = CountingRestarts();
+        var taken = Restart(TwoCopies.PathsIn(Path.Combine(root, "taken")), NoPlugins, true, null, later);
+        var took = taken.RestartSoon("admin", "now");
+        Private(taken, "OnStopping")();
+        await Task.Delay(700);
+        check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
+            took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
     }
 
     // Jellyfin's system manager, counting its restarts.

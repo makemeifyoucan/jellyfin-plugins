@@ -638,9 +638,9 @@
         });
     }
 
-    // Offline over 5 minutes: gone for good, say.
+    // Down over 5 minutes (in a crash loop, say).
     function longGone() {
-        return mon.phase === 'offline' && Date.now() - mon.startedAt > 3e5;
+        return mon.phase !== 'stopping' && Date.now() - mon.startedAt > 3e5;
     }
 
     function answered(ping) {
@@ -779,7 +779,9 @@
                 });
                 // Closed even if it never started (suspended outside a click): not one more for the page's life.
                 setTimeout(function () {
-                    ctx.close();
+                    if (ctx.close) {
+                        ctx.close();
+                    }
                 }, 1000);
             }
         } catch (e) { /* no sound */ }

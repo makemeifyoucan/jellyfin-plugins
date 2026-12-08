@@ -21,11 +21,11 @@ public static class AtomicFile
     /// <summary>
     /// Writes the settings file as <see cref="Write(string, byte[])"/> does, beside the file a link points to (the link
     /// stays one), with the old file's mode where the drive keeps one. Where the new file is refused beside it (a folder
-    /// the server can't write in, a name too long for a temporary name beside it) or can't be moved over it (a file
-    /// mounted on its own into a container: a rename over it fails), in place, as Jellyfin writes it
-    /// (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:72-78), then flushed. A new file that can't be made
-    /// for want of room (a full disk, no inodes left, a quota reached) and a write that fails part-way are thrown, not
-    /// tried in place: truncating would free the space another process can take.
+    /// the server can't write in, or a read-only one, a name too long for a temporary name beside it) or can't be moved
+    /// over it (a file mounted on its own into a container: a rename over it fails), in place, as Jellyfin writes it
+    /// (Emby.Server.Implementations/Serialization/MyXmlSerializer.cs:72-78), then flushed. Any other failure is thrown,
+    /// not tried in place (a full disk, no inodes left, a quota reached, a share's I/O error, a write that fails
+    /// part-way): truncating would free the space another process can take, or leave the file empty.
     /// </summary>
     public static void WriteSettings(string path, byte[] bytes)
     {
@@ -72,12 +72,13 @@ public static class AtomicFile
     }
 
     // In place only where the new file is refused beside the settings file (EACCES, a folder the server can't write in:
-    // UnauthorizedAccessException; ENAMETOOLONG: PathTooLongException) or can't be moved over it (EBUSY, a file mounted
-    // on its own). Not where it can't be made for want of room: .NET gives ENOSPC and EDQUOT as a plain IOException.
+    // UnauthorizedAccessException; EROFS, a read-only folder; ENAMETOOLONG: PathTooLongException) or can't be moved over
+    // it (EBUSY, a file mounted on its own; EXDEV). Not for want of room or a drive's error (ENOSPC, EDQUOT, EIO, ESTALE).
+    // On Unix .NET gives the errno as an IOException's HResult.
     private static bool InPlaceAfter(Step step, Exception ex) => step switch
     {
-        Step.Making => ex is UnauthorizedAccessException or PathTooLongException,
-        Step.Moving => ex is IOException or UnauthorizedAccessException,
+        Step.Making => ex is UnauthorizedAccessException or PathTooLongException or IOException { HResult: ReadOnlyDrive },
+        Step.Moving => ex is UnauthorizedAccessException or IOException { HResult: Busy or OtherDrive },
         _ => false
     };
 
@@ -128,6 +129,12 @@ public static class AtomicFile
             // tried again at the next write
         }
     }
+
+    private const int Busy = 16; // EBUSY
+
+    private const int OtherDrive = 18; // EXDEV
+
+    private const int ReadOnlyDrive = 30; // EROFS
 
     private enum Step
     {

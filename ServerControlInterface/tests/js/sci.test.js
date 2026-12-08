@@ -889,6 +889,22 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // A restart down for over 5 minutes in a crash loop (Docker starting it again and again): leaving isn't held
+        // while it is starting either, and it is looked for every 10 s.
+        const server = makeServer();
+        server.state = 'starting';
+        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 6 * 60000, phase: 'starting', oldBoot: 'boot-1', wentDown: true } });
+        await until(() => t.card() && /starting/.test(t.card().querySelector('b').textContent));
+        const leaving = new t.w.Event('beforeunload', { cancelable: true });
+        t.w.dispatchEvent(leaving);
+        const pings = () => server.requests.filter(r => /ServerControlInterface\/Ping/.test(r.url)).length;
+        const was = pings();
+        await wait(300);
+        check('restart: starting, over 5 minutes in (a crash loop): leaving isn\'t held, looked for every 10 s', !leaving.defaultPrevented && pings() - was <= 2,
+            leaving.defaultPrevented + ' ' + (pings() - was));
+        await shut(t);
+    }
+    {
         // A shutdown said as one: the tab says shutting down while it is, and one that never happens isn't a restart.
         const t = await open();
         announce(t, 'ServerShuttingDown');
@@ -938,10 +954,37 @@ async function restartThrough(t, opts = {}) {
         t.server.boot = 'boot-2';
         t.server.state = 'up';
         await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
-        await wait(1100);
+        await wait(100);
+        const playing = closed;
+        await wait(1000);
         delete t.doc.hidden;
         delete w.AudioContext;
-        check('notify: back in the background: the two tones, then their audio context closed, even one left suspended', made === 1 && closed === 1, made + ' ' + closed);
+        check('notify: back in the background: the two tones, then their audio context closed (not before they are over), even one left suspended',
+            made === 1 && playing === 0 && closed === 1, made + ' ' + playing + ' ' + closed);
+        await shut(t);
+    }
+    {
+        // An older engine whose audio context has no close(): no error, a second after the tones.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        const { w } = t;
+        w.localStorage.setItem('sci-prefs', JSON.stringify({ notify: true }));
+        w.webkitAudioContext = class {
+            constructor() { this.currentTime = 0; this.destination = {}; }
+            createOscillator() { return { frequency: {}, connect() {}, start() {}, stop() {} }; }
+            createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+        };
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        announce(t);
+        await until(() => t.card());
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => /back/.test(t.card().querySelector('b').textContent), 1000);
+        await wait(1100);
+        delete t.doc.hidden;
+        delete w.webkitAudioContext;
+        check('notify: an audio context with no close() (older engines): no error', t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
     }
 
