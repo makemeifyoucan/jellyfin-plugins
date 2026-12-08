@@ -7514,6 +7514,18 @@ async function speedChanges(fixes, opts = {}) {
         check('stream-stop: ...and that once', t.pm.stops === 1 && t.pm.stopReports.length === 1 && appliedCount(t.w, 'stream-stop') === 2);
     });
     test('stream-stop', async check => {
+        // A fix failing after it has handed a play on (onPlay; here stream-stop marking the reload on a player that
+        // refuses it): the play goes on as Jellyfin's, its answer Jellyfin's own, nothing thrown, the failure listed.
+        const t = await streamStops(['stream-stop']);
+        Object.defineProperty(t.player, '__wcfReload', { get: () => null, set: v => { if (v) { throw new Error('no reload'); } }, configurable: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.plays();
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: the fix failing after the change\'s play went on: it plays, no error from Jellyfin\'s play, the failure listed', t.loaded() === 1 && t.pm.errors === 0 && t.pm.progress.length === 1 && failed.includes('could not hook a player\'s play: no reload'), t.loaded() + ' ' + t.pm.errors + ' ' + t.pm.progress.join() + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
         // Stop while the change's play loads its new stream: the load the stop empties resolves (a plain source), or
         // never settles (hls.js destroyed), or carries on and plays on the element taken away (its source still to set).
         const runs = await Promise.all([{}, { hls: true }, { early: true }].map(opts => streamStops(['stream-stop'], opts)));
@@ -7889,7 +7901,7 @@ async function speedChanges(fixes, opts = {}) {
         const player = { get id() { throw new Error('no id'); } };
         const threw = throws(() => ev.trigger(pluginManager, 'registered', [player]));
         const failed = s.w.__webClientFixes.failed;
-        check('stream-early: a fix failing on a player as it is registered: Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && failed.includes('could not hook a player registering: no id'), threw + ' ' + failed.join(' | '));
+        check('stream-early: a fix failing on a player as it is registered: Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && failed.includes('could not hook the event registered: no id'), threw + ' ' + failed.join(' | '));
     });
     test('stream-early', async check => {
         const runs = await Promise.all(['f=stream-early', 'f=&c=stream-early', 'f=&w=stream-early', 'f='].map(f => earlyChange(f)));
@@ -9449,11 +9461,13 @@ async function speedChanges(fixes, opts = {}) {
         p.w.Events = jellyfinEvents();
         const odd = { get href() { throw new Error('no href'); }, toString() { return 'http://srv/System/Info'; } };
         const sent = await p.w.fetch(odd).then(() => 'answered', e => 'failed: ' + e.message);
+        await p.apiFetch('/System/Info'); // ui-language's first applied (and its report, which reads ApiClient) before
+        await wait(20);
         Object.defineProperty(p.w, 'ApiClient', { get() { throw new Error('no client'); }, configurable: true });
         await p.apiFetch('/Users/Me');
         await wait(20);
         const failed = p.w.__webClientFixes.failed;
-        check('ui-language: a fix failing on a fetch or on its answer: the requests still sent and answered, each failure listed', sent === 'answered' && p.requests.length === 2 && failed.includes('could not hook a fetch: no href') && failed.includes('could not hook a request\'s answer: no client'), sent + ' ' + p.requests.length + ' ' + failed.join(' | '));
+        check('ui-language: a fix failing on a fetch or on its answer: the requests still sent and answered, each failure listed and nothing else', sent === 'answered' && p.requests.length === 3 && failed.join(' | ') === 'could not hook a fetch: no href | could not hook a request\'s answer: no client', sent + ' ' + p.requests.length + ' ' + failed.join(' | '));
     });
 
     // ================================================================ movie-posters (jellyfin-web #8485)

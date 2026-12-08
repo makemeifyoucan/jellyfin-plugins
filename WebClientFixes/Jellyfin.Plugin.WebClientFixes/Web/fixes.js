@@ -592,7 +592,7 @@
                 return value; // as it came
             }
         };
-        Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
+        Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), set: desc.set, configurable: true, enumerable: desc.enumerable });
         return true;
     }
 
@@ -667,7 +667,7 @@
     function notedBy(method, url) {
         var noted = null;
         for (var i = 0; i < responseFns.length; i++) {
-            var value = attempt('which fixes watch a request', responseFns[i].match, [method, url]);
+            var value = attempt('a request (which fixes watch it)', responseFns[i].match, [method, url]);
             if (value) {
                 (noted = noted || []).push({ done: responseFns[i].done, value: value });
             }
@@ -952,7 +952,7 @@
     function onEachPlayer(fn) {
         onTrigger('registered', function (obj, args, dispatch) {
             var result = dispatch();
-            attempt('a player registering', fn, [args && args[0]]); // failing, the player as Jellyfin has it
+            fn(args && args[0]); // failing, the player as Jellyfin has it (listed by onTrigger)
             return result;
         });
         onPlayerStart(fn);
@@ -1069,8 +1069,8 @@
     // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
     // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
     // earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
-    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it stepped in
-    // now.
+    // handler failing lets the play go on as if that fix weren't there: before it calls play(), play() then; after,
+    // play()'s answer. Only play()'s own error reaches the caller. Whether it stepped in now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
             return false;
@@ -1078,19 +1078,28 @@
         player[mark] = true;
         return chainMethod(player, 'play', function (before) {
             return function () {
-                var self = this, args = arguments, called = false;
+                var self = this, args = arguments, called = false, threw = false, error, result;
                 var play = function () {
                     called = true;
-                    return before.apply(self, args);
+                    try {
+                        return (result = before.apply(self, args));
+                    } catch (x) {
+                        threw = true;
+                        error = x;
+                        throw x;
+                    }
                 };
                 try {
                     return handler(args[0], play, player);
                 } catch (e) {
-                    if (called) {
-                        throw e;
+                    if (threw && e === error) {
+                        throw e; // the play's own
                     }
                     hookFailed('a player\'s play', e);
-                    return play();
+                    if (threw) {
+                        throw error;
+                    }
+                    return called ? result : play();
                 }
             };
         });
@@ -1111,8 +1120,9 @@
     // A handler's own failure must never reach the code that fired the event: Jellyfin fires some of these inside its
     // own promise chains (playbackManager moving to the next episode), where a throw rejects the play and shows "There
     // was an error processing the request". So when a handler throws before dispatching, the event goes to Jellyfin's
-    // own trigger as if no fix were there; an error out of dispatch() (Jellyfin's own listeners) goes on as it would.
-    // A handler that runs the listeners itself, without dispatch(), must not throw after that.
+    // own trigger as if no fix were there, and after, the call answers as dispatch() did; only an error out of
+    // dispatch() (Jellyfin's own listeners) goes on as it would. Either way the handler's failure is listed. A handler
+    // that runs the listeners itself, without dispatch(), must not throw after that.
     var triggerHandlers = Object.create(null), triggerWrapper = null;
 
     function onTrigger(type, handler) {
@@ -1132,19 +1142,28 @@
                 if (!handle) {
                     return original.apply(this, arguments);
                 }
-                var self = this, call = arguments, dispatched = false;
+                var self = this, call = arguments, dispatched = false, threw = false, error, result;
                 var dispatch = function () {
                     dispatched = true;
-                    return original.apply(self, call);
+                    try {
+                        return (result = original.apply(self, call));
+                    } catch (x) {
+                        threw = true;
+                        error = x;
+                        throw x;
+                    }
                 };
                 try {
                     return handle(obj, args, dispatch);
-                } catch (e) {
-                    if (dispatched) {
-                        throw e;
+                } catch (e) { // as onPlay's
+                    if (threw && e === error) {
+                        throw e; // Jellyfin's listeners' own
                     }
-                    hookFailed('the event ' + eventType, e); // passed on to Jellyfin
-                    return dispatch();
+                    hookFailed('the event ' + eventType, e);
+                    if (threw) {
+                        throw error;
+                    }
+                    return dispatched ? result : dispatch(); // passed on to Jellyfin
                 }
             }, original);
         }
@@ -1514,7 +1533,7 @@
                 if (routes[i].indexOf(el) < 0) {
                     routes[i].push(el);
                 }
-                callEach(routeFns, [context, el, first], 'a page');
+                callEach(routeFns, [context, el, first], 'an audio route');
             });
         });
     }
