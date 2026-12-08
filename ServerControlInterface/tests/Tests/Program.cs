@@ -12,6 +12,11 @@ using MediaBrowser.Model.Session;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using Microsoft.Extensions.Logging.Abstractions;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Hosting;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -160,6 +165,46 @@ Check("snapshot: seconds rounded, plugins kept", line.Seconds == 12.3 && line.Fa
 var planLine = PlanLine.From(RestartPlan.Countdown(t0, 2, "m", "admin"));
 Check("snapshot: plan words", planLine is { Mode: "countdown", By: "admin", Message: "m" } && planLine.AtUtc == t0.AddMinutes(2));
 Check("snapshot: no plan -> null", PlanLine.From(null) is null);
+
+// ---------------- The restart service: the plugins Jellyfin waits on or couldn't load
+// Its dialog lists them, and a start that didn't follow a clean stop notes the ones that failed in the history.
+var restartDir = Directory.CreateTempSubdirectory().FullName;
+var restartHistory = Path.Combine(restartDir, "plugins", "configurations", "ServerControlInterface");
+Directory.CreateDirectory(restartHistory);
+File.WriteAllText(Path.Combine(restartHistory, "history.json"), "[]"); // it ran here before: this start is "unexpected"
+static LocalPlugin Installed(string name, string version, PluginStatus status) =>
+    new($"/plugins/{name}_{version}", true, new PluginManifest { Id = Guid.NewGuid(), Name = name, Version = version, Status = status });
+var installed = new[]
+{
+    Installed("Broken", "1.0.0.0", PluginStatus.Malfunctioned), Installed("Old", "0.9.0.0", PluginStatus.NotSupported), Installed("New", "2.0.0.0", PluginStatus.Restart),
+    Installed("Gone", "3.0.0.0", PluginStatus.Deleted), Installed("Fine", "1.0.0.0", PluginStatus.Active), Installed("Off", "1.0.0.0", PluginStatus.Disabled)
+};
+var restartService = new RestartService(
+    Fake<ISystemManager>.Of((_, _) => null),
+    Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? true : null),
+    Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null),
+    Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
+    Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? installed : null),
+    TwoCopies.PathsIn(restartDir),
+    Fake<IHostApplicationLifetime>.Of((_, _) => null),
+    NullLogger<RestartService>.Instance);
+var restartSnapshot = restartService.Snapshot();
+string Lines(IEnumerable<PluginLine> lines) => string.Join(",", lines.Select(p => $"{p.Name} {p.Version} {p.Status}"));
+Check("restart: the dialog lists the plugins waiting for a restart (installed, updated, removed) and those that failed to load or aren't made for this version",
+    Lines(restartSnapshot.WaitingPlugins) == "New 2.0.0.0 Restart,Gone 3.0.0.0 Deleted" && Lines(restartSnapshot.FailedPlugins) == "Broken 1.0.0.0 Malfunctioned,Old 0.9.0.0 NotSupported",
+    Lines(restartSnapshot.WaitingPlugins) + " | " + Lines(restartSnapshot.FailedPlugins));
+await restartService.StartAsync(CancellationToken.None);
+for (var waited = 0; waited < 5000 && restartService.History.Entries.Count == 0; waited += 50)
+{
+    await Task.Delay(50); // its first tick notes this start
+}
+
+await restartService.StopAsync(CancellationToken.None);
+restartService.Dispose();
+var noted = restartService.History.Entries.LastOrDefault();
+Check("restart: a start that didn't follow a clean stop notes the plugins that failed to load",
+    noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0,Old 0.9.0.0", noted is null ? "nothing noted" : noted.Kind + " " + string.Join(",", noted.FailedPlugins));
+Directory.Delete(restartDir, true);
 var json = JsonSerializer.Serialize(new ServerSnapshot { Plan = planLine });
 Check("snapshot: serialises", json.Contains("\"Plan\"", StringComparison.Ordinal));
 
