@@ -1527,6 +1527,22 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... the app's NavigationHelper coming just before one of DogEar's screens opens (no run of the 1 s
+    // timer in between): its back still closes the screen first
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1200);
+        let exits = 0;
+        w.NavigationHelper = { goBack: () => { exits++; } };
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        const opened = doc.querySelectorAll('.abp-page').length;
+        w.NavigationHelper.goBack();
+        await wait(300);
+        check('Android back on a screen opened right after the app\'s NavigationHelper came: the screen closes, the app stays', opened === 1 && doc.querySelectorAll('.abp-page').length === 0 && exits === 0,
+            { opened, open: doc.querySelectorAll('.abp-page').length, exits });
+        w.close();
+    }
+
     // ================================================================ 1.6
     const posted = (calls, path) => calls.filter(c => c.type === 'POST' && c.path === path);
 

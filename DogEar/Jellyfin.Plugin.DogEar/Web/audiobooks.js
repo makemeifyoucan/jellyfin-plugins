@@ -3342,6 +3342,7 @@
     // opts.bound: the page stands in for the current route (no history entry of its own); opts.replay: reopened by
     // Back/Forward under its old key.
     function openScreen(kind, arg, opts) {
+        hookAndroid(); // the app's back closes it (see hookAndroid)
         opts = opts || {};
         var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
@@ -3488,6 +3489,7 @@
     // Jellyfin's dialog: backdrop, container and the dialog itself, with its opening animation and a history entry.
     // opts: html, cls, size ('small' | 'fullscreen'), anchor (menus), animation, onClose
     function openDialog(opts) {
+        hookAndroid();
         var d = { key: newKey('d'), kind: 'dialog', onClose: opts.onClose };
         d.backdrop = el('<div class="dialogBackdrop"></div>');
         d.container = el('<div class="dialogContainer abp-ui"></div>');
@@ -3746,6 +3748,9 @@
         }
     }, true);
 
+    // As each of DogEar's screens and dialogs opens, at each route, once the settings come and each second of a shown
+    // page: the app's NavigationHelper can come after this script starts, and a screen opened before it was hooked would
+    // leave the app at the back button.
     function hookAndroid() {
         var nav = window.NavigationHelper;
         // The Android app sends its back button / side swipe to NavigationHelper.goBack(), which exits the app when
@@ -6406,6 +6411,7 @@
         if (!cfg) {
             return;
         }
+        hookAndroid();
         // Links from the settings page's health report: #/home?abpBook=<id>
         var linked = /[?&]abpBook=([0-9a-fA-F-]{32,36})/.exec(location.hash);
         if (linked) {
