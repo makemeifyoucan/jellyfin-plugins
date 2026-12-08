@@ -43,13 +43,14 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     {
         return app =>
         {
-            // Only for the page, worked out once a request. Jellyfin's own response compression (its providers and options)
-            // goes around the edit: the edit takes the device's Accept-Encoding off to get the plain page, and puts it back
-            // before writing the edited one. Inside a plugin that took it off already (DogEar, Home Load Probe), it has
-            // nothing to put back: that plugin decides. A copy that stands aside (see the remarks on Plugin) leaves the
-            // page to the copy Jellyfin runs.
+            // Only for the page, and only when it needs the script, worked out once a request. Jellyfin's own response
+            // compression (its providers and options) goes around the edit: the edit takes the device's Accept-Encoding off
+            // to get the plain page, and puts it back before writing the edited one. Inside a plugin that took it off
+            // already (DogEar, Home Load Probe), it has nothing to put back: that plugin decides. Jellyfin registers its
+            // compression; a server without it would fail to start on UseResponseCompression, so then the page goes out
+            // plain. A copy that stands aside (see the remarks on Plugin) leaves the page to the copy Jellyfin runs.
             var compress = app.ApplicationServices.GetService<IResponseCompressionProvider>() is not null;
-            app.UseWhen(context => IsIndex(context.Request) && !Plugin.StandsAside, page =>
+            app.UseWhen(context => IsIndex(context.Request) && !Plugin.StandsAside && Wanted(Plugin.Config, _maintenance.IsOn), page =>
             {
                 if (compress)
                 {
@@ -123,15 +124,10 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         return path.EndsWith("/web/", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/web/index.html", StringComparison.OrdinalIgnoreCase);
     }
 
-    // The page only (IsIndex).
+    // The page only, when it needs the script (Configure).
     private async Task InjectAsync(HttpContext context, RequestDelegate next)
     {
         var maintenance = _maintenance.IsOn;
-        if (!Wanted(Plugin.Config, maintenance))
-        {
-            await next(context).ConfigureAwait(false);
-            return;
-        }
 
         // The plain, full body is needed to edit it. What the device asked for is answered on the edited page: its
         // If-None-Match below, its Accept-Encoding by Jellyfin's compression around this. A plugin wrapping this one the
@@ -176,7 +172,6 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
             {
                 // Only our own edit failed: the page goes out as Jellyfin made it.
                 _logger.LogError(ex, "Server Control Interface: failed to add its script to {Path}", context.Request.Path);
-                edited = null;
             }
 
             if (edited is null)

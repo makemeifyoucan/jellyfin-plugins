@@ -121,7 +121,7 @@ static class TwoCopies
 
         // In one server, as Jellyfin registers them (each copy's PluginServiceRegistrator): B first, so its middleware is
         // outermost and sees every request first. Only the plugins' own controllers.
-        var (both, bothBase) = await Host(PathsIn(copiesDir), manager, copyB, copyA);
+        var (both, bothBase) = await Host(Web(), PathsIn(copiesDir), manager, [copyB, copyA]);
         var page = await http.GetStringAsync(bothBase + "/web/index.html");
         check("copies: the page has one script tag, with the acting copy's settings", CountOf(page, ScriptInjectionStartupFilter.ScriptPath) == 1, page);
         var line = await http.GetAsync(bothBase + "/ServerControlInterface/Maintenance");
@@ -148,7 +148,7 @@ static class TwoCopies
         Directory.CreateDirectory(Path.GetDirectoryName(asideState)!);
         File.WriteAllText(asideState, "{\"on\":true,\"message\":\"Back soon\",\"mode\":\"now\",\"by\":\"admin\"}");
         var before = Files(asideDir);
-        var (aside, asideBase) = await Host(PathsIn(asideDir), manager, copyB);
+        var (aside, asideBase) = await Host(Web(), PathsIn(asideDir), manager, [copyB]);
         check("copies: standing aside, the page goes out as Jellyfin's", await http.GetStringAsync(asideBase + "/web/index.html") == Page, null);
         var asideApi = await http.GetAsync(asideBase + "/ServerControlInterface/Maintenance");
         check("copies: standing aside, its controllers are left out", asideApi.StatusCode == HttpStatusCode.NotFound, asideApi.StatusCode.ToString());
@@ -166,7 +166,7 @@ static class TwoCopies
         var managerD = Manager(() => runningD);
         var linesD = new List<string>();
         var pluginD = NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, linesD);
-        var (late, _) = await Host(PathsIn(lateDir), managerD, copyD);
+        var (late, _) = await Host(Web(), PathsIn(lateDir), managerD, [copyD]);
         runningD = pluginA; // another copy, known from now on
         await Task.Delay(1300); // past the restart service's first tick
         await late.StopAsync();
@@ -210,7 +210,7 @@ static class TwoCopies
         _ => null
     });
 
-    private static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
+    internal static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
     {
         "get_PluginsPath" => Path.Combine(root, "plugins"),
         "get_PluginConfigurationsPath" => Path.Combine(root, "plugins", "configurations"),
@@ -246,11 +246,19 @@ static class TwoCopies
     private static string Files(string root) => string.Join(",", Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
         .Select(f => Path.GetRelativePath(root, f) + ":" + File.ReadAllText(f).GetHashCode()));
 
-    // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked.
-    private static async Task<(WebApplication App, string Url)> Host(IApplicationPaths paths, IPluginManager manager, params Assembly[] copies)
+    // jellyfin-web's folder, with this page as its index.html.
+    private static string Web()
     {
         var web = NewDir();
         File.WriteAllText(Path.Combine(web, "index.html"), Page);
+        return web;
+    }
+
+    // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked, serving the web
+    // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
+    // ahead of the copies: a startup filter registered first wraps the ones after it. IndexPage uses it too.
+    internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null)
+    {
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
         {
             "get_ApplicationVersion" => new Version(12, 4, 0),
@@ -261,6 +269,7 @@ static class TwoCopies
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var services = builder.Services;
+        services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
         services.AddSingleton(paths);
         services.AddSingleton(manager);
         services.AddSingleton(server);
@@ -272,6 +281,7 @@ static class TwoCopies
         // Every token is a viewer's, not an administrator's: the one kind of request maintenance mode refuses.
         services.AddSingleton(Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })));
         services.AddSingleton(Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration() : null));
+        outside?.Invoke(services);
         foreach (var copy in copies)
         {
             ((IPluginServiceRegistrator)Activator.CreateInstance(In(copy, typeof(PluginServiceRegistrator)))!).RegisterServices(services, server);
@@ -286,7 +296,10 @@ static class TwoCopies
             }
         });
         var app = builder.Build();
-        app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(web), RequestPath = "/web" });
+        var files = new PhysicalFileProvider(web);
+        app.UseResponseCompression(); // Jellyfin's own, inside the plugins' startup filters
+        app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files, RequestPath = "/web" });
+        app.UseStaticFiles(new StaticFileOptions { FileProvider = files, RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
         app.MapControllers();
         await app.StartAsync();
         return (app, app.Urls.First());
