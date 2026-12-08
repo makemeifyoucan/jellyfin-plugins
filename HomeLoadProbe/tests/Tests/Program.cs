@@ -511,6 +511,15 @@ await app.StopAsync();
 // index.html (no-cache, so devices ask on every load). A request marked X-Outer goes through StripsLikeAnOuterPlugin
 // first, standing for another plugin wrapping this one the same way: it takes Accept-Encoding and If-None-Match off
 // before this one sees them, and then decides what the device gets.
+var someTag = ProbeInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page));
+var someStrong = someTag.Substring(2); // the same tag without W/, as a device or proxy may send it back
+Check("page: the ETag is weak, \"hlp-\" and 16 hex digits of the page's SHA-256, and another page has another",
+    System.Text.RegularExpressions.Regex.IsMatch(someTag, "^W/\"hlp-[0-9a-f]{16}\"$") && someTag == ProbeInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page)) && someTag != ProbeInjectionStartupFilter.EntityTag(Encoding.UTF8.GetBytes(Page + " ")), someTag);
+Check("page: If-None-Match parsed with care: tabs, a comma inside a tag, a leading space, weak or strong; junk, an unclosed quote, a bare tag or nothing match nothing",
+    ProbeInjectionStartupFilter.NoneMatchHas("\t\"a,b\" ,\t" + someTag, someTag) && !ProbeInjectionStartupFilter.NoneMatchHas("\"a," + someStrong.Trim('"') + "\"", someTag)
+    && !ProbeInjectionStartupFilter.NoneMatchHas("junk, " + someTag, someTag) && !ProbeInjectionStartupFilter.NoneMatchHas("\"open", someTag) && !ProbeInjectionStartupFilter.NoneMatchHas(someStrong.Trim('"'), someTag)
+    && !ProbeInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(" " + someTag, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(someStrong, someTag)
+    && ProbeInjectionStartupFilter.NoneMatchHas("*", someTag));
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
 var pageRoot = Directory.CreateTempSubdirectory().FullName;
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
@@ -518,6 +527,7 @@ var pageBuilder = WebApplication.CreateBuilder();
 pageBuilder.Logging.ClearProviders();
 pageBuilder.WebHost.UseUrls("http://127.0.0.1:0");
 pageBuilder.Services.AddResponseCompression(); // as Jellyfin registers it: its defaults (over HTTPS only static files, index.html included)
+pageBuilder.Services.AddTransient<IStartupFilter, MarksHttps>();
 pageBuilder.Services.AddTransient<IStartupFilter, StripsLikeAnOuterPlugin>();
 pageBuilder.Services.AddTransient<IStartupFilter, ProbeInjectionStartupFilter>();
 pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
@@ -549,9 +559,14 @@ await pageApp.StartAsync();
 var pageBase = pageApp.Urls.First();
 using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null)
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null, bool https = false)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, pageBase + path);
+        if (https)
+        {
+            req.Headers.Add("X-Https", "1");
+        }
+
         if (range is not null)
         {
             req.Headers.TryAddWithoutValidation("Range", range);
@@ -630,6 +645,10 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Check("page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides)",
         wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag,
         $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
+    var overHttps = await Load("gzip, deflate, br", https: true);
+    Check("page: over HTTPS too, Brotli with the ETag, as Jellyfin compresses its static files there",
+        overHttps.Resp.StatusCode == HttpStatusCode.OK && CodingOf(overHttps.Resp) == "br" && Decode(overHttps.Raw, "br") == edited && TagOf(overHttps.Resp) == etag && hasTag,
+        $"{CodingOf(overHttps.Resp)} {TagOf(overHttps.Resp)}");
     var encoded = await Load("br", path: "/encoded/web/index.html");
     Check("page: one an inner part compressed already passes through untouched (no edit of compressed bytes, no ETag of the probe's)",
         encoded.Resp.StatusCode == HttpStatusCode.OK && CodingOf(encoded.Resp) == "br" && encoded.Raw.SequenceEqual(preEncoded.ToArray()) && !TagOf(encoded.Resp).Contains("hlp-", StringComparison.Ordinal),
@@ -784,6 +803,24 @@ sealed class StripsLikeAnOuterPlugin : IStartupFilter
                 context.Request.Headers.Remove("Accept-Encoding");
                 context.Request.Headers.Remove("If-None-Match");
                 context.Request.Headers.Remove("If-Modified-Since");
+            }
+
+            await inner();
+        });
+        next(app);
+    };
+}
+
+// The page: requests marked X-Https as if they came over HTTPS (Jellyfin behind TLS, or a proxy it trusts).
+sealed class MarksHttps : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, inner) =>
+        {
+            if (context.Request.Headers.ContainsKey("X-Https"))
+            {
+                context.Request.Scheme = "https";
             }
 
             await inner();
