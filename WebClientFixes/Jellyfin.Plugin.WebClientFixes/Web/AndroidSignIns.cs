@@ -44,6 +44,11 @@ public sealed class AndroidSignIns : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs, and keeps the sign-ins (see the remarks on Plugin)
+        }
+
         _sessions.SessionStarted += OnSession;
         _sessions.SessionActivity += OnSession;
         return Task.CompletedTask;
