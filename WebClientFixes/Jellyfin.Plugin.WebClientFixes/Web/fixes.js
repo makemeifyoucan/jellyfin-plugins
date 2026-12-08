@@ -11,14 +11,14 @@
  *           back on, on this device at once and on the server for every device.
  *
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, requests, waiting for
- * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in the
- * settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the function
- * that installs its hooks; then the start, which calls those for the fixes that are on, each on its own so one failing
- * can't stop the others. playing-favorite and app-script-cache have no section:
- * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs). The sections over 300 lines are split
- * into sub-sections (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows
- * (rows marked stale and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the
- * players; a Stop in a gap or a move; the Stop carried out; the next item's plays; the hooks).
+ * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in
+ * the settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the
+ * function that installs its hooks. playing-favorite and app-script-cache have no section: they work on the server
+ * alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs). The sections over 300 lines are split into sub-sections
+ * (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
+ * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap
+ * or a move; the Stop carried out; the next item's plays; the hooks). Then the start, which calls those for the fixes
+ * that are on, each on its own so one failing can't stop the others.
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
  * report), to the server.
