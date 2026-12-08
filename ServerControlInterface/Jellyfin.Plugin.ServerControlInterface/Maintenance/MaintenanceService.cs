@@ -233,6 +233,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     private void Tick()
     {
+        if (Plugin.StandsAside)
+        {
+            return; // started before the copies could be told apart (see the remarks on Plugin)
+        }
+
         try
         {
             if (!_on)

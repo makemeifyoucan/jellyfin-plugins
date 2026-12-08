@@ -38,7 +38,38 @@ static class TwoCopies
 {
     private const string Page = "<!DOCTYPE html><html><head><title>Jellyfin</title></head><body><script src=\"main.js\"></script></body></html>";
 
+    private static readonly List<string> Temp = new();
+
     public static async Task Run(Action<string, bool, string?> check)
+    {
+        try
+        {
+            await Checks(check);
+        }
+        finally
+        {
+            foreach (var dir in Temp)
+            {
+                try
+                {
+                    Directory.Delete(dir, true);
+                }
+                catch (IOException)
+                {
+                    // left for the system's temp cleanup
+                }
+            }
+        }
+    }
+
+    private static string NewDir()
+    {
+        var dir = Directory.CreateTempSubdirectory("sci-copies-").FullName;
+        Temp.Add(dir);
+        return dir;
+    }
+
+    private static async Task Checks(Action<string, bool, string?> check)
     {
         var self = Fake<IPlugin>.Of((_, _) => null);
         var other = Fake<IPlugin>.Of((_, _) => null);
@@ -53,7 +84,7 @@ static class TwoCopies
         check("copies: every controller answers only in the copy Jellyfin runs ([CurrentCopy])", unmarked.Count == 0, string.Join(",", unmarked));
         check("copies: a plugin alone (no instance: these tests) never stands aside", !Plugin.StandsAside, null);
 
-        var copiesDir = Directory.CreateTempSubdirectory().FullName;
+        var copiesDir = NewDir();
         var settingsFile = SettingsIn(copiesDir);
         var settingsSaved = File.ReadAllText(settingsFile);
         var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
@@ -104,7 +135,7 @@ static class TwoCopies
 
         // The copy that stands aside alone in a server (its own folders), with maintenance mode on in its file: nothing it
         // does shows, and it writes nothing.
-        var asideDir = Directory.CreateTempSubdirectory().FullName;
+        var asideDir = NewDir();
         var asideState = Path.Combine(asideDir, "plugins", "configurations", "ServerControlInterface", "maintenance.json");
         Directory.CreateDirectory(Path.GetDirectoryName(asideState)!);
         File.WriteAllText(asideState, "{\"on\":true,\"message\":\"Back soon\",\"mode\":\"now\",\"by\":\"admin\"}");
@@ -119,6 +150,20 @@ static class TwoCopies
         await aside.DisposeAsync();
         check("copies: standing aside, its services write nothing (no history, no stop noted, maintenance as it was)", Files(asideDir) == before, Files(asideDir));
 
+        // A copy that couldn't tell at start (Jellyfin hadn't given the running copy its instance yet) starts its timers, and
+        // stands aside from their first tick once it can tell: no history, no stop noted.
+        var lateDir = NewDir();
+        var copyD = new PluginCopy("SCI D").LoadPlugin(pluginDll);
+        IPlugin? runningD = null;
+        var managerD = Manager(() => runningD);
+        NewPlugin(copyD, PathsIn(lateDir), new JellyfinXmlSerializer(), managerD, new List<string>());
+        var (late, _) = await Host(PathsIn(lateDir), managerD, copyD);
+        runningD = pluginA; // another copy, known from now on
+        await Task.Delay(1300); // past the restart service's first tick
+        await late.StopAsync();
+        await late.DisposeAsync();
+        check("copies: a copy that learns only after starting that it stands aside writes nothing from then on", Files(lateDir).Length == 0, Files(lateDir));
+
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
         // new settings with its own serializer, which the file then has.
         var changed = Activator.CreateInstance(In(copyB, typeof(PluginConfiguration)))!;
@@ -131,7 +176,7 @@ static class TwoCopies
         // defaults, nothing written.
         var copyC = new PluginCopy("SCI C").LoadPlugin(pluginDll);
         var linesC = new List<string>();
-        var brokenDir = Directory.CreateTempSubdirectory().FullName;
+        var brokenDir = NewDir();
         var brokenFile = SettingsIn(brokenDir);
         File.WriteAllText(brokenFile, "<PluginConfiguration><CountdownMinutes>");
         IPlugin? runningC = null;
@@ -139,7 +184,7 @@ static class TwoCopies
         check("copies: a settings file that can't be read: the defaults, logged once, the file as it was",
             CountdownIn(copyC) == 5 && linesC.Count == 1 && linesC[0].StartsWith("Error: Server Control Interface couldn't read its settings file", StringComparison.Ordinal)
             && File.ReadAllText(brokenFile) == "<PluginConfiguration><CountdownMinutes>", string.Join(" | ", linesC));
-        var emptyDir = Directory.CreateTempSubdirectory().FullName;
+        var emptyDir = NewDir();
         linesC.Clear();
         runningC = NewPlugin(copyC, PathsIn(emptyDir), new JellyfinXmlSerializer(), Manager(() => runningC), linesC);
         check("copies: no settings file yet: the defaults, nothing logged or written", CountdownIn(copyC) == 5 && linesC.Count == 0 && Files(emptyDir).Length == 0, Files(emptyDir));
@@ -192,7 +237,7 @@ static class TwoCopies
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked.
     private static async Task<(WebApplication App, string Url)> Host(IApplicationPaths paths, IPluginManager manager, params Assembly[] copies)
     {
-        var web = Directory.CreateTempSubdirectory().FullName;
+        var web = NewDir();
         File.WriteAllText(Path.Combine(web, "index.html"), Page);
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
         {

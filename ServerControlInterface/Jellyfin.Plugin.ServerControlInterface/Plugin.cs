@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Xml;
 using System.Xml.Serialization;
@@ -50,6 +51,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
+    // Saves take turns: each writes the same file aside, then moves it over.
+    private readonly object _saveLock = new();
+
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
 
@@ -98,11 +102,24 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             {
                 _logger.LogWarning(
                     "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
-                    Version,
+                    OwnVersion(),
                     running!.Version);
             }
 
             return current;
+        }
+    }
+
+    // This copy's version as Jellyfin lists it (its folder's manifest), which its assembly's version may not match.
+    private Version OwnVersion()
+    {
+        try
+        {
+            return _plugins.Plugins.FirstOrDefault(p => ReferenceEquals(p.Instance, this))?.Version ?? Version;
+        }
+        catch (Exception)
+        {
+            return Version;
         }
     }
 
@@ -188,10 +205,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
 
         // Written aside and moved over, as the plugin's other files are: a cut-off write leaves the old file whole.
-        var temp = ConfigurationFilePath + ".tmp";
-        Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-        File.WriteAllBytes(temp, buffer.ToArray());
-        File.Move(temp, ConfigurationFilePath, true);
+        lock (_saveLock)
+        {
+            var temp = ConfigurationFilePath + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
+            File.WriteAllBytes(temp, buffer.ToArray());
+            File.Move(temp, ConfigurationFilePath, true);
+        }
     }
 
     // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change), or if

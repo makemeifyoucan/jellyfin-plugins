@@ -122,6 +122,11 @@ public sealed class RestartHistory
     public StopRecord? TakeStopping()
     {
         var record = Read<StopRecord>(StopPath);
+        if (!File.Exists(StopPath))
+        {
+            return record; // nothing to remove (and, on a first start, no folder yet)
+        }
+
         try
         {
             File.Delete(StopPath);

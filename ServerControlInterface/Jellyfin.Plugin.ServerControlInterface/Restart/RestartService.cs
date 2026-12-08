@@ -200,6 +200,11 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private void OnTick()
     {
+        if (Plugin.StandsAside)
+        {
+            return; // started before the copies could be told apart (see the remarks on Plugin)
+        }
+
         try
         {
             if (ReadyUtc is null && _host.CoreStartupHasCompleted)
@@ -262,6 +267,11 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private void OnStopping()
     {
+        if (Plugin.StandsAside)
+        {
+            return;
+        }
+
         StopRecord record;
         lock (_lock)
         {
