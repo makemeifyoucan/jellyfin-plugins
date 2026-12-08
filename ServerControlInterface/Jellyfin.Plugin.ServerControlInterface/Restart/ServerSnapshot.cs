@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 
@@ -47,6 +49,14 @@ public sealed class PluginLine
 
     /// <summary>Gets or sets Jellyfin's status: Restart (installed or updated), Deleted (removed), Malfunctioned, NotSupported.</summary>
     public string Status { get; set; } = string.Empty;
+
+    /// <summary>Whether Jellyfin waits for a restart to load the plugin (installed or updated) or to remove it.</summary>
+    public static bool IsWaiting(PluginStatus status) => status is PluginStatus.Restart or PluginStatus.Deleted;
+
+    /// <summary>Whether the plugin failed to load, or isn't made for this Jellyfin version.</summary>
+    public static bool IsFailed(PluginStatus status) => status is PluginStatus.Malfunctioned or PluginStatus.NotSupported;
+
+    public static PluginLine From(LocalPlugin plugin) => new() { Name = plugin.Name, Version = plugin.Version.ToString(), Status = plugin.Manifest.Status.ToString() };
 }
 
 public sealed class StreamLine

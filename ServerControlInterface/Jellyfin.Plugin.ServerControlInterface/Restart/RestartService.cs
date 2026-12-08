@@ -8,7 +8,6 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Session;
-using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -174,10 +173,8 @@ public sealed class RestartService : IHostedService, IDisposable
             ReadyUtc = ReadyUtc,
             InContainer = InContainer,
             PendingRestart = _host.HasPendingRestart,
-            WaitingPlugins = plugins.Where(p => p.Manifest.Status is PluginStatus.Restart or PluginStatus.Deleted)
-                .Select(p => new PluginLine { Name = p.Name, Version = p.Version.ToString(), Status = p.Manifest.Status.ToString() }).ToList(),
-            FailedPlugins = plugins.Where(p => p.Manifest.Status is PluginStatus.Malfunctioned or PluginStatus.NotSupported)
-                .Select(p => new PluginLine { Name = p.Name, Version = p.Version.ToString(), Status = p.Manifest.Status.ToString() }).ToList(),
+            WaitingPlugins = plugins.Where(p => PluginLine.IsWaiting(p.Manifest.Status)).Select(PluginLine.From).ToList(),
+            FailedPlugins = plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(PluginLine.From).ToList(),
             Streams = Playing().Select(s => new StreamLine
             {
                 User = s.UserName,
@@ -274,8 +271,7 @@ public sealed class RestartService : IHostedService, IDisposable
             Kind = stop?.Kind ?? "unexpected",
             By = stop?.By,
             How = stop?.How,
-            FailedPlugins = _plugins.Plugins.Where(p => p.Manifest.Status is PluginStatus.Malfunctioned or PluginStatus.NotSupported)
-                .Select(p => p.Name + " " + p.Version).ToList()
+            FailedPlugins = _plugins.Plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(p => p.Name + " " + p.Version).ToList()
         });
     }
 

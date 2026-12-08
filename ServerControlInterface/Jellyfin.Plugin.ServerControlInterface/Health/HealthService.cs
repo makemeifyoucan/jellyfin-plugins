@@ -135,96 +135,103 @@ public sealed class HealthService
 
     /// <summary>The findings from what was checked, worst first. Pure, for tests.</summary>
     public static List<Finding> Findings(HealthReport r, IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+        => StorageFindings(r).Concat(PluginFindings(plugins, pendingRestart)).Concat(ServerFindings(r)).OrderByDescending(x => x.Level).ToList();
+
+    private static IEnumerable<Finding> StorageFindings(HealthReport r)
     {
-        var f = new List<Finding>();
         foreach (var d in r.Disks.Where(d => d.Level != Level.Ok))
         {
             var names = string.Join(", ", d.Folders.Select(x => x.Label).Distinct());
-            f.Add(new Finding
+            yield return new Finding
             {
                 Level = d.Level,
                 Area = "Storage",
                 Text = $"The disk with {names} has {Size(d.FreeBytes)} free" + (d.TotalBytes > 0 ? $" of {Size(d.TotalBytes)}." : ".") +
                     (d.Folders.Any(x => x.Label == "Transcodes") ? " Converting needs room there, or playback stops." : string.Empty)
-            });
+            };
         }
 
         foreach (var m in r.Missing)
         {
-            f.Add(new Finding
+            yield return new Finding
             {
                 Level = Level.Error,
                 Area = m.Server ? "Storage" : "Libraries",
                 Text = $"{m.Label}: {m.Path} isn't there." + (m.Server ? string.Empty : " Is the drive or share mounted (in Docker, the volume)? Until it is, the library looks empty.")
-            });
+            };
         }
 
         if (r.StorageTimedOut)
         {
-            f.Add(new Finding { Level = Level.Warning, Area = "Storage", Text = $"The storage check didn't finish within {StorageWait.TotalSeconds:0} seconds: a drive or share isn't answering." });
+            yield return new Finding { Level = Level.Warning, Area = "Storage", Text = $"The storage check didn't finish within {StorageWait.TotalSeconds:0} seconds: a drive or share isn't answering." };
         }
+    }
 
+    private static IEnumerable<Finding> PluginFindings(IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    {
         foreach (var p in plugins)
         {
-            if (p.Status is PluginStatus.Malfunctioned or PluginStatus.NotSupported)
+            if (PluginLine.IsFailed(p.Status))
             {
-                f.Add(new Finding
+                yield return new Finding
                 {
                     Level = Level.Error,
                     Area = "Plugins",
                     Text = $"{p.Name} {p.Version} " + (p.Status == PluginStatus.NotSupported ? "isn't made for this Jellyfin version." : "failed to load.") + " Dashboard › Plugins shows it."
-                });
+                };
             }
-            else if (p.Status is PluginStatus.Restart or PluginStatus.Deleted)
+            else if (PluginLine.IsWaiting(p.Status))
             {
-                f.Add(new Finding { Level = Level.Warning, Area = "Plugins", Text = $"{p.Name} {p.Version} waits for a restart to be " + (p.Status == PluginStatus.Deleted ? "removed." : "loaded.") });
+                yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = $"{p.Name} {p.Version} waits for a restart to be " + (p.Status == PluginStatus.Deleted ? "removed." : "loaded.") };
             }
         }
 
-        if (pendingRestart && !plugins.Any(p => p.Status is PluginStatus.Restart or PluginStatus.Deleted))
+        if (pendingRestart && !plugins.Any(p => PluginLine.IsWaiting(p.Status)))
         {
-            f.Add(new Finding { Level = Level.Warning, Area = "Restarts", Text = "Jellyfin needs a restart to apply changes." });
+            yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = "Jellyfin needs a restart to apply changes." };
         }
+    }
 
+    // Tasks, ffmpeg, unclean starts, maintenance mode and the log.
+    private static IEnumerable<Finding> ServerFindings(HealthReport r)
+    {
         foreach (var t in r.FailedTasks)
         {
-            f.Add(new Finding { Level = Level.Warning, Area = "Tasks", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." });
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
         }
 
         if (string.IsNullOrEmpty(r.FfmpegPath))
         {
-            f.Add(new Finding { Level = Level.Error, Area = "Transcoding", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." });
+            yield return new Finding { Level = Level.Error, Area = "Transcoding", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." };
         }
 
         if (r.UncleanStarts > 0)
         {
-            f.Add(new Finding
+            yield return new Finding
             {
                 Level = Level.Warning,
                 Area = "Restarts",
                 Text = (r.UncleanStarts == 1 ? "Jellyfin started once" : $"Jellyfin started {r.UncleanStarts} times") +
                     " without stopping cleanly in the last 30 days: a crash, a power cut, or the container being killed."
-            });
+            };
         }
 
         if (r.MaintenanceSinceUtc is { } since)
         {
-            f.Add(new Finding
+            yield return new Finding
             {
                 Level = Level.Warning,
                 Area = "Maintenance",
                 Text = "Maintenance mode is on" + (r.CheckedUtc - since >= TimeSpan.FromHours(12) ? $" for {(int)(r.CheckedUtc - since).TotalHours} hours" : string.Empty) +
                     ": only administrators can use Jellyfin. Dashboard › Server Control Interface turns it off."
-            });
+            };
         }
 
         var fatal = r.LogErrors.Where(g => g.Fatal).Sum(g => g.Count);
         if (fatal > 0)
         {
-            f.Add(new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." });
+            yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." };
         }
-
-        return f.OrderByDescending(x => x.Level).ToList();
     }
 
     public async Task<HealthReport> CheckAsync()
