@@ -57,18 +57,23 @@ fi
 # The plugins: each plugin's zip for the version its build.yaml names, fresh on every start.
 stop
 mkdir -p "$DIR/data/plugins" "$DIR/cache" "$DIR/log"
+# A plugin's folders from earlier starts: this script's (<slug>_<version>) and one Jellyfin installed itself from a
+# repository, which takes the plugin's name (Home Load Probe_1.0.5.0). Left there, Jellyfin loads it beside the fresh
+# build, or keeps it in the fresh build's place when the versions match.
+remove_old() { find "$DIR/data/plugins" -maxdepth 1 \( -iname "${slug}_*" -o -name "${name}_*" \) -exec rm -rf {} +; }
 for yaml in "$ROOT"/*/build.yaml; do
     folder=$(basename "$(dirname "$yaml")")
     slug=$(echo "$folder" | tr '[:upper:]' '[:lower:]')
+    name=$(sed -n 's/^name: *"\(.*\)"/\1/p' "$yaml")
     if [ -n "${JELLYFIN_LIVE_PLUGINS:-}" ] && [[ " $JELLYFIN_LIVE_PLUGINS " != *" $folder "* ]]; then
-        find "$DIR/data/plugins" -maxdepth 1 -name "${slug}_*" -exec rm -rf {} +
+        remove_old
         echo "left out $folder"
         continue
     fi
     version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$yaml")
     zip="$ROOT/artifacts/${slug}_$version.zip"
     [ -f "$zip" ] || { echo "missing $zip: run ./build.sh first"; exit 1; }
-    find "$DIR/data/plugins" -maxdepth 1 -name "${slug}_*" -exec rm -rf {} +
+    remove_old
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$DIR/data/plugins/${slug}_$version"
     echo "installed $folder $version"
 done
