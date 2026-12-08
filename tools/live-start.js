@@ -4,21 +4,23 @@
 //
 //   JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh
 //   node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android]
-//                            [--first <n>] [--later <n>]
+//                            [--first <n>] [--later <n>] [--together]
 //
-//   --plugin   the plugin folder whose script it is; it must be installed and active on the live server. This
-//              repository's other plugins installed beside it are named (alone is the rule, except in the final check
-//              before a release).
+//   --plugin   the plugin folder whose script it is; it must be installed and active on the live server, and alone:
+//              the run stops when another of this repository's plugins is installed beside it
+//   --together the final check before a release: every plugin installed (./tools/live-server.sh with no setting)
 //   --script   a part of the script's URL that names it alone, as the page loads it: WebClientFixes/fixes.js
 //   --budget   the most the median may take, in ms, of the first visits and of the reloads: 80,25
-//   --android  also as the Android app (its user agent, and window.NativeInterface before the page), where a script
-//              may start more
+//   --android  also as the Android app (its user agent, and the app's window.NativeInterface before the page), where
+//              a script may start more. The app's own NativeShell script isn't emulated.
 //   --first, --later   how many first visits (default 5) and reloads (default 10)
 //
 // Loads the web client at #/login (no sign-in: device scripts start before jellyfin-web) in Chromium with the CPU
 // slowed 4 times, to stand in for a phone: first visits in a new browser context each (downloaded and compiled), then
-// reloads in one context (from the cache). Each load is traced; the script's time is its EvaluateScript event (compile
-// and run). Fails when a median passes its budget, or the script never ran. Prints each median and the page's errors.
+// reloads in one context (from the cache). Each load is traced; the script's time is its EvaluateScript event: its run,
+// and the part of its compile done on the main thread (Chromium compiles a large download partly on a background thread,
+// which the slowdown doesn't reach, and reloads use V8's code cache). Fails when a median passes its budget, the script
+// never ran, or the script threw. Prints each median and the page's errors.
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
@@ -36,21 +38,29 @@ const DEVICES = {
     android: {
         label: 'As the Android app',
         userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36',
-        init: () => { window.NativeInterface = {}; }
+        // Every method of the app's NativeInterface (jellyfin-android bridge/NativeInterface.kt), doing nothing.
+        init: (w = window) => {
+            w.NativeInterface = {};
+            for (const name of ['getDeviceInformation', 'getCodecCapabilities', 'hasChromecast', 'enableFullscreen',
+                'disableFullscreen', 'openUrl', 'updateMediaSession', 'hideMediaSession', 'updateVolumeLevel', 'downloadFiles',
+                'openDownloadManager', 'openClientSettings', 'openServerSelection', 'exitApp', 'execCast']) {
+                w.NativeInterface[name] = () => false;
+            }
+        }
     }
 };
 const LABEL = { first: 'first visits', later: 'reloads' };
-const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android] [--first <n>] [--later <n>]';
+const USAGE = 'usage: node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android] [--first <n>] [--later <n>] [--together]';
 
 // ---- Pure helpers (tools/tests/live-start.test.js) ----
 
 // The options, or throws with what is wrong.
 function parseArgs(argv) {
-    const options = { android: false, first: 5, later: 10 };
+    const options = { android: false, together: false, first: 5, later: 10 };
     for (let i = 0; i < argv.length; i++) {
         const name = argv[i];
-        if (name === '--android') {
-            options.android = true;
+        if (name === '--android' || name === '--together') {
+            options[name.slice(2)] = true;
             continue;
         }
         if (!['--plugin', '--script', '--budget', '--first', '--later'].includes(name)) throw new Error('unknown option: ' + name);
@@ -86,8 +96,9 @@ function median(list) {
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-// What the run found against its budgets: a line per set, and whether it passed.
-function verdict(times, budget) {
+// What the run found against its budgets: a line per set and per page error, and whether it passed. An error whose
+// stack names the script fails the run: a script that throws early starts fast.
+function verdict(times, budget, errors = [], scriptPart = '') {
     const lines = [];
     let ok = true;
     for (const set of ['first', 'later']) {
@@ -103,7 +114,27 @@ function verdict(times, budget) {
         ok = ok && pass;
         lines.push(`${LABEL[set]}: median ${m.toFixed(1)} ms (${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)}), budget ${budget[set]} ms: ${pass ? 'ok' : 'OVER'}`);
     }
+    for (const error of errors) {
+        const own = scriptPart && error.includes(scriptPart);
+        ok = ok && !own;
+        lines.push(`${own ? 'error in the script' : 'page error (not the script\'s)'}: ${error.split('\n')[0]}`);
+    }
     return { ok, lines };
+}
+
+// The name in a build.yaml, quoted or not.
+function nameFromBuildYaml(text, file) {
+    const match = text.match(/^name: *(?:"(.*)"|(\S.*?)) *$/m);
+    if (!match) throw new Error('no name in ' + file);
+    return match[1] ?? match[2];
+}
+
+// The server's entry for the plugin (the active one when it lists several versions), and this repository's other
+// plugins installed beside it (Jellyfin's own, TMDb and the like, are always there and don't count).
+function splitPlugins(plugins, name, ours) {
+    const own = plugins.find(p => p.Name === name && p.Status === 'Active') || plugins.find(p => p.Name === name);
+    const others = [...new Set(plugins.filter(p => p.Name !== name && ours.includes(p.Name)).map(p => p.Name))];
+    return { own, others };
 }
 
 // ---- The live server ----
@@ -112,7 +143,7 @@ function verdict(times, budget) {
 function pluginName(folder) {
     const file = path.join(ROOT, folder, 'build.yaml');
     if (!fs.existsSync(file)) throw new Error('no plugin folder ' + folder + ' (with a build.yaml) in ' + ROOT);
-    return fs.readFileSync(file, 'utf8').match(/^name: *"(.*)"/m)[1];
+    return nameFromBuildYaml(fs.readFileSync(file, 'utf8'), file);
 }
 
 // Every plugin the live server has, as { Name, Status }; throws when the server can't be reached or signed in to.
@@ -133,7 +164,7 @@ async function slowPage(browser, device, errors) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
     if (device.init) await context.addInitScript(device.init);
     const page = await context.newPage();
-    page.on('pageerror', e => errors.push(e.message));
+    page.on('pageerror', e => errors.push(e.stack || e.message));
     await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
     return { context, page };
 }
@@ -173,14 +204,16 @@ async function main() {
     }
     const name = pluginName(options.plugin);
     const plugins = await installedPlugins();
-    const own = plugins.find(p => p.Name === name);
+    const ours = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml'))).map(pluginName);
+    const { own, others } = splitPlugins(plugins, name, ours);
     if (!own || own.Status !== 'Active') {
         console.error(`${name} isn't active on the live server (${own ? own.Status : 'not installed'}): ./build.sh --plugin ${options.plugin}, then JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh`);
         process.exit(2);
     }
-    // Jellyfin's own plugins (TMDb, MusicBrainz and the like) are always there: only this repository's count.
-    const ours = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml'))).map(pluginName);
-    const others = plugins.filter(p => p !== own && ours.includes(p.Name)).map(p => p.Name);
+    if (others.length && !options.together) {
+        console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh), or pass --together for the final check before a release.`);
+        process.exit(2);
+    }
     console.log(`${name} ${own.Version}, ${options.script}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
         (others.length ? `; also installed: ${others.join(', ')}` : ', alone'));
 
@@ -190,20 +223,19 @@ async function main() {
     try {
         for (const device of options.android ? Object.values(DEVICES) : [DEVICES.computer]) {
             const { times, errors } = await measure(browser, device, options);
-            const result = verdict(times, options.budget);
+            const result = verdict(times, options.budget, errors, options.script);
             ok = ok && result.ok;
             console.log(`\n${device.label}:`);
             for (const line of result.lines) console.log('  ' + line);
-            for (const error of errors) console.log('  page error: ' + error);
         }
     } finally {
         await browser.close();
     }
-    console.log(ok ? '\nWithin budget.' : '\nOVER BUDGET, or the script never ran.');
+    console.log(ok ? '\nWithin budget.' : '\nOVER BUDGET, the script never ran, or it threw.');
     process.exit(ok ? 0 : 1);
 }
 
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, evaluationMs, median, verdict };
+module.exports = { parseArgs, evaluationMs, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES };

@@ -2,7 +2,7 @@
 // its verdict against the budgets. Needs nothing installed (Playwright is only loaded for a live run).
 // Run: node tools/tests/live-start.test.js
 'use strict';
-const { parseArgs, evaluationMs, median, verdict } = require('../live-start.js');
+const { parseArgs, evaluationMs, median, verdict, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -16,7 +16,8 @@ const ARGS = ['--plugin', 'WebClientFixes', '--script', 'WebClientFixes/fixes.js
     const o = parseArgs(ARGS);
     check('the three required options, defaults for the rest',
         o.plugin === 'WebClientFixes' && o.script === 'WebClientFixes/fixes.js' && o.budget.first === 80 && o.budget.later === 25 &&
-        o.first === 5 && o.later === 10 && o.android === false, JSON.stringify(o));
+        o.first === 5 && o.later === 10 && o.android === false && o.together === false, JSON.stringify(o));
+    check('--together', parseArgs([...ARGS, '--together']).together === true);
     const all = parseArgs([...ARGS, '--android', '--first', '3', '--later', '7']);
     check('--android, --first and --later', all.android && all.first === 3 && all.later === 7, JSON.stringify(all));
 }
@@ -72,6 +73,37 @@ check('median of an even count', median([4, 1, 3, 2]) === 2.5);
 {
     const v = verdict({ first: [80], later: [25] }, { first: 80, later: 25 });
     check('a median equal to its budget passes', v.ok, v.lines.join(' | '));
+}
+
+// Page errors
+{
+    const times = { first: [30], later: [8] };
+    const own = verdict(times, { first: 80, later: 25 }, ['TypeError: x is undefined\n    at http://srv/web/WebClientFixes/fixes.js?v=1:12:3'], 'WebClientFixes/fixes.js');
+    check("an error in the script fails the run, however fast it was", !own.ok && own.lines.some(l => /^error in the script: TypeError/.test(l)), own.lines.join(' | '));
+    const other = verdict(times, { first: 80, later: 25 }, ['CancelledError\n    at http://srv/web/main.bundle.js:1:1'], 'WebClientFixes/fixes.js');
+    check("another script's error is shown but doesn't fail the run", other.ok && other.lines.some(l => /^page error \(not the script's\): CancelledError/.test(l)), other.lines.join(' | '));
+}
+
+// build.yaml and the server's plugin list
+check('the name in a build.yaml, quoted', nameFromBuildYaml('name: "Web Client Fixes"\nversion: "1"', 'f') === 'Web Client Fixes');
+check('unquoted too', nameFromBuildYaml('name: DogEar\n', 'f') === 'DogEar');
+check('no name: refused, naming the file', throws(() => nameFromBuildYaml('version: "1"', 'X/build.yaml'), /no name in X\/build\.yaml/));
+{
+    const plugins = [{ Name: 'DogEar', Status: 'Superseded', Version: '0.9.3.0' }, { Name: 'TMDb', Status: 'Active' },
+        { Name: 'DogEar', Status: 'Active', Version: '0.9.4.0' }, { Name: 'Web Client Fixes', Status: 'Active' }];
+    const { own, others } = splitPlugins(plugins, 'DogEar', ['DogEar', 'Web Client Fixes', 'Home Load Probe']);
+    check("the plugin's active entry, past an older one listed first", own && own.Version === '0.9.4.0', JSON.stringify(own));
+    check("others: only this repository's other plugins, not its own old entry or Jellyfin's", JSON.stringify(others) === '["Web Client Fixes"]', JSON.stringify(others));
+    check('not installed: no entry', splitPlugins(plugins, 'Home Load Probe', []).own === undefined);
+}
+
+// The Android app
+{
+    const window = {};
+    DEVICES.android.init.call(null, window);
+    const ni = window.NativeInterface;
+    check("the app's NativeInterface, every method a function",
+        ['getDeviceInformation', 'openUrl', 'updateMediaSession', 'execCast', 'exitApp'].every(m => typeof ni[m] === 'function'), Object.keys(ni || {}).join(','));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
