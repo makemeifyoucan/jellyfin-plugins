@@ -58,8 +58,11 @@ load. In tests in Jellyfin 12.4's web client, its numbers matched an outside mea
 
 ## Build
 
-    dotnet build Jellyfin.Plugin.HomeLoadProbe -c Release            # NuGet Jellyfin.Controller 12.*
+    dotnet build Jellyfin.Plugin.HomeLoadProbe -c Release            # NuGet Jellyfin.Controller 12.0.0
     dotnet build Jellyfin.Plugin.HomeLoadProbe -c Release -p:JellyfinRefDir=/path/to/jellyfin   # offline
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin] [-p:DogEarDll=…]
     npm ci                                      # once, at the repository root
     node tests/js/page.test.js
+
+A compiler or analyzer warning, an unused using included, fails the build (the repository's `Directory.Build.targets`).
+While you fix one, `-p:TreatWarningsAsErrors=false` builds past it.
