@@ -164,6 +164,11 @@ Check("copies: the copy Jellyfin runs is the one its plugin manager gives; can't
     && IsCurrentIn(Fake<IPluginManager>.Of((_, _) => null), notRunning) is null && IsCurrentIn(Manager(() => null), notRunning) is null
     && Plugin.RunningCopy(changing) is null && IsCurrentIn(changing, notRunning) is null);
 
+// Every controller answers only in the copy Jellyfin runs: one without [CurrentCopy] would have its routes twice with two
+// copies loaded (an ambiguous match, a 500) and the API docs fail.
+var unguarded = typeof(Plugin).Assembly.GetTypes().Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract && t.GetCustomAttributes(typeof(CurrentCopyAttribute), true).Length == 0).Select(t => t.Name).ToList();
+Check("copies: every controller of the plugin carries [CurrentCopy]", typeof(Plugin).Assembly.GetTypes().Any(t => typeof(ControllerBase).IsAssignableFrom(t)) && unguarded.Count == 0, string.Join(",", unguarded));
+
 IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
 {
     "get_PluginsPath" => Path.Combine(root, "plugins"),
