@@ -110,8 +110,11 @@ static class TwoCopies
         Listed.Add(new LocalPlugin("/plugins/Server Control Interface_0.1.0.1", true,
             new PluginManifest { Id = Plugin.PluginGuid, Name = Plugin.PluginName, Version = "0.1.0.1" }) { Instance = pluginB });
         var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
-        check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions", asideOnce && linesA.Count == 0 && linesB.Count == 1
-            && linesB[0].StartsWith("Warning: Server Control Interface 0.1.0.1 stands aside: Jellyfin runs Server Control Interface 0.1.0.0 as well", StringComparison.Ordinal), string.Join(" | ", linesB));
+        // The way back names this copy's folder: the dashboard's Plugins page can only uninstall the copy that runs (one card
+        // per plugin, the first entry: jellyfin-web's pluginInfo.ts:8-25; the older copy is listed first).
+        check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and its own folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
+            && linesB[0].StartsWith("Warning: Server Control Interface 0.1.0.1 stands aside: Jellyfin runs Server Control Interface 0.1.0.0 as well", StringComparison.Ordinal)
+            && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal), string.Join(" | ", linesB));
         check("copies: both read the settings file (countdown 9 minutes), neither through Jellyfin's serializer; the file as it was",
             CountdownIn(copyA) == 9 && CountdownIn(copyB) == 9 && jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved, CountdownIn(copyA) + "/" + CountdownIn(copyB));
         check("copies: only the copy that acts offers its pages (the dashboard lists every copy's)",

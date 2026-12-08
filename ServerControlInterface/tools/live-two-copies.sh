@@ -2,7 +2,10 @@
 # Two copies of the plugin in one real Jellyfin, as after an older version is installed over a newer one: Jellyfin 12.4
 # keeps the newer one superseded, then loads both at every start. Starts Jellyfin with this build, adds a second copy of
 # it that says it is newer (the build's version, its last part one higher) and superseded, restarts, and checks that one copy acts and the other stands aside:
-# one script tag, each page listed once, the plugin's API and Jellyfin's API docs answering, the settings file whole.
+# one script tag, each page listed once, the plugin's API and Jellyfin's API docs answering, the settings file whole. The
+# settings file is a link to a file elsewhere: a save through Jellyfin's settings API writes through it, in place. Then
+# the way back the warning gives: the dashboard's Plugins page uninstalls the copy that runs, and after a restart only
+# the newer copy loads.
 #   ./build.sh --plugin ServerControlInterface
 #   ServerControlInterface/tools/live-two-copies.sh      (starts and stops the server itself)
 set -euo pipefail
@@ -14,8 +17,11 @@ version=$(sed -n 's/^version: *"\(.*\)"/\1/p' ServerControlInterface/build.yaml)
 newer="${version%.*}.$(( ${version##*.} + 1 ))"
 installed="$D/data/plugins/servercontrolinterface_$version"
 copy="$D/data/plugins/servercontrolinterface_$newer"
-# However it ends: the server stopped and the second copy removed, so the next live check runs with one.
-trap './tools/live-server.sh stop >/dev/null; rm -rf "$copy"' EXIT
+settings="$D/data/plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml"
+elsewhere="$D/sci-settings-elsewhere.xml"
+# However it ends: the server stopped, the second copy removed and the settings a plain file again, so the next live
+# check runs with one copy as before.
+trap './tools/live-server.sh stop >/dev/null; rm -rf "$copy"; if [ -L "$settings" ]; then rm -f "$settings"; [ ! -f "$elsewhere" ] || cp "$elsewhere" "$settings"; fi; rm -f "$elsewhere"' EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh >/dev/null
 ./tools/live-server.sh stop >/dev/null
 rm -rf "$copy"
@@ -25,9 +31,11 @@ import json, sys
 m = json.load(open(sys.argv[1])); m['version'] = sys.argv[2]; m['status'] = 'Superseded'
 json.dump(m, open(sys.argv[1], 'w'), indent=2)
 P
-settings="$D/data/plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml"
-# Known settings (a 9-minute countdown), which both copies must leave as they are.
-cat > "$settings" <<'XML'
+# Known settings (a 9-minute countdown), which both copies must leave as they are, in a file elsewhere that the settings
+# file links to (as a settings file kept on another disk is).
+rm -f "$settings"
+ln -s "$elsewhere" "$settings"
+cat > "$elsewhere" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <PluginConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <ReplaceRestartButton>true</ReplaceRestartButton>
@@ -77,6 +85,38 @@ countdown=$(curl -fs "$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/Configu
 check "Jellyfin's settings API gives the file's settings" "$(is "$countdown" 9)" "$countdown"
 errors=$(grep -cE "InvalidCastException|AmbiguousMatchException" "$D/server.log" || true)
 check "no serializer or route errors in the log" "$(is "$errors" 0)" "$errors"
+
+# A save through Jellyfin's settings API, as the settings page saves: written through the link, in place, nothing beside.
+API="$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/Configuration"
+inode=$(stat -c %i "$elsewhere")
+saved=$(curl -fs "$API" -H "$H" | python3 -c 'import json, sys; c = json.load(sys.stdin); c["CountdownMinutes"] = 11; print(json.dumps(c))' |
+    curl -s -o /dev/null -w '%{http_code}' -X POST "$API" -H "$H" -H 'Content-Type: application/json' -d @- || true)
+check "a save through Jellyfin's settings API answers 204" "$(is "$saved" 204)" "$saved"
+check "the save wrote through the link, in place" "$([ -L "$settings" ] && [ "$(stat -c %i "$elsewhere")" = "$inode" ] && grep -q '<CountdownMinutes>11</CountdownMinutes>' "$elsewhere" && echo true || echo false)" \
+    "$(ls -li "$settings" "$elsewhere" 2>&1 | tr '\n' ' ')"
+beside=$(find "$(dirname "$settings")" -maxdepth 1 -name 'Jellyfin.Plugin.ServerControlInterface.xml?*' | wc -l)
+check "nothing left beside the settings file" "$(is "$beside" 0)" "$beside"
+
+# The way back the warning gives, to keep the newer version: uninstall the copy the dashboard's Plugins page shows (the
+# first of the plugin's entries, jellyfin-web's pluginInfo.ts:8-25), then restart.
+shown=$(curl -fs "$BASE/Plugins" -H "$H" | python3 -c 'import json, sys; print(next(p["Version"] for p in json.load(sys.stdin) if p["Id"].replace("-", "") == "cbf53e642d6248839b0cd1e8e0991e94"))' || true)
+check "the dashboard shows the copy that runs (the older)" "$(is "$shown" "$version")" "$shown"
+removed=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$BASE/Plugins/cbf53e64-2d62-4883-9b0c-d1e8e0991e94/$shown" -H "$H" || true)
+check "uninstalling it there answers 204" "$(is "$removed" 204)" "$removed"
+mark=$(wc -l < "$D/server.log")
+starts=$(grep -c "Startup complete" "$D/server.log" || true)
+curl -s -o /dev/null -X POST "$BASE/System/Restart" -H "$H" || true
+back() { [ "$(grep -c "Startup complete" "$D/server.log" || true)" -gt "$starts" ] && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
+for _ in $(seq 1 360); do back && break; sleep 0.5; done
+check "Jellyfin restarts" "$(back && echo true || echo false)" "see $D/server.log"
+after=$(tail -n +"$((mark + 1))" "$D/server.log")
+loaded=$(grep -c "Loaded plugin: Server Control Interface" <<<"$after" || true)
+check "after the restart one copy loads" "$(is "$loaded" 1)" "$loaded"
+check "and it is the newer one" "$(grep -q "Loaded plugin: Server Control Interface $newer" <<<"$after" && echo true || echo false)" "$(grep "Loaded plugin: Server Control Interface" <<<"$after" | head -2)"
+aside=$(grep -c "stands aside" <<<"$after" || true)
+check "nothing stands aside" "$(is "$aside" 0)" "$aside"
+check "the older copy's folder is gone, the newer's is there" "$([ ! -e "$installed" ] && [ -d "$copy" ] && echo true || echo false)" "$(ls "$D/data/plugins")"
+check "the settings as saved, still through the link" "$([ -L "$settings" ] && grep -q '<CountdownMinutes>11</CountdownMinutes>' "$elsewhere" && echo true || echo false)" "$(head -c 300 "$settings")"
 echo
 [ "$failed" = 0 ] && echo "all passed" || echo "$failed failed"
 exit "$failed"

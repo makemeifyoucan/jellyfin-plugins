@@ -102,9 +102,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
                 _logger.LogWarning(
-                    "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
+                    "Server Control Interface {Version} stands aside: Jellyfin runs Server Control Interface {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed, and the dashboard's Plugins page shows and uninstalls only the copy that runs: to keep this version, uninstall that one there and restart Jellyfin; to keep the other, stop Jellyfin, delete this copy's folder ({Folder}) and start it again",
                     OwnVersion(),
-                    running!.Version);
+                    running!.Version,
+                    Path.GetDirectoryName(AssemblyFilePath));
             }
 
             return current;

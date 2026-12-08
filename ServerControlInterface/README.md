@@ -188,10 +188,12 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
 - **Two copies at once.** Installing an older version over a newer one makes Jellyfin 12.4 load both at every start. The
   copy Jellyfin's plugin manager gives (the older) does the work; the other stands aside: it passes every request on,
-  starts no timers, writes no file and offers no page or API, and says once in the server's log which copies are
-  loaded. To run one copy, uninstall the other in Dashboard › Plugins, or install the newer version again, then
-  restart. The plugin reads and writes its settings file itself, because Jellyfin's serializer, shared by both copies,
-  fails for the second one and would empty the file (`ServerControlInterface/tools/live-two-copies.sh` checks it live).
+  starts no timers, writes no file and offers no page or API, and says once in the server's log which copies are loaded.
+  Dashboard › Plugins then shows and uninstalls only the copy that runs, the older one: to keep the newer version,
+  uninstall that one there and restart Jellyfin; to keep the older one, stop Jellyfin, delete the newer copy's folder
+  (`plugins/Server Control Interface_<newer version>`, as the server log names it) and start it again. The plugin reads
+  and writes its settings file itself, because Jellyfin's serializer, shared by both copies, fails for the second one
+  and would empty the file (`ServerControlInterface/tools/live-two-copies.sh` checks it live).
 
 ## Build
 
