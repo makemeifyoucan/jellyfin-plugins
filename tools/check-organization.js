@@ -6,25 +6,27 @@
 //   "=" above "-", and a longer rule above a shorter one (DogEar: "// ====" parts, long "// ----" sections, short
 //   "// ---- " sub-sections). A header belongs to the nearest header of a higher rank before it, and its section runs
 //   to the next header of its own rank or higher (or the end of the script). Its name is its title up to the first
-//   ": " or " (" (the whole title when that leaves nothing).
-// - Map: a script over 500 lines opens with one (a /* */ comment before any code). It names every top-level header and
-//   every header in a section of over 300 lines, as whole words, in the headers' order: each after the name before
-//   it. Headers of the same rank and name in a row, with only lower ones between them, share one mention (Web Client
-//   Fixes' "fix: <id>" sections, one per fix: its server tests hold them to the catalogue's order), so what follows
-//   their name isn't checked. A name is found as words anywhere after the one before it, so the map's other prose
-//   can stand in for a name its list leaves out: a map keeps its list together, before any other prose that names
+//   ": ", " (" or closing ":" (the whole title when that leaves nothing).
+// - Map: a script over 500 lines opens with one (its first /* */ comment, before any code). It names every top-level
+//   header and every header in a section of over 300 lines, as whole words, in the headers' order: each after the name
+//   before it. Headers of the same rank and name in a row, with only lower ones between them, share one mention (Web
+//   Client Fixes' "fix: <id>" sections, one per fix: its server tests hold them to the catalogue's order), so what
+//   follows their name isn't checked. A name is found as words anywhere after the one before it, so the map's other
+//   prose can stand in for a name its list leaves out: a map keeps its list together, before any other prose that names
 //   the same things.
 // - Stretches: in a script over 500 lines, no more than 300 lines without a header, from the top to the end.
 // - Functions: none over 80 lines, other than one that holds headers of its own (a closure of sections; a header is
-//   the innermost function's around it) or the closure a script runs in (the script's one statement).
+//   the innermost function's around it) or the closure a script runs in (the script's one statement, directives and
+//   stray semicolons aside).
 //
 // <Folder>/tests/organization.json lists the long stretches and functions the plugin still carries, each with its
 // length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}.
 // A function is listed by the name this prints, a stretch by the title of the header it starts at ("(top)" before the
-// first); an entry covers one of them, so two long functions of one name can't both be listed. Without the file, what
-// is found is only printed. With it, anything else found fails, and so does a listed one past its ceiling or no longer
-// there: remove it, so the list only shrinks. A map is never listed: it is kept in step.
-// Exit 0: nothing the list doesn't allow (or no list yet). Exit 1: what the list doesn't allow. Exit 2: can't check.
+// first); an entry covers one of them, so long functions of one name can't be listed. Without the file, what is found
+// is only printed. With it, anything else found fails, and so does a listed one past its ceiling or no longer there:
+// remove it, so the list only shrinks. A map is never listed: it is kept in step.
+// Exit 0: nothing the list doesn't allow (or no list yet). Exit 1: what the list doesn't allow. Exit 2: can't check
+// (the tool's own failure included).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -64,9 +66,21 @@ function parse(src) {
     throw error;
 }
 
+// Lines as acorn numbers them, which also ends a line at a lone \r, U+2028 and U+2029.
+const LINE_BREAK = /\r\n?|\n|\u2028|\u2029/;
+
 function lineCount(src) {
-    const lines = src.split('\n').length;
-    return src.endsWith('\n') ? lines - 1 : lines;
+    const lines = src.split(LINE_BREAK).length;
+    return LINE_BREAK.test(src.slice(-1)) ? lines - 1 : lines;
+}
+
+// The text on a position's line before it.
+function before(src, pos) {
+    let start = pos;
+    while (start > 0 && !LINE_BREAK.test(src[start - 1])) {
+        start--;
+    }
+    return src.slice(start, pos);
 }
 
 // The headers in order, each with its rank, name, span (its section's lines), parent (the header it belongs to) and
@@ -75,12 +89,12 @@ function headers(src, comments, lines) {
     const found = [];
     for (const c of comments) {
         const m = c.type === 'Line' && /^ (={4,}|-{4,}) +(\S.*?)\s*$/.exec(c.value);
-        if (!m || src.slice(src.lastIndexOf('\n', c.start - 1) + 1, c.start).trim()) {
+        if (!m || before(src, c.start).trim()) {
             continue; // not a rule and a title, or after code on its line
         }
         const rank = (m[1][0] === '=' ? 1e6 : 0) + m[1].length;
         const title = m[2].replace(/\s+/g, ' ');
-        found.push({ line: c.loc.start.line, rank, title, name: title.split(/: | \(/)[0] || title });
+        found.push({ line: c.loc.start.line, rank, title, name: title.split(/:(?: |$)| \(/)[0] || title });
     }
     found.forEach((h, i) => {
         const next = found.slice(i + 1).find(o => o.rank >= h.rank);
@@ -93,13 +107,13 @@ function headers(src, comments, lines) {
     return found;
 }
 
-// The map's text, its lines joined; null when the script doesn't open with a /* */ comment.
-function mapText(src, comments) {
-    const first = comments[0];
-    if (!first || first.type !== 'Block' || src.slice(0, first.start).trim()) {
+// The map's text, its lines joined: the first /* */ comment, when no code comes before it; null when there's none.
+function mapText(ast, comments) {
+    const first = comments.find(c => c.type === 'Block');
+    if (!first || (ast.body.length && ast.body[0].start < first.start)) {
         return null;
     }
-    return first.value.split('\n').map(l => l.replace(/^\s*\* ?/, '')).join(' ').replace(/\s+/g, ' ');
+    return first.value.split(LINE_BREAK).map(l => l.replace(/^\s*\* ?/, '')).join(' ').replace(/\s+/g, ' ');
 }
 
 // ---------------------------------------------------------------- the checks
@@ -152,7 +166,9 @@ function functionName(node, ancestors, text, names) {
         const enclosing = ancestors.slice().reverse().find(a => names.has(a));
         return enclosing && names.get(enclosing) ? ` in ${names.get(enclosing)}` : '';
     };
-    const name = valueName(node, ancestors, text);
+    const caller = callerIndex(node, ancestors);
+    const name = valueName(node, ancestors, text)
+        || (caller >= 0 && valueName(ancestors[caller], ancestors.slice(0, caller), text)); // var a = (function () {…})()
     if (name) {
         return name;
     }
@@ -161,9 +177,33 @@ function functionName(node, ancestors, text, names) {
         const first = parent.arguments[0];
         const named = first !== node && first.type === 'Literal' && typeof first.value === 'string';
         const what = named ? `${text(first)}, …` : '…';
-        return `${text(parent.callee)}(${what}) callback${owner()}`;
+        return `${pathName(parent.callee, text)}(${what}) callback${owner()}`;
     }
     return `anonymous function${owner()}`;
+}
+
+// The name of what an expression names, as a.b.c, this.x, a[key] or a.b(…).c: a call's arguments become "…", so the
+// name stays when other code changes (a .then(…) after another's callback).
+function pathName(node, text) {
+    switch (node.type) {
+    case 'Identifier':
+        return node.name;
+    case 'ThisExpression':
+        return 'this';
+    case 'MemberExpression':
+        return pathName(node.object, text) + (node.computed ? `[${text(node.property)}]` : `.${keyName(node.property)}`);
+    case 'CallExpression':
+    case 'NewExpression':
+        return `${pathName(node.callee, text)}(…)`;
+    case 'ChainExpression':
+        return pathName(node.expression, text);
+    default:
+        return text(node).length <= 20 ? text(node) : '(…)';
+    }
+}
+
+function keyName(key) {
+    return key.type === 'PrivateIdentifier' ? `#${key.name}` : (key.name || String(key.value));
 }
 
 // What a function, object or class is called: its own name, the name it is assigned to, or its key in the object or
@@ -177,21 +217,22 @@ function valueName(node, ancestors, text) {
         return parent.id.name;
     }
     if (parent.type === 'AssignmentExpression') {
-        return text(parent.left);
+        return pathName(parent.left, text);
     }
     if (['Property', 'MethodDefinition', 'PropertyDefinition'].includes(parent.type) && parent.value === node) {
-        const key = parent.computed ? `[${text(parent.key)}]` : (parent.key.name || String(parent.key.value));
+        const key = parent.computed ? `[${text(parent.key)}]` : keyName(parent.key);
         // The object holding the property, or the class holding the method (its body in between).
         const at = ancestors.length - (parent.type === 'Property' ? 2 : 3);
         const holder = valueName(ancestors[at], ancestors.slice(0, at), text);
-        return holder ? `${holder}.${key}` : key;
+        const name = holder ? `${holder}.${key}` : key;
+        return parent.kind === 'get' || parent.kind === 'set' ? `${parent.kind} ${name}` : name;
     }
     return null;
 }
 
-// The closure a script runs in: its one statement (directives aside) calls it, as (function () { … })(), with
-// .call(this) or .apply, or after a "!". The ancestors run from the Program down, and none of these nodes is the root.
-function isScriptClosure(node, ancestors) {
+// Where among its ancestors the call is that runs a function at once: (function () { … })(), or through .call or
+// .apply; -1 when none does. The ancestors run from the Program down, and none of these nodes is the root.
+function callerIndex(node, ancestors) {
     let i = ancestors.length - 1;
     let child = node;
     const member = ancestors[i];
@@ -199,20 +240,25 @@ function isScriptClosure(node, ancestors) {
         && (member.property.name === 'call' || member.property.name === 'apply')) {
         child = ancestors[i--];
     }
-    if (ancestors[i].type !== 'CallExpression' || ancestors[i].callee !== child) {
+    return ancestors[i].type === 'CallExpression' && ancestors[i].callee === child ? i : -1;
+}
+
+// The closure a script runs in: the script's one statement (directives and stray semicolons aside) runs it at once,
+// also after a "!".
+function isScriptClosure(node, ancestors) {
+    let i = callerIndex(node, ancestors);
+    if (i < 0) {
         return false;
     }
     if (ancestors[--i].type === 'UnaryExpression') {
         i--;
     }
-    return i === 1 && ancestors[1].type === 'ExpressionStatement' && ancestors[0].body.filter(s => !s.directive).length === 1;
+    const statements = ancestors[0].body.filter(s => !s.directive && s.type !== 'EmptyStatement');
+    return i === 1 && ancestors[1].type === 'ExpressionStatement' && statements.length === 1;
 }
 
 function checkFunctions(ast, src, heads) {
-    const text = n => {
-        const t = src.slice(n.start, n.end).replace(/\s+/g, ' ');
-        return t.length > 60 ? t.slice(0, 59) + '…' : t;
-    };
+    const text = n => src.slice(n.start, n.end).replace(/\s+/g, ' ');
     const names = new Map(); // function node -> its name ('' for the script's closure)
     const functions = [];
     const visit = (node, ancestors) => {
@@ -249,7 +295,7 @@ function check(src) {
     const heads = headers(src, comments, lines);
     const findings = [];
     if (lines > MAP_LINES) {
-        const map = mapText(src, comments);
+        const map = mapText(ast, comments);
         if (map === null) {
             findings.push({ kind: 'map', line: 1, text: `no map: a script over ${MAP_LINES} lines opens with a map of`
                 + ' its sections (a /* */ comment before any code)' });
@@ -348,17 +394,17 @@ function judge(results, list, listName) {
         }
     }
     for (const [script, findings] of results) {
-        const seen = new Set();
+        const shared = new Map(); // kind and name -> how many findings have them
+        findings.forEach(f => shared.set(f.kind + ' ' + f.key, (shared.get(f.kind + ' ' + f.key) || 0) + 1));
         for (const f of findings) {
             const entries = list[script] && list[script][f.kind]; // never a map: the list can't name one
             const ceiling = entries && Object.hasOwn(entries, f.key) ? entries[f.key] : 0;
-            const again = seen.has(f.kind + ' ' + f.key);
-            seen.add(f.kind + ' ' + f.key);
+            const others = shared.get(f.kind + ' ' + f.key) - 1;
             if (!ceiling) {
                 refused.push({ script, line: f.line, text: f.text });
-            } else if (again) {
-                refused.push({ script, line: f.line, text: `${f.text}: another of that name is the one listed in`
-                    + ` ${listName}, and an entry covers one (give this one a name of its own)` });
+            } else if (others) {
+                refused.push({ script, line: f.line, text: `${f.text}: ${others + 1} have this name, and its entry in`
+                    + ` ${listName} can't tell them apart (give each a name of its own)` });
             } else if (f.length > ceiling) {
                 refused.push({ script, line: f.line, text: `${f.text}, past its ceiling of ${ceiling} in ${listName}` });
             }
@@ -419,6 +465,13 @@ function main(args) {
 }
 
 if (require.main === module) {
-    process.exit(main(process.argv.slice(2)));
+    let code;
+    try {
+        code = main(process.argv.slice(2));
+    } catch (e) {
+        console.error(e.stack); // the tool's own failure: nothing was checked
+        code = 2;
+    }
+    process.exit(code);
 }
 module.exports = { check };

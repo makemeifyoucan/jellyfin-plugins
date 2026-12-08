@@ -113,6 +113,8 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
 {
     const src = script(null, '// ======== one', 260, '// ======== two', 260);
     check('maps: a script over 500 lines with no map', maps(src).join().startsWith('no map: a script over 500 lines'), maps(src));
+    const noted = '// a note\n' + script('one · two', '// ======== one', 260, '// ======== two', 260);
+    check('maps: a line comment ahead of the map leaves it the map', maps(noted).length === 0, maps(noted));
     const after = '\'use strict\';\n' + script('one · two', '// ======== one', 260, '// ======== two', 260);
     check('maps: a comment after code isn\'t the map', maps(after).join().startsWith('no map'), maps(after));
     const small = script(null, '// ======== one', 246, '// ======== two', 250);
@@ -127,9 +129,21 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
     check('maps: a rule of three marks isn\'t a header', maps(three).length === 0, maps(three));
     const tight = script('one', '// ======== one', 260, '//======== two', 260);
     check('maps: nor one without the space after "//"', maps(tight).length === 0, maps(tight));
+    const closing = script('one · start', '// ======== one', 260, '// ======== start:', 260);
+    check('maps: a title ending in ":" is named without it', maps(closing).length === 0, maps(closing));
     const colon = script('one', '// ======== one', 260, '// ======== : stuff', 260);
     check('maps: a title that starts with ": " is named by all of it, not by nothing',
         maps(colon).join() === 'map: ": stuff" isn\'t named in the map after "one"', maps(colon));
+}
+
+{
+    const lf = script('one', '// ======== one', 260, '// ======== two', 260);
+    const cr = lf.replace(/\n/g, '\r');
+    check('line breaks: a script with \\r line ends reads as one with \\n',
+        JSON.stringify(findings(cr)) === JSON.stringify(findings(lf)) && maps(cr).length === 1, findings(cr));
+    const sep = script('one · two', '// ======== one', 10, 'var s = "\u2028";', 240, '// ======== two', 299);
+    check('line breaks: U+2028 ends a line, as acorn numbers them: the stretch to the end counts it',
+        keys(sep, 'stretches').join() === 'two 301', keys(sep, 'stretches'));
 }
 
 // ---------------------------------------------------------------- stretches
@@ -171,6 +185,11 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
         ['var Foo = class {\n' + fn('m() {', 81, '}') + '\n};', 'Foo.m'],
         ['app.Bar = class {\n' + fn('m() {', 81, '}') + '\n};', 'app.Bar.m'],
         ['var o = {\n' + fn('[\'x\' + 1]: function () {', 81, '}') + '\n};', 'o.[\'x\' + 1]'],
+        ['var o = {\n' + fn('get x() {', 81, '},') + '\n};', 'get o.x'],
+        ['var o = {\n' + fn('set x(v) {', 81, '},') + '\n};', 'set o.x'],
+        ['class P {\n' + fn('#m() {', 81, '}') + '\n}', 'P.#m'],
+        [fn('var a = (function () {', 81, '})();'), 'a'],
+        [fn('var a = (function () {', 81, '}).call(this);'), 'a'],
         ['[\n' + fn('function () {', 81, '}') + '\n];', 'anonymous function'],
         [fn('export function e() {', 81), 'e']
     ];
@@ -180,6 +199,10 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
     const callback = 'function boot() {\n' + fn('    setTimeout(function () {', 81, '    }, 0);') + '\n}';
     check('functions: a callback by its call and the function it is in',
         keys(callback, 'functions').includes('setTimeout(…) callback in boot 81'), keys(callback, 'functions'));
+    const chain = 'function boot() {\n    fetch(u).then(function (r) { return r.json(); })\n'
+        + fn('    .then(function (data) {', 81, '    });') + '\n}';
+    check('functions: a call\'s arguments in the callee are "…", so the name stays when other code changes',
+        keys(chain, 'functions').includes('fetch(…).then(…).then(…) callback in boot 81'), keys(chain, 'functions'));
     const listeners = 'function boot() {\n' + fn('    el.addEventListener(\'click\', function () {', 81, '    });') + '\n'
         + fn('    el.addEventListener(\'keyup\', () => {', 81, '    });') + '\n}';
     check('functions: ... with a string first argument, so two of one call have names of their own',
@@ -193,6 +216,10 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
     for (const [first, last] of [['(function () {', '})();'], ['!function () {', '}();'], ['(function () {', '}).call(this);'], ['(() => {', '})();']]) {
         const src = fn(first, 200, last);
         check(`functions: the closure a script runs in (${first} … ${last})`, findings(src).length === 0, findings(src));
+    }
+    for (const [first, last] of [[';(function () {', '})();'], ['(function () {', '})();;']]) {
+        const semi = fn(first, 200, last);
+        check(`functions: a stray semicolon is no statement (${first} … ${last})`, findings(semi).length === 0, findings(semi));
     }
     const member = fn('(function () {', 200, '}).bind(this);');
     check('functions: a closure handed to another method than call or apply isn\'t the one the script runs in',
@@ -255,8 +282,9 @@ const LONG = fn('function f() {', 90);
     const twice = 'function boot() {\n' + fn('    setTimeout(function () {', 85, '    }, 0);') + '\n'
         + fn('    setTimeout(function () {', 85, '    }, 0);') + '\n}';
     r = run({ [A]: twice }, { [A]: { functions: { boot: 200, 'setTimeout(…) callback in boot': 85 } } });
-    check('list: an entry covers one function: a second long one of the same name fails',
-        r.status === 1 && r.out.includes(':87: function setTimeout(…) callback in boot: 85 lines: another of that name'), r.out);
+    check('list: an entry covers one function: when two long ones share its name, both fail, whichever came first',
+        r.status === 1 && r.out.includes(':2: function setTimeout(…) callback in boot: 85 lines: 2 have this name')
+        && r.out.includes(':87: function setTimeout(…) callback in boot: 85 lines: 2 have this name'), r.out);
 }
 {
     let r = run({ [A]: LONG }, { [A]: { functions: { f: 90, g: 100 } } });
@@ -289,6 +317,14 @@ const LONG = fn('function f() {', 90);
         r.status === 2 && r.out.includes('(3:') && !r.out.includes('sourceType'), r.out);
     const none = spawnSync(process.execPath, [tool, 'nowhere'], { cwd: scratch, encoding: 'utf8' });
     check('list: not a plugin folder', none.status === 2 && none.stderr.includes('no plugin folder'), none.stderr);
+    // The tool's own failure (here, reading a script throws): it checked nothing, so exit 2, with the stack.
+    const broken = path.join(scratch, 'broken.js');
+    fs.writeFileSync(broken, 'const fs = require("fs"); const read = fs.readFileSync;\n'
+        + 'fs.readFileSync = (f, ...rest) => { if (String(f).endsWith("a.js")) throw new TypeError("boom"); return read(f, ...rest); };\n');
+    const failing = run({ [A]: LONG });
+    const own = spawnSync(process.execPath, ['--require', broken, tool, failing.name], { cwd: scratch, encoding: 'utf8' });
+    check('the tool\'s own failure: exit 2 (nothing checked), not 1 (findings), with its stack',
+        own.status === 2 && own.stderr.includes('TypeError: boom') && own.stderr.includes('check-organization.js'), own.stderr);
     // A copy of the tool where no node_modules is above it: acorn can't be found.
     const alone = path.join(scratch, 'alone', 'tools', 'check-organization.js');
     fs.mkdirSync(path.dirname(alone), { recursive: true });
