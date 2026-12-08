@@ -156,7 +156,8 @@ README): read those.
   lines; headers of one name in a row share one mention (Web Client Fixes' `fix: <id>`, one section per fix).
 - A function over 80 lines (other than a closure that holds sections), and a test file whose order has drifted from its
   code's sections, are put right by a simplify the next time that code changes: `tools/check-moves.sh` can't prove
-  either. Web Client Fixes' own suite checks its tests' order.
+  either. `tools/check-organization.js` (below) keeps new long functions out; a test file's order is checked only where
+  a plugin's own suite does it.
 - `tools/check-organization.js <Folder>`, which `./build.sh` runs for each plugin, checks the plugin's shipped scripts:
   the maps, no more than 300 lines without a header (in a script over 500 lines), and no function over 80 lines. The
   plugin's `tests/organization.json` lists the long stretches and functions it still carries, each with its length as a
