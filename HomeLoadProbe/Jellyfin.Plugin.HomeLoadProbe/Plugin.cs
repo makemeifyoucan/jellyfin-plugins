@@ -60,7 +60,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     private readonly IPluginManager _plugins;
     private readonly ILogger _logger;
 
-    // Saves take turns, as Jellyfin's own do (BasePluginOfT.cs:145).
+    // Saves take turns, as Jellyfin's own do (BasePluginOfT.cs:145), and each sets the settings and writes them in one turn.
     private readonly object _saveLock = new();
 
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
@@ -113,9 +113,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
                 _logger.LogWarning(
-                    "Home Load Probe {Version} stands aside: Jellyfin runs Home Load Probe {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed: to run one copy, uninstall the other in the dashboard's Plugins, or install the newer version again, then restart Jellyfin",
+                    "Home Load Probe {Version} stands aside: Jellyfin runs Home Load Probe {Running} as well, as it does after an older version is installed over a newer one. That copy does the work and this one passes everything on. Jellyfin keeps loading both until one is removed. The dashboard's Plugins page shows and uninstalls only the copy that runs: to keep this version, uninstall that one there; to keep the other, delete this copy's folder ({Folder}) while Jellyfin is stopped. Then restart Jellyfin",
                     Version,
-                    running!.Version);
+                    running!.Version,
+                    Path.GetDirectoryName(AssemblyFilePath));
             }
 
             return current;
@@ -124,7 +125,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     /// <summary>
     /// The plugin Jellyfin's plugin manager gives for <see cref="PluginGuid"/> (the first loaded copy, as Jellyfin's own
-    /// settings API finds it); null while its list changes as it is read (an install). Pure, for tests.
+    /// settings API finds it); null while its list changes as it is read (an install). Public for tests.
     /// </summary>
     public static LocalPlugin? RunningCopy(IPluginManager plugins)
     {
@@ -163,25 +164,36 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         };
     }
 
+    /// <summary>Takes new settings (the settings page's save): set and saved in one turn, so the file holds what runs.</summary>
+    /// <param name="configuration">The new settings.</param>
+    public override void UpdateConfiguration(BasePluginConfiguration configuration)
+    {
+        // Jellyfin's sets Configuration outside its save lock (BasePluginOfT.cs:163-168): two saves at once could leave
+        // the server on one and the file on the other.
+        lock (_saveLock)
+        {
+            base.UpdateConfiguration(configuration);
+        }
+    }
+
     /// <summary>Saves the settings with this copy's own serializer, never Jellyfin's (see the remarks).</summary>
     /// <param name="config">The settings.</param>
     public override void SaveConfiguration(PluginConfiguration config)
     {
-        // As Jellyfin writes it (indented, UTF-8), but made in full first, written beside the file and then put in its
-        // place: settings that fail to serialize, a full disk or a stop part-way leave the file as it was.
-        using var buffer = new MemoryStream();
-        using (var writer = new StreamWriter(buffer, null, -1, true))
-        using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
-        {
-            Serializer.Serialize(xml, config);
-        }
-
         lock (_saveLock)
         {
+            // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail to
+            // serialize leave the file as it was. Written in place, as Jellyfin writes it: a settings file kept elsewhere
+            // through a link, or mounted on its own into a container, stays where it is.
+            using var buffer = new MemoryStream();
+            using (var writer = new StreamWriter(buffer, null, -1, true))
+            using (var xml = new XmlTextWriter(writer) { Formatting = Formatting.Indented })
+            {
+                Serializer.Serialize(xml, config);
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigurationFilePath)!);
-            var tmp = ConfigurationFilePath + ".tmp";
-            File.WriteAllBytes(tmp, buffer.ToArray());
-            File.Move(tmp, ConfigurationFilePath, true);
+            File.WriteAllBytes(ConfigurationFilePath, buffer.ToArray());
         }
     }
 

@@ -217,8 +217,9 @@ Check("copies: two copies loaded apart, as Jellyfin loads them", pluginA.GetType
 Check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later", !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0);
 runningCopy = pluginA;
 var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
-Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions", asideOnce && linesA.Count == 0 && linesB.Count == 1
-    && linesB[0].StartsWith("Warning: Home Load Probe " + pluginB.Version + " stands aside: Jellyfin runs Home Load Probe 1.0.3.0 as well", StringComparison.Ordinal), string.Join(" | ", linesB));
+Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and its own folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
+    && linesB[0].StartsWith("Warning: Home Load Probe " + pluginB.Version + " stands aside: Jellyfin runs Home Load Probe 1.0.3.0 as well", StringComparison.Ordinal)
+    && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal), string.Join(" | ", linesB));
 Check("copies: the copy that acts reads the settings (the probe on)", ConfigIn(copyA) == "True,50", ConfigIn(copyA));
 Check("copies: the copy that stands aside has the probe off", ConfigIn(copyB) == "False,1000", ConfigIn(copyB));
 Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);
@@ -390,6 +391,33 @@ for (var round = 0; round < 20 && savesReadable; round++)
 }
 
 Check("copies: saves at the same moment take turns: the settings file stays readable, no save fails", savesReadable && saveErrors == 0, File.ReadAllText(savesFile) + " errors " + saveErrors);
+
+// What runs is what the file holds: each save sets the settings and writes them in one turn, so two saves at the same moment
+// can't leave the server on one and the file on the other.
+var matched = true;
+for (var round = 0; round < 40 && matched; round++)
+{
+    await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => pluginSaves.UpdateConfiguration(SettingsWith(100 + i)))));
+    using var read = File.OpenRead(savesFile);
+    var inFile = (new XmlSerializer(typeof(PluginConfiguration)).Deserialize(read) as PluginConfiguration)?.MaxSamples;
+    var running = savesType.GetProperty(nameof(PluginConfiguration.MaxSamples))!.GetValue(((IHasPluginConfiguration)pluginSaves).Configuration);
+    matched = inFile is { } n && n.Equals(running);
+}
+
+Check("copies: after saves at the same moment, the settings running are the ones in the file", matched);
+
+// The settings file is written in place, as Jellyfin writes it: a file kept elsewhere through a link (or mounted on its own
+// into a container, where a rename over it fails) stays where it is, and nothing is left beside it.
+var linkedDir = Directory.CreateTempSubdirectory().FullName;
+var linkedFile = SettingsIn(linkedDir);
+var linkTarget = Path.Combine(Directory.CreateTempSubdirectory().FullName, "settings.xml");
+File.Move(linkedFile, linkTarget);
+File.CreateSymbolicLink(linkedFile, linkTarget);
+var pluginLinked = (IHasPluginConfiguration)NewC(linkedDir);
+pluginLinked.UpdateConfiguration(SettingsWith(42));
+Check("copies: a save writes through a linked settings file, and leaves nothing beside it",
+    new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<MaxSamples>42</MaxSamples>", StringComparison.Ordinal)
+    && Directory.GetFiles(Path.GetDirectoryName(linkedFile)!).Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", Directory.GetFiles(Path.GetDirectoryName(linkedFile)!)));
 
 var noFileDir = Directory.CreateTempSubdirectory().FullName;
 linesC.Clear();

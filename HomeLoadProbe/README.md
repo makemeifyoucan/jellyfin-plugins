@@ -16,9 +16,11 @@ plugin such as DogEar.
 
 An update waits for a restart of Jellyfin, as every plugin's does. Installing an older version over a newer one makes
 Jellyfin 12.4 load both copies at every start until one is removed: the newer copy stands aside (the server log says so)
-and the older one runs, with the settings and measurements as they were. To run one copy, uninstall the other under
-Dashboard › Plugins, or install the newer version again, then restart Jellyfin. Versions up to 1.0.4.0 can't stand
-aside: with two of them loaded, every request to the server fails until one is removed.
+and the older one runs, with the settings and measurements as they were. Dashboard › Plugins then shows and uninstalls
+only the older copy, the one that runs: to keep the newer version, uninstall it there; to keep the older one, stop
+Jellyfin and delete the newer copy's folder (`plugins/Home Load Probe_<newer version>`, as the server log names it).
+Then start Jellyfin again. Versions up to 1.0.4.0 can't stand aside: with two of them loaded, every request to the
+server fails until one is removed.
 
 ## Use
 
