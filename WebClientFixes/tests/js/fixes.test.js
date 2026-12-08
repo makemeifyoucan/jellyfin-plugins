@@ -1053,6 +1053,12 @@ async function speedChanges(fixes, opts = {}) {
             w.document.createElement = tag => { if (tag === 'style') { throw new Error('no style'); } return create(tag); };
         } });
         check('start-up check: a fix that could not start is listed in __webClientFixes.failed', broken.w.__webClientFixes.failed.join() === 'letter-bar could not start: no style', broken.w.__webClientFixes.failed.join());
+        // A hook on an object found later (here the app's playbackManager, frozen, so wrapping its play throws).
+        const frozen = Object.freeze({ play() {}, getCurrentPlayer() { return null; }, getPlayerState() { return {}; } });
+        const hookless = await setup(['stale-player'], { app: frozen });
+        await wait(10);
+        const hookFailed = hookless.w.__webClientFixes.failed;
+        check('start-up check: a hook that threw is listed in __webClientFixes.failed', hookFailed.length > 0 && hookFailed.every(text => /^could not hook playbackManager: /.test(text)), hookFailed.join(' | '));
         const initErrors = failed => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });

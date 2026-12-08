@@ -85,7 +85,7 @@
     }
 
     // A fix that couldn't start, or a hook that threw: in the console and in W.failed (the start-up check reads it).
-    function failed(text) {
+    function noteFailure(text) {
         if (W.failed.length < 20) {
             W.failed.push(text);
         }
@@ -120,7 +120,7 @@
                 f.apply(null, args);
             } catch (e) {
                 if (what) {
-                    failed('could not hook ' + what + ': ' + message(e));
+                    noteFailure('could not hook ' + what + ': ' + message(e));
                 }
             }
         });
@@ -7443,11 +7443,11 @@
             try {
                 FIXES[id]();
             } catch (e) {
-                failed(id + ' could not start: ' + message(e));
+                noteFailure(id + ' could not start: ' + message(e));
             }
         }
     });
-    callEach(AFTER_START, [], 'the end of the start');
+    callEach(AFTER_START, [], 'the work after the start');
     document.addEventListener('visibilitychange', reportOnHide);
     if (startedAt !== null) {
         W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;
