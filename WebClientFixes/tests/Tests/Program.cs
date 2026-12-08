@@ -561,6 +561,7 @@ Check("0.24 api: one report for several fixes: each counted with its detail, dev
 Check("0.24 api: an unknown, empty or missing fix among them: 400 (the device doesn't send it again), the known ones still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "nope" }, new() { Fix = "stale-player" }, new(), null! }) is BadRequestResult && Count3("stale-player") == 2);
 Check("0.24 api: no list, an empty one or more reports than there are fixes: 400, nothing counted", Controller(log3).AppliedAll(null!) is BadRequestResult && Controller(log3).AppliedAll(new List<AppliedReport>()) is BadRequestResult &&
     Controller(log3).AppliedAll(Enumerable.Range(0, FixCatalog.All.Count + 1).Select(_ => new AppliedReport { Fix = "stale-player" }).ToList()) is BadRequestResult && Count3("stale-player") == 2);
+Check("0.24 api: a fix named twice in one report: counted once, 400", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "stale-player", Count = 1000 }, new() { Fix = "stale-player", Count = 1000 } }) is BadRequestResult && Count3("stale-player") == 1002);
 Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjectResult ok && ((IReadOnlyList<FixStatus>)ok.Value!).Count == FixCatalog.All.Count);
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
@@ -617,9 +618,9 @@ Check("catalogue: fixes.js has every fix once, in catalogue order, but those on 
 // FIXES['<id>'], so the server can leave one out), or raise the budget on purpose. The size goes to stderr, which
 // build.sh shows (it shows only the last line of each suite's output).
 const int ScriptBudgetKb = 60;
-var scriptKb = (int)Math.Round(brScript!.FileContents.Length / 1024.0);
-Console.Error.WriteLine($"fixes.js: {scriptKb} KB with Brotli ({Math.Round(text.Length / 1024.0)} KB stripped) for {scriptFixes.Split(',').Length} fixes; budget {ScriptBudgetKb} KB");
-Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptKb <= ScriptBudgetKb, $"{scriptKb} KB");
+var scriptBytes = brScript?.FileContents.Length ?? -1;
+Console.Error.WriteLine($"fixes.js: {Math.Round(scriptBytes / 1024.0)} KB with Brotli ({Math.Round((script?.FileContents.Length ?? 0) / 1024.0)} KB stripped) for {scriptFixes.Split(',').Length} fixes; budget {ScriptBudgetKb} KB");
+Check($"size guard: fixes.js under {ScriptBudgetKb} KB with Brotli", scriptBytes >= 0 && scriptBytes <= ScriptBudgetKb * 1024, $"{scriptBytes} bytes");
 // A fix settled by one look calls fixed('<id>', ...), which stands it down on the device at once, and the server takes
 // that only from a fix with a Waiting (whose clean passes it ignores): one without a Waiting would stop repairing there
 // while the server kept checking it, and a Waiting on a fix that doesn't call fixed() would drop its clean passes.

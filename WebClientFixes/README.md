@@ -583,5 +583,5 @@ on and not retired. The browser tests fail when the script wraps a function jell
 `play()`) more than once, and list its other wraps, so a new one is seen. `tools/live-start.js` loads the web client in
 Chromium with the CPU slowed four times, as a phone, as a computer's browser and as the Android app, and fails when
 compiling and running the script takes more than its budget, on first visits or reloads, or when a fix in the script
-isn't on; it turns every switch on for the run and puts the saved settings back after (the script times its own start
-too: `__webClientFixes.startMs`).
+isn't on; every fix is on in the pages it loads, whatever the server has saved (the script times its own start too:
+`__webClientFixes.startMs`).

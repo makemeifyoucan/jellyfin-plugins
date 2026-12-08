@@ -148,7 +148,9 @@
         if (!fixes.length) {
             return;
         }
-        var wait = lastReport ? lastReport + REPORT_EVERY - Date.now() : 0;
+        // From the last report's answer (one held until sign-in counts from then), never more than the minute (a clock
+        // set back).
+        var wait = lastReport ? Math.min(lastReport + REPORT_EVERY - Date.now(), REPORT_EVERY) : 0;
         if (wait > 0) {
             reportTimer = setTimeout(function () {
                 reportTimer = null;
@@ -158,10 +160,10 @@
         }
         var reports = fixes.map(function (fix) { return pending[fix]; });
         pending = {};
-        lastReport = Date.now();
         sending = true;
         post('WebClientFixes/AppliedAll', reports, function (again) {
             sending = false;
+            lastReport = Date.now();
             if (again) {
                 reports.forEach(function (r) {
                     if (pending[r.Fix]) {
@@ -413,7 +415,6 @@
         var wraps = 1;
         if (typeof original === 'function') {
             try {
-                wraps += original.__wcfWraps || 0;
                 Object.keys(original).forEach(function (key) {
                     var mark = Object.getOwnPropertyDescriptor(original, key), value = mark.value;
                     if (!('value' in mark) || (value !== null && (typeof value === 'object' || typeof value === 'function')) ||
@@ -422,6 +423,7 @@
                     }
                     Object.defineProperty(wrapper, key, mark);
                 });
+                wraps += original.__wcfWraps || 0; // after the marks: a function that won't say keeps them all the same
             } catch (e) { /* the wrapper works without them */ }
         }
         Object.defineProperty(wrapper, '__wcfWraps', { value: wraps, configurable: true });

@@ -171,7 +171,7 @@ public sealed class FixesController : ControllerBase
     }
 
     /// <summary>A device reports every fix that stepped in since its last report, in one request a minute (0.24; scripts loaded before then send <see cref="Applied"/>).</summary>
-    /// <remarks>One report per fix, so at most every fix. Each known fix is counted; a 400 when any wasn't, which the device doesn't send again.</remarks>
+    /// <remarks>One report per fix, so at most every fix. Each known fix is counted, once (a fix named again isn't: one request counts no more than <see cref="Applied"/> would for each); a 400 when any wasn't, which the device doesn't send again.</remarks>
     [HttpPost("AppliedAll")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult AppliedAll([FromBody] List<AppliedReport> reports)
@@ -183,9 +183,10 @@ public sealed class FixesController : ControllerBase
 
         string? device = User.FindFirstValue(Claims.Device), client = User.FindFirstValue(Claims.Client);
         var all = true;
+        var named = new HashSet<string>(StringComparer.Ordinal);
         foreach (var report in reports)
         {
-            all &= Record(report, device, client);
+            all &= report?.Fix is { } fix && named.Add(fix) && Record(report, device, client);
         }
 
         return all ? NoContent() : BadRequest();

@@ -390,6 +390,24 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('wrappers: ...and still calls it', names.slice(0, 6).every(n => calls.indexOf(n) >= 0), calls.join()); // (not an AudioContext's: no element)
     });
     test('set-up', async check => {
+        // A marked wrapper that throws when asked for a mark it hasn't (a Proxy's trap): the fix's wrapper on top keeps
+        // its marks all the same, the count of WCF's wrappers read after them.
+        const events = jellyfinEvents(), inner = events.trigger;
+        const marked = function () { return inner.apply(this, arguments); };
+        marked.__otherMark = true;
+        const strict = new Proxy(marked, { get: (f, key) => {
+            if (typeof key === 'string' && key.indexOf('__') === 0 && !Object.prototype.hasOwnProperty.call(f, key)) {
+                throw new Error('no ' + key);
+            }
+            return f[key];
+        } });
+        events.trigger = strict;
+        const { w } = await setup(['nowplaying-stop', 'stream-stop'], { before: win => { win.Events = events; } });
+        await wait(50);
+        check('wrappers: a wrapper that throws at an unknown mark: still wrapped, its mark kept', w.Events.trigger !== strict && w.Events.trigger.__otherMark === true && w.Events.trigger.__wcfWraps === 1,
+            String(w.Events.trigger.__otherMark) + ' ' + w.Events.trigger.__wcfWraps);
+    });
+    test('set-up', async check => {
         // The wrapper guard. Each call of a wrapped function runs every wrapper on it, so a function jellyfin-web calls
         // often is wrapped by the script once, however many fixes hook it (through the shared hooks: onTrigger,
         // wrapFetch, onXhrOpen, afterMethod), and the script's other wraps are listed here: a new one changes the list,
@@ -548,6 +566,35 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         t.held.shift().fn();
         await wait(50);
         check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+    });
+    test('reports', async check => {
+        // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited
+        // goes a minute later, not straight after it.
+        const t = failingServer(['stale-player']);
+        let token = null;
+        const { w } = await t.ready;
+        w.ApiClient.accessToken = () => token;
+        await wait(300);
+        await t.step('a'); // on the sign-in page
+        t.offset = 60000;
+        await t.step('b');
+        t.offset = 300000;
+        token = 't'; // signed in five minutes later
+        await wait(2100); // the next look for the sign-in
+        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms > 59000 && t.held[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
+    });
+    test('reports', async check => {
+        // The clock set back after a report (a TV's clock put right): the next report waits a minute at most.
+        const t = failingServer(['stale-player']);
+        await t.ready;
+        await wait(300);
+        t.offset = 3 * 3600000;
+        await t.step('a');
+        t.offset = 0;
+        await t.step('b');
+        check('report: the clock set back three hours after a report: the next waits a minute, not three hours', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
     });
     test('reports', async check => {
         // Checking, the server out of reach (a network error): the check's result is sent again a minute later.

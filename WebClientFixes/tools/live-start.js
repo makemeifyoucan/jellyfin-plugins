@@ -8,22 +8,20 @@
 // first visit (a new browser context each time: the script downloaded and compiled), then LATER times reloaded (from
 // the cache). Each time it reads, from Chromium's trace, how long compiling and running the script took, and how long the
 // script took from its first line to the end of its start (window.__webClientFixes.startMs). Fails when either median
-// passes its budget, or when a fix in the script isn't on (the budgets are for every fix running). The live server
-// keeps its settings between runs, so every switch is turned on for the run and the saved settings put back after it.
-// The page needs no sign-in, as the script starts before jellyfin-web; the last reload waits for the whole page, for
-// script errors.
+// passes its budget, or when a fix in the script isn't on (the budgets are for every fix running). Every fix is on
+// whatever the live server has saved (it keeps its settings between runs): the page's tag for the script is given every
+// fix before the script runs, and the server's settings are left alone. The page needs no sign-in, as the script starts
+// before jellyfin-web; the last reload waits for the whole page, for script errors.
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 
 const BASE = 'http://127.0.0.1:8096/web/';
-const SETTINGS = 'http://127.0.0.1:8096/Plugins/5c06f9a1-db75-4a1f-9e8a-be7e667c082d/Configuration'; // Plugin.PluginGuid
-const AUTH = 'MediaBrowser Client="live-start", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"';
 const FIRST = 5;
 const LATER = 10;
 const SLOWDOWN = 4;
 // Budgets for the script's evaluation (compile and run), in ms at SLOWDOWN: the medians of the first and later loads.
-// With every switch on (0.24, in the cloud container): first visits 20-40 ms, reloads 8 ms.
+// With every fix on (0.24, in the cloud container): first visits 20-40 ms, reloads 8 ms.
 const BUDGET = { first: 80, later: 25 };
 const DEVICES = [
     ['a computer', {}],
@@ -42,31 +40,26 @@ function evaluation(trace) {
     return e && typeof e.dur === 'number' ? e.dur / 1000 : null;
 }
 
-// Signs in as the live server's admin; returns a call to the API with that sign-in.
-async function api() {
-    const signIn = await fetch('http://127.0.0.1:8096/Users/AuthenticateByName', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: AUTH },
-        body: JSON.stringify({ Username: 'admin', Pw: process.env.JELLYFIN_LIVE_PASSWORD || 'live-test' })
-    });
-    if (!signIn.ok) {
-        throw new Error('couldn\'t sign in as admin: ' + signIn.status);
-    }
-    const auth = AUTH + ', Token="' + (await signIn.json()).AccessToken + '"';
-    return async (url, body) => {
-        const r = await fetch(url, body === undefined ? { headers: { Authorization: auth } }
-            : { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth }, body: JSON.stringify(body) });
-        if (!r.ok) {
-            throw new Error(url + ': ' + r.status);
+// In the page, before it is parsed: the script's tag (deferred, so it runs once the page is parsed) is given every fix
+// to repair (data-f), none to check or watch, as soon as the parser puts it in.
+function everyFixOn(ids) {
+    new MutationObserver(function (changes, observer) {
+        var tag = document.querySelector('script[src*="WebClientFixes/fixes.js"]');
+        if (tag) {
+            tag.setAttribute('data-f', ids);
+            tag.removeAttribute('data-c');
+            tag.removeAttribute('data-w');
+            observer.disconnect();
         }
-        return body === undefined ? r.json() : null;
-    };
+    }).observe(document, { childList: true, subtree: true });
 }
 
-const median = list => { const s = list.slice().sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+const median = list => { const s = list.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const ms = v => (v === null || v === undefined ? '?' : v.toFixed(1) + ' ms');
 
 async function slowPage(browser, device, errors) {
     const context = await browser.newContext(device.userAgent ? { userAgent: device.userAgent } : {});
+    await context.addInitScript(everyFixOn, IN_SCRIPT.join(','));
     if (device.init) {
         await context.addInitScript(device.init);
     }
@@ -86,49 +79,41 @@ async function load(browser, page, go) {
 }
 
 (async () => {
-    const call = await api(), saved = await call(SETTINGS), allOn = { ...saved };
-    // Every switch: each bool in PluginConfiguration is a fix's, or AutoRetire (on by default).
-    Object.keys(allOn).filter(k => typeof allOn[k] === 'boolean').forEach(k => { allOn[k] = true; });
-    await call(SETTINGS, allOn);
     const browser = await chromium.launch();
     let failed = 0;
     const check = (name, ok, detail) => {
         console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  ' + detail : ''}`);
         failed += ok ? 0 : 1;
     };
-    try {
-        for (const [name, device] of DEVICES) {
-            const errors = [], first = [], later = [];
-            let open = null;
-            for (let i = 0; i < FIRST; i++) {
-                if (open) {
-                    await open.context.close();
-                }
-                open = await slowPage(browser, device, errors);
-                const page = open.page;
-                first.push(await load(browser, page, () => page.goto(BASE + '#/login', { waitUntil: 'commit' })));
+    for (const [name, device] of DEVICES) {
+        const errors = [], first = [], later = [];
+        let open = null;
+        for (let i = 0; i < FIRST; i++) {
+            if (open) {
+                await open.context.close();
             }
-            for (let j = 0; j < LATER; j++) {
-                const last = j === LATER - 1;
-                later.push(await load(browser, open.page, () => open.page.reload({ waitUntil: last ? 'load' : 'commit' })));
-            }
-            await open.context.close();
-
-            const runs = first.concat(later), off = IN_SCRIPT.filter(id => runs[0].on.indexOf(id) < 0);
-            console.log(`     ${name}: fixes.js ${runs[0].version}, ${runs[0].on.length} fixes on, CPU slowed ${SLOWDOWN}x`);
-            check(`${name}: every fix in the script on`, !off.length, off.join(', '));
-            const untimed = runs.filter(r => typeof r.startMs !== 'number' || r.evalMs === null);
-            check(`${name}: the script timed on every load`, !untimed.length, untimed.length + ' of ' + runs.length + ' not');
-            [['first', first], ['later', later]].forEach(([kind, list]) => {
-                const evalMs = median(list.map(r => (r.evalMs === null ? Infinity : r.evalMs)));
-                check(`${name}: ${kind} loads compiled and ran within ${BUDGET[kind]} ms (the median of ${list.length})`, evalMs <= BUDGET[kind],
-                    `${ms(evalMs)}, its start ${ms(median(list.map(r => r.startMs)))} (each: ${list.map(r => ms(r.evalMs)).join(', ')})`);
-            });
-            check(`${name}: no script errors`, !errors.length, errors.join(' | '));
+            open = await slowPage(browser, device, errors);
+            const page = open.page;
+            first.push(await load(browser, page, () => page.goto(BASE + '#/login', { waitUntil: 'commit' })));
         }
-    } finally {
-        await browser.close();
-        await call(SETTINGS, saved);
+        for (let j = 0; j < LATER; j++) {
+            const last = j === LATER - 1;
+            later.push(await load(browser, open.page, () => open.page.reload({ waitUntil: last ? 'load' : 'commit' })));
+        }
+        await open.context.close();
+
+        const runs = first.concat(later), off = IN_SCRIPT.filter(id => runs[0].on.indexOf(id) < 0);
+        console.log(`     ${name}: fixes.js ${runs[0].version}, ${runs[0].on.length} fixes on, CPU slowed ${SLOWDOWN}x`);
+        check(`${name}: every fix in the script on`, !off.length, off.join(', '));
+        const untimed = runs.filter(r => typeof r.startMs !== 'number' || r.evalMs === null);
+        check(`${name}: the script timed on every load`, !untimed.length, untimed.length + ' of ' + runs.length + ' not');
+        [['first', first], ['later', later]].forEach(([kind, list]) => {
+            const evalMs = median(list.map(r => (r.evalMs === null ? Infinity : r.evalMs)));
+            check(`${name}: ${kind} loads compiled and ran within ${BUDGET[kind]} ms (the median of ${list.length})`, evalMs <= BUDGET[kind],
+                `${ms(evalMs)}, its start ${ms(median(list.map(r => r.startMs)))} (each: ${list.map(r => ms(r.evalMs)).join(', ')})`);
+        });
+        check(`${name}: no script errors`, !errors.length, errors.join(' | '));
     }
+    await browser.close();
     process.exit(failed ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });
