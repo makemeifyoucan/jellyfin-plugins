@@ -240,6 +240,31 @@ static class TwoCopies
             new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<CountdownMinutes>13</CountdownMinutes>", StringComparison.Ordinal)
             && beside.Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", beside));
 
+        // A save keeps the settings file's mode (one made private stays private).
+        if (!OperatingSystem.IsWindows())
+        {
+            var privateDir = NewDir();
+            var privateFile = SettingsIn(privateDir);
+            const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            File.SetUnixFileMode(privateFile, Private);
+            ((IHasPluginConfiguration)Alone(copyE, privateDir)).UpdateConfiguration(SettingsWith(copyE, 14));
+            check("copies: a save keeps the settings file's mode",
+                File.ReadAllText(privateFile).Contains("<CountdownMinutes>14</CountdownMinutes>", StringComparison.Ordinal) && File.GetUnixFileMode(privateFile) == Private, File.GetUnixFileMode(privateFile).ToString());
+        }
+
+        // Where the new settings can't be written beside the file (in a server, a folder it can't write in; here a name too
+        // long for a temporary name beside it, which root can't get past either), they are written in place, through the link.
+        var longDir = NewDir();
+        var longLink = SettingsIn(longDir);
+        var longTarget = Path.Combine(NewDir(), new string('s', 230) + ".xml");
+        File.Move(longLink, longTarget);
+        File.CreateSymbolicLink(longLink, longTarget);
+        ((IHasPluginConfiguration)Alone(copyE, longDir)).UpdateConfiguration(SettingsWith(copyE, 15));
+        var besideLong = Directory.GetFiles(Path.GetDirectoryName(longTarget)!);
+        check("copies: where the new settings can't be written beside the settings file, they are written in place, through its link",
+            new FileInfo(longLink).LinkTarget == longTarget && File.ReadAllText(longTarget).Contains("<CountdownMinutes>15</CountdownMinutes>", StringComparison.Ordinal) && besideLong.Length == 1,
+            string.Join(",", besideLong.Select(Path.GetFileName)));
+
         // What runs is what the file holds: each save sets the settings and writes them in one turn, so saves at the same
         // moment can't leave the server on one and the file on the other (Jellyfin's UpdateConfiguration sets them outside
         // its save lock: BasePluginOfT.cs:163-169).
