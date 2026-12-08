@@ -39,6 +39,16 @@ void Check(string name, bool ok, string? detail = null)
     if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
 }
 
+// A body as the device reads it: Brotli, gzip or plain, by its Content-Encoding.
+string Decode(byte[] raw, string coding)
+{
+    using var input = new MemoryStream(raw);
+    using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
+        : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
+    using var reader = new StreamReader(decoded);
+    return reader.ReadToEnd();
+}
+
 // ---------------- Inject (pure)
 const string Page = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><link rel=\"manifest\" href=\"manifest.json\"><script defer src=\"main.jellyfin.bundle.js\"></script></head><body><div id=\"reactRoot\"></div><script src=\"late.js\"></script></body></html>";
 var injected = ProbeInjectionStartupFilter.Inject(Page, "1.0.0.0");
@@ -464,16 +474,6 @@ app.Map("/jf", main =>
 // 1.0.1: a page whose own handler fails (the rest of Jellyfin's pipeline) must stay an error, not become an empty page.
 app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationException("Jellyfin's own failure")));
 await app.StartAsync();
-// A body as the device reads it: Brotli, gzip or plain, by its Content-Encoding.
-string Decode(byte[] raw, string coding)
-{
-    using var input = new MemoryStream(raw);
-    using Stream decoded = coding == "br" ? new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
-        : coding == "gzip" ? new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode.Decompress) : input;
-    using var reader = new StreamReader(decoded);
-    return reader.ReadToEnd();
-}
-
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
     async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Get(string path)
