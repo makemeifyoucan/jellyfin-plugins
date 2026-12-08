@@ -121,7 +121,8 @@
     }
 
     // A fix's handler that threw in a hook of jellyfin-web's or the browser's: what it hooks named in the console and
-    // W.failed.
+    // W.failed. A step the fix takes through Jellyfin's code (a destroy, an invalidate, the router's back) failing is
+    // the fix's; Jellyfin's own listeners failing on an event Jellyfin would have had anyway are Jellyfin's, not listed.
     function hookFailed(what, e) {
         noteFailure('could not hook ' + what + ': ' + message(e));
     }
@@ -2906,13 +2907,21 @@
         return !!player && !!player.isLocalPlayer && !jellyfinPlayer(player);
     }
 
-    // Jellyfin's router going back, off Now Playing: whether it did. Its own error isn't the fix's failure.
+    // The fix closing Now Playing through Jellyfin's router: whether back was asked without a throw. Its failure, at
+    // once or later (jellyfin-web's back is async: router/appRouter.js:58), is listed: a step the fix takes.
     function closeNowPlaying(router, back) {
+        var failing = function (e) {
+            hookFailed('closing Now Playing', e); // still on Now Playing
+        };
         try {
-            back.call(router);
+            var going = back.call(router);
+            if (going && typeof going.then === 'function') {
+                going.then(null, failing);
+            }
             return true;
         } catch (e) {
-            return false; // still on Now Playing, as Jellyfin left it
+            failing(e);
+            return false;
         }
     }
 
@@ -2975,7 +2984,7 @@
                 evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
         } catch (e) {
-            hookFailed('the event playbackstop', e); // stay
+            hookFailed('a playbackstop after its listeners', e); // stay (not onTrigger's 'the event …': run once)
         }
     }
 
@@ -4196,8 +4205,12 @@
             result = update.apply(this, arguments);
             if (attempt('the subtitle offset', offsetCutShort, [slider, asked])) { // failing, as Jellyfin left it
                 widened = true; // repaired from then on, even if Jellyfin's own fails now
-                result = update.apply(this, arguments); // its error the caller's, as Jellyfin's first call's would be
-                attempt('the subtitle offset', stretched, [asked]);
+                try { // a step the fix takes: failing, listed, and the first answer, as Jellyfin left it
+                    result = update.apply(this, arguments);
+                    stretched(asked);
+                } catch (e) {
+                    hookFailed('the subtitle offset', e);
+                }
             }
             return result;
         };
@@ -5084,7 +5097,9 @@
         });
         if (repairing('home-rows')) {
             try {
-                homeRowsOf(client).forEach(staleRestored); // restored before the cache was found
+                homeRowsOf(client).forEach(function (q) { // restored before the cache was found; one failing, the rest
+                    attempt('the home rows', staleRestored, [q]);
+                });
             } catch (e) {
                 hookFailed('the home rows', e); // they keep their answers
             }
@@ -6846,8 +6861,10 @@
             var copy = null;
             try {
                 if (userChose(options)) {
-                    copy = copyOf(options, { isFirstItem: true });
-                    applied('still-watching', 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin));
+                    var told = 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin);
+                    var made = copyOf(options, { isFirstItem: true });
+                    applied('still-watching', told);
+                    copy = made; // only once counted: failing before, the play as Jellyfin sends it
                 }
             } catch (e) {
                 hookFailed('Still Watching', e); // as Jellyfin has it

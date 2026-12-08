@@ -3348,8 +3348,8 @@ async function speedChanges(fixes, opts = {}) {
         check('bug hunt: nowplaying-stop stays on Now Playing when something plays next (stop info nextMediaType)', backs === 0);
     });
     test('nowplaying-stop', async check => {
-        // Jellyfin's router failing to go back as the fix closes Now Playing: every listener ran once, nothing thrown into
-        // the code that fired the stop, contained but not counted as closed, and not listed as the fix's failure.
+        // Jellyfin's router failing to go back as the fix closes Now Playing (a step the fix takes): every listener ran
+        // once, nothing thrown into the code that fired the stop, contained but not counted as closed, the failure listed.
         const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
         s.w.Emby.Page.back = () => { throw new Error('no history'); };
         const player = {}, ran = [];
@@ -3358,7 +3358,31 @@ async function speedChanges(fixes, opts = {}) {
         s.events.on(player, 'playbackstop', () => ran.push('after'));
         const threw = throws(() => s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]));
         const failed = s.w.__webClientFixes.failed, details = appliedDetails(s.w, 'nowplaying-stop');
-        check('stop: Jellyfin\'s back failing as the fix closes Now Playing: each listener ran once, nothing thrown, contained without "closed Now Playing", nothing listed', !threw && ran.join() === 'bar,nowplaying,after' && details.join() === 'x' && !failed.length, threw + ' ' + ran.join() + ' ' + details.join() + ' ' + failed.join(' | '));
+        check('stop: Jellyfin\'s back failing as the fix closes Now Playing: each listener ran once, nothing thrown, contained without "closed Now Playing", the failure listed', !threw && ran.join() === 'bar,nowplaying,after' && details.join() === 'x' && failed.join() === 'could not hook closing Now Playing: no history', threw + ' ' + ran.join() + ' ' + details.join() + ' ' + failed.join(' | '));
+    });
+    test('nowplaying-stop', async check => {
+        // jellyfin-web's back is async (router/appRouter.js:58): its promise refusing, later, is listed, and no unhandled
+        // rejection is left.
+        const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
+        s.w.Emby.Page.back = async () => { throw new Error('no history yet'); };
+        const player = {};
+        s.events.on(player, 'playbackstop', () => { throw new Error('x'); });
+        s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]);
+        await wait(10);
+        const failed = s.w.__webClientFixes.failed;
+        check('stop: Jellyfin\'s async back refusing as the fix closes Now Playing: the failure listed', failed.join() === 'could not hook closing Now Playing: no history yet', failed.join(' | '));
+    });
+    test('nowplaying-stop', async check => {
+        // The fix failing after the listeners ran (here the stop's state unreadable to it): each listener ran once (not
+        // run again by onTrigger), nothing thrown, the failure listed under a name of its own.
+        const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
+        const player = {}, ran = [];
+        s.events.on(player, 'playbackstop', () => { ran.push('nowplaying'); throw new Error('x'); });
+        s.events.on(player, 'playbackstop', () => ran.push('after'));
+        const state = { get NextMediaType() { if (ran.length === 2) { throw new Error('no state'); } return null; } }; // once they ran
+        const threw = throws(() => s.events.trigger(player, 'playbackstop', [state]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stop: the fix failing after the listeners ran: each ran once, nothing thrown, listed as its own', !threw && ran.join() === 'nowplaying,after' && failed.join() === 'could not hook a playbackstop after its listeners: no state', threw + ' ' + ran.join() + ' ' + failed.join(' | '));
     });
 
     // Checking and watching
@@ -5667,14 +5691,14 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('subtitle-offset', async check => {
         // Checking: Jellyfin's own updateOffset failing as the fix runs it again on the widened slider (here its text
-        // box): Jellyfin's error goes to the caller, as its first call's would, and isn't listed as the fix's.
+        // box), a step the fix takes: nothing thrown into Jellyfin's caller, the first answer kept, the failure listed.
         const look = await offsetSetup('f=&c=subtitle-offset');
         let calls = 0;
         look.ui.box.updateOffset = function (offset) { if (++calls === 2) { throw new Error('no box'); } this.textContent = offset + 's'; };
         let threw = null;
         try { look.ui.slider.updateOffset(45); } catch (e) { threw = e; }
         const failed = look.w.__webClientFixes.failed;
-        check('offset check: Jellyfin\'s updateOffset failing when run again: its error to the caller, nothing listed', !!threw && threw.message === 'no box' && look.offsets.join() === '30,45' && !failed.length, String(threw) + ' ' + look.offsets.join() + ' ' + failed.join(' | '));
+        check('offset check: Jellyfin\'s updateOffset failing when the fix runs it again: nothing thrown, the failure listed', !threw && look.offsets.join() === '30,45' && failed.join() === 'could not hook the subtitle offset: no box', String(threw) + ' ' + look.offsets.join() + ' ' + failed.join(' | '));
     });
 
     // ================================================================ dashboard-pages (#8190)
@@ -6513,13 +6537,18 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('home-rows', async check => {
         // The fix failing on a row restored before the cache was found (here the row refusing to be marked stale): the
-        // row as Jellyfin has it, nothing thrown, the failure listed, the rest of the fix hooked all the same.
+        // row as Jellyfin has it, nothing thrown, the failure listed, the next restored row (Next Up) marked all the
+        // same, the rest of the fix hooked.
+        const NEXT_UP = ['User', 'u1', 'NextUp', { limit: 24 }];
         const h = await homeRows(['home-rows'], {
             saved: watchingE1(), restoreFirst: true, renderLater: true,
-            restored: client => { client.getQueryCache().find({ queryKey: RESUME }).invalidate = () => { throw new Error('no invalidate'); }; }
+            restored: client => {
+                restoreQueries(client, [{ queryKey: NEXT_UP, state: { data: { Items: [] }, dataUpdatedAt: 980000, status: 'success', isInvalidated: false } }]);
+                client.getQueryCache().find({ queryKey: RESUME }).invalidate = () => { throw new Error('no invalidate'); };
+            }
         });
-        const failed = h.w.__webClientFixes.failed;
-        check('home-rows: the fix failing on a row restored before the cache was found: the row as Jellyfin has it, the failure listed, the rest hooked', h.w.__webClientFixes.found.queryClient === true && !h.resumeQuery().state.isInvalidated && h.client.invalidateQueries !== h.original.invalidateQueries && failed.includes('could not hook the home rows: no invalidate'), h.resumeQuery().state.isInvalidated + ' ' + failed.join(' | '));
+        const failed = h.w.__webClientFixes.failed, nextUp = h.client.getQueryCache().find({ queryKey: NEXT_UP });
+        check('home-rows: the fix failing on a row restored before the cache was found: the row as Jellyfin has it, the failure listed, the next row marked, the rest hooked', h.w.__webClientFixes.found.queryClient === true && !h.resumeQuery().state.isInvalidated && nextUp.state.isInvalidated && h.client.invalidateQueries !== h.original.invalidateQueries && failed.includes('could not hook the home rows: no invalidate'), h.resumeQuery().state.isInvalidated + ' ' + nextUp.state.isInvalidated + ' ' + failed.join(' | '));
     });
     test('home-rows', async check => {
         const h = await homeRows([]);
@@ -9328,6 +9357,19 @@ async function speedChanges(fixes, opts = {}) {
         try { await sw.plugin.intercept(options); } catch (e) { threw = e; }
         const failed = sw.w.__webClientFixes.failed;
         check('still-watching: the fix failing as it copies the options: the plugin hears it as Jellyfin sends it and asks, nothing thrown, the failure listed', !threw && sw.heard.slice(-1)[0] === 'e9' && sw.asked.join() === 'e9' && failed.includes('could not hook Still Watching: no copy'), threw + ' ' + sw.heard.join() + ' ' + failed.join(' | '));
+    });
+    test('still-watching', async check => {
+        // The fix failing as it words what it did (here the plugin's count unreadable to it), the copy not yet handed
+        // over: the plugin hears the play as Jellyfin sends it and asks, nothing counted, the failure listed.
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        const items = sw.plugin.playedItems;
+        let reads = 0; // the fix's read first, then the plugin's own
+        Object.defineProperty(sw.plugin, 'playedItems', { get: () => { if (!reads++) { throw new Error('no count'); } return items; }, configurable: true });
+        let threw = null;
+        try { await sw.plugin.intercept({ isFirstItem: false, item: { Id: 'e9', Type: 'Episode', MediaType: 'Video' } }); } catch (e) { threw = e; }
+        const failed = sw.w.__webClientFixes.failed;
+        check('still-watching: the fix failing as it words the count: the play as Jellyfin sends it, asked, nothing counted, the failure listed', !threw && sw.asked.join() === 'e9' && sw.count() === 0 && failed.includes('could not hook Still Watching: no count'), threw + ' ' + sw.asked.join() + ' ' + sw.count() + ' ' + failed.join(' | '));
     });
     test('still-watching', async check => {
         // The fix failing as it looks for the episode playbackManager plays by itself (here a stop's next item
