@@ -568,6 +568,27 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
     });
     test('reports', async check => {
+        // The page hidden (another app, the screen off, a tab closing) while steps wait for their minute: sent then.
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        await t.step('a');
+        await t.step('b');
+        const waited = t.applied().join() === '1' && t.held.length === 1;
+        const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
+        hide(true);
+        await wait(50);
+        check('report: the page hidden while a step waits for its minute: sent then', waited && t.applied().join() === '1,1', t.applied().join());
+        await t.step('c'); // still hidden: audio playing in the background, say
+        check('report: ...a step while hidden waits for its minute again', t.applied().join() === '1,1' && t.held.length === 2, t.applied().join() + ' ' + t.held.length);
+        hide(false);
+        await wait(50);
+        const shown = t.applied().join() === '1,1';
+        hide(true);
+        await wait(50);
+        check('report: ...and goes when the page is next hidden, not when it comes back', shown && t.applied().join() === '1,1,1', t.applied().join());
+    });
+    test('reports', async check => {
         // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited
         // goes a minute later, not straight after it.
         const t = failingServer(['stale-player']);

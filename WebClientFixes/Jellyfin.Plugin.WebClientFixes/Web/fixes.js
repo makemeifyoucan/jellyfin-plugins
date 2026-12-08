@@ -17,7 +17,8 @@
  * can't stop the others. playing-favorite and app-script-cache have no section:
  * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
- * When a fix steps in it says so in the console and, at most once a minute (every fix in one report), to the server.
+ * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
+ * report), to the server.
  * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
  * checking on a device (in its developer tools); startMs is how long the script took to start, in ms.
  */
@@ -139,8 +140,9 @@
         report();
     }
 
-    // One report on its way: what steps in meanwhile, or counts the server didn't take, go in the next.
-    function report() {
+    // One report on its way: what steps in meanwhile, or counts the server didn't take, go in the next. now: without
+    // waiting for the minute.
+    function report(now) {
         if (sending || reportTimer) {
             return; // the report on its way, or the one waiting for its minute, takes this too
         }
@@ -150,7 +152,7 @@
         }
         // From the last report's answer (one held until sign-in counts from then), never more than the minute (a clock
         // set back).
-        var wait = lastReport ? Math.min(lastReport + REPORT_EVERY - Date.now(), REPORT_EVERY) : 0;
+        var wait = lastReport && !now ? Math.min(lastReport + REPORT_EVERY - Date.now(), REPORT_EVERY) : 0;
         if (wait > 0) {
             reportTimer = setTimeout(function () {
                 reportTimer = null;
@@ -175,6 +177,17 @@
             }
             report();
         });
+    }
+
+    // What waits for its minute goes as the page is hidden (another app, the screen off, a tab closing): the last chance
+    // to send it, where Android may stop the app or the tab takes the timer with it. Steps while hidden (audio playing in
+    // the background) wait for their minute again. Heard from the start.
+    function reportOnHide() {
+        if (document.hidden && reportTimer) {
+            clearTimeout(reportTimer);
+            reportTimer = null;
+            report(true);
+        }
     }
 
     // What a check saw: "clean" (Jellyfin handled it by itself, sent while checking, at most once an hour: the server
@@ -7359,6 +7372,7 @@
         }
     });
     callEach(AFTER_START, []);
+    document.addEventListener('visibilitychange', reportOnHide);
     if (startedAt !== null) {
         W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;
     }
