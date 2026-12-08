@@ -1,4 +1,5 @@
-// tools/check-organization.js, on small made-up scripts and plugin folders. Needs acorn (as the tool does).
+// tools/check-organization.js, on small made-up scripts and plugin folders. Needs acorn, from package.json, as the
+// tool does.
 // Run: node tools/tests/check-organization.test.js
 'use strict';
 const fs = require('fs');
@@ -7,8 +8,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const tool = path.join(__dirname, '..', 'check-organization.js');
-const { check: findAll, loadAcorn } = require(tool);
-const acorn = loadAcorn();
+const { check: findAll } = require(tool);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'organization-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
 
@@ -37,7 +37,7 @@ function script(map, ...parts) {
 // A function of exactly n lines, its first line given.
 const fn = (first, n, last = '}') => [first, ...Array.from({ length: n - 2 }, (_, i) => `    x += ${i};`), last].join('\n');
 
-const findings = src => findAll(acorn, src);
+const findings = src => findAll(src);
 const maps = src => findings(src).filter(f => f.kind === 'map').map(f => f.text);
 const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => `${f.key} ${f.length}`);
 

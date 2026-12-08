@@ -32,18 +32,20 @@ const FUNCTION_LINES = 80;
 const TOP = '(top)';
 
 function loadAcorn() {
-    for (const where of ['acorn', '/opt/node-tools/node_modules/acorn']) {
-        try { return require(where); } catch (e) { /* try the next place */ }
+    try {
+        return require('acorn');
+    } catch (e) {
+        console.error('check-organization.js needs acorn (package.json): run npm ci in the repository root, or '
+            + './build.sh, which does');
+        process.exit(2);
     }
-    console.error('check-organization.js needs acorn: run `npm install --no-save acorn` in the repository root '
-        + '(package.json stays as it is)');
-    process.exit(2);
 }
+const acorn = loadAcorn();
 
 // ---------------------------------------------------------------- reading a script
 
 // The program and its comments: a script first, a module when it doesn't parse as one.
-function parse(acorn, src) {
+function parse(src) {
     let error;
     for (const sourceType of ['script', 'module']) {
         const comments = [];
@@ -234,8 +236,8 @@ function checkFunctions(ast, src, heads) {
 }
 
 // Everything the rules find in one script: {kind: 'map' | 'stretches' | 'functions', key, length, line, text}.
-function check(acorn, src) {
-    const { ast, comments } = parse(acorn, src);
+function check(src) {
+    const { ast, comments } = parse(src);
     const lines = lineCount(src);
     const heads = headers(src, comments, lines);
     const findings = [];
@@ -354,7 +356,6 @@ function main(args) {
         console.error(`no plugin folder ${folder} (one with a build.yaml)`);
         return 2;
     }
-    const acorn = loadAcorn();
     const listName = path.posix.join(folder, 'tests', 'organization.json');
     let list;
     const results = new Map();
@@ -363,7 +364,7 @@ function main(args) {
         for (const script of scripts(folder)) {
             const file = path.posix.join(folder, script);
             try {
-                results.set(script, check(acorn, fs.readFileSync(file, 'utf8')));
+                results.set(script, check(fs.readFileSync(file, 'utf8')));
             } catch (e) {
                 throw new Error(`can't parse ${file}: ${e.message}`);
             }
@@ -395,4 +396,4 @@ function main(args) {
 if (require.main === module) {
     process.exit(main(process.argv.slice(2)));
 }
-module.exports = { check, loadAcorn };
+module.exports = { check };
