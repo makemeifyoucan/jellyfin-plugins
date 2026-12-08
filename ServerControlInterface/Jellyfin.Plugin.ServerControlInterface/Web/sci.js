@@ -184,7 +184,8 @@
         } catch (e) { /* private mode: not kept */ }
     }
 
-    // jellyfin-web's admin routes (apps/dashboard/routes/routes.tsx), not such a word in another page's name or query.
+    // jellyfin-web's admin routes (src/apps/dashboard/routes/routes.tsx:12), not such a word in another page's name or
+    // query.
     function onAdminPage() {
         return /^#!?\/(dashboard|configurationpage)\b/i.test(location.hash);
     }
@@ -1703,8 +1704,9 @@
         });
     }
 
-    // Again on each page and sign-in: jellyfin-web's router (createHashRouter, RootAppRouter.tsx) moves with pushState,
-    // which fires neither hashchange nor popstate, but each page sends requests. Once a move: going back fires both.
+    // Again on each page and sign-in: jellyfin-web's router (createHashRouter, src/RootAppRouter.tsx:22) moves with
+    // pushState, which fires neither hashchange nor popstate, but each page sends requests. Once a move: going back
+    // fires both.
     function moved() {
         if (location.href !== seenHref || token() !== seenToken) {
             prepare();

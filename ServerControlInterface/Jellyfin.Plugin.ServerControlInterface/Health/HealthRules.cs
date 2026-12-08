@@ -193,9 +193,9 @@ public static partial class HealthRules
     /// <summary>
     /// Of the log folder's files, the ones that cover the last 24 hours, newest first: for each day, the newest part of
     /// its log and the one before it. A day's log is log_yyyyMMdd.log, and once that is full Jellyfin's logging goes on in
-    /// log_yyyyMMdd_001.log, _002 and so on (logging.default.json: rollOnFileSizeLimit, at 100 MB), so the newest part
-    /// holds the day's latest entries; right after a roll it holds almost none, and the part before holds the errors
-    /// written just before.
+    /// log_yyyyMMdd_001.log, _002 and so on (rollOnFileSizeLimit at 100 MB, Jellyfin.Server/Resources/Configuration/
+    /// logging.json:30), so the newest part holds the day's latest entries; right after a roll it holds almost none,
+    /// and the part before holds the errors written just before.
     /// </summary>
     public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc)
     {

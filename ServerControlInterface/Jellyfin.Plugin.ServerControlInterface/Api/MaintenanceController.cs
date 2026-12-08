@@ -63,8 +63,8 @@ public sealed class MaintenanceController : ControllerBase
         return await _maintenance.TurnOffAsync(AskedBy() ?? "an administrator", await UserIdAsync().ConfigureAwait(false)).ConfigureAwait(false);
     }
 
-    // The name of who asked, or null for an API key: Jellyfin names its requests "" (Jellyfin.Api's
-    // CustomAuthenticationHandler: User?.Username ?? string.Empty).
+    // The name of who asked, or null for an API key: Jellyfin names its requests ""
+    // (Jellyfin.Api/Auth/CustomAuthenticationHandler.cs:62, User?.Username ?? string.Empty).
     private string? AskedBy() => User.Identity?.Name is { Length: > 0 } name ? name : null;
 
     private async Task<Guid> UserIdAsync()
