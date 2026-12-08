@@ -1279,6 +1279,74 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... nor is it there at all while the page is hidden, with a DogEar player or none (jellyfin-web
+    // never made it); it comes back once the page shows
+    for (const noPlayer of [false, true]) {
+        const live = new Set(); // the 1 s timers running (eachSecond's is the page's only one)
+        const { w, doc } = await setup('#/home', { __noPlayer: noPlayer, __before: d => {
+            const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
+            win.setInterval = (fn, ms, ...args) => {
+                const id = setI(fn, ms, ...args);
+                if (ms === 1000) {
+                    live.add(id);
+                }
+                return id;
+            };
+            win.clearInterval = id => { live.delete(id); return clearI(id); };
+        } });
+        const shown = live.size;
+        setHidden(doc, true);
+        const hidden = live.size;
+        setHidden(doc, false);
+        check('no 1 s timer while the page is hidden, one again once it shows' + (noPlayer ? ' (no DogEar player)' : ''), shown === 1 && hidden === 0 && live.size === 1,
+            { shown, hidden, again: live.size });
+        w.close();
+    }
+
+    // ---------------- ... back from the browser's cache with no visibilitychange (pageshow alone says the page shows):
+    // the timer runs again
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        setHidden(doc, true);
+        Object.defineProperty(doc, 'hidden', { get: () => false, configurable: true });
+        Object.defineProperty(doc, 'visibilityState', { get: () => 'visible', configurable: true });
+        let favorites = 0; // watchFavorites' lookup, which only the timer and a DOM change ask for
+        const qsa = doc.querySelectorAll;
+        doc.querySelectorAll = function (sel) {
+            if (/favoritesTab/.test(sel)) {
+                favorites++;
+            }
+            return qsa.apply(this, arguments);
+        };
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        await waitFor(() => favorites > 0, 1500);
+        check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites > 0, favorites);
+        w.close();
+    }
+
+    // ---------------- ... another user signing in on a hidden page without a reload (Jellyfin's sign-in, a session
+    // restored once the server answers): their settings are asked for at once
+    {
+        let user = 'user1', asks = 0; // user2's asks for the settings
+        const { w, doc, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        setHidden(doc, true);
+        user = 'user2';
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await wait(100);
+        check('hidden page, another user signs in: their settings asked for at once', asks === 1, asks);
+        w.close();
+    }
+
     // ---------------- a shown page, the book stopped: nothing looks at the player until something happens (no check
     // every 10 s)
     {

@@ -370,6 +370,7 @@
         hub.log = diag;
         hub.ready = function (player) {
             hookPlayer();
+            hookSignIn();
             watchQueue(player);
             tickSoon();
         };
@@ -6569,7 +6570,8 @@
     // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
     // may show, not the cached books, the rows, nor where their items lead.
     function forgetUser() {
-        configRetry = { at: 0, ms: 1000 };
+        clearTimeout(configRetry.timer);
+        configRetry = { at: 0, ms: 1000, timer: null };
         sleepPrefs = { loaded: false, timer: null, bedtime: null };
         resolveCache = {};
         resolvePending = {};
@@ -6590,14 +6592,24 @@
         });
     }
 
-    // After a failed load of the settings a hidden page waits before asking again: 1 s, then 2, 4 ... up to a minute. A
-    // shown page asks again each time (each second, each page), and as soon as a hidden page shows.
-    var configRetry = { at: 0, ms: 1000 };
-    document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) {
-            start();
+    // After a failed load of the settings a hidden page waits before asking again, on a timer of its own: 1 s, then 2,
+    // 4 ... up to a minute. A shown page asks again each time (each second, each page), and as soon as a hidden page
+    // shows.
+    var configRetry = { at: 0, ms: 1000, timer: null };
+
+    // Jellyfin's sign-in without a reload (a sign-in, a session restored once the server answers, another user or
+    // server): this user's settings are asked for at once, a hidden page too. jellyfin-web sends it from its own promise
+    // of the sign-in, which an error here would break (connectionManager.js, onLocalUserSignIn 202-212).
+    function hookSignIn() {
+        var sc = jellyfin('ServerConnections'), events = jellyfin('events');
+        if (!sc || !events || sc.__abpSignIn) {
+            return;
         }
-    });
+        sc.__abpSignIn = true;
+        events.on(sc, 'localusersignedin', function () {
+            safely('sign-in', start);
+        });
+    }
 
     function start() {
         var c = client();
@@ -6642,6 +6654,7 @@
                 return;
             }
             configLoading = false;
+            clearTimeout(configRetry.timer);
             configRetry.ms = 1000; // a later failure waits 1 s again
             cfg = conf;
             // What waited for the settings, first, so that nothing failing below keeps it waiting: a look at the player
@@ -6675,12 +6688,20 @@
             }
             configLoading = false;
             userId = null; // retry later (plugin disabled or not logged in yet)
-            if (!document.hidden) {
-                configRetry = { at: 0, ms: 1000 }; // asked again each time: a hidden page's first wait is 1 s
-                return;
+            var retryIn = 1000;
+            if (document.hidden) {
+                retryIn = configRetry.ms;
+                configRetry.at = Date.now() + retryIn;
+                configRetry.ms = Math.min(retryIn * 2, 60000);
+            } else {
+                configRetry.at = 0; // asked again each time: should the page hide, its first wait is 1 s
+                configRetry.ms = 1000;
             }
-            configRetry.at = Date.now() + configRetry.ms;
-            configRetry.ms = Math.min(configRetry.ms * 2, 60000);
+            clearTimeout(configRetry.timer);
+            configRetry.timer = setTimeout(function () {
+                configRetry.at = 0; // its wait is over, whatever the clock says
+                start();
+            }, retryIn);
         });
         return true;
     }
@@ -6783,18 +6804,44 @@
         });
         mo.observe(document.body, { childList: true, subtree: true });
 
-        setInterval(eachSecond, 1000);
+        document.addEventListener('visibilitychange', onShown);
+        window.addEventListener('pageshow', function (e) {
+            if (e.persisted) {
+                onShown(); // back from the browser's cache, should no visibilitychange come
+            }
+        });
+        if (!document.hidden) {
+            secondTimer = setInterval(eachSecond, 1000);
+        }
     }
 
-    // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book that the
-    // player's own events and watchRemote's own timer don't: this user's settings, until it has them (the hooks on
-    // playbackManager and a look at the player follow them; Jellyfin's choice of device reaches watchRemote by its
-    // playerchange). Its own page waits until it shows.
-    function eachSecond() {
-        var hidden = document.hidden;
-        if (hidden && cfg && userId) {
+    // The 1 s timer runs only while the page shows (root CLAUDE.md, "Scripts every device loads"). As the page shows
+    // again, what it and the page's checks would have done while hidden is done at once: the settings asked for, the
+    // hooks, a look at the player, the device controlled from here, the page's buttons and rows.
+    var secondTimer = null;
+    function onShown() {
+        if (document.hidden) {
+            clearInterval(secondTimer);
+            secondTimer = null;
             return;
         }
+        if (secondTimer) {
+            return;
+        }
+        secondTimer = setInterval(eachSecond, 1000);
+        eachSecond();
+        if (cfg) {
+            tickSoon();
+            if (remote) {
+                watchRemote();
+            }
+        }
+    }
+
+    // The 1 s timer, on a shown page only (onShown). A hidden page (a locked phone, a tab in the background) is kept by
+    // the player's own events, watchRemote's own timer, the settings' retry and Jellyfin's sign-in (hookSignIn), and
+    // Jellyfin's choice of device reaching watchRemote by its playerchange.
+    function eachSecond() {
         if (!start()) {
             return;
         }
@@ -6804,9 +6851,6 @@
             // from here, watchRemote's own timer follows it.
             if (!remote) {
                 watchRemote();
-            }
-            if (hidden) {
-                return;
             }
             watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
             detailButtons();
