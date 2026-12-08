@@ -199,31 +199,27 @@
                 return [codec(c), resolution(w, h), extra].filter(Boolean).join(' ');
             }
 
+            // "Video kept (H.264 1080p)", "Audio AC3 5.1 → AAC", or null when nothing is known of that part.
+            function part(name, kept, was, to) {
+                return kept ? name + ' kept' + (was ? ' (' + esc(was) + ')' : '') :
+                    to || was ? name + ' ' + (was ? esc(was) + ' → ' : '') + esc(to || 'converted') : null;
+            }
+
             function delivery(p, remote) {
                 switch (p.How) {
                     case 'DirectPlay': return '<p>Direct play</p><p class="secondaryText">The device plays the file as it is.</p>';
                     case 'DirectStream': return '<p>Direct stream</p><p class="secondaryText">Sent as it is, nothing converted.</p>';
                     case 'Remux': return '<p>Repackaged</p><p class="secondaryText">The same video and audio in a file type the device takes: light work.</p>';
                 }
-                var parts = [];
-                var fromVideo = from(p.FromVideoCodec, p.FromWidth, p.FromHeight, p.FromHdr);
-                var toVideo = from(p.ToVideoCodec, p.ToWidth, p.ToHeight);
-                if (p.VideoDirect) {
-                    parts.push('Video kept' + (fromVideo ? ' (' + esc(fromVideo) + ')' : ''));
-                } else if (toVideo || fromVideo) {
-                    parts.push('Video ' + (fromVideo ? esc(fromVideo) + ' → ' : '') + esc(toVideo || 'converted'));
-                }
-                var fromAudio = [codec(p.FromAudioCodec), channels(p.FromAudioChannels)].filter(Boolean).join(' ');
-                if (p.AudioDirect) {
-                    parts.push('Audio kept' + (fromAudio ? ' (' + esc(fromAudio) + ')' : ''));
-                } else if (p.ToAudioCodec || fromAudio) {
-                    parts.push('Audio ' + (fromAudio ? esc(fromAudio) + ' → ' : '') + esc(codec(p.ToAudioCodec) || 'converted'));
-                }
+                var parts = [
+                    part('Video', p.VideoDirect, from(p.FromVideoCodec, p.FromWidth, p.FromHeight, p.FromHdr), from(p.ToVideoCodec, p.ToWidth, p.ToHeight)),
+                    part('Audio', p.AudioDirect, from(p.FromAudioCodec, 0, 0, channels(p.FromAudioChannels)), codec(p.ToAudioCodec))
+                ].filter(Boolean);
                 // Only the audio converted (the video copied, or none) is light work: no warning dot, and no hardware, which
                 // converts only video.
                 var audioOnly = p.How === 'AudioTranscode';
                 var hw = p.Hardware ? HARDWARE[String(p.Hardware).toLowerCase()] || p.Hardware : null;
-                var detail = [mbps(p.Bitrate), !audioOnly && p.VideoDirect === false && hw ? 'by ' + hw : null].filter(Boolean).join(', ');
+                var detail = [mbps(p.Bitrate), !audioOnly && hw ? 'by ' + hw : null].filter(Boolean).join(', ');
                 var reasons = list(p.Reasons);
                 var hint = tip(reasons, remote);
                 return (audioOnly ? '<p>Converting the audio</p>' : '<p><span class="sciDot"></span>Converting</p>') +
