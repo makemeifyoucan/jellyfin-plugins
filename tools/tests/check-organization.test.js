@@ -125,6 +125,11 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
     check('maps: a header after code on its line isn\'t one', maps(src).length === 0, maps(src));
     const three = script('one', '// ======== one', 260, '// === two', 260);
     check('maps: a rule of three marks isn\'t a header', maps(three).length === 0, maps(three));
+    const tight = script('one', '// ======== one', 260, '//======== two', 260);
+    check('maps: nor one without the space after "//"', maps(tight).length === 0, maps(tight));
+    const colon = script('one', '// ======== one', 260, '// ======== : stuff', 260);
+    check('maps: a title that starts with ": " is named by all of it, not by nothing',
+        maps(colon).join() === 'map: ": stuff" isn\'t named in the map after "one"', maps(colon));
 }
 
 // ---------------------------------------------------------------- stretches
@@ -175,6 +180,11 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
     const callback = 'function boot() {\n' + fn('    setTimeout(function () {', 81, '    }, 0);') + '\n}';
     check('functions: a callback by its call and the function it is in',
         keys(callback, 'functions').includes('setTimeout(…) callback in boot 81'), keys(callback, 'functions'));
+    const listeners = 'function boot() {\n' + fn('    el.addEventListener(\'click\', function () {', 81, '    });') + '\n'
+        + fn('    el.addEventListener(\'keyup\', () => {', 81, '    });') + '\n}';
+    check('functions: ... with a string first argument, so two of one call have names of their own',
+        keys(listeners, 'functions').includes('el.addEventListener(\'click\', …) callback in boot 81')
+        && keys(listeners, 'functions').includes('el.addEventListener(\'keyup\', …) callback in boot 81'), keys(listeners, 'functions'));
     const inner = 'function outer() {\n' + fn('(function () {', 81, '})();') + '\n}';
     check('functions: a closure called inside a function is a function',
         keys(inner, 'functions').includes('anonymous function in outer 81'), keys(inner, 'functions'));
@@ -184,6 +194,14 @@ const keys = (src, kind) => findings(src).filter(f => f.kind === kind).map(f => 
         const src = fn(first, 200, last);
         check(`functions: the closure a script runs in (${first} … ${last})`, findings(src).length === 0, findings(src));
     }
+    const member = fn('(function () {', 200, '}).bind(this);');
+    check('functions: a closure handed to another method than call or apply isn\'t the one the script runs in',
+        keys(member, 'functions').join() === 'anonymous function 200', keys(member, 'functions'));
+    const second = '(function () {\n    x();\n})();\n' + fn('(function () {', 200, '})();');
+    check('functions: a second closure at the top isn\'t the one the script runs in',
+        keys(second, 'functions').join() === 'anonymous function 200', keys(second, 'functions'));
+    const strict = '\'use strict\';\n' + fn('(function () {', 200, '})();');
+    check('functions: ... a directive before it is no statement', findings(strict).length === 0, findings(strict));
     const held = fn('function Player() {', 120).replace('    x += 5;', '    // ---- a section');
     check('functions: a function that holds headers', findings(held).length === 0, findings(held));
     const around = fn('function boot() {', 150).replace('    x += 5;', '    var a = (function () {\n        // ---- a section\n    })();');
@@ -266,13 +284,18 @@ const LONG = fn('function f() {', 90);
     check('list: a ceiling that isn\'t a number of lines', r.status === 2 && r.out.includes('length in lines'), r.out);
     r = run({ [A]: 'function (' });
     check('list: a script that doesn\'t parse: can\'t check, and says which', r.status === 2 && r.out.includes(`can't parse ${r.name}/${A}`), r.out);
+    r = run({ [A]: 'export const a = 1;\nfunction f() {\n    x = ;\n}\n' });
+    check('list: a module with a mistake: its mistake, not a script\'s complaint about export',
+        r.status === 2 && r.out.includes('(3:') && !r.out.includes('sourceType'), r.out);
     const none = spawnSync(process.execPath, [tool, 'nowhere'], { cwd: scratch, encoding: 'utf8' });
     check('list: not a plugin folder', none.status === 2 && none.stderr.includes('no plugin folder'), none.stderr);
     // A copy of the tool where no node_modules is above it: acorn can't be found.
     const alone = path.join(scratch, 'alone', 'tools', 'check-organization.js');
     fs.mkdirSync(path.dirname(alone), { recursive: true });
     fs.copyFileSync(tool, alone);
-    const bare = spawnSync(process.execPath, [alone, 'nowhere'], { cwd: scratch, encoding: 'utf8' });
+    // Nor through NODE_PATH or the home folder's ~/.node_modules, wherever this runs.
+    const bare = spawnSync(process.execPath, [alone, 'nowhere'],
+        { cwd: scratch, encoding: 'utf8', env: { ...process.env, NODE_PATH: '', HOME: scratch } });
     check('acorn missing: can\'t check, says to run npm ci, and that an offline build (--refdir) doesn\'t',
         bare.status === 2 && bare.stderr.includes('npm ci') && bare.stderr.includes('--refdir'), bare.stderr);
 }

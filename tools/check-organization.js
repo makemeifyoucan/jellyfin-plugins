@@ -6,14 +6,17 @@
 //   "=" above "-", and a longer rule above a shorter one (DogEar: "// ====" parts, long "// ----" sections, short
 //   "// ---- " sub-sections). A header belongs to the nearest header of a higher rank before it, and its section runs
 //   to the next header of its own rank or higher (or the end of the script). Its name is its title up to the first
-//   ": " or " (".
+//   ": " or " (" (the whole title when that leaves nothing).
 // - Map: a script over 500 lines opens with one (a /* */ comment before any code). It names every top-level header and
 //   every header in a section of over 300 lines, as whole words, in the headers' order: each after the name before
 //   it. Headers of the same rank and name in a row, with only lower ones between them, share one mention (Web Client
-//   Fixes' "fix: <id>" sections, one per fix: its server tests hold them to the catalogue's order).
+//   Fixes' "fix: <id>" sections, one per fix: its server tests hold them to the catalogue's order), so what follows
+//   their name isn't checked. A name is found as words anywhere after the one before it, so the map's other prose
+//   can stand in for a name its list leaves out: a map keeps its list together, before any other prose that names
+//   the same things.
 // - Stretches: in a script over 500 lines, no more than 300 lines without a header, from the top to the end.
 // - Functions: none over 80 lines, other than one that holds headers of its own (a closure of sections; a header is
-//   the innermost function's around it) or the closure a script runs in.
+//   the innermost function's around it) or the closure a script runs in (the script's one statement).
 //
 // <Folder>/tests/organization.json lists the long stretches and functions the plugin still carries, each with its
 // length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}.
@@ -44,7 +47,9 @@ const acorn = loadAcorn();
 
 // ---------------------------------------------------------------- reading a script
 
-// The program and its comments: a script first, a module when it doesn't parse as one.
+// The program and its comments: a script first, a module when it doesn't parse as one. When neither parses, acorn's
+// SyntaxError from the one that read further: a module's real mistake, not a script's complaint about its first
+// import, and a script's, not a module's about a rule only strict code has.
 function parse(src) {
     let error;
     for (const sourceType of ['script', 'module']) {
@@ -53,7 +58,7 @@ function parse(src) {
             const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType, locations: true, onComment: comments });
             return { ast, comments };
         } catch (e) {
-            error = error || e;
+            error = error && error.pos >= e.pos ? error : e;
         }
     }
     throw error;
@@ -69,13 +74,13 @@ function lineCount(src) {
 function headers(src, comments, lines) {
     const found = [];
     for (const c of comments) {
-        const m = c.type === 'Line' && /^ ?(={4,}|-{4,}) +(\S.*?)\s*$/.exec(c.value);
+        const m = c.type === 'Line' && /^ (={4,}|-{4,}) +(\S.*?)\s*$/.exec(c.value);
         if (!m || src.slice(src.lastIndexOf('\n', c.start - 1) + 1, c.start).trim()) {
             continue; // not a rule and a title, or after code on its line
         }
         const rank = (m[1][0] === '=' ? 1e6 : 0) + m[1].length;
         const title = m[2].replace(/\s+/g, ' ');
-        found.push({ line: c.loc.start.line, rank, title, name: title.split(/: | \(/)[0] });
+        found.push({ line: c.loc.start.line, rank, title, name: title.split(/: | \(/)[0] || title });
     }
     found.forEach((h, i) => {
         const next = found.slice(i + 1).find(o => o.rank >= h.rank);
@@ -152,7 +157,11 @@ function functionName(node, ancestors, text, names) {
         return name;
     }
     if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.callee !== node) {
-        return `${text(parent.callee)}(…) callback${owner()}`;
+        // A string first argument tells callbacks of one call apart: addEventListener('click', …) and ('keyup', …).
+        const first = parent.arguments[0];
+        const named = first !== node && first.type === 'Literal' && typeof first.value === 'string';
+        const what = named ? `${text(first)}, …` : '…';
+        return `${text(parent.callee)}(${what}) callback${owner()}`;
     }
     return `anonymous function${owner()}`;
 }
@@ -180,12 +189,14 @@ function valueName(node, ancestors, text) {
     return null;
 }
 
-// The closure a script runs in: (function () { … })(), also with .call(this) or a leading "!". The ancestors run from
-// the Program down, and none of these nodes is ever the root.
+// The closure a script runs in: its one statement (directives aside) calls it, as (function () { … })(), with
+// .call(this) or .apply, or after a "!". The ancestors run from the Program down, and none of these nodes is the root.
 function isScriptClosure(node, ancestors) {
     let i = ancestors.length - 1;
     let child = node;
-    if (ancestors[i].type === 'MemberExpression' && ancestors[i].object === node) {
+    const member = ancestors[i];
+    if (member.type === 'MemberExpression' && member.object === node && !member.computed
+        && (member.property.name === 'call' || member.property.name === 'apply')) {
         child = ancestors[i--];
     }
     if (ancestors[i].type !== 'CallExpression' || ancestors[i].callee !== child) {
@@ -194,7 +205,7 @@ function isScriptClosure(node, ancestors) {
     if (ancestors[--i].type === 'UnaryExpression') {
         i--;
     }
-    return i === 1 && ancestors[1].type === 'ExpressionStatement';
+    return i === 1 && ancestors[1].type === 'ExpressionStatement' && ancestors[0].body.filter(s => !s.directive).length === 1;
 }
 
 function checkFunctions(ast, src, heads) {
@@ -274,12 +285,17 @@ function scripts(folder) {
     return found.sort();
 }
 
+// What stops a check with exit 2: a list that isn't right, a script that doesn't parse.
+function cantCheck(message) {
+    return Object.assign(new Error(message), { cantCheck: true });
+}
+
 // The list, checked for its shape; null when the plugin has none yet.
 function loadList(file) {
     if (!fs.existsSync(file)) {
         return null;
     }
-    const bad = what => { throw new Error(`${file}: ${what}`); };
+    const bad = what => { throw cantCheck(`${file}: ${what}`); };
     const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
     let list;
     try {
@@ -371,10 +387,14 @@ function main(args) {
             try {
                 results.set(script, check(fs.readFileSync(file, 'utf8')));
             } catch (e) {
-                throw new Error(`can't parse ${file}: ${e.message}`);
+                // acorn's, from parse(); anything else is this tool's own failure, and stops it with its stack.
+                throw e instanceof SyntaxError ? cantCheck(`can't parse ${file}: ${e.message}`) : e;
             }
         }
     } catch (e) {
+        if (!e.cantCheck) {
+            throw e;
+        }
         console.error(e.message);
         return 2;
     }

@@ -153,7 +153,9 @@ README): read those.
 - Headers are comment lines of their own: `// `, four or more `=` or `-`, then a title. They rank by their rule: `=`
   above `-`, and a longer rule above a shorter one. A header's name, the one the map gives it, is its title up to the
   first `: ` or ` (`. The map names, in their order, every top-level header and every header in a section of over 300
-  lines; headers of one name in a row share one mention (Web Client Fixes' `fix: <id>`, one section per fix).
+  lines; headers of one name in a row share one mention (Web Client Fixes' `fix: <id>`, one section per fix), so what
+  follows the name isn't checked. A map keeps that list together, ahead of any other prose that uses the same words:
+  the check finds a name as words anywhere after the one before it, so later prose can stand in for a name left out.
 - A function over 80 lines (other than a closure that holds sections of its own, or the one a script runs in), and a
   test file whose order has drifted from its code's sections, are put right by a simplify the next time that code
   changes: `tools/check-moves.sh` can't prove either. `tools/check-organization.js` (below) keeps new long functions
