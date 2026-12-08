@@ -19,7 +19,8 @@
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
  *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
  *              edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
- *   start-up   routing · sizes, styles and the stop button from the settings · live updates · start-up and boot
+ *   start-up   routing · sizes, styles and the stop button from the settings · live updates ·
+ *              start-up and boot [the user's settings · boot]
  */
 (function () {
     'use strict';
@@ -3717,7 +3718,7 @@
             '<textarea id="' + id + '" name="' + name + '" class="emby-textarea" rows="' + (rows || 4) + '">' + esc(value || '') + '</textarea></div>';
     }
 
-    // ---- Escape and the Android back button close the top one; the space bar types in fields
+    // ---- Escape and the Android back button: close the top one; the space bar types in fields
 
     // Closes the topmost plugin dialog or page (Escape, the Android back button). Returns true when something was closed.
     function closeTop() {
@@ -6567,6 +6568,8 @@
 
     // ------------------------------------------------------------------ start-up and boot
 
+    // ---- the user's settings: asked for at start and at sign-in, and again after a failure
+
     // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
     // may show, not the cached books, the rows, nor where their items lead.
     function forgetUser() {
@@ -6705,6 +6708,8 @@
         });
         return true;
     }
+
+    // ---- boot: the styles, the hooks, the page watcher and the 1 s timer
 
     // Jellyfin's styles for the components the plugin's screens use (jellyfin-fallback.css), then the plugin's own,
     // at the end of <head>: after Jellyfin's main stylesheet, before its theme and the stylesheets it loads later.
