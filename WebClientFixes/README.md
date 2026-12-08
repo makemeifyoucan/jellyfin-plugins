@@ -578,21 +578,23 @@ server restart, an app's start counts from its next start (the app signs in just
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
     npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
-    node tools/live-start.js                    # with the live server running (README at the repository root)
+    node ../tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
+        --init tools/live-start-init.js         # with the live server running (README at the repository root)
 
 A warning fails the plugin's build, as it does every plugin's (the repository's `Directory.Build.targets`, top README);
 `-p:TreatWarningsAsErrors=false` on a plain `dotnet build` builds past one while you fix it.
 
-Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes
-60 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are
-on and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step
-into it (`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), on the page,
+Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes 60
+KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are on
+and not retired. The browser tests fail when the script wraps a function more than once, however many fixes step into it
+(`Events.trigger`, `fetch`, `XMLHttpRequest`'s `open()`, playbackManager's `play` and `stop`), on the page,
 jellyfin-web's `Events`, playbackManager, the app's `NativeShell` and a video player as it starts (not on objects that
 come later, such as the query cache or the cast and audio players), and list those wraps with the links each call runs
 through (a fix's own step, or one table of the fixes that want it, as for `fetch` and `Events.trigger`), so a new wrap,
 or a fix joining a chain, is seen; a function jellyfin-web calls often (`Storage`'s `getItem` and `setItem`, a media
-element's `play`, the request functions, `Events.trigger`) runs through one link at most. `tools/live-start.js` loads
-the web client in Chromium with the CPU slowed four times, as a phone, as a computer's browser and as the Android app,
-and fails when compiling and running the script takes more than its budget, on first visits or reloads, or when a fix in
-the script isn't on; every fix is on in the pages it loads, whatever the server has saved (the script times its own
-start too: `__webClientFixes.startMs`).
+element's `play`, the request functions, `Events.trigger`) runs through one link at most. The repository's
+`tools/live-start.js` loads the web client in Chromium with the CPU slowed four times to stand in for a phone, as a
+computer's browser and as the Android app, and fails when compiling and running the script takes more than its budget
+(80 ms on first visits, 25 ms on reloads, the medians). `tools/live-start-init.js` sets each page up for it: every fix
+on, whatever the server has saved, and the run fails when a fix in the script isn't on or the script didn't time its own
+start (`__webClientFixes.startMs`); a set-up test keeps its list of fixes equal to `fixes.js`'s.

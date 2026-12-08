@@ -1039,6 +1039,12 @@ async function speedChanges(fixes, opts = {}) {
         const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
         const expected = ['set-up', 'reports'].concat(catalogue.filter(id => groups.includes(id)));
         check('tests: set-up, the reports, then each fix\'s blocks together, in the catalogue\'s order', catalogue.length > 40 && groups.join() === expected.join(), groups.join());
+        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, whose
+        // own list of fixes would otherwise fall behind as fixes are added.
+        const inScript = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
+        const init = fs.readFileSync(path.join(__dirname, '../../tools/live-start-init.js'), 'utf8').match(/var FIXES = \[([\s\S]*?)\];/);
+        const inInit = init ? [...init[1].matchAll(/'([a-z-]+)'/g)].map(m => m[1]) : [];
+        check('start-up check: tools/live-start-init.js turns on every fix in fixes.js, in its order', inScript.length > 40 && inInit.join() === inScript.join(), inInit.join());
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)

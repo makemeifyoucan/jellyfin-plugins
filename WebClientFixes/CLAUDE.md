@@ -46,11 +46,11 @@ then Brotli), to the nearest KB: the server tests print it on every build.
 
 ## The guards
 
-The script's size (the server tests: 60 KB with Brotli), its start-up time (`tools/live-start.js`, in a real Jellyfin)
-and its wraps, each function once and the fixes in each chain counted (the browser tests); README *Build and test* has
-the details. When one fails, make the change cheaper first. Raise a budget, or add a wrap (or a fix in one) to the
-recorded list, only on purpose, and say why in the commit. These are the root `CLAUDE.md`'s *Scripts every device loads*
-budgets for `fixes.js`.
+The script's size (the server tests: 60 KB with Brotli), its start-up time (the shared `tools/live-start.js` with
+`tools/live-start-init.js`, in a real Jellyfin) and its wraps, each function once and the fixes in each chain counted
+(the browser tests); README *Build and test* has the details. When one fails, make the change cheaper first. Raise a
+budget, or add a wrap (or a fix in one) to the recorded list, only on purpose, and say why in the commit. These are the
+root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes.js`.
 
 ## Review levels
 
@@ -61,10 +61,11 @@ path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `au
 
 ## When to do what
 
-- **Every change:** the live check alone is `tools/live-pages.js`, and `WebClientFixes/tools/live-start.js` when
-  `fixes.js` changed.
+- **Every change:** the live check alone is `tools/live-pages.js`, and when `fixes.js` changed the start-up check:
+  `node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android --init
+  WebClientFixes/tools/live-start-init.js`.
 - **Before a release:** README *Releasing*, every step. The final check runs the new fixes' live scripts,
-  `tools/live-pages.js`, `WebClientFixes/tools/live-start.js` and DogEar's `live-player.js` with every plugin
+  `tools/live-pages.js`, the start-up check (with `--together`) and DogEar's `live-player.js` with every plugin
   installed.
 - **Upstream items** (Plugin TODOs of kind `upstream`): once checked against a new Jellyfin release, not again for
   72 hours.
