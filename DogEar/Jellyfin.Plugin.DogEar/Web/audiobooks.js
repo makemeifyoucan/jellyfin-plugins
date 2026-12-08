@@ -229,12 +229,19 @@
     var detailPending = {};
 
     // A book's details, kept for 15 s. Forced: asked for again, and the copy kept is dropped at once, so nothing reads it
-    // while the new one loads.
+    // while the new one loads. A copy older than that is never read again: each call drops those of every book, or each
+    // book opened would stay in memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
+        var now = Date.now();
+        Object.keys(detailCache).forEach(function (id) {
+            if (now - detailCache[id].t >= 15000) {
+                delete detailCache[id];
+            }
+        });
         var c = detailCache[bookId];
         if (force) {
             delete detailCache[bookId];
-        } else if (c && Date.now() - c.t < 15000) {
+        } else if (c) {
             return Promise.resolve(c.detail);
         }
         if (detailPending[bookId]) {
@@ -872,13 +879,6 @@
         return c ? { c: c, into: Math.max(0, Math.min(c.DurationTicks, bookPos() - c.BookStartTicks)) } : null;
     }
 
-    function rate() {
-        if (remoteOn()) {
-            return remote.last.rate || 1;
-        }
-        return audioEl() ? hub.rate() : 1;
-    }
-
     // The player played a file to its end (hub.ended, just before it stops: Jellyfin then goes on to the next file or
     // stops, see hookPlaybackEvents). A file played to its end counts as heard to its end (the chapter ticks, the
     // player's time), and the book's last file ends the book (bookOver), even short of the length Jellyfin measured: a
@@ -947,6 +947,8 @@
         return i === undefined ? -1 : i;
     }
 
+    // ------------------------------------------------------------------ the book's end: credits, up next, Jellyfin's queue
+
     // Within this of a file's end it counts as finished (the server's ResumeCalculator.EndToleranceTicks).
     var END_TOLERANCE_TICKS = 3 * TICKS;
 
@@ -981,8 +983,6 @@
         }
         refreshShelfSoon();
     }
-
-    // ------------------------------------------------------------------ the book's end: credits, up next, Jellyfin's queue
 
     // Where the book ends: where its end credits start while they are skipped (skippedCreditsStart). Otherwise its
     // measured length, or, on its last file played directly, where the element ends that file: a VBR file's real length
@@ -1826,6 +1826,15 @@
 
     var SPEEDS = hub.speeds || [1]; // the player's (Jellyfin's own speed menu offers the same)
 
+    // The speed in effect: the controlled device's, as it last reported, else the player's here while it plays a file;
+    // 1 otherwise.
+    function rate() {
+        if (remoteOn()) {
+            return remote.last.rate || 1;
+        }
+        return audioEl() ? hub.rate() : 1;
+    }
+
     // The book's own speed, else the last one picked for any book; 0 for none.
     function savedSpeed(d) {
         var s = d.Settings || {};
@@ -2157,26 +2166,8 @@
             };
         }
         // Seeking to a time (the lock screen's seekto in a browser, the Android app's notification) seeks in the
-        // chapter while they show the chapter (see "lock screen and notification").
-        var seekMs = pm.seekMs;
-        if (typeof seekMs === 'function') {
-            pm.seekMs = function (ms, player) {
-                var s = controlsShown;
-                if (s && typeof ms === 'number' && controlsChapters() && isHere(player)) {
-                    // The app's notification has the chapter in listening time (see "lock screen and notification").
-                    var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
-                    return seekInChapter(s.c, t);
-                }
-                if (typeof ms === 'number' && nativeSpeed !== 1 && nativeInfo && !nativeOurs && isHere(player)) {
-                    // The app's notification has the file in listening time too (fileAtSpeed).
-                    var args = Array.prototype.slice.call(arguments);
-                    args[0] = Math.round(ms * nativeSpeed);
-                    return seekMs.apply(pm, args);
-                }
-                return seekMs.apply(pm, arguments);
-            };
-            pm.seekMs.__abpChapters = true;
-        }
+        // chapter while they show the chapter.
+        hookControlsSeek(pm);
         // Only while the book's file plays or is paused (here, or on the device controlled from here), or DogEar's own
         // start of another of its files is on its way (planPending: the player holds nothing until it plays). Otherwise,
         // between two items, a nextTrack is jellyfin-web's own, going on through its queue (onPlaybackStopped), to the
@@ -2203,9 +2194,9 @@
     // which jellyfin-web fills through NativeShell.updateMediaSession (mediaSessionSubscriber.ts). Their title is the
     // chapter's and their album the book's, their position and length are the chapter's, and a seek there seeks within
     // the chapter: both reach playbackManager.seekMs (the browser's seekto handler, the notification's seek bar), hooked
-    // in hookPlayer. jellyfin-web writes them only at its playback events (start, pause, a new item), so DogEar writes them
-    // again when the chapter changes, the position jumps, the speed changes or playback pauses (syncMediaControls, after
-    // each look).
+    // by hookControlsSeek (from hookPlayer). jellyfin-web writes them only at its playback events (start, pause, a new
+    // item), so DogEar writes them again when the chapter changes, the position jumps, the speed changes or playback
+    // pauses (syncMediaControls, after each look).
     //
     // A browser takes the chapter's position with the speed (setPositionState) and moves it on itself. Reading the
     // session's metadata gives jellyfin-web, its only reader, its own back, so it writes again only when its item's text
@@ -2230,6 +2221,31 @@
     function controlsChapters() {
         var pm = playbackManager();
         return !!(pm && pm.seekMs && pm.seekMs.__abpChapters) && barChapters() && !remoteOn();
+    }
+
+    // Their seeks, through playbackManager.seekMs (hooked once, from hookPlayer): in the chapter while they show it,
+    // and multiplied back while the notification shows the file at a speed (fileAtSpeed). The mark on the wrapper is
+    // how controlsChapters knows the seeks reach DogEar.
+    function hookControlsSeek(pm) {
+        var seekMs = pm.seekMs;
+        if (typeof seekMs === 'function') {
+            pm.seekMs = function (ms, player) {
+                var s = controlsShown;
+                if (s && typeof ms === 'number' && controlsChapters() && isHere(player)) {
+                    // The app's notification has the chapter in listening time (see above).
+                    var t = Math.round(ms * (TICKS / 1000) * (nativeInfo ? s.rate : 1));
+                    return seekInChapter(s.c, t);
+                }
+                if (typeof ms === 'number' && nativeSpeed !== 1 && nativeInfo && !nativeOurs && isHere(player)) {
+                    // The app's notification has the file in listening time too (fileAtSpeed).
+                    var args = Array.prototype.slice.call(arguments);
+                    args[0] = Math.round(ms * nativeSpeed);
+                    return seekMs.apply(pm, args);
+                }
+                return seekMs.apply(pm, arguments);
+            };
+            pm.seekMs.__abpChapters = true;
+        }
     }
 
     function sessionHooked() {
@@ -3785,17 +3801,14 @@
             '<div class="itemsContainer padded-right vertical-list" style="text-align:left;">' + rowsHtml + '</div></div>';
     }
 
-    function chapterIndexAt(d, bookTicks) {
-        return indexAt(d.Chapters, bookTicks);
-    }
-
     // Where the listener is, for a book's chapter ticks: the player's position while the book is in it, and where it
     // stopped for details drawn while it played (a book's details are loaded afresh after a stop, with the server's
-    // progress); otherwise the progress the details were loaded with.
-    function heardTo(d) {
+    // progress); otherwise the progress the details were loaded with. pos: the book position, when the caller has just
+    // read it.
+    function heardTo(d, pos) {
         var p = d.Book.Progress || {};
         if (detailIs(d.Book.Id) && (state.playing || d.heardTicks != null)) {
-            d.heardTicks = bookPos();
+            d.heardTicks = pos != null ? pos : bookPos();
         }
         return d.heardTicks != null ? d.heardTicks : p.IsFinished ? Infinity : p.BookPositionTicks || 0;
     }
@@ -3812,8 +3825,8 @@
         var playingThis = playingBook(d.Book.Id);
         var heard = heardTo(d), live = d.heardTicks != null;
         var cur = playingThis ? (currentChapter() || {}).Index
-            : live ? (heard >= d.Book.DurationTicks - TICKS ? -1 : chapterIndexAt(d, heard))
-            : (isStarted(d.Book) ? chapterIndexAt(d, heard) : -1);
+            : live ? (heard >= d.Book.DurationTicks - TICKS ? -1 : indexAt(d.Chapters, heard))
+            : (isStarted(d.Book) ? indexAt(d.Chapters, heard) : -1);
         var credits = 'Credits' + (cfg.SkipCredits ? ' · skipped unless picked' : ''), more = esc(L('ButtonMore', 'More'));
         return d.Chapters.map(function (c) {
             var done = chapterHeard(c, heard);
@@ -3836,7 +3849,7 @@
     function bookmarkRowsHtml(d) {
         var del = esc(L('Delete', 'Delete'));
         return d.Bookmarks.map(function (bm) {
-            var c = d.Chapters[chapterIndexAt(d, bm.BookPositionTicks)];
+            var c = d.Chapters[indexAt(d.Chapters, bm.BookPositionTicks)];
             return listRowHtml({
                 cls: 'abp-bm focusable',
                 attrs: ' tabindex="0" data-bm="' + esc(bm.Id) + '" data-pos="' + bm.BookPositionTicks + '"',
@@ -5359,17 +5372,25 @@
         for (var i = 0; i < parts.favs.length; i++) {
             parts.favs[i].classList.toggle('ratingbutton-icon-withrating', !!d.Book.IsFavorite);
         }
-        markNowPlaying(parts.list, d);
+        markNowPlaying(parts.list, d, c, pos);
     }
 
-    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change.
-    function markNowPlaying(list, d) {
+    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change. c and pos:
+    // the chapter playing and the book position, when the caller has just read them (renderPlayer, each second).
+    function markNowPlaying(list, d, c, pos) {
         if (!list) {
             return;
         }
-        var c = currentChapter(), heard = heardTo(d);
-        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' +
-            d.Chapters.filter(function (x) { return chapterHeard(x, heard); }).length;
+        if (pos == null) {
+            c = currentChapter();
+        }
+        var heard = heardTo(d, pos), done = 0;
+        for (var i = 0; i < d.Chapters.length; i++) {
+            if (chapterHeard(d.Chapters[i], heard)) {
+                done++;
+            }
+        }
+        var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' + done;
         if (list.__abpKey === key) {
             // A pause or resume changes only the playing row's indicator.
             var eq = list.querySelector('.abp-eq');
@@ -5532,7 +5553,7 @@
     // plays. The tooltip says so.
     function updateBar() {
         hookBarPosition();
-        var info = document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer');
+        var info = barNode('info', '.nowPlayingBar .nowPlayingBarInfoContainer');
         if (!info) {
             return;
         }
@@ -5552,7 +5573,7 @@
         return !!(cfg && cfg.NowPlayingBarChapters !== false && chapterNavActive() && followsPlayer());
     }
 
-    // The bar's slider and time, found again only once Jellyfin has replaced them (it keeps one bar).
+    // The bar's slider, time and info, found again only once Jellyfin has replaced them (it keeps one bar).
     var barNodes = {};
     function barNode(name, sel) {
         var n = barNodes[name];
