@@ -68,22 +68,39 @@ if [ "$TESTS" = 1 ]; then
             (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
         done
     done
-    # Installs again when a package package.json names is missing or not the version the lock file names (a checkout
-    # whose packages were installed before one was added, say), not only when node_modules is missing. It compares
-    # versions rather than file dates, which an agent's worktree whose node_modules links to the main checkout's
-    # would set off. A linked node_modules is never reinstalled from here: npm ci would empty it under every worktree
-    # sharing it, so the build stops and says to install in the checkout it links to.
-    if ! node -e '
-        const fs = require("fs"), lock = require("./package-lock.json").packages;
-        const stale = n => { const p = "node_modules/" + n + "/package.json", locked = lock["node_modules/" + n];
-            return !locked || !fs.existsSync(p) || JSON.parse(fs.readFileSync(p, "utf8")).version !== locked.version; };
-        process.exit(Object.keys(require("./package.json").devDependencies).some(stale) ? 1 : 0);'; then
+    # Installs the npm packages again when node_modules isn't what package-lock.json names (tools/npm-current.js),
+    # not only when it is missing. npm ci empties node_modules first, so it never runs while a worktree shares it:
+    # neither through a worktree's link to the main checkout's (the build stops and says to install there) nor in the
+    # main checkout while a worktree links to it (their tests would lose their packages mid-run; install once the
+    # agents are done). An offline build (--refdir) keeps what is installed, since npm ci would need the registry.
+    current=0
+    node tools/npm-current.js || current=$?
+    if [ "$current" = 2 ]; then
+        exit 1
+    elif [ "$current" = 1 ]; then
         if [ -L node_modules ]; then
-            echo "node_modules links to $(readlink -f node_modules), whose packages aren't the ones package-lock.json" \
-                "names: run npm ci in that checkout, then build again." >&2
+            echo "node_modules links to $(cd node_modules 2>/dev/null && pwd -P || readlink node_modules): run npm ci" \
+                "in that checkout, then build again." >&2
             exit 1
         fi
-        npm ci --no-audit --no-fund
+        here="$(pwd -P)/node_modules" linked=()
+        while read -r key worktree; do
+            if [ "$key" = worktree ] && [ -L "$worktree/node_modules" ] &&
+                [ "$(cd "$worktree/node_modules" 2>/dev/null && pwd -P)" = "$here" ]; then
+                linked+=("$worktree")
+            fi
+        done < <(git worktree list --porcelain 2>/dev/null)
+        if [ ${#linked[@]} -gt 0 ]; then
+            printf 'These worktrees link to this node_modules, which npm ci would empty under them:\n' >&2
+            printf '  %s\n' "${linked[@]}" >&2
+            echo "Run npm ci here once their agents are done (or remove the worktrees), then build again." >&2
+            exit 1
+        fi
+        if [ -n "$REFDIR" ] && [ -d node_modules ]; then
+            echo "warning: offline build (--refdir): the tests use the packages installed; run npm ci once online." >&2
+        else
+            npm ci --no-audit --no-fund
+        fi
     fi
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
