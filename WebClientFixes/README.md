@@ -572,3 +572,12 @@ server restart, an app's start counts from its next start (the app signs in just
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
     npm ci                                      # once, at the repository root (jsdom for the browser tests)
     node tests/js/fixes.test.js
+    node tools/live-start.js                    # with the live server running (README at the repository root)
+
+Three guards keep the script cheap for devices as fixes are added. The server tests fail when the script sent passes
+60 KB with Brotli, and print its size (the changelog's figure); past that, the server would send only the fixes that are
+on and not retired. The browser tests fail when the script wraps a function jellyfin-web calls often (`Events.trigger`,
+`fetch`, `XMLHttpRequest`'s `open()` and `responseText`, `localStorage`'s `getItem` and `setItem`, a media element's
+`play()`) more than once, and list its other wraps, so a new one is seen. `tools/live-start.js` loads the web client in
+Chromium with the CPU slowed four times, as a phone, and fails when compiling and running the script takes more than
+its budget, the first load and the later ones (the script times its own start too: `__webClientFixes.startMs`).

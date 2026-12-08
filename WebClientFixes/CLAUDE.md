@@ -41,8 +41,8 @@ The commit message says why, what was checked live (alone, with every plugin) an
    `dogear-` copy only when the bug also hits books in DogEar's player or pages.
 9. **Sibling sweep:** search `fixes.js` and the C# for the same mistake before closing it.
 
-The changelog line gives the script's size: the server trims each line and drops whole-line comments and blank lines
-(`StripComments` in `Api/FixesController.cs`), then compresses it with Brotli; measure the same way, to the nearest KB.
+The changelog line gives the script's size as devices get it (stripped by `StripComments` in `Api/FixesController.cs`,
+then Brotli), to the nearest KB: the server tests print it on every build, and fail past the 60 KB budget.
 
 ## Proving a reorganization
 
@@ -90,11 +90,15 @@ The changelog line gives the script's size: the server trims each line and drops
 ## When to do what
 
 - **Every change:** `./build.sh --plugin WebClientFixes`; the live check alone when `fixes.js`, the settings page or the
-  page injection changed.
+  page injection changed (`tools/live-pages.js`, and `WebClientFixes/tools/live-start.js` for `fixes.js`).
+- **The guards** (README *Build and test*): the script's size, its start-up time and its wrappers of functions
+  jellyfin-web calls often. When one fails, make the change cheaper first; raise a budget, or add a wrap to the
+  recorded list, only on purpose, saying why in the commit.
 - **Every batch of fixes:** `/simplify`, then `/code-review`, on the batch's diff (simplify first, so the review sees
   the final code). Another round only when the last one found more than nits.
 - **Before a release:** README *Releasing*, every step; the final check runs the new fixes' live scripts,
-  `tools/live-pages.js` and DogEar's `live-player.js` with every plugin installed.
+  `tools/live-pages.js`, `WebClientFixes/tools/live-start.js` and DogEar's `live-player.js` with every plugin
+  installed.
 - **Upstream items** (Plugin TODOs of kind `upstream`): once checked against a new Jellyfin release, not again for
   72 hours.
 

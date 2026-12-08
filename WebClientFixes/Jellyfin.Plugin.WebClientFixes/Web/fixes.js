@@ -18,8 +18,9 @@
  * they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs).
  *
  * When a fix steps in it says so in the console and, at most once a minute per fix, to the server.
- * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, contextStates() }, for checking on a
- * device (in its developer tools).
+ * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
+ * checking on a device (in its developer tools); startMs is how long the script took to start, which
+ * WebClientFixes/tools/live-start.js holds to a budget.
  */
 (function () {
     'use strict';
@@ -28,6 +29,7 @@
     }
 
     // ================================================================== set-up
+    var perf = window.performance, startedAt = perf && perf.now ? perf.now() : null;
     var tag = document.currentScript || document.querySelector('script[src*="WebClientFixes/fixes.js"]');
     var src = (tag && tag.src) || '';
     // data-f/-c/-w on the tag; a page from before 0.14 put them in the URL (?f=&c=&w=).
@@ -7352,4 +7354,8 @@
         }
     });
     callEach(AFTER_START, []);
+    if (startedAt !== null) {
+        W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;
+        say('started in ' + W.startMs + ' ms');
+    }
 })();
