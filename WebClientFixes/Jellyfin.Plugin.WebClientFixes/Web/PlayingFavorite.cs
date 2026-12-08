@@ -81,6 +81,11 @@ public sealed class PlayingFavoriteService : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs, and puts the favourites back (see the remarks on Plugin)
+        }
+
         _userData.UserDataSaved += OnUserDataSaved;
         return Task.CompletedTask;
     }

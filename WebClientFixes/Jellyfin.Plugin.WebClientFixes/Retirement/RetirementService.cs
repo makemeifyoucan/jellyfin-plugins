@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 
 /// <summary>
 /// Tells retirement the Jellyfin version at start-up and when the settings change, and ends checks on time; on shutdown,
-/// writes the Stepped in counts that haven't been saved yet.
+/// writes the Stepped in counts that haven't been saved yet. In a copy of the plugin that stands aside, does nothing.
 /// </summary>
 public sealed class RetirementService : IHostedService, IDisposable
 {
@@ -35,6 +35,12 @@ public sealed class RetirementService : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            // Another copy of the plugin runs (see the remarks on Plugin): it keeps the files, this one touches nothing.
+            return Task.CompletedTask;
+        }
+
         try
         {
             _retirement.OnStartup(_host.ApplicationVersion, Plugin.Config);

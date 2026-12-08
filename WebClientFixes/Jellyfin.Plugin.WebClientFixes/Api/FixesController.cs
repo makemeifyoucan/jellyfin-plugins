@@ -17,6 +17,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Api;
 /// <summary>The device script, devices' reports, and the status for the settings page.</summary>
 [ApiController]
 [Route("WebClientFixes")]
+[CurrentCopy]
 public sealed class FixesController : ControllerBase
 {
     private readonly FixLog _log;
