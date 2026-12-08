@@ -152,7 +152,7 @@ for (var i = 0; i < 40; i++)
 }
 
 Check("history: capped, oldest dropped", again.Entries.Count == RestartHistory.MaxEntries && again.Entries[^1].Seconds == 39);
-Check("history: no temp file left", !File.Exists(again.FilePath + ".tmp"));
+Check("history: no temp file left", Directory.GetFiles(dir, "*.tmp").Length == 0, string.Join(",", Directory.GetFiles(dir)));
 Check("history: camelCase JSON on disk", File.ReadAllText(again.FilePath).Contains("\"readyUtc\"", StringComparison.Ordinal));
 File.WriteAllText(again.FilePath, "{not json");
 File.WriteAllText(again.StopPath, "[1,2]");
