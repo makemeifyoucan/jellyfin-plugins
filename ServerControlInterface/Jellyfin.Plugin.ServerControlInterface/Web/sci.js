@@ -261,7 +261,8 @@
     //
     // REQUEST_HANDLERS, for every request sent with XMLHttpRequest or fetch, each with either or both of:
     //   hold(request): to take it over, returns function (held), which later calls held.proceed() to let it go or
-    //     held.cancel() to cancel it. The first handler that takes it has it.
+    //     held.cancel() to cancel it. The first handler that takes it has it; if that function fails, the request goes
+    //     as if never held.
     //   answered(request, status, header): its answer; header(name) gives a header of it.
     // request: { method, url }.
     var REQUEST_HANDLERS = [];
@@ -279,6 +280,16 @@
             }
         }
         return null;
+    }
+
+    // Takes a request over, or says it couldn't (the request then goes as asked).
+    function heldBy(hold, held) {
+        try {
+            hold(held);
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     function requestAnswered(request, status, header) {
@@ -302,13 +313,27 @@
         XP.send = function () {
             var xhr = this;
             var args = arguments;
-            var request = xhr.__sciRequest || {};
-            xhr.addEventListener('load', function () {
-                requestAnswered(request, xhr.status, function (name) { return xhr.getResponseHeader(name); });
-            });
-            var hold = holderOf(request);
-            if (hold) {
-                hold({ proceed: function () { sendXhr.apply(xhr, args); }, cancel: function () { xhr.abort(); } });
+            // One listener for the object's life: an object opened and sent again answers for its latest request.
+            if (!xhr.__sciListening) {
+                xhr.__sciListening = true;
+                xhr.addEventListener('load', function () {
+                    requestAnswered(xhr.__sciRequest || {}, xhr.status, function (name) { return xhr.getResponseHeader(name); });
+                });
+            }
+            var hold = holderOf(xhr.__sciRequest || {});
+            if (hold && heldBy(hold, {
+                proceed: function () {
+                    sendXhr.apply(xhr, args);
+                },
+                cancel: function () {
+                    // abort() on a request never sent fires nothing (XHR spec, abort() step 2), so the page's code
+                    // (axios rejects from onabort) would wait for ever: it hears the abort and loadend a sent one gives.
+                    xhr.abort();
+                    ['abort', 'loadend'].forEach(function (type) {
+                        xhr.dispatchEvent(typeof ProgressEvent === 'function' ? new ProgressEvent(type) : new Event(type));
+                    });
+                }
+            })) {
                 return undefined;
             }
             return sendXhr.apply(xhr, args);
@@ -339,7 +364,7 @@
                 return send();
             }
             return new Promise(function (resolve, reject) {
-                hold({
+                var held = heldBy(hold, {
                     proceed: function () {
                         resolve(send());
                     },
@@ -353,6 +378,9 @@
                         reject(e);
                     }
                 });
+                if (!held) {
+                    resolve(send());
+                }
             });
         };
     }
@@ -402,7 +430,10 @@
             return OPT.replace && admin !== false && requestKind(request.method, request.url) === 'restart' ? openDialog : null;
         },
         answered: function (request, status) {
-            var kind = status >= 200 && status < 300 ? requestKind(request.method, request.url) : null;
+            if (!OPT.card || admin === false || status < 200 || status >= 300) {
+                return; // follow() would do nothing
+            }
+            var kind = requestKind(request.method, request.url);
             if (kind) {
                 follow(kind);
             }
@@ -1210,7 +1241,8 @@
     }
 
     function dialogMinutes(d) {
-        return Math.max(1, Math.min(1440, parseInt(d.part.minutes.value, 10) || 5));
+        var minutes = parseInt(d.part.minutes.value, 10);
+        return isNaN(minutes) ? 5 : Math.max(1, Math.min(1440, minutes));
     }
 
     function updateDialog(d) {
@@ -1266,25 +1298,33 @@
             }
         };
         dialog = d;
-        document.addEventListener('keydown', d.onKey, true);
-        d.part.minutes.value = 5;
-        d.part.time.value = '04:00';
-        root.addEventListener('click', function (e) {
-            onDialogClick(d, e);
-        });
-        root.addEventListener('keydown', function (e) {
-            onOptionKey(d, e);
-        });
-        root.addEventListener('input', function (e) {
-            onDialogInput(d, e);
-        });
+        try {
+            document.addEventListener('keydown', d.onKey, true);
+            d.part.minutes.value = 5;
+            d.part.time.value = '04:00';
+            root.addEventListener('click', function (e) {
+                onDialogClick(d, e);
+            });
+            root.addEventListener('keydown', function (e) {
+                onOptionKey(d, e);
+            });
+            root.addEventListener('input', function (e) {
+                onDialogInput(d, e);
+            });
 
-        updateDialog(d);
-        var first = root.querySelector('.sciOption[tabindex="0"]');
-        if (first) {
-            first.focus();
+            updateDialog(d);
+            var first = root.querySelector('.sciOption[tabindex="0"]');
+            if (first) {
+                first.focus();
+            }
+            fillDialog(d);
+        } catch (e) {
+            // Half open, it would turn away every later request: gone, and the caller lets the request go.
+            dialog = null;
+            root.remove();
+            document.removeEventListener('keydown', d.onKey, true);
+            throw e;
         }
-        fillDialog(d);
     }
 
     function closeDialog(cancelled) {
@@ -1296,7 +1336,9 @@
         d.root.remove();
         document.removeEventListener('keydown', d.onKey, true);
         if (cancelled && d.held) {
-            d.held.cancel();
+            var held = d.held;
+            d.held = null; // cancelled once, whatever answers later
+            held.cancel();
         }
         if (d.returnFocus && d.returnFocus.focus) {
             d.returnFocus.focus();
@@ -1396,12 +1438,15 @@
         } else if (d.mode === 'at') {
             body.At = nextTime(d.part.time.value).toISOString();
         }
+        var mode = d.mode; // what is sent, whatever is clicked while it is on its way
         api('ServerControlInterface/Restart', { method: 'POST', body: body }).then(json).then(function (plan) {
-            closeDialog(false);
+            if (dialog === d) {
+                closeDialog(false); // not a newer dialog, opened after this one was closed
+            }
             if (d.held) {
                 d.held.cancel(); // scheduled instead: Jellyfin's own request doesn't go
             }
-            if (d.mode === 'now') {
+            if (mode === 'now') {
                 follow('restart');
             } else {
                 if (status) {

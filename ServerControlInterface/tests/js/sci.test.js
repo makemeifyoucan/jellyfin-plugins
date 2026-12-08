@@ -48,16 +48,20 @@ const WRAPS = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send',
 const EXPECTED_CHANGES = WRAPS.concat(['window.ServerControlInterface']);
 const unexpectedChanges = [];
 
-// Every property of window, of the prototypes the page's scripts share, and of jellyfin-web's ApiClient, as its
-// descriptor (a value, a getter or a setter changed, a property added or removed: each shows). window's properties named
+// Every property of window, document, history and navigator, of the prototypes the page's scripts share, and of
+// jellyfin-web's ApiClient, as its descriptor (a value, a getter, a setter or a flag changed, a property added or
+// removed: each shows). window's properties named
 // after the page's elements (jsdom's named properties) are left out.
 const surfacesBefore = new WeakMap();
 function surfacesOf(w) {
     const surfaces = {
-        window: w, 'XMLHttpRequest.prototype': w.XMLHttpRequest.prototype, 'WebSocket.prototype': w.WebSocket.prototype,
+        window: w, document: w.document, history: w.history, navigator: w.navigator,
+        'XMLHttpRequest.prototype': w.XMLHttpRequest.prototype, 'WebSocket.prototype': w.WebSocket.prototype,
         'EventTarget.prototype': w.EventTarget.prototype, 'Node.prototype': w.Node.prototype, 'Element.prototype': w.Element.prototype,
         'HTMLElement.prototype': w.HTMLElement.prototype, 'Document.prototype': w.Document.prototype, 'History.prototype': w.History.prototype,
-        'Storage.prototype': w.Storage.prototype, 'Promise.prototype': w.Promise.prototype, ApiClient: w.ApiClient
+        'Storage.prototype': w.Storage.prototype, 'Event.prototype': w.Event.prototype, 'Promise.prototype': w.Promise.prototype,
+        'Object.prototype': w.Object.prototype, 'Array.prototype': w.Array.prototype, 'Function.prototype': w.Function.prototype,
+        ApiClient: w.ApiClient
     };
     const all = new Map();
     for (const [name, obj] of Object.entries(surfaces)) {
@@ -75,7 +79,8 @@ function changedSince(w) {
     const after = surfacesOf(w);
     return [...new Set([...before.keys(), ...after.keys()])].filter(k => {
         const a = before.get(k), b = after.get(k);
-        return !a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set;
+        return !a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set
+            || a.writable !== b.writable || a.enumerable !== b.enumerable || a.configurable !== b.configurable;
     }).sort();
 }
 
@@ -170,6 +175,11 @@ async function open(opts = {}) {
                     server.lastBody = body;
                     if (server.restartStatus) {
                         return respond(server.restartStatus, {});
+                    }
+                    if (server.restartDelay) {
+                        const delay = server.restartDelay;
+                        server.restartDelay = 0;
+                        return new Promise(r => setTimeout(r, delay)).then(() => w.fetch(input, init));
                     }
                     if (body.Mode === 'now') {
                         server.restartRequests++;
@@ -430,6 +440,113 @@ async function restartThrough(t, opts = {}) {
         live.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
         await until(() => t.card());
         check('wraps: only the live connection is watched (another socket\'s messages are left alone)', ignored && !!t.card() && /restarting/i.test(t.card().textContent));
+        await shut(t);
+    }
+    {
+        // A held XMLHttpRequest cancelled: abort() on a request never sent fires nothing (XHR spec), so the page's own
+        // abort and loadend come from the wrapper, and axios (which rejects from onabort) hears of it.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        const heard = [];
+        xhr.onabort = () => heard.push('abort');
+        xhr.addEventListener('loadend', () => heard.push('loadend'));
+        xhr.send();
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        check('xhr: a held request cancelled ends as aborted, once, so its caller hears of it', heard.join() === 'abort,loadend' && t.xhrSent.length === 0, heard.join());
+
+        // A dialog that fails half way through opening lets the request go, as if never held, and the next one opens.
+        t.doc.addEventListener = function () { throw new Error('broken'); };
+        const broken = new t.w.XMLHttpRequest();
+        broken.open('POST', 'http://srv/System/Restart');
+        let threw = false;
+        try {
+            broken.send();
+        } catch (e) {
+            threw = true;
+        }
+        delete t.doc.addEventListener;
+        check('dialog: one that fails to open lets the request go, as if never held', !threw && t.xhrSent.length === 1 && t.xhrSent[0] === broken && !t.dialog(), threw);
+        const next = new t.w.XMLHttpRequest();
+        next.open('POST', 'http://srv/System/Restart');
+        next.abort = () => { next.aborted = true; };
+        next.send();
+        check('dialog: ...and the next restart request opens it', !!t.dialog() && !next.aborted);
+        await shut(t);
+    }
+    {
+        // The dialog's own request still on its way when Escape closes it, and a held request opens a new dialog: the
+        // answer leaves the new one open, its request still held.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        server.restartDelay = 150;
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        await until(() => server.plan);
+        await wait(50);
+        check('dialog: an answer for a dialog closed meanwhile leaves a newer one open, its request still held', !!t.dialog() && !xhr.aborted && t.xhrSent.length === 0);
+        await shut(t);
+    }
+    {
+        // A held request whose dialog is closed while its plan is on its way is cancelled once, not again by the answer.
+        const server = makeServer();
+        const t = await open({ server });
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        const heard = [];
+        xhr.onabort = () => heard.push('abort');
+        xhr.send();
+        server.restartDelay = 150;
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await until(() => server.plan);
+        await wait(50);
+        check('dialog: a held request is cancelled once, though the plan sent answers after the dialog closed', heard.join() === 'abort' && t.xhrSent.length === 0, heard.join());
+        await shut(t);
+    }
+    {
+        // The answer acts on the choice sent, not on one clicked while it was on its way.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        const minutes = t.dialog().querySelector('[data-part="minutes"]');
+        minutes.value = '0';
+        minutes.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        check('dialog: 0 minutes is the least, 1', t.dialog().querySelector('[data-act="go"]').textContent === 'Restart in 1 minute', t.dialog().querySelector('[data-act="go"]').textContent);
+        server.restartDelay = 150;
+        t.click(t.dialog().querySelector('[data-mode="idle"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        await until(() => t.card() && /Restart scheduled|restarting/i.test(t.card().textContent));
+        check('dialog: the answer acts on the choice sent (a plan), not on one clicked meanwhile (Now)',
+            !!t.card() && /Restart scheduled/.test(t.card().textContent) && !/restarting/i.test(t.card().textContent) && server.lastBody.Mode === 'idle', t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // An XMLHttpRequest used again: each answer is its own request's (a refused shutdown isn't followed later).
+        const t = await open({ query: 'v=1&replace=0&card=1&reload=1' });
+        const xhr = new t.w.XMLHttpRequest();
+        let status = 500;
+        Object.defineProperty(xhr, 'status', { get: () => status });
+        xhr.getResponseHeader = () => null;
+        xhr.open('POST', 'http://srv/System/Shutdown');
+        xhr.send();
+        xhr.dispatchEvent(new t.w.Event('load'));
+        xhr.open('GET', 'http://srv/System/Info');
+        xhr.send();
+        status = 200;
+        xhr.dispatchEvent(new t.w.Event('load'));
+        await wait(50);
+        check('wraps: an XMLHttpRequest used again: each answer is its own request\'s', !t.card(), t.card() && t.card().textContent);
         await shut(t);
     }
     {

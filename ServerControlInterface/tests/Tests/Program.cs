@@ -51,12 +51,18 @@ using (var copy = new MemoryStream())
     script = copy.ToArray();
 }
 
+// As ASP.NET Core sends a file: in 64 KiB writes, each flushed through the compressor (which costs a few hundred bytes a
+// flush; the live check measures the same within a few bytes).
 byte[] Compressed(Func<Stream, Stream> compressor)
 {
     using var buffer = new MemoryStream();
     using (var z = compressor(buffer))
     {
-        z.Write(script);
+        for (var at = 0; at < script.Length; at += 64 * 1024)
+        {
+            z.Write(script, at, Math.Min(64 * 1024, script.Length - at));
+            z.Flush();
+        }
     }
 
     return buffer.ToArray();
