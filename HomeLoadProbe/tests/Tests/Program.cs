@@ -523,15 +523,40 @@ pageBuilder.Services.AddTransient<IStartupFilter, ProbeInjectionStartupFilter>()
 pageBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
 var pageApp = pageBuilder.Build();
 pageApp.UseResponseCompression();
+// The page from an inner part that compressed it already (Brotli, whatever the request said): not the probe's to edit.
+var preEncoded = new MemoryStream();
+using (var brotli = new System.IO.Compression.BrotliStream(preEncoded, System.IO.Compression.CompressionLevel.Fastest, true))
+{
+    brotli.Write(Encoding.UTF8.GetBytes(bigPage));
+}
+
+pageApp.Map("/encoded/web/index.html", b => b.Run(async c =>
+{
+    c.Response.ContentType = "text/html";
+    c.Response.Headers.ContentEncoding = "br";
+    await c.Response.Body.WriteAsync(preEncoded.ToArray());
+}));
+// The page with a Vary of another header whose name holds "Accept-Encoding".
+pageApp.Map("/varied/web/index.html", b => b.Run(async c =>
+{
+    c.Response.ContentType = "text/html";
+    c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+    await c.Response.WriteAsync(bigPage);
+}));
 pageApp.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
 pageApp.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
 await pageApp.StartAsync();
 var pageBase = pageApp.Urls.First();
 using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false)
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null)
     {
-        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + "/web/");
+        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + path);
+        if (range is not null)
+        {
+            req.Headers.TryAddWithoutValidation("Range", range);
+        }
+
         if (acceptEncoding.Length > 0)
         {
             req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -585,8 +610,8 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Plugin.Config.ShowResultOnDevice = true;
     var restored = await Load("br", TagOf(changed.Resp));
     Check("page: a setting changing the page changes its ETag, and back again the other no longer answers 304",
-        hasTag && changed.Resp.Headers.ETag is not null && TagOf(changed.Resp) != etag && Decode(changed.Raw, "br").Contains("&show=0", StringComparison.Ordinal)
-        && stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && Decode(restored.Raw, "br") == edited,
+        hasTag && changed.Resp.Headers.ETag is not null && TagOf(changed.Resp) != etag && CodingOf(changed.Resp) == "br" && Decode(changed.Raw, "br").Contains("&show=0", StringComparison.Ordinal)
+        && stale.Resp.StatusCode == HttpStatusCode.NotModified && restored.Resp.StatusCode == HttpStatusCode.OK && TagOf(restored.Resp) == etag && CodingOf(restored.Resp) == "br" && Decode(restored.Raw, "br") == edited,
         $"{TagOf(changed.Resp)} {stale.Resp.StatusCode} {restored.Resp.StatusCode}");
     var reload = await Load("gzip, deflate, br, zstd", etag);
     Check("page: a reload with the page's ETag gets a 304: no body, the ETag, Vary, Jellyfin's Cache-Control",
@@ -605,6 +630,18 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Check("page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides)",
         wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag,
         $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
+    var encoded = await Load("br", path: "/encoded/web/index.html");
+    Check("page: one an inner part compressed already passes through untouched (no edit of compressed bytes, no ETag of the probe's)",
+        encoded.Resp.StatusCode == HttpStatusCode.OK && CodingOf(encoded.Resp) == "br" && encoded.Raw.SequenceEqual(preEncoded.ToArray()) && !TagOf(encoded.Resp).Contains("hlp-", StringComparison.Ordinal),
+        $"{CodingOf(encoded.Resp)} {encoded.Raw.Length} of {preEncoded.Length} B {TagOf(encoded.Resp)}");
+    var varied = await Load(string.Empty, path: "/varied/web/index.html");
+    Check("page: Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it",
+        varied.Resp.StatusCode == HttpStatusCode.OK && varied.Resp.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"),
+        string.Join(",", varied.Resp.Headers.Vary));
+    var ranged = await Load(string.Empty, range: "bytes=0-99");
+    Check("page: a Range request gets the whole edited page (200), not part of the unedited file, and no Accept-Ranges",
+        ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && TagOf(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any(),
+        $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {string.Join(",", ranged.Resp.Headers.AcceptRanges)}");
     Plugin.Config.Enabled = false;
     var offPage = await Load("br", etag);
     Check("page: probe off, the page as Jellyfin serves it (compressed by Jellyfin, no ETag of the probe's)",
