@@ -44,6 +44,7 @@ const single = {
     Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}
 };
 const multiFiles = ['bbbb0001', 'bbbb0002', 'bbbb0003'].map((p, i) => ({ Index: i, ItemId: p + '000000000000000000000000', Name: 'Part ' + (i + 1), RuntimeTicks: 5 * MIN, BookStartTicks: i * 5 * MIN }));
+const MULTI_IDS = multiFiles.map(f => f.ItemId);
 const multi = {
     Book: { Id: 'book2', Title: 'The Final Empire', Author: 'Brandon Sanderson', Series: 'Mistborn', SeriesIndex: 1, DurationTicks: 15 * MIN, FileCount: 3, Progress: { IsStarted: false } },
     Overview: null, Genres: [], People: [], Files: multiFiles,
@@ -3603,6 +3604,303 @@ function jellyfinBar(w, pm, player) {
             && t.pm.playlist.length === 1 && !!upNextShown(t.doc), Object.assign({ hidden }, atEnd(t)));
         t.w.close();
     }
+
+    // ---------------- ... kept through a start of DogEar's within the book (a chapter or a seek in another file, a
+    // bookmark, start over, a resume): a new play of the book's files, which jellyfin-web makes its whole queue. What was
+    // queued beside the book's files goes back where it was among them, in its order, so an item queued after the book
+    // still follows it. The server's plan starts at the chapter asked for (atChapter).
+    const atChapter = d => (plan, q) => (d.Chapters[q.chapterIndex]
+        ? Object.assign(plan, { StartIndex: d.Chapters[q.chapterIndex].FileIndex, StartPositionTicks: d.Chapters[q.chapterIndex].StartTicks }) : plan);
+    const queueIds = t => t.pm.playlist.map(i => i.Id).join();
+    const playingItem = t => t.hub.item() && t.hub.item().Id;
+    const queueNow = t => Object.assign({ queue: queueIds(t), index: t.pm.index }, atEnd(t));
+    {
+        // A song added by Add to queue, then Next into the book's next file (end credits in a file of their own, played).
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60, cfg: PLAY_CREDITS });
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => playingItem(t) === ids[1] && t.pm.playlist.length === 4);
+        check('a song queued after the book (Add to queue), then Next into the book\'s next file: it plays there, and the song is still queued after the book\'s files',
+            playingItem(t) === ids[1] && queueIds(t) === [...ids, SONG].join() && t.pm.index === 1, queueNow(t));
+        await playToEnd(t.w, t.hub.element());
+        await waitFor(() => playingItem(t) === ids[2]);
+        await playToEnd(t.w, t.hub.element());
+        await waitFor(() => songPlays(t));
+        check('...and at the book\'s end Jellyfin\'s queue goes on to the song: the book finished (once), no next book, no Stop',
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), queueNow(t));
+        t.w.close();
+    }
+    {
+        // A song added by Play next (after Part 1), two more by Add to queue (after the book), then a chapter picked in
+        // Part 3 and one in Part 1: each start puts them back (the same entries), the first between Part 1 and Part 2,
+        // the others after the book in their order. From Part 1 the song plays next, as Jellyfin's queue had it.
+        const SONG2 = 'ffff0000ffff0000ffff0000ffff0002', SONG3 = 'ffff0000ffff0000ffff0000ffff0003';
+        const ids = MULTI_IDS;
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await t.pm.queueNext({ items: [t.itemFor(SONG)] });
+        await t.pm.queue({ items: [SONG2, SONG3].map(t.itemFor) });
+        const wanted = [ids[0], SONG, ids[1], ids[2], SONG2, SONG3].join();
+        const entries = () => t.pm.playlist.filter(i => !ids.includes(i.Id)).map(i => i.PlaylistItemId).join();
+        const before = queueIds(t) === wanted, added = entries();
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => playingItem(t) === ids[2] && t.pm.playlist.length === 6);
+        check('a song added by Play next and two by Add to queue, then a chapter picked in the book\'s last file: it plays there, the first song still after Part 1, the others still after the book, in their order',
+            before && playingItem(t) === ids[2] && queueIds(t) === wanted && t.pm.index === 3 && entries() === added, Object.assign({ before }, queueNow(t)));
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => playingItem(t) === ids[0] && t.pm.playlist.length === 6);
+        check('...then a chapter picked in Part 1: the same queue, Part 1 playing', playingItem(t) === ids[0] && queueIds(t) === wanted && t.pm.index === 0
+            && entries() === added, queueNow(t));
+        await playToEnd(t.w, t.hub.element());
+        await waitFor(() => t.pm.jellyfinPlays.length > 0);
+        check('...where the song plays next, after Part 1, as Jellyfin\'s queue had it', t.pm.jellyfinPlays.join() === SONG, t.pm.jellyfinPlays);
+        t.w.close();
+    }
+    {
+        // The book's first file played on its own in Jellyfin (its queue holds none of the others), a song queued after
+        // it, then Next into Part 2: the queue now holds the whole book, and the song comes after it, not after Part 1.
+        const ids = MULTI_IDS;
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
+        await t.pm.play({ items: [t.itemFor(ids[0])], startPositionTicks: 60 * TICKS });
+        await turns();
+        await wait(300);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        const before = queueIds(t) === [ids[0], SONG].join();
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => playingItem(t) === ids[1] && t.pm.playlist.length === 4);
+        check('a book\'s file played on its own, a song queued after it, then Next into the book\'s next file: the song after the book\'s files, not after the first',
+            before && playingItem(t) === ids[1] && queueIds(t) === [...ids, SONG].join() && t.pm.index === 1, Object.assign({ before }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // A photo added by Play next (jellyfin-web queues its folder's: it and another), the other taken out by hand, a
+        // song added by Add to queue, then a chapter picked in Part 3: the song is queued first (a photo first would
+        // bring its folder in place of both), and each goes back where it was.
+        const PH1 = 'dddd0000dddd0000dddd0000dddd0001', PH2 = 'dddd0000dddd0000dddd0000dddd0002';
+        const ids = MULTI_IDS, photo = { Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ParentId: 'album1' };
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true, folders: { album1: [PH1, PH2] } }, __items: { [PH1]: photo, [PH2]: photo },
+            __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await t.pm.queueNext({ items: [t.itemFor(PH1)] });
+        const folder = queueIds(t) === [ids[0], PH1, PH2, ids[1], ids[2]].join();
+        await t.pm.removeFromPlaylist([t.pm.playlist[2].PlaylistItemId]);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        const wanted = [ids[0], PH1, ids[1], ids[2], SONG].join();
+        const entries = () => t.pm.playlist.filter(i => !ids.includes(i.Id)).map(i => i.PlaylistItemId).join();
+        const before = queueIds(t) === wanted, added = entries();
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => playingItem(t) === ids[2] && t.pm.playlist.length === 5);
+        await wait(100);
+        check('a photo added by Play next and a song by Add to queue, then a chapter picked in the book\'s last file: neither lost, the photo\'s folder not queued, each back where it was',
+            folder && before && playingItem(t) === ids[2] && queueIds(t) === wanted && entries() === added, Object.assign({ folder, before }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // An episode added by Play next (jellyfin-web queues the series' episodes from it on: it and the next), the next
+        // taken out by hand, then a chapter picked in Part 3: queued again, the lone episode would bring the series'
+        // episodes back, so it isn't put back.
+        const EP1 = 'eeee0000eeee0000eeee0000eeee0001', EP2 = 'eeee0000eeee0000eeee0000eeee0002';
+        const ids = MULTI_IDS, ep = { Name: 'An episode', Type: 'Episode', MediaType: 'Video', SeriesId: 'series1' };
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true, episodes: { series1: [EP1, EP2] } }, __items: { [EP1]: ep, [EP2]: ep },
+            __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await t.pm.queueNext({ items: [t.itemFor(EP1)] });
+        const series = queueIds(t) === [ids[0], EP1, EP2, ids[1], ids[2]].join();
+        await t.pm.removeFromPlaylist([t.pm.playlist[2].PlaylistItemId]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => playingItem(t) === ids[2]);
+        await wait(300);
+        check('a lone episode left queued after Part 1, then a chapter picked in the book\'s last file: the series\' episodes not queued, the book\'s files alone in the queue',
+            series && playingItem(t) === ids[2] && queueIds(t) === ids.join(), Object.assign({ series }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // A song added by Add to queue, a chapter picked in Part 2, then Next into the skipped end credits while that
+        // start is still on its way (Part 2's stream held): the book ends once the start has put the song back, and
+        // Jellyfin's queue goes on to it.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        release();
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0);
+        await wait(300);
+        check('a song queued after the book, a chapter picked in another file, then Next into the skipped end credits while that start is on its way: Jellyfin\'s queue goes on to the song, the book finished (once), no next book, no Stop',
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...the book's details answered after that start's plan (they are loaded afresh with it), during the wait: it is
+        // the same book, so it still ends once the start has put the song back, and Jellyfin's queue goes on to it.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        let held = null, detailHeld;
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = function (url) {
+            const r = getJSON.apply(this, arguments);
+            return held && /Audiobooks\/Books\/book5(\?|$)/.test(url) ? held.then(() => r) : r;
+        };
+        await openQueue(t.w);
+        held = new Promise(r => { detailHeld = r; });
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        held = null;
+        detailHeld();
+        await wait(300);
+        release();
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0);
+        await wait(300);
+        check('...then the book\'s details answered after that start\'s plan, during the wait: Jellyfin\'s queue goes on to the song, the book finished (once), no next book',
+            songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...a Stop before that start lands (the play it overtook is never answered): the wait is over at once (not after
+        // 8 s, when another start meanwhile would leave the book unfinished), the book is finished, as Next into its end
+        // credits asked, and nothing else starts.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        t.pm.stop();
+        await wait(100);
+        release();
+        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 2000);
+        await wait(300);
+        check('...then a Stop before that start lands: the book finished (once) at once, no next book, no song, nothing playing',
+            finished(t.calls) === 1 && !nextStarted(t.calls) && !t.pm.jellyfinPlays.length && !t.hub.item(), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...that start held past the wait (8 s), with no Stop: the book ends only then, with nothing put back: it is
+        // finished, and the next book of the series starts.
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(4000);
+        const early = finished(t.calls) === 0 && !nextStarted(t.calls);
+        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 6000);
+        await wait(300);
+        check('...then that start held past the wait (8 s), no Stop: only then the book finished (once), and the next book of the series starts',
+            early && finished(t.calls) === 1 && nextStarted(t.calls) === 1 && !songPlays(t), Object.assign({ early }, queueNow(t)));
+        release();
+        await wait(300);
+        t.w.close();
+    }
+    {
+        // ...another chapter picked (in Part 1) while the server hasn't yet answered for it, and the first start lands
+        // meanwhile: the newer start goes on, the book doesn't end, and the song doesn't take over.
+        const ids = SPLIT_IDS;
+        let held = null, answerHeld; // the server's answer to the start of chapter 0, held until answerHeld()
+        const answer = atChapter(SPLIT);
+        const t = await queuedDuring({ routes: Object.assign({ __play: (plan, q) => (q.chapterIndex === '0' && held ? held.then(() => answer(plan, q)) : answer(plan, q)) }, SPLIT_ROUTES), file: ids[0], at: 60 });
+        const release = gateNext(t.deps, ids[1]);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(300);
+        held = new Promise(r => { answerHeld = r; });
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await wait(300);
+        release();
+        await waitFor(() => finished(t.calls) !== 0 || songPlays(t), 3000);
+        answerHeld();
+        await waitFor(() => playingItem(t) === ids[0] || finished(t.calls) !== 0 || songPlays(t));
+        await wait(300);
+        check('...then another chapter picked before that start lands: chapter 0 plays, the book not finished, no song, no next book, the song still queued after the book',
+            playingItem(t) === ids[0] && finished(t.calls) === 0 && !songPlays(t) && !nextStarted(t.calls) && queueIds(t) === [...ids, SONG].join(), queueNow(t));
+        t.w.close();
+    }
+    {
+        // Kept: with nothing queued beside the book, a start within it plays as before: its files alone in the queue,
+        // nothing queued or moved.
+        const ids = MULTI_IDS;
+        const t = await setup('#/home', { __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        let changes = 0;
+        ['queue', 'queueNext', 'movePlaylistItem'].forEach(name => {
+            const fn = t.pm[name];
+            t.pm[name] = function () { changes++; return fn.apply(this, arguments); };
+        });
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => playingItem(t) === ids[1]);
+        await wait(100);
+        check('nothing queued beside the book, Next into its next file: the book\'s files alone in the queue as before, nothing queued or moved',
+            playingItem(t) === ids[1] && queueIds(t) === ids.join() && t.pm.index === 1 && changes === 0, Object.assign({ changes }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // A queue this page can't read (its getPlaylist throws, as another plugin's wrapper might): a start within the book
+        // plays all the same.
+        const ids = MULTI_IDS;
+        const t = await setup('#/home', { __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        t.pm.getPlaylist = () => { throw new Error('no queue here'); };
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => playingItem(t) === ids[1]);
+        check('a queue whose getPlaylist throws, then Next into the book\'s next file: it plays there', playingItem(t) === ids[1], queueNow(t));
+        t.w.close();
+    }
+    {
+        // Kept: a start of another book replaces the queue as before, an item queued after the book playing included.
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await addAudio(t.w, multiFiles[0].ItemId, 60);
+        await wait(300);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
+        await waitFor(() => playingItem(t) === single.Files[0].ItemId);
+        await wait(100);
+        check('a song queued after a book, another book started: that book\'s file alone in the queue, as before',
+            playingItem(t) === single.Files[0].ItemId && queueIds(t) === single.Files[0].ItemId && t.pm.index === 0, queueNow(t));
+        t.w.close();
+    }
+    {
+        // A start within the book whose play never replaces the queue (jellyfin-web gave up on it): nothing is queued
+        // again, the song once in the queue.
+        const ids = MULTI_IDS;
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
+        await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await t.pm.queue({ items: [t.itemFor(SONG)] });
+        const plays = recordPlays(t.pm, true);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => plays.length > 0);
+        await wait(300);
+        check('a song queued after the book, a start within it whose play goes nowhere: the queue as it was, the song in it once',
+            plays.length === 1 && queueIds(t) === [...ids, SONG].join() && t.pm.index === 0, Object.assign({ plays: plays.length }, queueNow(t)));
+        t.w.close();
+    }
     {
         // Kept: end credits that play (credits skipping off) play with an item queued; the book's end is Jellyfin's stop
         // at the end of its last file, which goes on to the song itself. Up next shows nothing in the book's last seconds.
@@ -3712,7 +4010,7 @@ function jellyfinBar(w, pm, player) {
             Overview: null, Genres: [], People: [], Files: parts, Chapters: chapters, Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {}, Settings: { Speed: 1.5 }
         };
         // The server's plan for a chapter: its file, from its place.
-        const routes = { 'Audiobooks/Books/book7': book, __play: (plan, q) => (chapters[q.chapterIndex] ? Object.assign(plan, { StartIndex: chapters[q.chapterIndex].FileIndex, StartPositionTicks: chapters[q.chapterIndex].StartTicks }) : plan) };
+        const routes = { 'Audiobooks/Books/book7': book, __play: atChapter(book) };
         parts.forEach(f => { routes['Audiobooks/Resolve/' + f.ItemId] = book.Book; });
         const t = await setup('#/home', routes);
         const plays = () => posted(t.calls, 'Audiobooks/Books/book7/Play');
