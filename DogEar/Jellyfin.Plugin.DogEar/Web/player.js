@@ -1111,6 +1111,13 @@
         // book's next file (whose first stop leaves jellyfin-web holding the file that ended), never qualifies. Should a
         // player be left over some other way all the same, it is let go before the next play, unless a change of item is
         // under way, when this player looks the same for a moment (see "changes of item").
+        //
+        // Let go at that stop, no player is current until the new item starts. Should playbackManager give up on it
+        // instead (cancelPlayback: the server refused it, say, or had no stream for it), cancelPlayback finds no player
+        // current, so it neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
+        // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
+        // notification), which follow playerchange, stay on the book. The change it would have announced, had this player
+        // not been let go, is announced here.
         function leftover(pm) {
             try {
                 return !opts && pm._currentPlayer === self && !pm.currentItem(self);
@@ -1120,16 +1127,35 @@
         }
 
         function letGo(pm, why) {
-            if (leftover(pm)) {
-                pm._currentPlayer = null;
-                log('let go of the leftover player', why);
+            if (!leftover(pm)) {
+                return false;
+            }
+            pm._currentPlayer = null;
+            log('let go of the leftover player', why);
+            return true;
+        }
+
+        var letGoFor = 0; // the change of item (its changeAt) that began with this player let go at its stop
+
+        // playbackManager's 'playbackstop' (after the change of item it names is noted): this player stopped for an item
+        // another player plays.
+        function stoppedForAnother(pm, info) {
+            if (info && info.player === self && info.nextItem && !self.canPlayItem(info.nextItem)
+                && letGo(pm, 'stopped for another player')) {
+                letGoFor = changeAt;
             }
         }
 
-        // playbackManager's 'playbackstop': this player stopped for an item another player plays.
-        function stoppedForAnother(pm, info) {
-            if (info && info.player === self && info.nextItem && !self.canPlayItem(info.nextItem)) {
-                letGo(pm, 'stopped for another player');
+        // The change of item under way began with this player let go at its stop, and no player is current yet.
+        function letGoUnderWay(pm) {
+            return changeUnderWay() > 0 && letGoFor > 0 && letGoFor === changeAt && !pm._currentPlayer;
+        }
+
+        // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
+        function cancelledAfterLetGo(pm) {
+            if (letGoUnderWay(pm)) {
+                log('player change announced after a cancelled play');
+                events.trigger(pm, 'playerchange', [null, null, self]);
             }
         }
 
@@ -1208,6 +1234,9 @@
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function () {
+                    if (type === 'playbackcancelled') {
+                        cancelledAfterLetGo(pm);
+                    }
                     changeAt = 0;
                     move = null;
                 });

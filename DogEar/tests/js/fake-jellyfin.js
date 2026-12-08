@@ -54,7 +54,10 @@
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
  * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
  * holds it until it ends (pm.jellyfinEnded()) or stops, and then names the next item as onPlaybackStopped does
- * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended.
+ * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. An item marked
+ * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback). A
+ * change of current player is announced (playerchange: [new player, target, previous player]) as
+ * setCurrentPlayerInternal announces it, but never for DogEar's own setting of _currentPlayer.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
@@ -596,7 +599,12 @@ function makePlaybackManager(window, player, options) {
         if (!('_currentPlayer' in pm)) {
             Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: v => { current = v; } });
         }
+        const previous = current;
         current = p;
+        // setCurrentPlayerInternal's triggerPlayerChange: [new player, target, previous player], none when neither is one
+        if (p !== previous && (p || previous)) {
+            Events.trigger(pm, 'playerchange', [p, null, previous]);
+        }
     }
 
     // ---- the server's PlaybackInfo, and createStreamInfo
@@ -756,8 +764,14 @@ function makePlaybackManager(window, player, options) {
             });
         }
         if (!mine && own) {
-            // the device profile asked for its play too (a test can hold it, as for this player's)
-            return window.Promise.all([promise, player.getDeviceProfile(item)]).then(() => own.play(item, onStarted));
+            // the device profile asked for its play too (a test can hold it, as for this player's); an item the server
+            // refuses (refused) goes to onPlaybackRejection
+            return window.Promise.all([promise, player.getDeviceProfile(item)]).then(() => {
+                if (item.refused) {
+                    throw new Error('refused by the server');
+                }
+                own.play(item, onStarted);
+            });
         }
         if (!mine) {
             return promise.then(() => {
