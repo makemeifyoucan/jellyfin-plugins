@@ -177,12 +177,19 @@
     }
 
     // Runs fn with its error kept from the caller (jellyfin-web's start of playback, the settings' arrival): logged, and
-    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw).
+    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw). A step's error
+    // is logged when it isn't the last one logged for that step, or a minute on: a step that throws each time (each
+    // second, each DOM change) would otherwise fill the 150 lines the diagnostics keep, and lose what came before it.
+    var failures = Object.create(null); // what → the last error logged for it, and when
     function safely(what, fn) {
         try {
             return fn();
         } catch (e) {
-            diag(what, String(e));
+            var said = String(e), last = failures[what], now = Date.now();
+            if (!last || last.said !== said || now - last.at >= 60000) {
+                failures[what] = { said: said, at: now };
+                diag(what, said);
+            }
             setTimeout(function () { throw e; }, 0);
         }
     }
@@ -3318,10 +3325,13 @@
             return false;
         }
         pageHref = location.href;
-        dialogs.slice().reverse().forEach(dropDialog);
-        screens.slice().reverse().forEach(function (s) { dropScreen(s, false); });
+        // Each through safely: one that throws (another script's broken DOM) leaves the rest to close, and the page
+        // change still reported, so that its route runs (pageChecks, popstate, hashchange); the next call sees the same
+        // page and reports none.
+        dialogs.slice().reverse().forEach(function (d) { safely('page change', function () { dropDialog(d); }); });
+        screens.slice().reverse().forEach(function (s) { safely('page change', function () { dropScreen(s, false); }); });
         if (cfg) {
-            takeOver();
+            safely('take over', takeOver);
         }
         return true;
     }
@@ -3367,7 +3377,7 @@
     // opts.bound: the page stands in for the current route (no history entry of its own); opts.replay: reopened by
     // Back/Forward under its old key.
     function openScreen(kind, arg, opts) {
-        hookAndroid(); // the app's back closes it (see hookAndroid)
+        safely('android hooks', hookAndroid); // the app's back closes it (see hookAndroid)
         opts = opts || {};
         var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
@@ -3514,7 +3524,7 @@
     // Jellyfin's dialog: backdrop, container and the dialog itself, with its opening animation and a history entry.
     // opts: html, cls, size ('small' | 'fullscreen'), anchor (menus), animation, onClose
     function openDialog(opts) {
-        hookAndroid();
+        safely('android hooks', hookAndroid);
         var d = { key: newKey('d'), kind: 'dialog', onClose: opts.onClose };
         d.backdrop = el('<div class="dialogBackdrop"></div>');
         d.container = el('<div class="dialogContainer abp-ui"></div>');
@@ -6436,7 +6446,7 @@
         if (!cfg) {
             return;
         }
-        hookAndroid();
+        safely('android hooks', hookAndroid);
         // Links from the settings page's health report: #/home?abpBook=<id>
         var linked = /[?&]abpBook=([0-9a-fA-F-]{32,36})/.exec(location.hash);
         if (linked) {
@@ -6710,7 +6720,7 @@
         });
         // What else waited for the settings: the Android app's hooks, and the device controlled from here (its
         // answer to the hello comes through hookRemote's subscription, above).
-        hookAndroid();
+        safely('android hooks', hookAndroid);
         safely('device after settings', watchRemote);
     }
 
@@ -6819,14 +6829,7 @@
         });
 
         document.addEventListener('visibilitychange', onVisibility);
-        window.addEventListener('pagehide', function () { caughtUp = false; });
-        window.addEventListener('pageshow', function (e) {
-            if (e.persisted && !caughtUp) {
-                clearInterval(secondTimer); // still set on a page frozen while shown (no visibilitychange either way)
-                secondTimer = null;
-                onVisibility();
-            }
-        });
+        watchCacheRestore();
         if (!document.hidden) {
             secondTimer = setInterval(eachSecond, 1000);
             pageWatcher.observe(document.body, { childList: true, subtree: true });
@@ -6879,6 +6882,24 @@
         if (cfg) {
             tickSoon();
         }
+    }
+
+    // Back from the browser's cache (pageshow, persisted): caught up unless a visibilitychange did since the browser's
+    // pagehide. Not jellyfin-web's own pagehide, which it sends from the page it leaves at every page change
+    // (viewManager.js:95, dispatchViewEvent, bubbling up to window).
+    function watchCacheRestore() {
+        window.addEventListener('pagehide', function (e) {
+            if (!(window.CustomEvent && e instanceof window.CustomEvent)) {
+                caughtUp = false;
+            }
+        });
+        window.addEventListener('pageshow', function (e) {
+            if (e.persisted && !caughtUp) {
+                clearInterval(secondTimer); // still set on a page frozen while shown (no visibilitychange either way)
+                secondTimer = null;
+                onVisibility();
+            }
+        });
     }
 
     // The 1 s timer, on a shown page only (onVisibility). A hidden page (a locked phone, a tab in the background) is

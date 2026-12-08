@@ -82,10 +82,15 @@ public sealed class ClientController : DogEarControllerBase
     }
 
     /// <summary>
-    /// Whether an Accept-Encoding header takes Brotli: br named, with a q above 0. "*" alone is left to gzip, which
-    /// every device decodes. Read with ASP.NET's parser, as Jellyfin's response compression reads it. Pure, for tests.
+    /// Whether an Accept-Encoding header takes Brotli: br named, with a q above 0 and none lower than gzip's (as ASP.NET's
+    /// response compression chooses: the highest q, Brotli on a tie). "*" alone is left to gzip, which every device
+    /// decodes. Read with ASP.NET's parser, as Jellyfin's response compression reads it. Pure, for tests.
     /// </summary>
-    public static bool AcceptsBrotli(string acceptEncoding) => Quality(acceptEncoding, "br", false) > 0;
+    public static bool AcceptsBrotli(string acceptEncoding)
+    {
+        var brotli = Quality(acceptEncoding, "br", false);
+        return brotli > 0 && brotli >= Quality(acceptEncoding, "gzip", false);
+    }
 
     /// <summary>
     /// Whether an Accept-Encoding header takes gzip: named, or else "*", with a q above 0. Pure, for tests.

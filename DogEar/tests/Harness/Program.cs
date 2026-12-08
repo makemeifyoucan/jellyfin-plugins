@@ -394,8 +394,10 @@ await app.StopAsync();
 string WrongAnswers(Func<string, bool> accepts, params (string Header, bool Takes)[] cases)
     => string.Join("; ", cases.Where(c => accepts(c.Header) != c.Takes).Select(c => $"\"{c.Header}\" should be {c.Takes}"));
 var wrongBrotli = WrongAnswers(ClientController.AcceptsBrotli, ("gzip, deflate, br, zstd", true), ("BR;q=0.5", true), ("*;q=0, br", true),
-    ("br;q=0, gzip", false), ("br; q=0.000", false), ("*", false), ("gzip", false), ("brotli", false), (string.Empty, false));
-Check("Accept-Encoding: br taken by name, in any case, with a q above 0; not by \"*\", q=0 or a header that can't be read", wrongBrotli.Length == 0, wrongBrotli);
+    ("br;q=0.5, gzip;q=0.5", true), ("br;q=0.5, *", true), ("br;q=0, gzip", false), ("br; q=0.000", false), ("gzip;q=1.0, br;q=0.1", false),
+    ("*", false), ("gzip", false), ("brotli", false), (string.Empty, false));
+Check("Accept-Encoding: br taken by name, in any case, with a q above 0 and none lower than gzip's (Brotli on a tie); not by \"*\", q=0 or a header that can't be read",
+    wrongBrotli.Length == 0, wrongBrotli);
 var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", true), ("GZIP;q=0.001", true), ("*", true), ("*;q=0, gzip", true),
     ("gzip;q=0, *", false), ("*;q=0", false), ("br", false), ("identity", false), (string.Empty, false));
 Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is", wrongGzip.Length == 0, wrongGzip);
@@ -509,11 +511,13 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     var refusedBr = await Served("/Audiobooks/Client/player.js", "br;q=0, gzip");
     var refusedBoth = await Served("/Audiobooks/Client/player.js", "br;q=0, gzip;q=0, deflate");
     var star = await Served("/Audiobooks/Client/player.js", "*");
-    Check("q-values: br refused with q=0 gets gzip; both refused gets the file as it is (Jellyfin's compression doesn't step in); \"*\" gets gzip",
+    var gzipFirst = await Served("/Audiobooks/Client/player.js", "gzip;q=1.0, br;q=0.1");
+    Check("q-values: br refused with q=0, or below gzip's, gets gzip; both refused gets the file as it is (Jellyfin's compression doesn't step in); \"*\" gets gzip",
         Coding(refusedBr.Resp) == "gzip" && Decoded(refusedBr.Resp, refusedBr.Raw).SequenceEqual(player)
+        && Coding(gzipFirst.Resp) == "gzip" && Decoded(gzipFirst.Resp, gzipFirst.Raw).SequenceEqual(player)
         && Coding(refusedBoth.Resp) == string.Empty && refusedBoth.Raw.SequenceEqual(player) && VariesOnce(refusedBoth.Resp)
         && Coding(star.Resp) == "gzip" && Decoded(star.Resp, star.Raw).SequenceEqual(player),
-        $"[{Coding(refusedBr.Resp)}] [{Coding(refusedBoth.Resp)}] [{Coding(star.Resp)}]");
+        $"[{Coding(refusedBr.Resp)}] [{Coding(gzipFirst.Resp)}] [{Coding(refusedBoth.Resp)}] [{Coding(star.Resp)}]");
     var unversioned = await Served("/Audiobooks/Client/player.js", "br");
     Check("Cache-Control as before: an hour without ?v=", CacheOf(unversioned.Resp) == "public, max-age=3600" && Coding(unversioned.Resp) == "br", CacheOf(unversioned.Resp));
 

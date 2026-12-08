@@ -1200,6 +1200,44 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- the Android app's hooks throwing from the start (another plugin's wrapper of
+    // NavigationHelper.goBack): the home rows still come as the settings arrive (their route), and DogEar's player and
+    // its menus still open
+    {
+        const { w, doc } = await setup('#/home', { __before: d => { d.defaultView.NavigationHelper = { get goBack() { throw new Error('a wrapper failed'); } }; } });
+        await wait(1100);
+        const rows = doc.querySelectorAll('.abp-shelf').length;
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        const sleep = doc.querySelector('.abp-player [data-act="sleep"]');
+        if (sleep) {
+            sleep.click();
+            await wait(20);
+        }
+        const menu = !!doc.querySelector('.abp-menu');
+        check('the Android app\'s hooks throwing from the start: the home rows, DogEar\'s player and its menus still there', rows > 0 && !!sleep && menu,
+            { rows, player: !!sleep, menu });
+        w.close();
+    }
+
+    // ---------------- a dialog of DogEar's that throws as a page change closes it (another script's broken DOM): the page
+    // change's route still runs (the home rows asked for again on the way home)
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(20);
+        const backdrop = [...doc.querySelectorAll('.dialogBackdrop')].pop();
+        Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
+        await wait(3100); // the rows fetched more than 3 s ago: the home's route asks again
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        w.location.hash = '#/home';
+        await wait(300);
+        check('a dialog throwing as a page change closes it: the page change\'s route still runs (the home rows asked for)', homeAsks() > asked, asked + ' ' + homeAsks());
+        w.close();
+    }
+
     // ---------------- a page hidden from its start (the Android app opened in the background), its first ask for the
     // settings refused: they are asked for again, and a book played there (Play from another device) is followed
     {
@@ -1461,6 +1499,24 @@ function jellyfinBar(w, pm, player) {
         const first = counts.find(n => n > 0), all = counts[counts.length - 1];
         check(`back from the browser's cache (${order}): caught up once, with one 1 s timer`, first > 0 && all === first && live.size === 1,
             { counts, timers: live.size });
+        w.close();
+    }
+
+    // ---------------- ... jellyfin-web's own pagehide (a CustomEvent from the page it leaves, at each page change) isn't
+    // the browser's: shown again, a page change, then pageshow from the browser's cache: caught up once, as it showed
+    {
+        const timers = secondTimers(), live = timers.live;
+        const { w, doc } = await setup('#/home', { __before: timers.before });
+        await wait(1100);
+        setHidden(doc, true);
+        setHidden(doc, false); // caught up here
+        const view = doc.createElement('div');
+        doc.body.appendChild(view);
+        view.dispatchEvent(new w.CustomEvent('pagehide', { bubbles: true, detail: {} })); // viewManager.js dispatchViewEvent
+        const favorites = favoritesLookups(doc);
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        check('jellyfin-web\'s pagehide at a page change isn\'t the browser\'s: a pageshow after it catches up no more', favorites() === 0 && live.size === 1,
+            { looks: favorites(), timers: live.size });
         w.close();
     }
 
@@ -2436,6 +2492,25 @@ function jellyfinBar(w, pm, player) {
         await wait(8200);
         check('no player: not sent again (it plays in Jellyfin\'s own player, which DogEar can\'t follow)', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 1);
         check('no player: the lock screen is jellyfin-web\'s', meta.length === 1 && positions.length === 0, meta.length + ' ' + positions.length);
+        w.close();
+    }
+
+    // ---------------- a step of the page's checks that throws each time (another script's broken DOM, here the Favorites
+    // tab's): its error in the diagnostics once, not once a run, so they keep what came before it; again a minute on
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(900);
+        const restoreFavorites = failFavorites(doc);
+        await wait(3200); // three runs of the 1 s timer
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 61000;
+        await wait(1100);
+        restoreFavorites();
+        await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log, with the diagnostics
+        await wait(600);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        const logged = report ? report.body.Events.filter(e => / favorites Error: a wrapper failed$/.test(e)).length : -1;
+        check('a page check throwing at each run: its error in the diagnostics once, and again a minute on', logged === 2, report && report.body.Events.join('\n'));
         w.close();
     }
 

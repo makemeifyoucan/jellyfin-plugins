@@ -428,19 +428,20 @@ function done(t, name) {
         done(t, 'another Events object for the player');
     }
     {
-        // A second copy of player.js on the page (a plugin update without a restart), with the watch on and once the
-        // player is made: no wrapper of its own.
+        // The player made with another Events object holding window.Events' functions, its trigger the watch's wrapper
+        // (a second copy of player.js stops at its start: 'loading the script again keeps the first'): the mark on that
+        // wrapper says it is this script's, so no second one goes on, and the stop guard is a job of it.
         const t = await startLikeJellyfin([], { eventsFirst: true });
-        t.w.eval(SRC);
-        await turns(3);
-        const watching = t.chain.ofPlayer();
         const Player = await t.w.DogEarPlayer();
-        new Player(makeDeps(t.w, null, {})); // eslint-disable-line no-new
-        t.w.eval(SRC);
-        await turns(3);
-        check('a second copy of player.js: no wrapper of its own on Events.trigger, with the watch on or the player made',
-            watching === 1 && t.chain.most === 1 && t.chain.ofPlayer() === 1 && !!t.hub.player);
-        done(t, 'a second copy of player.js');
+        const deps = makeDeps(t.w, null, {});
+        const watched = t.Events.trigger;
+        deps.events = { on: t.Events.on, off: t.Events.off, trigger: watched };
+        const player = new Player(deps);
+        check('another Events object holding the watch\'s wrapper: no second wrapper on it, one function of player.js\'s in the chain',
+            playerJs(watched) && deps.events.trigger === watched && t.Events.trigger === watched && t.chain.most === 1);
+        const guard = await guardHolds(t, deps.events, player);
+        check('another Events object holding the watch\'s wrapper: the stop guard through it', guard.held, guard);
+        done(t, 'another Events object holding the watch\'s wrapper');
     }
     {
         const answer = (status, body) => () => ({ status, body });

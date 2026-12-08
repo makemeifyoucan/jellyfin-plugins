@@ -108,8 +108,8 @@
     // putting back the trigger found does nothing, leaving the wrapper in the chain for a second one to go on top. So
     // an Events object gets one wrapper: one this script has wrapped is known here, whatever wraps it since, and one
     // whose trigger already carries the mark (__dogearStop, which Web Client Fixes' wrappers keep from the function
-    // they wrap) has a wrapper of player.js's in its chain: another copy's, or this one's reached through another
-    // object. The jobs are this script's, whichever of its wrappers a call goes through.
+    // they wrap) has this script's wrapper in its chain, reached through another object (a second copy of the script
+    // stops at its start). The jobs are this script's, whichever of its wrappers a call goes through.
     var triggerJobs = Object.create(null); // event type → handler
     var triggersWrapped = []; // the Events objects whose trigger this script has wrapped
 
