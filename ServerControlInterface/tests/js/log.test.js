@@ -7,6 +7,8 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
+// The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
+const sciJs = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -56,7 +58,8 @@ function makeServer() {
             if (after !== null) { found = found.filter(e => e.Offset >= +after); }
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
-            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log[this.log.length - 1].Offset, Cut: after === null && !!this.cut });
+            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log.length ? this.log[this.log.length - 1].Offset : 0,
+                Cut: after === null && !!this.cut });
         }
     };
 }
@@ -93,6 +96,9 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
             !!rows()[1].querySelector('.sciDot') && /Warning/.test(rows()[1].textContent));
         check('entries: where, short, the full name as its tip', rows()[0].querySelector('[title="MediaBrowser.Providers.Manager.ProviderManager"]').textContent === 'ProviderManager');
         check('phone labels on each cell after the first', rows()[0].querySelectorAll('.sciLabel').length === 3);
+        const timeClass = rows()[0].cells[0].querySelector('span:not(.sciLabel)').className;
+        check('the time\'s class isn\'t one the page script styles for the whole document (its card\'s sciTime)', timeClass === 'sciLogTime' &&
+            !new RegExp('\\.' + timeClass + '\\b').test(sciJs), timeClass);
         check('summary: newest, and Show older offered', /^The newest 2 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide'));
         check('design: Show older is a button-link', doc.querySelector('#sciOlder').classList.contains('button-link') && !doc.querySelector('#sciOlder').classList.contains('raised'));
         check('the file as it is: Jellyfin\'s own Logs page', doc.querySelector('#sciRaw').getAttribute('href') === '#/dashboard/logs/' + today);
@@ -400,6 +406,17 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         check('odd: a line without time or level leaves those cells empty', rows()[1].querySelectorAll('.sciEmpty').length === 3);
         check('odd: a very large file says only its end is read', /only its last 64 MB are read/.test(doc.querySelector('#sciSummary').textContent));
         check('odd: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // An empty file (a new day's log before its first line): its size says so, as the summary does, not "1 KB".
+        const server = makeServer();
+        server.files = [{ Name: today, Size: 0, ModifiedUtc: new Date().toISOString(), Kind: 'server' }];
+        server.log = [];
+        const { doc, errors, close } = await open(server);
+        const option = doc.querySelector('#sciFile option').textContent;
+        check('files: an empty one says so, as the summary does', option === 'Today (empty)' && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
+            errors.length === 0, option + ' / ' + doc.querySelector('#sciSummary').textContent);
         close();
     }
     {

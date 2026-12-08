@@ -113,6 +113,9 @@
             // The server sends levels as numbers (0 ok, 1 warning, 2 error) or names, depending on its JSON settings.
             function level(x) { return x === 2 || x === 'Error' ? 2 : x === 1 || x === 'Warning' ? 1 : 0; }
             function marked(lv, html) { return lv === 2 ? '<span class="sciError">' + html + '</span>' : lv === 1 ? '<span class="sciDot"></span>' + html : html; }
+            // Jellyfin's HardwareAccelerationType in words, as the Sessions page has them.
+            var HARDWARE = { vaapi: 'VAAPI', qsv: 'Intel Quick Sync', nvenc: 'NVIDIA NVENC', amf: 'AMD AMF',
+                videotoolbox: 'VideoToolbox', rkmpp: 'Rockchip MPP', v4l2m2m: 'V4L2' };
 
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
             function table(heads, rows) {
@@ -167,7 +170,8 @@
                     html += '<p><span class="sciDot"></span>A drive or share didn\'t answer in time, so storage couldn\'t be checked.</p>';
                 }
                 html += '<div class="fieldDescription">The server\'s own folders need room for the database, images and conversions: a disk with any of them ' +
-                    'is a problem under 2 GB free, and worth a look under 10 GB or 5%. A disk with only libraries is a problem under 1 GB.</div>';
+                    'is a problem under 2 GB free, and worth a look under 10 GB or 5%. A disk with only libraries is a problem under 1 GB, and worth a ' +
+                    'look under 5 GB.</div>';
                 q('sciStorage').innerHTML = html;
             }
 
@@ -194,7 +198,8 @@
 
             function drawServer() {
                 var hw = report.HardwareAcceleration;
-                var hwWords = !hw ? null : String(hw).toLowerCase() === 'none' ? 'None: converting uses the CPU (Dashboard › Playback › Transcoding)' : hw;
+                var hwWords = !hw ? null : String(hw).toLowerCase() === 'none' ? 'None: converting uses the CPU (Dashboard › Playback › Transcoding)'
+                    : HARDWARE[String(hw).toLowerCase()] || hw;
                 var rows = [
                     ['Version', esc(report.ServerVersion || '')],
                     ['Running for', esc(since(report.StartedUtc)) + (report.StartedUtc ? ' <span class="secondaryText">since ' + esc(when(report.StartedUtc)) + '</span>' : '')],

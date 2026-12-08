@@ -80,6 +80,9 @@ async function open(answers) {
         check('storage: one row a disk, free of total with a share', disks.length === 2 && /1\.0 GB of 100\.0 GB \(1%\)/.test(disks[0].textContent) && /500\.0 GB of 4\.0 TB \(12%\)/.test(disks[1].textContent), disks.map(d => d.textContent).join(' / '));
         check('storage: the full disk in error text, the fine one plain', !!disks[0].querySelector('.sciError') && !disks[1].querySelector('.sciError, .sciDot'));
         check('storage: folders with their paths, the file system named', /Transcodes/.test(disks[0].textContent) && /\/cache\/transcodes/.test(disks[0].textContent) && /ext4/.test(disks[0].textContent) && /Movies.*Music/.test(disks[1].textContent));
+        check('storage: the description gives both levels for a disk with only libraries, as the server judges it (HealthRules.DiskLevel)',
+            /A disk with only libraries is a problem under 1 GB, and worth a look under 5 GB\./.test(doc.querySelector('#sciStorage .fieldDescription').textContent),
+            doc.querySelector('#sciStorage .fieldDescription').textContent);
         check('storage: missing folders named, in error text', /Not there/.test(doc.querySelector('#sciStorage').textContent) && [...doc.querySelectorAll('#sciStorage p.sciError')].some(p => /Shows \/media\/shows/.test(p.textContent)));
         check('tasks: name and error', /Scan Media Library/.test(doc.querySelector('#sciTasks').textContent) && /Access denied/.test(doc.querySelector('#sciTasks .sciError').textContent));
         const log = [...doc.querySelectorAll('#sciLog tbody tr')];
@@ -100,7 +103,9 @@ async function open(answers) {
         check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Everything looks fine' && !doc.querySelector('#sciCheck').disabled);
         check('fine: nothing listed, faded words', doc.querySelectorAll('#sciFindings li').length === 0 && /None: every task worked/.test(doc.querySelector('#sciTasks .sciNothing').textContent) &&
             /No errors in the last 24 hours/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
-        check('fine: no missing folders, acceleration named', !/Not there/.test(doc.querySelector('#sciStorage').textContent) && /qsv/.test(doc.querySelector('#sciServer').textContent) && /Under 1m/.test(doc.querySelector('#sciServer').textContent));
+        check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
+            /Hardware acceleration.*Intel Quick Sync/.test(doc.querySelector('#sciServer').textContent) && !/qsv/.test(doc.querySelector('#sciServer').textContent) &&
+            /Under 1m/.test(doc.querySelector('#sciServer').textContent), doc.querySelector('#sciServer').textContent);
         check('design: colours only from Jellyfin\'s theme', !/style="[^"]*color/.test(html) &&
             (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
         check('design: one style block scoped under the page id', (html.match(/<style>/g) || []).length === 1 &&

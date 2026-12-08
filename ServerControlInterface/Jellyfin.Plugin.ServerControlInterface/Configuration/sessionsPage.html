@@ -109,6 +109,8 @@
                 return m < 1 ? 'Under 1m ago' : m < 60 ? m + 'm ago' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm ago';
             }
             function mbps(bits) { return bits ? (bits / 1e6).toFixed(bits < 1e7 ? 1 : 0) + ' Mbps' : null; }
+            // A stat tile's share: less than the smallest unit says so rather than rounding to 0% or up to 1%.
+            function percent(x) { x = +x || 0; return x > 0 && x < 1 ? 'Under 1%' : Math.round(x) + '%'; }
 
             var CODECS = { h264: 'H.264', hevc: 'HEVC', h265: 'HEVC', av1: 'AV1', vp9: 'VP9', vp8: 'VP8', mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', vc1: 'VC-1',
                 aac: 'AAC', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', truehd: 'Dolby TrueHD', dts: 'DTS', flac: 'FLAC', opus: 'Opus', mp3: 'MP3',
@@ -122,7 +124,7 @@
                 return (h || Math.round(w * 9 / 16)) + 'p';
             }
             function channels(n) { return !n ? null : n === 1 ? 'mono' : n === 2 ? 'stereo' : n === 6 ? '5.1' : n === 8 ? '7.1' : n + ' channels'; }
-            var HARDWARE = { none: 'the CPU (no hardware acceleration)', vaapi: 'VAAPI', qsv: 'Intel Quick Sync', nvenc: 'NVIDIA NVENC', amf: 'AMD AMF',
+            var HARDWARE = { vaapi: 'VAAPI', qsv: 'Intel Quick Sync', nvenc: 'NVIDIA NVENC', amf: 'AMD AMF',
                 videotoolbox: 'VideoToolbox', rkmpp: 'Rockchip MPP', v4l2m2m: 'V4L2' };
 
             // Jellyfin's reasons for converting, as what the user would see.
@@ -205,11 +207,17 @@
                     to || was ? name + ' ' + (was ? esc(was) + ' → ' : '') + esc(to || 'converted') : null;
             }
 
+            // The parts a repackaged stream has, as far as is known: a song has no video, a silent video no audio.
+            function present(p) {
+                var video = p.FromVideoCodec || p.ToVideoCodec, audio = p.FromAudioCodec || p.ToAudioCodec;
+                return video && !audio ? 'video' : audio && !video ? 'audio' : 'video and audio';
+            }
+
             function delivery(p, remote) {
                 switch (p.How) {
                     case 'DirectPlay': return '<p>Direct play</p><p class="secondaryText">The device plays the file as it is.</p>';
                     case 'DirectStream': return '<p>Direct stream</p><p class="secondaryText">Sent as it is, nothing converted.</p>';
-                    case 'Remux': return '<p>Repackaged</p><p class="secondaryText">The same video and audio in a file type the device takes: light work.</p>';
+                    case 'Remux': return '<p>Repackaged</p><p class="secondaryText">The same ' + present(p) + ' in a file type the device takes: light work.</p>';
                 }
                 var parts = [
                     part('Video', p.VideoDirect, from(p.FromVideoCodec, p.FromWidth, p.FromHeight, p.FromHdr), from(p.ToVideoCodec, p.ToWidth, p.ToHeight)),
@@ -218,8 +226,13 @@
                 // Only the audio converted (the video copied, or none) is light work: no warning dot, and no hardware, which
                 // converts only video.
                 var audioOnly = p.How === 'AudioTranscode';
-                var hw = p.Hardware ? HARDWARE[String(p.Hardware).toLowerCase()] || p.Hardware : null;
-                var detail = [mbps(p.Bitrate), !audioOnly && hw ? 'by ' + hw : null].filter(Boolean).join(', ');
+                // The server's setting, not what does this conversion: Jellyfin fills it in for every job
+                // (MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:349, 364), and writes none into the live session
+                // whenever a non-administrator lists sessions (Emby.Server.Implementations/Session/SessionManager.cs:2160-2170),
+                // so none says nothing.
+                var hw = String(p.Hardware || '').toLowerCase();
+                hw = hw && hw !== 'none' ? HARDWARE[hw] || p.Hardware : null;
+                var detail = [mbps(p.Bitrate), !audioOnly && hw ? 'hardware acceleration: ' + hw : null].filter(Boolean).join(', ');
                 var reasons = list(p.Reasons);
                 var hint = tip(reasons, remote);
                 return (audioOnly ? '<p>Converting the audio</p>' : '<p><span class="sciDot"></span>Converting</p>') +
@@ -234,8 +247,8 @@
                 var tiles = [
                     ['Playing', String(data.Playing || 0)],
                     ['Converting', String(data.Transcoding || 0)],
-                    ['Jellyfin CPU', Math.round(l.JellyfinCpu || 0) + '%'],
-                    ['Converting CPU', l.FfmpegProcesses ? Math.round(l.FfmpegCpu || 0) + '%' : 'None'],
+                    ['Jellyfin CPU', percent(l.JellyfinCpu)],
+                    ['Converting CPU', l.FfmpegProcesses ? percent(l.FfmpegCpu) : 'None'],
                     ['Memory free', l.MemoryAvailableBytes != null ? gb(l.MemoryAvailableBytes) : 'Unknown']
                 ];
                 q('sciLoad').innerHTML = tiles.map(function (t) {
@@ -245,13 +258,16 @@
                 var note = [];
                 if (l.Cores) { note.push('CPU is a share of all ' + plural(l.Cores, 'core', 'cores') + '.'); }
                 if (l.JellyfinMemoryBytes) { note.push('Jellyfin uses ' + gb(l.JellyfinMemoryBytes) + ' of memory' + (l.MemoryTotalBytes ? ', of ' + gb(l.MemoryTotalBytes) + (l.MemoryIsContainerLimit ? ' (the container\'s limit)' : '') : '') + '.'); }
-                if (data.TranscodeBitrate) { note.push('Conversions send ' + mbps(data.TranscodeBitrate) + ' in all.'); }
+                if (data.TranscodeBitrate) { note.push('Video conversions send ' + mbps(data.TranscodeBitrate) + ' in all.'); } // the audio-only ones apart
                 if (data.AudioTranscoding) { note.push(plural(data.AudioTranscoding, 'stream converts only its audio', 'streams convert only their audio') + ': light work.'); }
                 q('sciLoadNote').textContent = note.join(' ');
             }
 
             function drawPlaying() {
                 var playing = list(data.Sessions).filter(function (s) { return s && s.Playing; });
+                // Stop… pressed on a row the open form kept from updating, its session stopped since: no row for the form,
+                // so it goes, or draw() would leave the table alone from then on.
+                if (!playing.some(function (s) { return s.Id === stopping; })) { stopping = null; }
                 if (!playing.length) {
                     q('sciPlaying').innerHTML = '<p class="sciNothing">Nobody is playing anything.</p>';
                     return;

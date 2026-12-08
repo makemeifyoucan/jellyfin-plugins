@@ -25,7 +25,8 @@
         #SciLogPage .sciTable .detailTableHeaderCell,
         #SciLogPage .sciTable .detailTableBodyCell { padding: .4em .6em; vertical-align: top; text-align: left; }
         #SciLogPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
-        #SciLogPage .sciTime { white-space: nowrap; }
+        /* Not sciTime: the page script's corner card styles that name for the whole document. */
+        #SciLogPage .sciLogTime { white-space: nowrap; }
         #SciLogPage .sciMessage { overflow-wrap: anywhere; }
         #SciLogPage .sciDetail { margin: .3em 0 0; }
         #SciLogPage .sciDetail pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; margin: .4em 0 0; }
@@ -110,7 +111,7 @@
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             function list(x) { return Array.isArray(x) ? x : []; }
             function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
-            function size(bytes) { return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB'; }
+            function size(bytes) { return bytes === 0 ? 'empty' : bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB'; }
 
             // The log's own clock ("2026-12-07 08:36:23.889 +00:00"): the server's time, as the log has it.
             function time(t) {
@@ -169,7 +170,7 @@
             function row(e) {
                 var detail = e.Detail ? '<details class="sciDetail"><summary class="button-link focusable">Details</summary><pre>' + esc(e.Detail) + '</pre></details>' : '';
                 return { attrs: e.fresh ? ' class="sciNew"' : '', cells: [
-                    e.Time ? '<span class="sciTime">' + esc(time(e.Time)) + '</span>' : '',
+                    e.Time ? '<span class="sciLogTime">' + esc(time(e.Time)) + '</span>' : '',
                     e.Level ? (LEVELS[e.Level] || esc(e.Level)) : '',
                     e.Source ? '<span title="' + esc(e.FullSource) + '">' + esc(e.Source) + '</span>' : '',
                     '<div class="sciMessage">' + esc(e.Message) + '</div>' + detail

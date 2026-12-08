@@ -64,7 +64,12 @@ async function open(status, opts = {}) {
             ? new Promise((resolve, reject) => state.heldConfig.push(c => c instanceof Error ? reject(c) : resolve(Object.assign({}, config, c))))
             : state.loadFails-- > 0 ? Promise.reject(new Error('500')) : Promise.resolve(Object.assign({}, config)),
         updatePluginConfiguration: (id, c) => { shown.updated = c; return opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}); },
-        ajax: o => { shown.ajax.push(o); return opts.ajaxFails ? Promise.reject(new Error('500')) : Promise.resolve(); }
+        // A failed request rejects with the response, as jellyfin-apiclient's ajax does: its status (ajaxFails: true is a 500).
+        ajax: o => {
+            shown.ajax.push(o);
+            const status = opts.ajaxFails === true ? 500 : opts.ajaxFails;
+            return status ? Promise.reject(Object.assign(new Error(String(status)), { status })) : Promise.resolve();
+        }
     };
     if (opts.withScript) {
         w.ServerControlInterface = {
@@ -301,6 +306,28 @@ async function open(status, opts = {}) {
         doc.querySelector('#sciMaintOff').click();
         await wait(20);
         check('maintenance off: DELETE', shown.ajax.some(a => a.type === 'DELETE' && /Maintenance$/.test(a.url)) && errors.length === 0);
+    }
+    {
+        // Turn off and Cancel restart failing (a 500): each said, the spinner gone, the state asked again.
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        const { doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 500 });
+        const gets = shown.gets;
+        doc.querySelector('#sciMaintOff').click();
+        await wait(20);
+        check('Turn off failing: says so, spinner gone, the state asked again', shown.alerts.length === 1 && /Maintenance mode didn't turn off/.test(shown.alerts[0]) &&
+            shown.loading === 0 && shown.gets === gets + 1 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.loading);
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart failing: says so, spinner gone, the state asked again', shown.alerts.length === 2 && /scheduled restart wasn't cancelled/.test(shown.alerts[1]) &&
+            shown.loading === 0 && shown.gets === gets + 2 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.loading);
+    }
+    {
+        // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.
+        const { doc, shown, errors } = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true, ajaxFails: 404 });
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart answered 404 (no plan left): nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&
+            shown.loading === 0 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.cornered);
     }
     {
         const { doc } = await open({ History: [] });

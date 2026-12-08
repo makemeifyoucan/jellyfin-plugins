@@ -80,7 +80,7 @@ async function open(answers, opts = {}) {
         check('playing: who, device, app, over the internet', /Sam/.test(sam) && /Living room TV · Jellyfin Android TV 0\.18\.1/.test(sam) && /Over the internet/.test(sam), sam);
         check('playing: series and title, position of length', /The Show · Pilot/.test(sam) && /12:34 of 45:00/.test(sam), sam);
         check('playing: converting in words, with a dot', !!rows[0].querySelector('.sciDot') && /Video HEVC 4K HDR10 → H\.264 1080p/.test(sam) && /Audio kept \(Dolby Digital Plus 5\.1\)/.test(sam), sam);
-        check('playing: bitrate and hardware', /8\.0 Mbps, by Intel Quick Sync/.test(sam), sam);
+        check('playing: bitrate and the hardware acceleration setting', /8\.0 Mbps, hardware acceleration: Intel Quick Sync/.test(sam), sam);
         check('playing: reasons in words, with a tip for the bitrate limit', /Because /.test(sam) && !/VideoCodecNotSupported/.test(sam) && /internet streaming limit/.test(sam), sam);
         check('playing: direct play, paused, no length', /Direct play/.test(rows[1].textContent) && /Paused/.test(rows[1].textContent) && !rows[1].querySelector('.sciDot'), rows[1].textContent);
         check('playing: a device that takes no commands has no Stop', !rows[1].querySelector('[data-stop]') && /Takes no commands/.test(rows[1].textContent));
@@ -297,6 +297,66 @@ async function open(answers, opts = {}) {
         close();
     }
     {
+        // A video conversion and an audio-only one, both CPUs under 1%, hardware acceleration `none` (the setting, or what
+        // Jellyfin writes into the live session when a non-administrator lists sessions), a song and a silent video repackaged.
+        const now = iso(Date.now());
+        const mixed = {
+            Load: { JellyfinCpu: 0.4, FfmpegCpu: 0.6, FfmpegProcesses: 2, Cores: 4 }, Playing: 4, Transcoding: 1, AudioTranscoding: 1, TranscodeBitrate: 8000000,
+            Sessions: [
+                { Id: 'm1', User: 'Sam', Device: 'TV', CanControl: true, LastActivityUtc: now, Playing: { Title: 'A Film', How: 'Transcode', VideoDirect: false,
+                    AudioDirect: true, FromVideoCodec: 'hevc', ToVideoCodec: 'h264', Bitrate: 8000000, Hardware: 'none' } },
+                { Id: 'm2', User: 'Kim', Device: 'Phone', CanControl: true, LastActivityUtc: now, Playing: { Title: 'Song', Type: 'Audio', How: 'AudioTranscode',
+                    VideoDirect: false, AudioDirect: false, FromAudioCodec: 'flac', ToAudioCodec: 'aac', Bitrate: 256000, Hardware: 'none' } },
+                { Id: 'm3', User: 'Lee', Device: 'Laptop', CanControl: true, LastActivityUtc: now, Playing: { Title: 'Another song', Type: 'Audio', How: 'Remux',
+                    FromAudioCodec: 'flac', ToAudioCodec: 'flac' } },
+                { Id: 'm4', User: 'Max', Device: 'Tablet', CanControl: true, LastActivityUtc: now, Playing: { Title: 'A silent film', How: 'Remux',
+                    FromVideoCodec: 'h264', ToVideoCodec: 'h264' } }
+            ]
+        };
+        const { doc, errors, close } = await open(mixed);
+        const tiles = [...doc.querySelectorAll('#sciLoad > div')];
+        const words = tiles.map(t => t.textContent);
+        const note = doc.querySelector('#sciLoadNote').textContent;
+        check('load: the bitrate in the note is the video conversions\', as the Converting tile counts them, the audio-only one apart', words[1] === 'Converting1' &&
+            /Video conversions send 8\.0 Mbps in all\. 1 stream converts only its audio: light work\./.test(note), words[1] + ' / ' + note);
+        check('load: a CPU under 1% says so (not a faded 0%, not 1%)', words[2] === 'Jellyfin CPUUnder 1%' && words[3] === 'Converting CPUUnder 1%' &&
+            !tiles[2].querySelector('.sciNothing') && !tiles[3].querySelector('.sciNothing'), words.join('|'));
+        const rows = [...doc.querySelectorAll('#sciPlaying tbody tr')].map(r => r.textContent);
+        check('playing: hardware acceleration `none` left out, not "the CPU" (unknown: the setting, or a non-administrator\'s listing)', rows.length === 4 &&
+            /8\.0 Mbps/.test(rows[0]) && !/CPU|hardware/i.test(rows[0]), rows[0]);
+        check('playing: a song repackaged names only its audio, a silent video only its video', /The same audio in a file type the device takes/.test(rows[2]) &&
+            /The same video in a file type the device takes/.test(rows[3]), rows[2] + ' / ' + rows[3]);
+        check('mixed: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // Stop… pressed on a row the open Stop form kept from updating, its session stopped since: the Playing table
+        // doesn't stop updating for good (a new stream shows at the next refresh).
+        const now = iso(Date.now());
+        const sam = { Id: 's1', User: 'Sam', Device: 'TV', CanControl: true, LastActivityUtc: now, Playing: { Title: 'Pilot', How: 'DirectPlay' } };
+        const alex = { Id: 's2', User: 'Alex', Device: 'Phone', CanControl: true, LastActivityUtc: now };
+        const one = { Load: {}, Playing: 2, Sessions: [sam, Object.assign({ Playing: { Title: 'A Film', How: 'DirectPlay' } }, alex)] };
+        const two = { Load: {}, Playing: 1, Sessions: [sam, alex] };
+        const three = { Load: {}, Playing: 2, Sessions: [sam, alex, { Id: 's3', User: 'Kim', Device: 'Laptop', CanControl: true, LastActivityUtc: now, Playing: { Title: 'New stream', How: 'DirectPlay' } }] };
+        const { doc, shown, errors, close } = await open(one, { every: 30 });
+        shown.hold = true;
+        doc.querySelector('[data-stop="s1"]').click();
+        const held = shown.held.length;
+        await until(() => shown.held.length === held + 1);
+        shown.held[held](two);
+        await wait(10);
+        const stale = doc.querySelector('[data-stop="s2"]');
+        check('stop on a stale row: the open form kept the stopped session\'s row', !!stale && !!doc.querySelector('[data-stopform="s1"]'));
+        if (stale) { stale.click(); }
+        await until(() => shown.held.length === held + 2);
+        shown.held[held + 1](three);
+        await wait(10);
+        const playing = doc.querySelector('#sciPlaying').textContent;
+        check('stop on a stale row whose session stopped: the Playing table goes on updating (the new stream shown)', /New stream/.test(playing) && !/A Film/.test(playing) &&
+            !doc.querySelector('[data-stopform]') && errors.length === 0, playing.slice(0, 200));
+        close();
+    }
+    {
         // A conversion Jellyfin says little about: what is known is named, the rest is "converted" or left out.
         const sparse = {
             Load: {}, Playing: 2, Transcoding: 2,
@@ -311,7 +371,7 @@ async function open(answers, opts = {}) {
         const rows = doc.querySelectorAll('#sciPlaying tbody tr');
         const film = rows[0] ? rows[0].textContent : '', other = rows[1] ? rows[1].textContent : '';
         check('sparse: the video from what it was to "converted", the audio kept with nothing to name, the hardware',
-            /Video HEVC → converted/.test(film) && /Audio kept(?! \()/.test(film) && /by VAAPI/.test(film), film);
+            /Video HEVC → converted/.test(film) && /Audio kept(?! \()/.test(film) && /hardware acceleration: VAAPI/.test(film), film);
         check('sparse: nothing known of either part names neither', /Converting/.test(other) && !/Video|Audio/.test(other), other);
         check('sparse: no errors', errors.length === 0, errors.join(' | '));
         close();

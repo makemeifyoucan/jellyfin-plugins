@@ -388,11 +388,17 @@
                 return false;
             });
 
+            // Turn off and Cancel restart: busy and a failure said, as turning maintenance mode on; the state drawn again either
+            // way. gone: an answer that means it is done already (Cancel's 404: no plan left to cancel, as the card reads it).
+            function undo(path, failed, gone) {
+                Dashboard.showLoadingMsg();
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl(path) }).then(corner, function (e) {
+                    if (gone && e && e.status === gone) { corner(); } else { Dashboard.alert(failed); }
+                }).then(refresh).then(function () { Dashboard.hideLoadingMsg(); });
+            }
+
             q('sciMaintOff').addEventListener('click', function () {
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Maintenance') }).then(function () {
-                    corner();
-                    return refresh();
-                }, refresh);
+                undo('ServerControlInterface/Maintenance', 'Maintenance mode didn\'t turn off. Try again.');
             });
 
             // The page script's corner card shows the scheduled restart and maintenance mode too: it follows at once.
@@ -403,10 +409,7 @@
             }
 
             q('sciCancel').addEventListener('click', function () {
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('ServerControlInterface/Restart') }).then(function () {
-                    corner();
-                    return refresh();
-                }, refresh);
+                undo('ServerControlInterface/Restart', 'The scheduled restart wasn\'t cancelled. Try again.', 404);
             });
         })();
     </script>
