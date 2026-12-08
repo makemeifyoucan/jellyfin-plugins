@@ -1063,16 +1063,20 @@ async function speedChanges(fixes, opts = {}) {
         const eventsBroken = await setup(['keep-sign-in'], { after: w => { w.Events = new Proxy({}, { get() { throw new Error('no events'); } }); } });
         const eventsFailed = eventsBroken.w.__webClientFixes.failed;
         check('start-up check: a hook on a global jellyfin-web sets is listed in __webClientFixes.failed too', eventsFailed.some(text => /^could not hook window\.Events: no events$/.test(text)), eventsFailed.join(' | '));
-        // A hook that fails at every call (here at each request opened, on a request the fix can't mark) says so 20 times
-        // at most, in the console as in the list, rather than at every request for as long as the page is open.
+        // A hook that fails at every call (here at each request opened, on a request the fix can't mark) says so once, in
+        // the console as in the list, rather than at every request for as long as the page is open, and a different
+        // failure after it is still listed.
         const said = [];
-        const everyCall = await setup(['dashboard-pages'], { before: w => { w.console.info = text => said.push(text); } });
+        const everyCall = await setup(['dashboard-pages', 'keep-sign-in'], { before: w => { w.console.info = text => said.push(text); } });
         for (let i = 0; i < 30; i++) {
             const xhr = Object.freeze(new everyCall.w.XMLHttpRequest());
             try { xhr.open('GET', 'http://srv/web/x' + i); } catch (e) { /* open itself, on a frozen request */ }
         }
+        everyCall.w.Events = new Proxy({}, { get() { throw new Error('no events'); } });
         const requestLines = said.filter(text => text.includes('could not hook a request'));
-        check('start-up check: a hook failing at every call is listed and logged 20 times at most', everyCall.w.__webClientFixes.failed.length === 20 && requestLines.length === 20, everyCall.w.__webClientFixes.failed.length + ' listed, ' + requestLines.length + ' logged');
+        const everyFailed = everyCall.w.__webClientFixes.failed;
+        check('start-up check: a hook failing at every call is listed and logged once, and another failure after it still listed', everyFailed.filter(text => text.startsWith('could not hook a request')).length === 1 && requestLines.length === 1
+            && everyFailed.includes('could not hook window.Events: no events'), everyFailed.length + ' listed, ' + requestLines.length + ' logged: ' + everyFailed.join(' | '));
         const initErrors = failed => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });

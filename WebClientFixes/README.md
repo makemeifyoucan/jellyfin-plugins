@@ -83,7 +83,7 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 
 For checking a device in its developer tools, `window.__webClientFixes` holds `modes` (each fix's mode on this page),
 `applied` (counts), `log` (the last 50 times a fix stepped in), `checks` (the last 50 check results sent), `failed`
-(the first 20 fixes that couldn't start and hooks that threw, also in the console) and `contextStates()` (the state of each Web Audio context that routes Jellyfin's audio, such as `running` or `suspended`).
+(the first 20 fixes that couldn't start and hooks that threw, each failure once, also in the console) and `contextStates()` (the state of each Web Audio context that routes Jellyfin's audio, such as `running` or `suspended`).
 
 ## After a Jellyfin upgrade
 
