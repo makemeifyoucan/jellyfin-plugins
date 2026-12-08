@@ -6,6 +6,7 @@
 // server log, and saves screenshots.
 //   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 //   node ServerControlInterface/tools/live-pages.js <out-dir>
+// (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset for both)
 // Uses the Playwright that comes with the cloud container, and ffmpeg from the PATH.
 const fs = require('fs');
 const os = require('os');
@@ -118,8 +119,10 @@ function getPage(headers, where = '/web/') {
     // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
     const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
     const etag = br.headers.etag || '';
-    check('page: Brotli, with the script, a weak sci- ETag and Vary', br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
-        && /^W\/"sci-[0-9a-f]{16}"$/.test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
+    // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
+    const alone = (process.env.JELLYFIN_LIVE_PLUGINS || '').trim() === 'ServerControlInterface';
+    check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
+        && (alone ? /^W\/"sci-[0-9a-f]{16}"$/ : /^W\/"[a-z]+-[0-9a-f]{16}"$/).test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
     check(`page: ${br.raw.length} bytes sent for ${Buffer.byteLength(br.page)}`, br.raw.length * 3 < Buffer.byteLength(br.page));
     const reload = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd', 'If-None-Match': etag });
     check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
