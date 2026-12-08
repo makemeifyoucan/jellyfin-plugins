@@ -6686,35 +6686,37 @@
         });
         mo.observe(document.body, { childList: true, subtree: true });
 
-        // A hidden page (a locked phone, a tab in the background) keeps only what follows a book: the settings and the
-        // hooks on playbackManager, until it has them (a book started from another device plays there), then a book
-        // playing here (the safety net) or on the device controlled from here (watchRemote tells this browser's other
-        // pages each 2 s that this one controls it). Its own page waits until it shows.
-        setInterval(function () {
-            var hidden = document.hidden;
-            if (hidden && cfg && !state.playing && !state.itemId && !remote && (playbackManager() || {}).__abpHooked) {
+        setInterval(eachSecond, 1000);
+    }
+
+    // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book: the
+    // settings and the hooks on playbackManager, until it has them (a book started from another device plays there),
+    // then a book playing here (the safety net) or on the device controlled from here (watchRemote tells this browser's
+    // other pages each 2 s that this one controls it). Its own page waits until it shows.
+    function eachSecond() {
+        var hidden = document.hidden;
+        if (hidden && cfg && !state.playing && !state.itemId && !remote && (playbackManager() || {}).__abpHooked) {
+            return;
+        }
+        if (!start()) {
+            return;
+        }
+        if (cfg) {
+            if (Date.now() - lastTickAt >= SAFETY_MS) {
+                tick(); // the safety net (see "when to look at the player")
+            }
+            hookAndroid();
+            watchRemote();
+            if (hidden) {
                 return;
             }
-            if (!start()) {
-                return;
+            watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
+            detailButtons();
+            // Live updates keep the rows current; polling is the fallback for when the connection is down.
+            if (isHome() && Date.now() - shelfAt > (connectionOpen() ? 300000 : 60000)) {
+                refreshShelf();
             }
-            if (cfg) {
-                if (Date.now() - lastTickAt >= SAFETY_MS) {
-                    tick(); // the safety net (see "when to look at the player")
-                }
-                hookAndroid();
-                watchRemote();
-                if (hidden) {
-                    return;
-                }
-                watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
-                detailButtons();
-                // Live updates keep the rows current; polling is the fallback for when the connection is down.
-                if (isHome() && Date.now() - shelfAt > (connectionOpen() ? 300000 : 60000)) {
-                    refreshShelf();
-                }
-            }
-        }, 1000);
+        }
     }
 
     if (document.readyState === 'loading') {
