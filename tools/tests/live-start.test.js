@@ -5,7 +5,7 @@
 const { parseArgs, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES } = require('../live-start.js');
 const fs = require('fs'), path = require('path'), vm = require('vm');
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, skipped = 0;
 function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail); }
 }
@@ -172,9 +172,10 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
         vm.runInNewContext(fs.readFileSync(shell, 'utf8'), page);
         check("the app's nativeshell.js starts against the stub, and sets NativeShell", typeof page.NativeShell?.AppHost?.deviceName === 'function' && page.NativeShell.AppHost.deviceName() === 'live-start');
     } else {
-        console.log('skipped: no ' + shell);
+        skipped++;
+        console.log('skipped (the pass count is one short): no ' + shell);
     }
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
+console.log(`\n${pass} passed, ${fail} failed` + (skipped ? `, ${skipped} skipped` : ''));
 process.exit(fail ? 1 : 0);

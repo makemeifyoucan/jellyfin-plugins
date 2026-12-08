@@ -21,7 +21,9 @@
 //   --android  also as the Android app, where a script may start more: its user agent, a window.NativeInterface
 //              stub before the page, and the app's own scripts as the app loads them (its nativeshell.js, which sets
 //              window.NativeShell, in place of jellyfin-web's main bundle, then the bundle), taken from the
-//              jellyfin-android checkout in ../jellyfin/jellyfin-android (or $JELLYFIN_ANDROID)
+//              jellyfin-android checkout in ../jellyfin/jellyfin-android (or $JELLYFIN_ANDROID). Not emulated: the
+//              app's other bridges (NativePlayer, ExternalPlayer, MediaSegments, which its players and a signed-in
+//              page use) and its cast script (chrome.cast.js for cast_sender.js)
 //   --first, --later   how many first visits (default 5) and reloads (default 10)
 //
 // Loads the web client at #/login (no sign-in: device scripts start before jellyfin-web) in Chromium with the CPU
@@ -265,12 +267,21 @@ async function slowPage(browser, device, errors, init) {
         // Only these requests are paused, so every other one keeps the browser's cache (Playwright's page.route
         // turns the cache off for all of them).
         cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
-            const name = appAsset(request.url), body = name && appFile(name);
+            let name, body;
+            try {
+                name = appAsset(request.url);
+                body = name && appFile(name);
+            } catch (e) {
+                // A request left paused would hold the page until the load times out, with no word of why.
+                console.error(`serving ${request.url} as the app failed: ${e.message}`);
+                name = null;
+            }
             const reply = !name ? cdp.send('Fetch.continueRequest', { requestId })
                 : cdp.send('Fetch.fulfillRequest', { requestId, ...(body ? { responseCode: 200, responseHeaders: JS, body } : { responseCode: 404 }) });
             reply.catch(() => {}); // the page may be gone
         });
-        // The requests appAsset can serve; it decides which it does (the deferred bundle it lets through).
+        // The requests appAsset can serve; it decides which it does (the deferred bundle it lets through). The patterns
+        // match case, where the app lowercases first: jellyfin-web's paths are lowercase.
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/main.*.bundle.js*' }, { urlPattern: '*/native/*' }] });
     }
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
