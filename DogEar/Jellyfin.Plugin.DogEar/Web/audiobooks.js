@@ -5,15 +5,19 @@
  * and reports progress, so background playback, the lock screen, the Android notification and casting keep working;
  * commands through the server are only the fallback. No jellyfin-web internals are imported.
  *
- * One script, one closure, in three parts (marked "// ===="), each in sections (marked "// ----"):
- *   playback   (first, the shared state) utilities, diagnostics and the server · book data · following the player ·
- *              when to look at the player · where the player is in the book · the book's end ·
- *              reaching the player reliably · starting a book · commands · smart rewind · voice boost · speed ·
- *              sleep timer · next, previous and seeks by chapter · lock screen and notification ·
- *              another device (Cast to device)
- *   UI         Jellyfin's parts · history: pages and dialogs · pages · dialogs · cards, rows and lists · book actions ·
- *              home rows · the Favorites tab · the book page · a chapter's menu and the chapter editor ·
- *              the series page · the library page · listening stats · the player page · the now-playing bar · up next ·
+ * One script, one closure, in three parts (marked "// ===="), each in sections (marked by a long "// ------" rule); the
+ * longer sections are in sub-sections (marked "// ---- "), listed here in brackets:
+ *   playback   (first, the shared state) utilities [diagnostics · the server] · book data ·
+ *              following the player [looking at the player · a change on its way] · when to look at the player ·
+ *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
+ *              reaching the player reliably [how long the player takes to respond] ·
+ *              starting a book [what is queued with the book · watching the start until it plays] · commands ·
+ *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
+ *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote]
+ *   UI         Jellyfin's parts · history: pages and dialogs · pages · dialogs [Escape and the Android back button] ·
+ *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
+ *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
+ *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
  *              edit metadata · identify · combine or convert · Jellyfin's own detail pages
  *   start-up   routing · sizes, styles and the stop button from the settings · live updates · start-up and boot
  */
